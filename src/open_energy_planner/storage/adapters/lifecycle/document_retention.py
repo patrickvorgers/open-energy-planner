@@ -10,7 +10,7 @@ from open_energy_planner.storage.adapters.forecast_blocks import (
     forecast_block_ids,
 )
 
-from .document_expiry import expired_document_page
+from .document_expiry import DocumentExpiryPage, expired_document_page
 from .document_references import EXPIRING_KINDS, forget_documents, utc_stamp
 from .schema import DOCUMENT_METADATA, DOCUMENTS
 
@@ -38,15 +38,15 @@ def _progress(documents):
 
 def _valid_cursor(cursor):
     """Check exact expiry index continuation fields and the fixed UTC timestamp."""
-    if (
-        not isinstance(cursor, list)
-        or len(cursor) != 4
-        or not all(isinstance(part, str) and part for part in cursor)
-        or cursor[0] not in EXPIRING_KINDS
-    ):
+    if not isinstance(cursor, list) or len(cursor) != 4:
+        return False
+    kind, created_at, namespace, name = cursor
+    if kind not in EXPIRING_KINDS:
+        return False
+    if not all(isinstance(part, str) and part for part in (created_at, namespace, name)):
         return False
     try:
-        return utc_stamp(datetime.fromisoformat(cursor[1])) == cursor[1]
+        return utc_stamp(datetime.fromisoformat(created_at)) == created_at
     except ValueError:
         return False
 
@@ -67,14 +67,15 @@ def _expiry_seek_ranges(kind, cursor):
     )
 
 
-def _expiry_candidates(connection, cursor, cutoff):
+def _expiry_candidates(connection, page):
     """Seek at most one bounded page in indexed kind, age, namespace and name order."""
+    cursor = page.after
     rows = []
     for kind in sorted(EXPIRING_KINDS):
         if cursor is not None and kind < cursor[0]:
             continue
         query = select(DOCUMENT_METADATA).where(
-            DOCUMENT_METADATA.c.kind == kind, DOCUMENT_METADATA.c.created_at < cutoff
+            DOCUMENT_METADATA.c.kind == kind, DOCUMENT_METADATA.c.created_at < page.cutoff
         )
         for bounds in _expiry_seek_ranges(kind, cursor):
             rows.extend(
@@ -85,14 +86,14 @@ def _expiry_candidates(connection, cursor, cutoff):
                         DOCUMENT_METADATA.c.namespace,
                         DOCUMENT_METADATA.c.name,
                     )
-                    .limit(DOCUMENT_RETENTION_BATCH_ROWS - len(rows))
+                    .limit(page.limit - len(rows))
                 )
                 .mappings()
                 .all()
             )
-            if len(rows) == DOCUMENT_RETENTION_BATCH_ROWS:
+            if len(rows) == page.limit:
                 break
-        if len(rows) == DOCUMENT_RETENTION_BATCH_ROWS:
+        if len(rows) == page.limit:
             break
     return rows
 
@@ -117,11 +118,9 @@ def _delete_families(connection, members):
 def _expire(connection, progress, now):
     """Reclaim one complete page and publish only its verified continuation."""
     cutoff = utc_stamp(now.astimezone(UTC) - timedelta(days=DOCUMENT_RETENTION_DAYS))
-    cursor = progress["after"]
-    rows = _expiry_candidates(connection, cursor, cutoff)
-    members, cursor = expired_document_page(
-        connection, rows, cutoff, DOCUMENT_RETENTION_BATCH_ROWS, cursor
-    )
+    page = DocumentExpiryPage(cutoff, DOCUMENT_RETENTION_BATCH_ROWS, progress["after"])
+    rows = _expiry_candidates(connection, page)
+    members, cursor = expired_document_page(connection, rows, page)
     _delete_families(connection, members)
     return len(members), {"stage": "complete", "after": cursor}
 

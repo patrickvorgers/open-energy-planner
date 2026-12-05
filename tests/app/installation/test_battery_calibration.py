@@ -24,9 +24,10 @@ from open_energy_planner.installation.storage import parse
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval, Status
-from open_energy_planner.solar.calculation.model import SolarInverter
+from open_energy_planner.solar.calculation.model import SolarConfiguration, SolarInverter
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+from tests.app.forecast.support.basis import forecast_basis
 
 NOW = datetime(2026, 11, 1, tzinfo=UTC)
 
@@ -417,6 +418,142 @@ def test_measured_hold_accepts_absorption_and_advances_deadline(tracker):
     assert tracker.state["battery"]["hold_started_at"] is None
     restored = BatteryCalibration(tracker.documents)
     assert restored.state == tracker.state
+
+
+def test_new_natural_hold_uses_its_measured_end_after_seven_hours(tracker):
+    """Continue passive observation beyond three hours and persist its actual end."""
+    from open_energy_planner.installation.calibration_ledger import restore_ledger
+
+    settings, battery = configured(tracker)
+    continuous_hold(tracker, settings, NOW, soc=100)
+    first_completion = NOW + timedelta(hours=3)
+    active_revision = tracker.command_revision
+    still_full = NOW + timedelta(days=1)
+    continuous_hold(tracker, settings, still_full, duration_minutes=420, soc=100)
+    assert tracker.document(battery, still_full)["completed_at"] == first_completion.isoformat()
+    start = NOW + timedelta(days=2)
+    tracker.observe(settings, observation(start - timedelta(minutes=5), soc=90, power=300))
+    continuous_hold(tracker, settings, start, duration_minutes=415, soc=99)
+    restarted = BatteryCalibration(tracker.documents)
+    end = start + timedelta(hours=7)
+    assert restarted.directive(battery, end) == (False, None)
+    assert restarted.command_revision == active_revision
+    assert restarted.document(battery, end)["completed_at"] == first_completion.isoformat()
+
+    restarted.observe(settings, observation(end, soc=99, power=300))
+
+    assert restarted.document(battery, end)["completed_at"] == end.isoformat()
+    assert restarted.command_revision != active_revision
+    assert restarted.due_at(battery) == end + timedelta(days=14)
+    assert restarted.directive(battery, end) == (False, None)
+    assert BatteryCalibration(tracker.documents).due_at(battery) == end + timedelta(days=14)
+    legacy = restore_ledger(tracker.documents.read("battery-calibration.json"))
+    assert legacy["battery"]["completed_at"] == end.isoformat()
+
+
+@pytest.mark.parametrize(
+    ("confirmed_minutes", "missing", "credited"),
+    [(175, False, False), (175, True, False), (185, True, True)],
+)
+def test_natural_hold_requires_measured_minimum_and_never_credits_a_gap(
+    tracker, confirmed_minutes, missing, credited
+):
+    """A short hold cannot reset the cycle and a gap only retains proven duration."""
+    settings, battery = configured(tracker)
+    continuous_hold(tracker, settings, NOW)
+    start = NOW + timedelta(days=1)
+    tracker.observe(settings, observation(start - timedelta(minutes=5), soc=97))
+    continuous_hold(tracker, settings, start, duration_minutes=confirmed_minutes)
+    last_proven = start + timedelta(minutes=confirmed_minutes)
+    end_report = last_proven + timedelta(minutes=30 if missing else 5)
+
+    tracker.observe(settings, observation(end_report, power=300, present=not missing))
+
+    completion = last_proven if credited else NOW + timedelta(hours=3)
+    assert tracker.document(battery, end_report)["completed_at"] == completion.isoformat()
+    assert tracker.due_at(battery) == completion + timedelta(days=14)
+    if credited:
+        continuous_hold(tracker, settings, end_report + timedelta(minutes=5))
+        assert tracker.due_at(battery) == completion + timedelta(days=14)
+
+
+def test_opening_the_charge_window_does_not_protect_an_existing_natural_hold(tracker):
+    """Continue passive observation and let the existing window resume after a short hold."""
+    settings, battery = configured(tracker)
+    continuous_hold(tracker, settings, NOW)
+    opening = NOW + timedelta(hours=3, days=13)
+    assert tracker.directive(battery, opening) == (True, None)
+    start = opening - timedelta(minutes=5)
+    tracker.observe(settings, observation(start - timedelta(minutes=5), power=300))
+    tracker.observe(settings, observation(start))
+    tracker.observe(settings, observation(opening))
+
+    restarted = BatteryCalibration(tracker.documents)
+    assert restarted.directive(battery, opening) == (False, None)
+    passive = _calendar_battery_state(restarted, settings, opening)
+    assert not passive.calibration_charge
+    assert passive.calibration_due_at is None
+    assert passive.calibration_hold_until is None
+    ended = opening + timedelta(minutes=5)
+    restarted.observe(settings, observation(ended, power=300))
+
+    assert restarted.directive(battery, ended) == (True, None)
+    assert restarted.due_at(battery) == NOW + timedelta(hours=3, days=14)
+    for planning_at in (ended, ended + timedelta(minutes=15)):
+        resumed = _calendar_battery_state(restarted, settings, planning_at)
+        assert resumed.calibration_charge
+        assert resumed.calibration_due_at == planning_at + timedelta(hours=24)
+
+
+def test_gap_into_charging_window_restarts_a_full_capture_as_a_protected_hold(tracker):
+    """An interrupted passive hold cannot mask an open window on the new full capture."""
+    settings, battery = configured(tracker)
+    continuous_hold(tracker, settings, NOW)
+    opening = NOW + timedelta(hours=3, days=13)
+    start = opening - timedelta(minutes=5)
+    tracker.observe(settings, observation(start - timedelta(minutes=5), power=300))
+    tracker.observe(settings, observation(start))
+    assert tracker.directive(battery, start) == (False, None)
+
+    resumed = opening + timedelta(minutes=1)
+    tracker.observe(settings, observation(resumed))
+
+    hold_until = resumed + timedelta(hours=3)
+    assert tracker.directive(battery, resumed) == (False, hold_until)
+    assert tracker.due_at(battery) == NOW + timedelta(hours=3, days=14)
+    compiled = _calendar_battery_state(tracker, settings, resumed)
+    assert compiled.calibration_hold_until == hold_until
+
+
+def _calendar_battery_state(tracker, settings, now):
+    """Compile the real battery basis from a fresh synthetic report and demand forecast."""
+    solar = SimpleNamespace(
+        store=SimpleNamespace(issue=None), configuration=SolarConfiguration((), ()), forecast=None
+    )
+    source, configuration, report = forecast_basis(now, solar, settings=settings)
+    source.store.calibration = tracker
+    return source.current(configuration, now, report=report).problem.batteries[0]
+
+
+def test_natural_hold_snapshot_is_discarded_after_legacy_writer_advances_progress(tracker):
+    """A downgrade can read completion and a later upgrade cannot bridge its unchecked captures."""
+    settings, battery = configured(tracker)
+    continuous_hold(tracker, settings, NOW)
+    start = NOW + timedelta(days=1)
+    tracker.observe(settings, observation(start - timedelta(minutes=5), power=300))
+    continuous_hold(tracker, settings, start, duration_minutes=180)
+    legacy = tracker.documents.read("battery-calibration.json")
+    observed_at = start + timedelta(minutes=181)
+    legacy["batteries"]["battery"]["observed_at"] = observed_at.isoformat()
+    tracker.documents.write("battery-calibration.json", legacy)
+
+    restarted = BatteryCalibration(tracker.documents)
+    end = observed_at + timedelta(minutes=1)
+    restarted.observe(settings, observation(end, power=300))
+
+    assert (
+        restarted.document(battery, end)["completed_at"] == (NOW + timedelta(hours=3)).isoformat()
+    )
 
 
 @pytest.mark.planner_scenario

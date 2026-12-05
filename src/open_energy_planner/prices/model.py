@@ -214,8 +214,9 @@ def _quarter_start(instant):
     )
 
 
-def _composition_boundaries(sources, start, end, market_area, currency, as_of):
+def _composition_boundaries(sources, window, market, as_of):
     """Collect native overlap boundaries and UTC quarter boundaries separately from source ranking."""
+    start, end = window
     starts = {}
     boundaries = {start, end}
     quarter_duration = timedelta(minutes=FINE_INTERVAL_MINUTES)
@@ -224,7 +225,7 @@ def _composition_boundaries(sources, start, end, market_area, currency, as_of):
         boundaries.add(quarter)
         quarter += quarter_duration
     for source_index, source in enumerate(sources):
-        if source.market_area != market_area or source.currency != currency:
+        if (source.market_area, source.currency) != market:
             raise ValueError("Price area/currency mismatch")
         if source.expires_at is not None and source.expires_at <= as_of:
             continue
@@ -321,6 +322,8 @@ def combine(
     sources = tuple(islice(series, MAX_PRICE_SERIES + 1))
     if len(sources) > MAX_PRICE_SERIES:
         raise ValueError("Too many price sources")
-    boundaries, starts = _composition_boundaries(sources, start, end, market_area, currency, as_of)
+    boundaries, starts = _composition_boundaries(
+        sources, (start, end), (market_area, currency), as_of
+    )
     entries = tuple(_price_slices(boundaries, starts, preferred, as_of))
     return PriceTimeline(start, end, market_area, currency, entries)

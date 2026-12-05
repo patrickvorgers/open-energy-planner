@@ -249,7 +249,7 @@ def test_preflight_and_export_share_profile_without_requesting_unbuilt_images(
     from script.ci import check_images
 
     collected = []
-    inspected = []
+    export_inspections = []
     available = {f"oep-check-123-2-{image}" for image in images}
     available.update({"oep-check-123-2-db-tests", "oep-check-123-2-provision-tests"})
 
@@ -257,7 +257,6 @@ def test_preflight_and_export_share_profile_without_requesting_unbuilt_images(
         """Reject unbuilt image use at real inspect boundaries and write requested image archives."""
         if command[:3] == ["docker", "image", "inspect"]:
             assert set(command[3:]) <= available
-            inspected.extend(command[3:])
         elif command[:3] == ["docker", "image", "save"]:
             Path(command[command.index("-o") + 1]).write_bytes(b"prepared image")
         elif command[:2] == ["docker", "compose"] and (
@@ -269,9 +268,16 @@ def test_preflight_and_export_share_profile_without_requesting_unbuilt_images(
             pytest.fail(f"Unexpected preparation command: {command}")
 
     def inspect(command):
-        """The image exporter cannot inspect an image absent from the selected build."""
+        """Return Docker's per-tag metadata out of order to check tag-based grouping."""
         run(command)
-        return json.dumps([{"Id": "sha256:prepared"} for _ in command[3:]]).encode()
+        export_inspections.append(command[3:])
+        metadata = []
+        for tag in reversed(command[3:]):
+            target = tag.removeprefix("oep-check-123-2-")
+            if target in {"db-tests", "provision-tests"}:
+                target = "native"
+            metadata.append({"Id": f"sha256:{target}", "RepoTags": [f"{tag}:latest"]})
+        return json.dumps(metadata).encode()
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", inspect)
@@ -290,14 +296,12 @@ def test_preflight_and_export_share_profile_without_requesting_unbuilt_images(
     plan = json.loads((parallel.PREPARED / "parallel-plan.json").read_text())
     assert collected == [(profile, collected_suites)]
     assert plan["profile"] == profile
-    assert set(plan["images"]) == images
+    assert {target: image["image_id"] for target, image in plan["images"].items()} == {
+        target: f"sha256:{target}" for target in images
+    }
+    assert len(export_inspections) == 1
+    assert set(export_inspections[0]) == available
     assert set(plan["lanes"]) == expected_lanes
-    if profile == "documentation":
-        assert set(inspected) == {
-            "oep-check-123-2-native",
-            "oep-check-123-2-db-tests",
-            "oep-check-123-2-provision-tests",
-        }
 
 
 def test_preparation_exports_shared_native_image_once_and_retains_all_aliases(
@@ -311,7 +315,9 @@ def test_preparation_exports_shared_native_image_once_and_retains_all_aliases(
     def inspect(command):
         """Return one image identity for independently provided native aliases."""
         calls.append(command)
-        return json.dumps([{"Id": "sha256:fixture"} for _ in command[3:]]).encode()
+        return json.dumps(
+            [{"Id": "sha256:fixture", "RepoTags": [f"{tag}:latest" for tag in command[3:]]}]
+        ).encode()
 
     def save(command, **options):
         """Record the actual save boundary and provide nonempty transferable bytes."""
@@ -346,6 +352,29 @@ def test_preparation_exports_shared_native_image_once_and_retains_all_aliases(
             {"lane": "supervisor", "name": "supervisor", "browser_machine": None, "images": []},
         ]
     }
+
+
+@pytest.mark.parametrize("fault", ["wrong-id", "missing-alias"])
+def test_export_rejects_bad_image_alias_before_saving_any_archive(
+    hosted_identity, monkeypatch, fault
+):
+    """An invalid shared native alias aborts preparation even when another image is valid."""
+    project = "oep-check-123-2"
+    images = [
+        {"Id": "sha256:app", "RepoTags": [f"{project}-app:latest"]},
+        {"Id": "sha256:ha", "RepoTags": [f"{project}-ha-tests:latest"]},
+        {
+            "Id": "sha256:native",
+            "RepoTags": [f"{project}-{tag}:latest" for tag in ("native", "db-tests")],
+        },
+    ]
+    if fault == "wrong-id":
+        images.append({"Id": "sha256:wrong", "RepoTags": [f"{project}-provision-tests:latest"]})
+    monkeypatch.setattr(subprocess, "check_output", lambda command: json.dumps(images))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("unexpected save"))
+    with pytest.raises(RuntimeError, match="Shared image aliases"):
+        parallel.export_images("selected:ci,ha-solver")
+    assert not (parallel.PREPARED / "parallel-plan.json").exists()
 
 
 def _lane_report_zip(profile, machine, fault):
@@ -415,7 +444,9 @@ def test_exported_report_path_joins_single_and_multiple_downloads_without_relaxi
     monkeypatch.setattr(
         subprocess,
         "check_output",
-        lambda command: json.dumps([{"Id": "sha256:prepared"} for _ in command[3:]]).encode(),
+        lambda command: json.dumps(
+            [{"Id": "sha256:prepared", "RepoTags": [f"{tag}:latest" for tag in command[3:]]}]
+        ).encode(),
     )
     parallel.export_images(profile)
     outputs = dict(line.split("=", 1) for line in Path("outputs").read_text().splitlines())
