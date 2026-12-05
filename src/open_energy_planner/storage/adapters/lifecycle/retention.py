@@ -144,38 +144,58 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
     if not rows:
         return []
     active = set(connection.scalars(select(STATE.c.plan_id).where(STATE.c.plan_id.is_not(None))))
-    candidates = [row for row in rows if row["plan_id"] not in active]
-    unmapped_by_plan = _unmapped_historical_activations(
-        connection, [row["plan_id"] for row in candidates]
-    )
-    keepers = {}
-    deleted = []
-    examined = []
-    for row in candidates:
-        identity = row["plan_id"]
-        bounds = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
-        if bounds not in keepers:
-            # A keeper is at or before this row in the same chronological ordering.
-            # No later decision can remove a keeper already selected for these bounds.
-            keepers[bounds] = _bucket_keeper(connection, bounds, deleted)
-        if identity == keepers[bounds]:
-            continue
+    candidates = [
+        (_bucket_stamps(row["generated_at"], now, timezone), row)
+        for row in rows
+        if row["plan_id"] not in active
+    ]
+    identities = [row["plan_id"] for _, row in candidates]
+    unmapped_by_plan = _unmapped_historical_activations(connection, identities)
+    occupied = _buckets_with_earlier_plans(connection, candidates, identities)
+    survivors, deleted, examined = [], [], []
+    for bounds, row in candidates:
+        identity, generated = row["plan_id"], row["generated_at"]
+        if bounds not in occupied:
+            occupied.add(bounds)
+            left, right = bounds
+            # A coarser earlier bucket can retire a plan inside this narrower bucket.
+            # Only surviving plans in this page count toward choosing its first keeper.
+            if not any(left <= earlier < right for earlier in survivors):
+                survivors.append(generated)
+                continue
         examined.append(identity)
         if unmapped_by_plan.get(identity) is False:
             deleted.append(identity)
+        else:
+            survivors.append(generated)
     _verify_historical_contexts(connection, examined)
     return deleted
 
 
-def _bucket_keeper(connection, bounds, deleted):
-    """Read the earliest surviving plan even when quarter, hour and local-day buckets overlap."""
-    left, right = bounds
-    query = select(PLANS.c.plan_id).where(
-        PLANS.c.generated_at >= stamp(left), PLANS.c.generated_at < stamp(right)
-    )
-    if deleted:
-        query = query.where(PLANS.c.plan_id.not_in(deleted))
-    return connection.scalar(query.order_by(PLANS.c.generated_at, PLANS.c.plan_id).limit(1))
+def _bucket_stamps(generated_at, now, timezone):
+    """Use the same fixed-width comparison keys for candidates and indexed lookups."""
+    left, right = bucket(datetime.fromisoformat(generated_at), now, timezone)
+    return stamp(left), stamp(right)
+
+
+def _buckets_with_earlier_plans(connection, candidates, identities):
+    """Batch each bucket's indexed check for an earlier plan outside the candidate page."""
+    first_candidate = {}
+    for bounds, row in candidates:
+        first_candidate.setdefault(bounds, row)
+    if not first_candidate:
+        return set()
+    page = select(PLANS.c.plan_id).where(PLANS.c.plan_id.in_(identities)).cte("retention_page")
+    outside_page = select(PLANS.c.plan_id).where(PLANS.c.plan_id.not_in(select(page.c.plan_id)))
+    checks = []
+    for (left, _right), row in first_candidate.items():
+        generated = row["generated_at"]
+        earlier = (PLANS.c.generated_at < generated) | (
+            (PLANS.c.generated_at == generated) & (PLANS.c.plan_id < row["plan_id"])
+        )
+        checks.append(outside_page.where(PLANS.c.generated_at >= left, earlier).exists())
+    results = connection.execute(select(*checks)).one()
+    return {bounds for bounds, found in zip(first_candidate, results, strict=True) if found}
 
 
 def _unmapped_historical_activations(connection, identities):

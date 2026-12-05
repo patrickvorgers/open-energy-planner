@@ -73,6 +73,14 @@ def _read_pending(documents, version, family):
     document = documents.read("consumer-weather-window-" + version + ".json")
     if digest(document) != version or document["family"] != family:
         raise ValueError("Weather learning evidence identity differs")
+    model = _read_archived_model(documents, document)
+    _validate_chronology(document, model)
+    _validate_predictions(document["predictions"])
+    return document
+
+
+def _read_archived_model(documents, document):
+    """Restore the model whose identity and training provenance match the forward window."""
     model_document = documents.read("consumer-weather-model-" + document["model_version"] + ".json")
     if digest(model_document) != document["model_version"]:
         raise ValueError("Weather learning model identity differs")
@@ -82,24 +90,33 @@ def _read_pending(documents, version, family):
         or model.training_version != document["training_version"]
     ):
         raise ValueError("Weather learning model provenance differs")
+    return model
+
+
+def _validate_chronology(document, model):
+    """Require an aware forward window issued after model training."""
     start, end, issued = (
         datetime.fromisoformat(document[field]) for field in ("start", "end", "issued_at")
     )
+    if any(instant.tzinfo is None for instant in (start, end, issued)):
+        raise ValueError("Invalid weather learning chronology")
     if (
-        not all(instant.tzinfo is not None for instant in (start, end, issued))
-        or issued > start
+        issued > start
         or model.trained_until > issued
         or end - start != timedelta(hours=ACCURACY_WINDOW_HOURS)
     ):
         raise ValueError("Invalid weather learning chronology")
-    if set(document["predictions"]) != {"candidate", "simpler", "profile"}:
+
+
+def _validate_predictions(predictions):
+    """Require every alternative to cover the same complete day."""
+    if set(predictions) != {"candidate", "simpler", "profile"}:
         raise ValueError("Invalid weather learning comparisons")
-    for values in document["predictions"].values():
+    for values in predictions.values():
         if not isinstance(values, list) or len(values) != ACCURACY_WINDOW_HOURS:
             raise ValueError("Incomplete weather learning predictions")
         for value in values:
             quantity(value)
-    return document
 
 
 def _assess(documents, pending, samples, now):
@@ -200,51 +217,8 @@ def select_weather_model(configuration, samples, temperatures, now, simpler, fal
         ]
     )
     pointer = "consumer-weather-selection-" + family + ".json"
-    state = {"family": family, "windows": [], "pending": None, "excluded_window": None}
     try:
-        if documents.exists(pointer):
-            stored = documents.read(pointer)
-            if (
-                stored["family"] != family
-                or not isinstance(stored["windows"], list)
-                or len(stored["windows"]) > REQUIRED_ACCURACY_WINDOWS
-            ):
-                raise ValueError("Invalid weather learning state")
-            # Recompute every score from original forecasts and current measured
-            # history. A stored promotion flag alone is never authority.
-            for reference in stored["windows"]:
-                original = _read_pending(documents, reference, family)
-                assessed = _assess(documents, original, samples, now)
-                if (
-                    assessed is not None
-                    and "reason" not in assessed
-                    and datetime.fromisoformat(original["end"])
-                    >= now - timedelta(days=MAX_EVIDENCE_AGE_DAYS)
-                ):
-                    state["windows"].append(reference)
-            state["pending"] = stored["pending"]
-            state["excluded_window"] = stored.get("excluded_window")
-        if state["pending"]:
-            pending = _read_pending(documents, state["pending"], family)
-            assessed = _assess(documents, pending, samples, now)
-            if assessed is not None:
-                if "reason" in assessed:
-                    state["excluded_window"] = assessed
-                else:
-                    state["windows"] = [*state["windows"], state["pending"]][
-                        -REQUIRED_ACCURACY_WINDOWS:
-                    ]
-                state["pending"] = None
-        windows = [
-            _assess(documents, _read_pending(documents, reference, family), samples, now)
-            for reference in state["windows"]
-        ]
-        starts = [datetime.fromisoformat(window["start"]) for window in windows]
-        if any(
-            second - first < timedelta(hours=ACCURACY_WINDOW_HOURS)
-            for first, second in pairwise(starts)
-        ):
-            raise ValueError("Weather learning windows overlap")
+        state, windows = _restore_selection(documents, pointer, family, samples, now)
     except (OSError, KeyError, TypeError, ValueError):
         # Corrupt evidence cannot activate learning or be overwritten as if valid.
         return simpler, fallback, {**evidence, "status": WeatherLearningStatus.EVIDENCE_UNREADABLE}
@@ -253,48 +227,109 @@ def select_weather_model(configuration, samples, temperatures, now, simpler, fal
         if start < now:
             start += timedelta(hours=1)
         profile = predict(configuration, samples, now, WeekdayProfile.fit(configuration, samples))
-        model_document = json.loads(json.dumps(asdict(candidate), default=str))
-        window = {
-            "family": family,
-            "start": start.isoformat(),
-            "end": (start + timedelta(hours=ACCURACY_WINDOW_HOURS)).isoformat(),
-            "issued_at": now.isoformat(),
-            "training_version": candidate.training_version,
-            "configuration_version": configuration.version,
-            "model_digest": candidate.model_digest,
-            "model_version": digest(model_document),
-            "weather_version": forecast.weather_version,
-            "predictions": {
-                "candidate": _hourly(forecast, start),
-                "simpler": _hourly(fallback, start),
-                "profile": _hourly(profile, start),
-            },
-        }
+        window, model_document = _forward_window(
+            candidate,
+            {"candidate": forecast, "simpler": fallback, "profile": profile},
+            family,
+            start,
+            now,
+        )
         with documents.transaction():
-            _immutable(
-                documents,
-                "consumer-weather-model-",
-                model_document,
-            )
+            _immutable(documents, "consumer-weather-model-", model_document)
             state["pending"] = _immutable(documents, "consumer-weather-window-", window)
             documents.write(pointer, state)
     else:
         documents.write(pointer, state)
-    improved = len(windows) == REQUIRED_ACCURACY_WINDOWS and all(
-        window["improved"] for window in windows
-    )
+    status = _accuracy_status(windows)
     evidence.update(
-        status=WeatherLearningStatus.VALIDATED
-        if improved
-        else WeatherLearningStatus.NO_BENEFIT
-        if len(windows) == REQUIRED_ACCURACY_WINDOWS
-        else WeatherLearningStatus.COLLECTING,
+        status=status,
         completed_windows=len(windows),
         windows=windows,
         pending_until=_read_pending(documents, state["pending"], family)["end"],
         excluded_window=state["excluded_window"],
     )
-    if improved:
+    if status == WeatherLearningStatus.VALIDATED:
         evidence["selected_model"] = candidate.model_id
         return candidate, forecast, evidence
     return simpler, fallback, evidence
+
+
+def _accuracy_status(windows):
+    """Report promotion only after all required forward windows show a benefit."""
+    if len(windows) != REQUIRED_ACCURACY_WINDOWS:
+        return WeatherLearningStatus.COLLECTING
+    if all(window["improved"] for window in windows):
+        return WeatherLearningStatus.VALIDATED
+    return WeatherLearningStatus.NO_BENEFIT
+
+
+def _restore_selection(documents, pointer, family, samples, now):
+    """Reassess saved evidence against current actuals before trusting any promotion."""
+    state = {"family": family, "windows": [], "pending": None, "excluded_window": None}
+    if documents.exists(pointer):
+        stored = documents.read(pointer)
+        if (
+            stored["family"] != family
+            or not isinstance(stored["windows"], list)
+            or len(stored["windows"]) > REQUIRED_ACCURACY_WINDOWS
+        ):
+            raise ValueError("Invalid weather learning state")
+        # Recompute every score from original forecasts and current measured
+        # history. A stored promotion flag alone is never authority.
+        for reference in stored["windows"]:
+            original = _read_pending(documents, reference, family)
+            assessed = _assess(documents, original, samples, now)
+            if (
+                assessed is not None
+                and "reason" not in assessed
+                and datetime.fromisoformat(original["end"])
+                >= now - timedelta(days=MAX_EVIDENCE_AGE_DAYS)
+            ):
+                state["windows"].append(reference)
+        state["pending"] = stored["pending"]
+        state["excluded_window"] = stored.get("excluded_window")
+    _assess_pending(documents, state, samples, now)
+    windows = [
+        _assess(documents, _read_pending(documents, reference, family), samples, now)
+        for reference in state["windows"]
+    ]
+    starts = [datetime.fromisoformat(window["start"]) for window in windows]
+    if any(
+        second - first < timedelta(hours=ACCURACY_WINDOW_HOURS)
+        for first, second in pairwise(starts)
+    ):
+        raise ValueError("Weather learning windows overlap")
+    return state, windows
+
+
+def _assess_pending(documents, state, samples, now):
+    """Keep unfinished evidence pending and retain exclusions for a completed window."""
+    if not state["pending"]:
+        return
+    pending = _read_pending(documents, state["pending"], state["family"])
+    assessed = _assess(documents, pending, samples, now)
+    if assessed is None:
+        return
+    if "reason" in assessed:
+        state["excluded_window"] = assessed
+    else:
+        state["windows"] = [*state["windows"], state["pending"]][-REQUIRED_ACCURACY_WINDOWS:]
+    state["pending"] = None
+
+
+def _forward_window(candidate, forecasts, family, start, now):
+    """Build the immutable window and its exact model provenance before opening a transaction."""
+    model_document = json.loads(json.dumps(asdict(candidate), default=str))
+    window = {
+        "family": family,
+        "start": start.isoformat(),
+        "end": (start + timedelta(hours=ACCURACY_WINDOW_HOURS)).isoformat(),
+        "issued_at": now.isoformat(),
+        "training_version": candidate.training_version,
+        "configuration_version": candidate.configuration_version,
+        "model_digest": candidate.model_digest,
+        "model_version": digest(model_document),
+        "weather_version": forecasts["candidate"].weather_version,
+        "predictions": {name: _hourly(prediction, start) for name, prediction in forecasts.items()},
+    }
+    return window, model_document

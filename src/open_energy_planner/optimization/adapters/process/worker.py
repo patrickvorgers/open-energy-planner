@@ -2,12 +2,15 @@
 
 import asyncio
 import multiprocessing
+from dataclasses import replace
 from os import environ
 from time import monotonic
 
 from open_energy_planner.optimization.domain import (
     DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
     SolveOptions,
+    SolvePhase,
+    SolveProgress,
     SolveResult,
     Status,
     Strategy,
@@ -34,11 +37,24 @@ def configure_worker_threads():
 
 def solve_in_child(problem, sender, solver_time_limit, strategy=Strategy.COST):
     """Run whole-watt HiGHS optimization in a spawned child with bounded numeric thread counts."""
-    configure_worker_threads()
-    from open_energy_planner.optimization.adapters.highs import HighsSolver
+
+    def report(progress):
+        """Send bounded diagnostic evidence without changing the solver outcome."""
+        try:
+            sender.send(progress)
+        except OSError:
+            return
 
     try:
-        sender.send(HighsSolver().solve(problem, SolveOptions(solver_time_limit, strategy)))
+        report(SolveProgress(SolvePhase.WORKER_STARTUP))
+        configure_worker_threads()
+        from open_energy_planner.optimization.adapters.highs import HighsSolver
+
+        result = HighsSolver(observe_progress=report).solve(
+            problem, SolveOptions(solver_time_limit, strategy)
+        )
+        report(SolveProgress(SolvePhase.RESULT_RETURN, result.plan is not None))
+        sender.send(result)
     finally:
         sender.close()
 
@@ -92,11 +108,21 @@ class ProcessSolver:
             monotonic() - fallback_start,
             EV_FALLBACK_BUDGET_SECONDS,
             alternative.plan is not None,
+            alternative.timeout_progress,
         )
         return (alternative if attempt.used else primary), attempt
 
     def _run(self, problem, strategy=Strategy.COST, *, timeout_s=None, solver_time_limit_s=None):
         """Use the shared bounded child lifecycle and retain the existing solver failure contract."""
+        last_progress = None
+
+        def remember(progress):
+            """Carry a native candidate observation forward even if the worker entered another phase."""
+            nonlocal last_progress
+            if last_progress is not None and last_progress.financial_candidate_seen:
+                progress = replace(progress, financial_candidate_seen=True)
+            last_progress = progress
+
         try:
             result = run_child(
                 solve_in_child,
@@ -104,17 +130,20 @@ class ProcessSolver:
                 timeout_s or self.timeout_s,
                 solver_time_limit_s or self.solver_time_limit_s,
                 strategy,
+                on_progress=remember,
             )
             if not isinstance(result, SolveResult):
                 raise ValueError("Invalid worker result")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
             return result
         except TimeoutError:
-            return SolveResult(Status.ERROR, None, "worker_timeout", 0, 0, None)
+            return SolveResult(
+                Status.ERROR, None, "worker_timeout", 0, 0, None, timeout_progress=last_progress
+            )
         except (OSError, RuntimeError, ValueError):
             return SolveResult(Status.ERROR, None, "worker_failed", 0, 0, None)
 
 
-def _receive_child_result(receiver, timeout_s, cancel):
+def _receive_child_result(receiver, timeout_s, cancel, on_progress):
     """Wait for one child result within its deadline and optional cancellation polling interval."""
     deadline = monotonic() + timeout_s
     while True:
@@ -123,14 +152,19 @@ def _receive_child_result(receiver, timeout_s, cancel):
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("worker_timeout")
-        if receiver.poll(
+        if not receiver.poll(
             min(remaining, WORKER_STOP_POLL_SECONDS) if cancel is not None else remaining
         ):
-            break
-    try:
-        return receiver.recv()
-    except EOFError:
-        raise RuntimeError("worker_failed") from None
+            continue
+        try:
+            message = receiver.recv()
+        except EOFError:
+            raise RuntimeError("worker_failed") from None
+        if isinstance(message, SolveProgress):
+            if on_progress is not None:
+                on_progress(message)
+            continue
+        return message
 
 
 def _join_or_stop_child(process):
@@ -146,7 +180,7 @@ def _join_or_stop_child(process):
         process.close()
 
 
-def run_child(target, payload, timeout_s, *options, cancel=None):
+def run_child(target, payload, timeout_s, *options, cancel=None, on_progress=None):
     """Run one trusted local numerical operation, receiving before bounded child cleanup.
 
     Call only off the event loop. Payloads contain plain domain values, never
@@ -161,7 +195,7 @@ def run_child(target, payload, timeout_s, *options, cancel=None):
     try:
         process.start()
         sender.close()
-        return _receive_child_result(receiver, timeout_s, cancel)
+        return _receive_child_result(receiver, timeout_s, cancel, on_progress)
     finally:
         sender.close()
         receiver.close()

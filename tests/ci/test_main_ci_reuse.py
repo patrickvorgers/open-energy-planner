@@ -402,6 +402,52 @@ def test_newer_candidate_cannot_hide_behind_older_success(evidence, status, conc
         check(evidence.event, REPOSITORY, MERGE, TREE, evidence, NOW)
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_newer_ready_parked_does_not_replace_manual_candidate(evidence, monkeypatch, valid):
+    """Ignore only exact admission-only work, never a similar title or started build."""
+    newer = {**evidence.run, "id": 81, "run_number": 91, "run_attempt": 1}
+    evidence.runs.update(total_count=2, workflow_runs=[newer, evidence.run])
+    jobs = [
+        {
+            "run_id": 81,
+            "run_attempt": 1,
+            "head_sha": HEAD,
+            "name": "candidate / Candidate and pre-build checks",
+            "status": "completed",
+            "conclusion": "success",
+            "steps": [
+                {
+                    "name": "Parked before heavy candidate CI",
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            ],
+        },
+        {
+            "run_id": 81,
+            "run_attempt": 1,
+            "head_sha": HEAD,
+            "name": "Prepare selected test images and inventories",
+            "status": "completed",
+            "conclusion": "skipped" if valid else "success",
+        },
+    ]
+    original = evidence.get
+
+    def get(path):
+        """Return the exact job list only for the new native attempt."""
+        if path == f"{ROOT}/actions/runs/81/attempts/1/jobs?per_page=100":
+            return {"total_count": len(jobs), "jobs": jobs}
+        return original(path)
+
+    monkeypatch.setattr(evidence, "get", get)
+    if valid:
+        assert check(evidence.event, REPOSITORY, MERGE, TREE, evidence, NOW)["reuse"] == "true"
+    else:
+        with pytest.raises(VerificationError, match="quality job"):
+            check(evidence.event, REPOSITORY, MERGE, TREE, evidence, NOW)
+
+
 def test_new_run_starting_during_validation_blocks_reuse(evidence):
     """Final evidence selection notices a different newer run, not only a rerun of the old ID."""
     evidence.final_run = {

@@ -102,7 +102,7 @@ def recorder_observations(hass, start, end, entity):
     return states, covered
 
 
-async def _read_recorder_feedback(hass, start, end, entity, pending_reads):
+async def _read_recorder_feedback(hass, entity, read_observations, pending_reads):
     """Own the native read until completion, even when the caller's deadline expires."""
     pending_reads = pending_reads if pending_reads is not None else {}
     if entity in pending_reads and not pending_reads[entity].done():
@@ -118,17 +118,7 @@ async def _read_recorder_feedback(hass, start, end, entity, pending_reads):
     recorder = get_instance(hass)
     async with asyncio.timeout(FEEDBACK_TIMEOUT_SECONDS):
         await recorder.async_block_till_done()
-        query = asyncio.ensure_future(
-            recorder.async_add_executor_job(
-                partial(
-                    recorder_observations,
-                    hass,
-                    start,
-                    end,
-                    entity,
-                )
-            )
-        )
+        query = asyncio.ensure_future(recorder.async_add_executor_job(read_observations))
         pending_reads[entity] = query
         query.add_done_callback(completed)
         return await asyncio.shield(query)
@@ -163,7 +153,8 @@ async def capture(hass, request, *, pending_reads=None):
     ):
         raise ValueError("Invalid curtailment feedback request")
 
-    states, covered = await _read_recorder_feedback(hass, start, end, entity, pending_reads)
+    read_observations = partial(recorder_observations, hass, start, end, entity)
+    states, covered = await _read_recorder_feedback(hass, entity, read_observations, pending_reads)
     observations = list(states.get(entity, ()))
     current = hass.states.get(entity)
     if current is not None:

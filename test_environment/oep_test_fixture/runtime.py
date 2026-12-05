@@ -17,8 +17,9 @@ from homeassistant.util import dt as dt_util
 
 from .calculation.energy import quarter_energy
 from .calculation.recorder.history import quarter_start, rows
+from .grid import GRID_ROLES, GridMeterInputs, net_grid_power, prepare_grid
 from .history import import_fine
-from .policy import DOMAIN, ENERGY, FINE_HISTORY_VERSION, QUARTER_HOURS, QUARTER_MINUTES
+from .policy import DOMAIN, ENERGY, FINE_HISTORY_VERSION, QUARTER_MINUTES
 
 
 async def async_setup(hass, config):
@@ -58,7 +59,7 @@ async def async_setup_entry(hass, entry):
         else now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=32)
     )
     meters = _register_meters(hass, entry)
-    ids, _ = meters
+    ids, specs = meters
     end = quarter_start(now)
     history, fine_history, totals = rows(anchor, end, dict.fromkeys(ENERGY, 1000.0), quarter_energy)
     from .balance import declare_sources
@@ -74,7 +75,7 @@ async def async_setup_entry(hass, entry):
     await _refresh_energy_sources(hass, ids)
     seed = _MeterHistory(store, saved, anchor, history, fine_history)
     await _prepare_meter_history(hass, entry, meters, seed)
-    await _track_meter_readings(hass, entry, now, totals, meters)
+    await _track_meter_readings(hass, entry, now, _MeterReadings(ids, specs, totals))
     return True
 
 
@@ -268,26 +269,36 @@ async def _prepare_meter_history(hass, entry, meters, history):
         await setup_consumer(hass, entry)
 
 
-async def _track_meter_readings(hass, entry, now, totals, meters):
+@dataclass(frozen=True)
+class _MeterReadings:
+    """Keep each displayed energy meter with its metadata and initial cumulative total."""
+
+    ids: dict
+    specs: dict
+    totals: dict
+
+
+async def _track_meter_readings(hass, entry, now, readings: _MeterReadings):
     """Publish current simulated states and refresh them on the fixture interval."""
-    ids, specs = meters
+    ids, specs, totals = readings.ids, readings.specs, readings.totals
     current_quarter = quarter_start(now)
 
     from .consumer import simulated_device_power
-    from .grid import prepare_grid
 
     grid_readings = await prepare_grid(
         hass,
         entry,
-        {ids["grid_import"]: "grid_import", ids["grid_export"]: "grid_export"},
-        {ids["grid_import"]: 1, ids["grid_export"]: 1},
-        {ids["grid_import"]: totals["grid_import"], ids["grid_export"]: totals["grid_export"]},
         now,
-        lambda instant: {
-            ids[key]: value
-            for key, value in quarter_energy(instant, include_dishwasher=False).items()
-            if key in ("grid_import", "grid_export")
-        },
+        GridMeterInputs(
+            roles={ids[key]: key for key in GRID_ROLES},
+            units={ids[key]: 1 for key in GRID_ROLES},
+            totals={ids[key]: totals[key] for key in GRID_ROLES},
+            sample=lambda instant: {
+                ids[key]: value
+                for key, value in quarter_energy(instant, include_dishwasher=False).items()
+                if key in GRID_ROLES
+            },
+        ),
     )
 
     @callback
@@ -318,10 +329,7 @@ async def _track_meter_readings(hass, entry, now, totals, meters):
         grid = (
             "unavailable"
             if available and available.state == "off"
-            else round(
-                1000 * (delta["grid_import"] - delta["grid_export"]) / QUARTER_HOURS
-                + simulated_device_power_w
-            )
+            else round(net_grid_power(delta, simulated_device_power_w))
         )
         soc = hass.states.get("input_number.oep_test_soc")
         hass.states.async_set(ids["grid_power"], grid, specs["grid_power"])

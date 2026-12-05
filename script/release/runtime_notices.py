@@ -20,16 +20,15 @@ for distribution in sorted(
     metadata = distribution.metadata
     licence = metadata.get("License-Expression") or metadata.get("License", "See notices")
     sections.append(f"## {metadata['Name']} {distribution.version}\n\nMetadata: {licence}\n")
-    for file in distribution.files or []:
+    files = distribution.files or []
+    for file in files:
         name = file.name.lower()
         if name.startswith(("license", "copying", "notice", "third_party_notices")):
             text = Path(distribution.locate_file(file)).read_text(
                 encoding="utf-8", errors="replace"
             )
             sections.append(f"### {file}\n\n```text\n{text}\n```\n")
-    if metadata["Name"] == "xgboost-cpu" and any(
-        file.name.startswith("libgomp") for file in distribution.files or []
-    ):
+    if metadata["Name"] == "xgboost-cpu" and any(file.name.startswith("libgomp") for file in files):
         sections.append(
             "### Bundled GCC libgomp runtime\n\n"
             "Files: xgboost_cpu.libs/libgomp*.so*\n\n"
