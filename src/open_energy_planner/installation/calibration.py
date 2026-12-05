@@ -291,9 +291,25 @@ def _checkpoint_due(persisted, rows, captured_at):
     return False
 
 
-def _start_allowed(row, previous_hold, needs_charge, battery):
+def _calibration_target(row, battery):
+    """Calculate the next target from the supplied measured progress snapshot."""
+    return instant(row["completed_at"] or row["enabled_at"]) + timedelta(
+        days=battery.calibration_interval_days
+    )
+
+
+def _charging_window_open(row, battery, now):
+    """Share the target-relative window opening between observation and planning."""
+    return now >= _calibration_target(row, battery) - CALIBRATION_PLANNING_WINDOW
+
+
+def _start_allowed(row, previous_hold, battery, now):
     """After completion, start only in the next charging window or at an interrupted hold."""
-    return row["completed_at"] is None or previous_hold is not None or needs_charge(battery)
+    return (
+        row["completed_at"] is None
+        or previous_hold is not None
+        or _charging_window_open(row, battery, now)
+    )
 
 
 class BatteryCalibration:
@@ -343,10 +359,7 @@ class BatteryCalibration:
 
     def due_at(self, battery):
         """Return the target time from measured completion or first enabling."""
-        row = self.state[battery.device_id]
-        return instant(row["completed_at"] or row["enabled_at"]) + timedelta(
-            days=battery.calibration_interval_days
-        )
+        return _calibration_target(self.state[battery.device_id], battery)
 
     @property
     def command_revision(self):
@@ -366,7 +379,7 @@ class BatteryCalibration:
             )
         if row.get(NATURAL_HOLD_STARTED_AT):
             return False, None
-        return now >= self.due_at(battery) - CALIBRATION_PLANNING_WINDOW, None
+        return _charging_window_open(row, battery, now), None
 
     def observe(self, settings, report):
         """Advance only fresh SoC/power captures. Gaps, discharge and excessive sag restart the hold.
@@ -396,21 +409,17 @@ class BatteryCalibration:
         """Apply every eligible device capture before deciding whether a write is needed."""
         readings = {reading.key: reading for reading in report.readings}
 
-        def needs_charge(battery):
-            """Check whether charging is eligible at the observation capture time."""
-            return self.directive(battery, report.captured_at)[0]
-
         force = rows != self.state
         for battery in enabled:
             prefix = f"battery.{battery.device_id}"
             capture = _MeasuredCapture(
                 report.captured_at, readings.get(f"{prefix}.soc"), readings.get(f"{prefix}.power")
             )
-            changed = self._observe_battery(battery, rows[battery.device_id], capture, needs_charge)
+            changed = self._observe_battery(battery, rows[battery.device_id], capture)
             force = force or changed
         return force
 
-    def _observe_battery(self, battery, row, capture, needs_charge):
+    def _observe_battery(self, battery, row, capture):
         """Update one detached row and report whether its hold or completion changed."""
         if capture.at < instant(row["enabled_at"]):
             return False
@@ -423,7 +432,7 @@ class BatteryCalibration:
         valid_capture = capture if valid else None
         _interrupt_holds(row, previous, valid_capture, battery.calibration_hold_hours)
         if valid and not row.get(NATURAL_HOLD_STARTED_AT) and row["completed_at"] == before[1]:
-            start_allowed = _start_allowed(row, before[0], needs_charge, battery)
+            start_allowed = _start_allowed(row, before[0], battery, capture.at)
             self._track_hold(row, capture, start_allowed, battery.calibration_hold_hours)
         row["observed_at"] = capture.at.isoformat()
         return _hold_state(row) != before

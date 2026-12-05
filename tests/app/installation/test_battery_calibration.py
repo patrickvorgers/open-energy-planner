@@ -505,6 +505,26 @@ def test_opening_the_charge_window_does_not_protect_an_existing_natural_hold(tra
         assert resumed.calibration_due_at == planning_at + timedelta(hours=24)
 
 
+def test_gap_into_charging_window_restarts_a_full_capture_as_a_protected_hold(tracker):
+    """An interrupted passive hold cannot mask an open window on the new full capture."""
+    settings, battery = configured(tracker)
+    continuous_hold(tracker, settings, NOW)
+    opening = NOW + timedelta(hours=3, days=13)
+    start = opening - timedelta(minutes=5)
+    tracker.observe(settings, observation(start - timedelta(minutes=5), power=300))
+    tracker.observe(settings, observation(start))
+    assert tracker.directive(battery, start) == (False, None)
+
+    resumed = opening + timedelta(minutes=1)
+    tracker.observe(settings, observation(resumed))
+
+    hold_until = resumed + timedelta(hours=3)
+    assert tracker.directive(battery, resumed) == (False, hold_until)
+    assert tracker.due_at(battery) == NOW + timedelta(hours=3, days=14)
+    compiled = _calendar_battery_state(tracker, settings, resumed)
+    assert compiled.calibration_hold_until == hold_until
+
+
 def _calendar_battery_state(tracker, settings, now):
     """Compile the real battery basis from a fresh synthetic report and demand forecast."""
     solar = SimpleNamespace(
