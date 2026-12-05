@@ -3,9 +3,13 @@
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from math import fsum
+from typing import TYPE_CHECKING
 
 from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.demand.calculation.composition import integrals
+
+if TYPE_CHECKING:
+    from open_energy_planner.optimization.domain import SolveProgress
 
 EV_SERVICE_UNPROVEN = "ev_service_unproven"
 EV_FALLBACK_REASONS = (EV_SERVICE_UNPROVEN, "ev_service_time_limit")
@@ -24,6 +28,7 @@ class EVFallbackAttempt:
     fallback_seconds: float
     fallback_budget_seconds: float
     used: bool
+    fallback_timeout_progress: "SolveProgress | None" = None
 
 
 def _charging_series(chargers, bounds, intervals, windows):
