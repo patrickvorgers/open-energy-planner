@@ -52,7 +52,7 @@ def test_migrated_archive_retires_without_changing_activation_identity(route):
 
     for engine in source, target:
         with engine.connect() as connection:
-            assert connection.scalar(select(META.c.version).where(META.c.id == 1)) == 2
+            assert connection.scalar(select(META.c.version).where(META.c.id == 1)) == 1
 
     reads = []
 

@@ -11,9 +11,11 @@ from .calibration_ledger import (
     MAX_CALIBRATION_HOLD_HOURS,
     MAX_CALIBRATION_INTERVAL_DAYS,
     MIN_CALIBRATION_HOLD_HOURS,
+    NATURAL_HOLD_STARTED_AT,
+    RECOVERY_STARTED_AT,
     instant,
-    read_recovery_progress,
-    write_recovery_progress,
+    read_progress,
+    write_progress,
 )
 
 __all__ = [
@@ -185,13 +187,12 @@ def _matching_capture_pair(battery, soc, power, captured_at):
     )
 
 
-def _hold_interrupted(soc, power, previous, captured_at):
-    """A missing capture, actual discharge or large SoC sag invalidates an existing hold."""
-    if previous is None:
-        return True
-    if (captured_at - previous).total_seconds() > CALIBRATION_MAX_CAPTURE_GAP_SECONDS:
-        return True
-    return power.value > 0 or soc.value < CALIBRATION_MINIMUM_HOLD_SOC
+def _neighboring_capture(previous, current):
+    """Check continuity between successive captures, including across restart."""
+    return (
+        previous is not None
+        and (current - previous).total_seconds() <= CALIBRATION_MAX_CAPTURE_GAP_SECONDS
+    )
 
 
 def _record_hold(row, capture, can_start, hold_hours):
@@ -203,7 +204,7 @@ def _record_hold(row, capture, can_start, hold_hours):
         return
     row["completed_at"] = capture.at.isoformat()
     row["hold_started_at"] = None
-    row.pop("recovery_window_started_at", None)
+    row.pop(RECOVERY_STARTED_AT, None)
 
 
 class _CalibrationReading(Protocol):
@@ -228,10 +229,55 @@ class _MeasuredCapture:
         """Check for observed full charge without positive terminal discharge."""
         return self.power.value <= 0 and self.soc.value >= FULL_SOC_PERCENT
 
+    def discharged(self):
+        """Identify a measured break in a full hold outside the absorption tolerance."""
+        return self.power.value > 0 or self.soc.value < CALIBRATION_MINIMUM_HOLD_SOC
+
+
+def _natural_hold_qualified(row, hold_hours):
+    """Require the last confirmed sample to prove the configured minimum duration."""
+    started = row.get(NATURAL_HOLD_STARTED_AT)
+    return started is not None and instant(row["observed_at"]) - instant(started) >= timedelta(
+        hours=hold_hours
+    )
+
+
+def _finish_natural_hold(row, hold_hours, ended_at):
+    """Credit the established end once, or rearm an interrupted unqualified hold."""
+    if _natural_hold_qualified(row, hold_hours):
+        row["completed_at"] = ended_at.isoformat()
+        del row[NATURAL_HOLD_STARTED_AT]
+        row.pop(RECOVERY_STARTED_AT, None)
+    else:
+        row[NATURAL_HOLD_STARTED_AT] = None
+
+
+def _interrupt_holds(row, previous, valid_capture, hold_hours):
+    """End interrupted holds using only the last contiguous evidence and rearm after discharge."""
+    continuous = valid_capture is not None and _neighboring_capture(previous, valid_capture.at)
+    discharged = valid_capture is not None and valid_capture.discharged()
+    if not continuous or discharged:
+        row["hold_started_at"] = None
+        if row.get(NATURAL_HOLD_STARTED_AT):
+            ended_at = valid_capture.at if continuous else previous
+            _finish_natural_hold(row, hold_hours, ended_at)
+    if discharged and row["completed_at"]:
+        row[NATURAL_HOLD_STARTED_AT] = None
+
+
+def _hold_state(row):
+    """Describe transitions that must persist without waiting for a checkpoint."""
+    return (
+        row["hold_started_at"],
+        row["completed_at"],
+        NATURAL_HOLD_STARTED_AT in row,
+        row.get(NATURAL_HOLD_STARTED_AT),
+    )
+
 
 def _transitions(row):
     """Read the progress fields that can invalidate a pending plan."""
-    return row["hold_started_at"], row["completed_at"], row.get("recovery_window_started_at")
+    return row["hold_started_at"], row["completed_at"], row.get(RECOVERY_STARTED_AT)
 
 
 def _checkpoint_due(persisted, rows, captured_at):
@@ -245,9 +291,25 @@ def _checkpoint_due(persisted, rows, captured_at):
     return False
 
 
-def _start_allowed(row, previous_hold, needs_charge, battery):
+def _calibration_target(row, battery):
+    """Calculate the next target from the supplied measured progress snapshot."""
+    return instant(row["completed_at"] or row["enabled_at"]) + timedelta(
+        days=battery.calibration_interval_days
+    )
+
+
+def _charging_window_open(row, battery, now):
+    """Share the target-relative window opening between observation and planning."""
+    return now >= _calibration_target(row, battery) - CALIBRATION_PLANNING_WINDOW
+
+
+def _start_allowed(row, previous_hold, battery, now):
     """After completion, start only in the next charging window or at an interrupted hold."""
-    return row["completed_at"] is None or previous_hold is not None or needs_charge(battery)
+    return (
+        row["completed_at"] is None
+        or previous_hold is not None
+        or _charging_window_open(row, battery, now)
+    )
 
 
 class BatteryCalibration:
@@ -263,7 +325,7 @@ class BatteryCalibration:
         self.documents, self.state, self.issue = documents, {}, None
         self.persisted = {}
         try:
-            self.state = read_recovery_progress(documents)
+            self.state = read_progress(documents)
             self.persisted = deepcopy(self.state)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
             self.issue = "battery_calibration_unreadable"
@@ -289,7 +351,7 @@ class BatteryCalibration:
 
     def write(self, rows):
         """Write a finite replacement inside the caller's existing transaction when present."""
-        write_recovery_progress(self.documents, rows)
+        write_progress(self.documents, rows)
 
     def install(self, rows):
         """Publish progress only after the complete persistence transaction succeeds."""
@@ -297,10 +359,7 @@ class BatteryCalibration:
 
     def due_at(self, battery):
         """Return the target time from measured completion or first enabling."""
-        row = self.state[battery.device_id]
-        return instant(row["completed_at"] or row["enabled_at"]) + timedelta(
-            days=battery.calibration_interval_days
-        )
+        return _calibration_target(self.state[battery.device_id], battery)
 
     @property
     def command_revision(self):
@@ -308,7 +367,7 @@ class BatteryCalibration:
         return tuple((identity, *_transitions(row)) for identity, row in sorted(self.state.items()))
 
     def directive(self, battery, now):
-        """Begin planning one search window before the calibration target."""
+        """Open rolling planning when neither a protected nor a passive hold is active."""
         if not battery.calibration_enabled:
             return False, None
         if self.issue or battery.device_id not in self.state:
@@ -318,7 +377,9 @@ class BatteryCalibration:
             return False, instant(row["hold_started_at"]) + timedelta(
                 hours=battery.calibration_hold_hours
             )
-        return now >= self.due_at(battery) - CALIBRATION_PLANNING_WINDOW, None
+        if row.get(NATURAL_HOLD_STARTED_AT):
+            return False, None
+        return _charging_window_open(row, battery, now), None
 
     def observe(self, settings, report):
         """Advance only fresh SoC/power captures. Gaps, discharge and excessive sag restart the hold.
@@ -327,7 +388,8 @@ class BatteryCalibration:
         through the hold. Small SoC absorption drift is allowed without positive
         terminal discharge power. Explicit device samples must be at most 300 seconds
         old. Ordinary HA state/report timestamps remain provenance rather than a
-        heartbeat. Successful natural full-charge holds also count.
+        heartbeat. A new opportunistic hold is observed without restricting discharge
+        and can complete only once its measured end is established.
         """
         enabled = tuple(battery for battery in settings.batteries if battery.calibration_enabled)
         if not enabled:
@@ -347,21 +409,17 @@ class BatteryCalibration:
         """Apply every eligible device capture before deciding whether a write is needed."""
         readings = {reading.key: reading for reading in report.readings}
 
-        def needs_charge(battery):
-            """Check whether charging is eligible at the observation capture time."""
-            return self.directive(battery, report.captured_at)[0]
-
         force = rows != self.state
         for battery in enabled:
             prefix = f"battery.{battery.device_id}"
             capture = _MeasuredCapture(
                 report.captured_at, readings.get(f"{prefix}.soc"), readings.get(f"{prefix}.power")
             )
-            changed = self._observe_battery(battery, rows[battery.device_id], capture, needs_charge)
+            changed = self._observe_battery(battery, rows[battery.device_id], capture)
             force = force or changed
         return force
 
-    def _observe_battery(self, battery, row, capture, needs_charge):
+    def _observe_battery(self, battery, row, capture):
         """Update one detached row and report whether its hold or completion changed."""
         if capture.at < instant(row["enabled_at"]):
             return False
@@ -369,15 +427,23 @@ class BatteryCalibration:
         if previous is not None and capture.at <= previous:
             return False
 
-        previous_transitions = _transitions(row)
+        before = _hold_state(row)
         valid = _matching_capture_pair(battery, capture.soc, capture.power, capture.at)
-        if not valid or _hold_interrupted(capture.soc, capture.power, previous, capture.at):
-            row["hold_started_at"] = None
-
-        start_allowed = _start_allowed(row, previous_transitions[0], needs_charge, battery)
-        _record_hold(row, capture, valid and start_allowed, battery.calibration_hold_hours)
+        valid_capture = capture if valid else None
+        _interrupt_holds(row, previous, valid_capture, battery.calibration_hold_hours)
+        if valid and not row.get(NATURAL_HOLD_STARTED_AT) and row["completed_at"] == before[1]:
+            start_allowed = _start_allowed(row, before[0], battery, capture.at)
+            self._track_hold(row, capture, start_allowed, battery.calibration_hold_hours)
         row["observed_at"] = capture.at.isoformat()
-        return _transitions(row) != previous_transitions
+        return _hold_state(row) != before
+
+    def _track_hold(self, row, capture, start_allowed, hold_hours):
+        """Preserve protected holds and observe distinct natural holds outside that route."""
+        _record_hold(row, capture, start_allowed, hold_hours)
+        if row["hold_started_at"] or (start_allowed and capture.full()):
+            row.pop(NATURAL_HOLD_STARTED_AT, None)
+        elif capture.full() and NATURAL_HOLD_STARTED_AT in row:
+            row[NATURAL_HOLD_STARTED_AT] = capture.at.isoformat()
 
     def document(self, battery, now):
         """Expose readable progress separately from editable installation definitions."""

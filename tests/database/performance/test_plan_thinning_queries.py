@@ -27,7 +27,6 @@ def test_thinning_one_quarter_batches_writes_and_reuses_the_keeper(settlement):
     queries = Counter()
     payload_fetch_sizes = []
     tracked = {
-        "SELECT OEP_ARCHIVE_PLANS.PLAN_ID FROM OEP_ARCHIVE_PLANS WHERE OEP_ARCHIVE_PLANS.GENERATED_AT >=": "keeper",
         "SELECT OEP_ARCHIVE_STATE.PLAN_ID FROM OEP_ARCHIVE_STATE WHERE": "active",
         "SELECT OEP_PLAN_CONTEXTS.PLAN_ID, EXISTS": "context-status",
         "SELECT OEP_PLAN_CONTEXTS.PAYLOAD, OEP_PLAN_CONTEXTS.PAYLOAD_HASH": "context-payloads",
@@ -38,6 +37,10 @@ def test_thinning_one_quarter_batches_writes_and_reuses_the_keeper(settlement):
     def capture(_connection, _cursor, statement, _parameters, context, _many):
         """Read statement types at the driver boundary without recording fixture argument values."""
         normalized = " ".join(statement.upper().split())
+        if normalized.startswith(("SELECT ", "WITH ")) and (
+            "OEP_ARCHIVE_PLANS.GENERATED_AT >=" in normalized
+        ):
+            queries["keeper"] += 1
         for prefix, operation in tracked.items():
             if normalized.startswith(prefix):
                 queries[operation] += 1
