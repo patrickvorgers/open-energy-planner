@@ -371,15 +371,17 @@ def replace_forecast_links(connection, namespace, name, block_ids):
             FORECAST_BLOCK_LINKS.insert(),
             [{"manifest_id": owner_id, "block_id": block_id} for block_id in sorted(added)],
         )
-    for batch in batched(sorted(removed), BATCH_IDS):
-        connection.execute(
-            FORECAST_BLOCK_LINKS.delete().where(
-                FORECAST_BLOCK_LINKS.c.manifest_id == owner_id,
-                FORECAST_BLOCK_LINKS.c.block_id.in_(batch),
-            )
-        )
     if not block_ids:
+        # Deleting the manifest cascades to its own links before orphan collection.
         connection.execute(table.delete().where(table.c.id == owner_id))
+    else:
+        for batch in batched(sorted(removed), BATCH_IDS):
+            connection.execute(
+                FORECAST_BLOCK_LINKS.delete().where(
+                    FORECAST_BLOCK_LINKS.c.manifest_id == owner_id,
+                    FORECAST_BLOCK_LINKS.c.block_id.in_(batch),
+                )
+            )
     collect_unused_forecast_blocks(connection, removed)
 
 
