@@ -3,6 +3,7 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from types import SimpleNamespace
 
 import highspy
@@ -23,6 +24,8 @@ from open_energy_planner.installation.model import (
 from open_energy_planner.installation.storage import parse
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.highs.calibration import prioritize_calibration
+from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
 from open_energy_planner.optimization.domain import Battery, Interval, Status
 from open_energy_planner.solar.calculation.model import SolarConfiguration, SolarInverter
 from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -822,6 +825,75 @@ def test_unrelated_setting_preserves_progress_and_disable_clears_it(tracker):
     assert tracker.configured(replace(settings, import_limit_w=3000), NOW) == tracker.state
     disabled = replace(settings, batteries=(replace(battery, calibration_enabled=False),))
     assert tracker.configured(disabled, NOW) == {}
+
+
+@pytest.fixture
+def calibration_priority_model():
+    """Build a model with a feasible hold and a distinct monetary objective."""
+    original = problem(interval_count=4)
+    battery = replace(
+        original.batteries[0],
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(hours=1),
+    )
+    return InstallationModelFactory().build(replace(original, batteries=(battery,)))
+
+
+@pytest.mark.parametrize(
+    ("native_method", "native_outcome", "stop_reason"),
+    [
+        ("run", highspy.HighsStatus.kError, "battery_calibration_native_error"),
+        ("getModelStatus", highspy.HighsModelStatus.kTimeLimit, "battery_calibration_time_limit"),
+        ("getModelStatus", highspy.HighsModelStatus.kInfeasible, "battery_calibration_unproven"),
+        ("getObjectiveValue", float("nan"), "battery_calibration_native_error"),
+        ("getObjectiveValue", float("inf"), "battery_calibration_native_error"),
+    ],
+    ids=("run-error", "time-limit", "infeasible", "nan-penalty", "infinite-penalty"),
+)
+def test_unproved_calibration_restores_money_without_lock_or_seed(
+    calibration_priority_model, native_method, native_outcome, stop_reason, monkeypatch
+):
+    """Report the native failure and restore money without committing an unproved priority."""
+    native = calibration_priority_model.context.native
+    objective, sense = native.getObjective()
+    original_rows = native.getNumRow()
+    monkeypatch.setattr(native, native_method, lambda: native_outcome)
+
+    def unexpected_seed(_solution):
+        pytest.fail("An unproved calibration priority tried to seed the monetary solve")
+
+    monkeypatch.setattr(native, "setSolution", unexpected_seed)
+    assert prioritize_calibration(calibration_priority_model, perf_counter() + 10) == stop_reason
+    restored, restored_sense = native.getObjective()
+    assert str(restored) == str(objective)
+    assert restored_sense == sense
+    assert native.getNumRow() == original_rows
+
+
+def test_rejected_calibration_seed_fails_after_restoring_money(
+    calibration_priority_model, monkeypatch
+):
+    """A proved priority is locked before handing its seed to the restored monetary model."""
+    native = calibration_priority_model.context.native
+    objective, sense = native.getObjective()
+    original_rows = native.getNumRow()
+    seed_attempts = []
+
+    def reject_seed(solution):
+        restored, restored_sense = native.getObjective()
+        assert str(restored) == str(objective)
+        assert restored_sense == sense
+        assert native.getNumRow() == original_rows + 1
+        assert solution.value_valid
+        assert len(solution.col_value) == native.getNumCol()
+        seed_attempts.append(solution)
+        return highspy.HighsStatus.kError
+
+    monkeypatch.setattr(native, "setSolution", reject_seed)
+    with pytest.raises(ValueError, match="Rejected feasible calibration seed"):
+        prioritize_calibration(calibration_priority_model, perf_counter() + 10)
+    assert len(seed_attempts) == 1
 
 
 @pytest.mark.planner_scenario
