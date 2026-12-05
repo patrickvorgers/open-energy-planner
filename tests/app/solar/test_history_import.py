@@ -156,6 +156,26 @@ def _accept_replacement_meter_history(runtime, now, new_identity):
     runtime.receive(pending["version"], report.history, now, report=report)
 
 
+def _clear_learning_date(restored, configuration, monkeypatch):
+    """Switch back to the original cohort while recording the exact chunks revalidated."""
+    cleared = replace(
+        configuration,
+        sources=(replace(configuration.sources[0], learning_start=None), configuration.sources[1]),
+    )
+    revalidated = []
+    chunk = restored.history_import._chunk
+
+    def record(state, descriptor):
+        """Revalidate the selected original cohort while the unchanged second source reuses its accepted aggregate."""
+        revalidated.append((state["entity_id"], state.get("learning_start")))
+        return chunk(state, descriptor)
+
+    monkeypatch.setattr(restored.history_import, "_chunk", record)
+    restored.store.save(cleared)
+    restored.configure(cleared)
+    return revalidated
+
+
 def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_quarantine(
     tmp_path,
     monkeypatch,
@@ -216,21 +236,7 @@ def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_
     assert restored.histories == runtime.histories
     assert restored.history_issues == {}
     assert restored.history_import.states["sensor.pv0"]["statistics_identity"] == new_identity
-    cleared = replace(
-        configuration,
-        sources=(replace(configuration.sources[0], learning_start=None), configuration.sources[1]),
-    )
-    revalidated = []
-    chunk = restored.history_import._chunk
-
-    def record(state, descriptor):
-        """Revalidate the selected original cohort while the unchanged second source reuses its accepted aggregate."""
-        revalidated.append((state["entity_id"], state.get("learning_start")))
-        return chunk(state, descriptor)
-
-    monkeypatch.setattr(restored.history_import, "_chunk", record)
-    restored.store.save(cleared)
-    restored.configure(cleared)
+    revalidated = _clear_learning_date(restored, configuration, monkeypatch)
     assert revalidated == [("sensor.pv0", None)] * len(original_chunks)
     assert restored.histories == original_histories
     assert restored.history_issues["sensor.pv0"] == "history_continuity_unavailable"
