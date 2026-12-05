@@ -80,13 +80,18 @@ def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode()[:-1]
 
 
-def _url_parts(value):
-    """Reject ambiguous or malformed URL syntax before interpreting an OAuth URI."""
+def _plain_oauth_url(value):
+    """Require a bounded ASCII URL without controls, backslashes or a fragment."""
     if not isinstance(value, str) or not 1 <= len(value) <= MAX_CALLBACK_URL_LENGTH:
-        return None
+        return False
     if not value.isascii() or any(char.isspace() or ord(char) < 33 for char in value):
-        return None
-    if "\\" in value or "#" in value:
+        return False
+    return "\\" not in value and "#" not in value
+
+
+def _url_parts(value):
+    """Return syntactically valid OAuth URL parts and their validated port."""
+    if not _plain_oauth_url(value):
         return None
     try:
         parts = urlsplit(value)
@@ -130,6 +135,19 @@ def _with_query(redirect, **values):
     return urlunsplit(parts._replace(query=query))
 
 
+def _client_name(args):
+    """Return the bounded display name shown on the consent screen."""
+    name = args.get("client_name", "MCP client")
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not name.isprintable()
+        or len(name) > MAX_CLIENT_NAME_LENGTH
+    ):
+        raise OAuthError("invalid_client_metadata")
+    return name
+
+
 def _client_metadata(args):
     """Admit only public OAuth clients with bounded, valid callback metadata."""
     redirects = args.get("redirect_uris")
@@ -139,14 +157,7 @@ def _client_metadata(args):
         raise OAuthError("invalid_redirect_uri")
     if args.get("token_endpoint_auth_method", "none") != "none":
         raise OAuthError("invalid_client_metadata")
-    name = args.get("client_name", "MCP client")
-    if (
-        not isinstance(name, str)
-        or not name.strip()
-        or not name.isprintable()
-        or len(name) > MAX_CLIENT_NAME_LENGTH
-    ):
-        raise OAuthError("invalid_client_metadata")
+    name = _client_name(args)
     return {
         "redirect_uris": redirects,
         "client_name": name,

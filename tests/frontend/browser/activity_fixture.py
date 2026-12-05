@@ -4,6 +4,7 @@ import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from time import monotonic
+from unittest.mock import AsyncMock
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -11,8 +12,44 @@ from aiohttp import web
 
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Health, Outcome
+from open_energy_planner.prices.adapters.home_assistant import AutomaticPublishedPrices
+from open_energy_planner.prices.service import PriceService
+from open_energy_planner.prices.storage.adapters.store import PriceStore
+from open_energy_planner.storage.adapters.documents import SqlDocuments
+from tests.app.price.test_ha_prices import report
 
 ACTIVITY_SCENARIO_TIME = datetime(2026, 11, 6, 12, tzinfo=UTC)
+
+
+def _register_market_rollover(app):
+    """Use the real HA price owner and Activity writer around Dutch market midnight."""
+    events = app[EVENTS]
+    before = ACTIVITY_SCENARIO_TIME.replace(hour=22, minute=59)
+    now = [before]
+    service = None
+
+    async def open_admission(_request):
+        nonlocal service
+        source = AutomaticPublishedPrices("NL", AsyncMock())
+        service = PriceService(
+            "NL", source, None, PriceStore(SqlDocuments(events.store.engine, "prices"))
+        )
+        service.events = events
+        events.clock = lambda: now[0]
+        source.receive(report(source, before), before)
+        await service.refresh(before)
+        identity = service.activity_requests[service.activity_owner(source), before.date()]
+        return web.json_response({"activity_id": identity})
+
+    async def roll_over(_request):
+        if service is None:
+            raise web.HTTPConflict(text="Open a market price activity first")
+        now[0] = before + timedelta(minutes=2)
+        await service.refresh(now[0])
+        return web.json_response({"accepted": True})
+
+    app.router.add_post("/_test/market-price-activity/open", open_admission)
+    app.router.add_post("/_test/market-price-activity/rollover", roll_over)
 
 
 def register(app):
@@ -232,6 +269,7 @@ def register(app):
     app.router.add_post("/_test/activity-reset", reset)
     app.router.add_post("/_test/activity-contexts", contexts)
     app.router.add_post("/_test/activity-plan", plan_link)
+    _register_market_rollover(app)
 
 
 async def _seed_previous_activity_day(events, seed_time):

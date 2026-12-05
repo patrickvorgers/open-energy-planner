@@ -19,8 +19,10 @@
                 </select>
                 <div id="mcp-networks-row" hidden>
                     <label for="mcp-networks">Allowed local networks</label>
-                    <textarea id="mcp-networks" class="mcp-url-field" rows="2" spellcheck="false" aria-describedby="mcp-networks-help"></textarea>
-                    <p id="mcp-networks-help">Enter one private network per line, such as 192.168.1.0/24. This limit also applies to clients that already have a token.</p>
+                    <textarea id="mcp-networks" class="mcp-url-field" rows="2" spellcheck="false" aria-describedby="mcp-networks-help mcp-network-suggestion" aria-errormessage="mcp-network-status"></textarea>
+                    <p id="mcp-network-suggestion" hidden>Review the networks detected by Home Assistant.</p>
+                    <p id="mcp-networks-help">Separate private subnets with commas, for example <code>192.168.1.0/24, 10.20.0.0/24</code>.</p>
+                    <p>This also restricts clients with an existing token.</p>
                 </div>
                 <div class="settings-actions">
                     <button id="mcp-network-save" class="secondary" type="submit" disabled>Save network access</button>
@@ -66,10 +68,6 @@
             <div id="mcp-port-row" hidden>
                 <dt>LAN port</dt>
                 <dd id="mcp-port"></dd>
-            </div>
-            <div>
-                <dt>Installation ID</dt>
-                <dd id="mcp-installation-id"></dd>
             </div>
         </dl>
         <div id="mcp-url-help" hidden>

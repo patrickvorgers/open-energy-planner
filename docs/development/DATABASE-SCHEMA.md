@@ -334,7 +334,7 @@ data and verifies compatibility before releasing the target.
 #### Schema version changes
 
 [`schema_versions.py`](../../src/open_energy_planner/storage/adapters/lifecycle/schema_versions.py)
-owns the version and ordered conversion registry. Version 2 is the fresh
+owns the version and ordered conversion registry. Version 1 is the initial release
 installation baseline. It uses the existing tables with publication-time
 plan and reference indexes. The first open of an empty database builds the
 current schema directly. Startup checks the version before creating tables
@@ -351,12 +351,18 @@ Design DDL steps for idempotent restart and a documented backup/restore path,
 and test interrupted steps on each real backend. Do not scatter conversions
 across readers, writers or background jobs.
 
-The registry intentionally starts empty. Before bringing forward an unreleased
-development archive, stop all archive writers, keep a consistent backup and
-use separate maintenance to verify the current tables, plan and activation
-contexts, and the complete document reference index. Record version 2 only
-after those checks pass. Roll back with the previous matching app, integration
-and database. This operator work is separate from application packages.
+The registry intentionally starts empty. A development archive marked as
+version 2 is rejected on startup and left intact. For an already prepared
+development archive, stop all archive writers, take a consistent backup and
+verify the table layout, plan and activation contexts, and document reference
+index. Then use separate maintenance to change only the singleton version
+marker from 2 to 1. Both markers describe the same layout in those development
+builds. Stored values and the backend transfer procedure are unchanged.
+
+If deployment of the new build fails, stop its writers and restore the marker
+to 2 before restarting the previous matching app and integration. Use the
+verified backup if the archive itself needs recovery. These maintenance steps
+are separate from application packages.
 
 ### `oep_archive_values`
 
@@ -654,6 +660,8 @@ before the worker exits and the database engine is disposed.
 The `installation` settings record includes per-battery `calibration_enabled` (boolean, default false), `calibration_interval_days` (integer elapsed days, default 14, configurable range 1–180) and `calibration_hold_hours` (finite hours, default 3, range 0.25–24). Only an enabled policy adds calibration requirements to planning. Disabled defaults are omitted to retain existing configuration hashes. These settings grant planning permission only. They are not BMS voltage or balancing settings.
 
 `installation/battery-calibration.json` has `{schema: 1, batteries: {device_id: progress}}`. Each progress record contains `definition` (a JSON array of SoC sensor, power sensor, sign flag, capacity in kWh, interval days and hold hours), `enabled_at` (aware ISO instant), and nullable aware ISO `completed_at`, `hold_started_at` and `observed_at`. Timestamps describe measured evidence, not solver predictions. Measured completion defines the next elapsed-day calibration target. The optional same-namespace `battery-calibration-recovery.json` uses the same schema-1 envelope. Each battery entry contains `enabled_at`, `completed_at` and `recovery_window_started_at`. The anchor is an aware observation instant no earlier than the original window end and no later than `observed_at`. The first two fields bind it to the active policy and completion. Both documents are committed together. Older readers retain measured progress. Existing anchors remain readable for rollback and clear on measured completion. Current calculations use a fresh 24-hour search instead of creating recovery anchors. Captures during a hold allow at most 2.0 percentage points of SoC drift and no positive terminal discharge. Explicit device-sample evidence must be no more than 300 seconds old for both SoC and power. Stale samples invalidate an unfinished hold but preserve earlier completed evidence. Ordinary HA state/report timestamps remain provenance only. Transitions write immediately and unchanged captures checkpoint at most once per 60 seconds. The ledger and optional recovery document bound storage to configured enabled batteries. An installation save commits pending in-memory observations atomically with the active configuration pointer before marking them durable. Restored timestamps must permit representable policy deadlines. Unreadable progress remains an explicit calibration fault without rejecting unrelated live measurements. Ordinary shared-schema transfer includes it and requires no source connection after activation. No SQL table, column, index or DDL change is introduced. See [calibration ownership](INSTALLATION-PLANNING.md#periodic-battery-calibration) for interruption and explicit reset behavior.
+
+The optional companion document `installation/battery-calibration-natural.json` stores schema 1 with a batteries map. Its per-device records mirror `enabled_at`, `completed_at` and `observed_at` from the corresponding legacy record and add nullable `natural_hold_started_at`. An absent device is unarmed, a null start means an observed new charging cycle can start a passive hold, and a timestamp records its measured 100.0% start. The reader discards passive evidence whose three checkpoint fields cannot be matched to the legacy ledger. The core ledger and both companion documents are read in one snapshot and changes are written in one transaction. Older versions can still read measured completion from the unchanged legacy schema. A checkpoint written by an older version invalidates the stale passive evidence instead of joining unverified captures. The same namespace transfers all three documents without SQL schema changes.
 
 Demand additionally owns `accuracy-pending-<family>.json` and immutable
 `accuracy-day-<family>-<YYYY-MM-DD>.json` documents. Each envelope contains a
@@ -2138,6 +2146,8 @@ attempt detail. Legacy rows may omit the field. Both writes share one
 transaction. The authenticated daily endpoint returns summaries. The detail endpoint loads one record by validated opaque ID when requested.
 
 Nullable `build_seconds`, `solve_seconds` and `financial_started_seconds` are worker-relative durations. Nullable `worker_start_seconds` aligns the worker with the coordinator. Nullable `first_candidate_seconds` is whole-round elapsed time and requires an observed finite incumbent during final financial search, including a retained service-stage seed. `progress` contains up to 256 observations with whole-round `elapsed_seconds`, finite currency-valued `objective` and nullable finite `best_bound`. Service priorities are already fixed. Native feasibility is distinct from publication. No old archives are rewritten or backfilled.
+
+When a solver worker reaches its parent deadline without returning, the detail can contain `timeout_progress`. It records the last reported `phase` and a `financial_candidate_seen` boolean. If the uncontrolled EV retry times out, its evidence is held separately in `ev_fallback_attempt.fallback_timeout_progress`. Phase evidence is absent for a worker that sent no report and for older records. Daily summaries omit both detail objects. A native candidate observation contains no schedule and does not authorize publication.
 
 The existing composite primary key supports direct daily lookup. Local days read adjacent UTC partitions and filter aware starts. No new table, index or foreign key is introduced. `plan_id` is descriptive evidence. Shared database transfer retains and verifies these documents with all other data. Restart and source-independent transfer regressions use the shared SQLite, PostgreSQL, MariaDB and MySQL matrices.
 

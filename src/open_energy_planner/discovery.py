@@ -25,6 +25,7 @@ from open_energy_planner.runtime.diagnostics.logging import failure_reason
 
 from .build_info import HEADER_FIELDS, RELEASE
 from .home_assistant.routes import PEER_ROUTES
+from .supervisor import SupervisorEndpoint
 from .supervisor import connect as connect_supervisor
 
 CERTIFICATE_VALIDITY_DAYS = 3650
@@ -174,7 +175,7 @@ async def _advertised_address():
     return address
 
 
-async def _announce_supervisor(supervisor, address, port, instance_id, pin):
+async def _announce_supervisor(supervisor, endpoint: SupervisorEndpoint, instance_id):
     """Publish discovery hints over the Supervisor API without pairing authority."""
     # Supervisor supplies this token. It is never an app/HA peer credential.
     async with ClientSession(
@@ -189,11 +190,11 @@ async def _announce_supervisor(supervisor, address, port, instance_id, pin):
                     "config": {
                         # Supervisor suppresses identical announcements after an app restart.
                         "announcement_id": uuid4().hex,
-                        "host": address,
-                        "port": port,
+                        "host": endpoint.address,
+                        "port": endpoint.port,
                         "instance_id": instance_id,
                         "release": RELEASE,
-                        "fingerprint": pin,
+                        "fingerprint": endpoint.fingerprint,
                     },
                 },
             ) as response:
@@ -239,10 +240,11 @@ def advertise(
                 return
             supervisor = os.environ.get("SUPERVISOR_TOKEN")
             if supervisor:
+                endpoint = SupervisorEndpoint(address, port, pin)
                 supervisor_task = asyncio.create_task(
-                    connect_supervisor(pairing, supervisor, address, port, pin, ui_url=ui_url)
+                    connect_supervisor(pairing, supervisor, endpoint, ui_url=ui_url)
                 )
-                await _announce_supervisor(supervisor, address, port, pairing.instance_id, pin)
+                await _announce_supervisor(supervisor, endpoint, pairing.instance_id)
             info = ServiceInfo(
                 SERVICE,
                 f"OEP-{pairing.instance_id}.{SERVICE}",
