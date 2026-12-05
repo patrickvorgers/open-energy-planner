@@ -11,7 +11,9 @@ from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
+    FORECAST_BLOCK_LINKS,
     FORECAST_BLOCKS,
+    FORECAST_MANIFESTS,
 )
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
 from tests.database.support.forecast_blocks import (
@@ -130,6 +132,48 @@ def test_expiring_forecast_keeps_shared_blocks_until_last_owner_expires(archive)
         )
     assert maintain_documents(maintenance, now) == 1
     assert _block_count(engine) == 0
+
+
+def test_replacing_manifest_with_plain_document_cascades_links(archive):  # noqa: F811
+    """Retiring one large manifest leaves its shared blocks and plain replacement readable."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "demand")
+    edge = forecast(257 * 24 - 12, 257 * 24)
+    plain = {"forecast": {"steps": []}}
+    full = forecast(0, 257 * 24)
+    documents.write(FULL, full)
+    documents.write(EDGE, edge)
+    assert _block_count(engine) == 257
+
+    with pytest.raises(RuntimeError, match="abort"), documents.transaction():
+        documents.write(FULL, plain)
+        raise RuntimeError("abort")
+    assert documents.read_many([FULL, EDGE]) == {FULL: full, EDGE: edge}
+    assert _block_count(engine) == 257
+
+    deletes = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        """Count explicit manifest and link deletes, excluding the database cascade."""
+        parts = statement.casefold().split()
+        if parts[:2] == ["delete", "from"] and parts[2] in (
+            "oep_forecast_manifests",
+            "oep_forecast_block_links",
+        ):
+            deletes.append(parts[2])
+
+    with _sql_capture(engine, capture):
+        documents.write(FULL, plain)
+
+    assert deletes == ["oep_forecast_manifests"]
+    assert documents.read_many([FULL, EDGE]) == {FULL: plain, EDGE: edge}
+    assert _block_count(engine) == 1
+    with engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(FORECAST_BLOCK_LINKS)) == 1
+        assert list(connection.scalars(select(FORECAST_MANIFESTS.c.name))) == [EDGE]
+    documents.delete(EDGE)
+    assert _block_count(engine) == 0
+    assert documents.read(FULL) == plain
 
 
 def test_block_queries_are_batched_and_restored_documents_are_detached(archive):  # noqa: F811
