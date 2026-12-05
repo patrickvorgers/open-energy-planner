@@ -252,6 +252,19 @@ def _finish_natural_hold(row, hold_hours, ended_at):
         row[NATURAL_HOLD_STARTED_AT] = None
 
 
+def _interrupt_holds(row, previous, valid_capture, hold_hours):
+    """End interrupted holds using only the last contiguous evidence and rearm after discharge."""
+    continuous = valid_capture is not None and _neighboring_capture(previous, valid_capture.at)
+    discharged = valid_capture is not None and valid_capture.discharged()
+    if not continuous or discharged:
+        row["hold_started_at"] = None
+        if row.get(NATURAL_HOLD_STARTED_AT):
+            ended_at = valid_capture.at if continuous else previous
+            _finish_natural_hold(row, hold_hours, ended_at)
+    if discharged and row["completed_at"]:
+        row[NATURAL_HOLD_STARTED_AT] = None
+
+
 def _hold_state(row):
     """Describe transitions that must persist without waiting for a checkpoint."""
     return (
@@ -407,25 +420,17 @@ class BatteryCalibration:
 
         before = _hold_state(row)
         valid = _matching_capture_pair(battery, capture.soc, capture.power, capture.at)
-        continuous = valid and _neighboring_capture(previous, capture.at)
-        discharged = valid and capture.discharged()
-        if not continuous or discharged:
-            row["hold_started_at"] = None
-            if row.get(NATURAL_HOLD_STARTED_AT):
-                _finish_natural_hold(
-                    row, battery.calibration_hold_hours, capture.at if continuous else previous
-                )
-        if discharged and row["completed_at"]:
-            row[NATURAL_HOLD_STARTED_AT] = None
+        valid_capture = capture if valid else None
+        _interrupt_holds(row, previous, valid_capture, battery.calibration_hold_hours)
         if valid and not row.get(NATURAL_HOLD_STARTED_AT) and row["completed_at"] == before[1]:
-            self._track_hold(battery, row, capture, before[0], needs_charge)
+            start_allowed = _start_allowed(row, before[0], needs_charge, battery)
+            self._track_hold(row, capture, start_allowed, battery.calibration_hold_hours)
         row["observed_at"] = capture.at.isoformat()
         return _hold_state(row) != before
 
-    def _track_hold(self, battery, row, capture, previous_hold, needs_charge):
+    def _track_hold(self, row, capture, start_allowed, hold_hours):
         """Preserve protected holds and observe distinct natural holds outside that route."""
-        start_allowed = _start_allowed(row, previous_hold, needs_charge, battery)
-        _record_hold(row, capture, start_allowed, battery.calibration_hold_hours)
+        _record_hold(row, capture, start_allowed, hold_hours)
         if row["hold_started_at"] or (start_allowed and capture.full()):
             row.pop(NATURAL_HOLD_STARTED_AT, None)
         elif capture.full() and NATURAL_HOLD_STARTED_AT in row:
