@@ -355,13 +355,15 @@ def app_site(request, savings_now):
             "documentation",
             "documentation_with_plan_history",
             "battery_planning",
+            "battery_calibration_planning",
         ):
             from tests.frontend.browser.documentation_fixture import seed
 
             seed(
                 Path(directory),
-                two_batteries=request.param == "battery_planning",
+                two_batteries=request.param in ("battery_planning", "battery_calibration_planning"),
                 include_inactive_plan=request.param == "documentation_with_plan_history",
+                calibration=request.param == "battery_calibration_planning",
             )
         if getattr(request, "param", None) in ("unoptimized_loads", "ere_planning"):
             from tests.frontend.browser.flexible_reference_fixture import seed as seed_flexible

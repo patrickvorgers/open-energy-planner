@@ -1,6 +1,7 @@
 """Provide synthetic teaching data with real validated plans and visible daily variation."""
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from math import pi, sin
@@ -111,8 +112,8 @@ def _teaching_installation_problem(intervals, two_batteries, grid_follow):
     return problem
 
 
-@lru_cache(maxsize=3)
-def _validated_example(two_batteries=False, *, grid_follow=True):
+@lru_cache(maxsize=4)
+def _validated_example(two_batteries=False, *, grid_follow=True, calibration=False):
     """Solve and independently validate the fixed teaching example once per process.
 
     A 4-kW midday solar curve, morning/evening household peaks and higher evening
@@ -134,6 +135,16 @@ def _validated_example(two_batteries=False, *, grid_follow=True):
     )
     intervals, tariffs = _teaching_household_timeline(schedule, two_batteries)
     problem = _teaching_installation_problem(intervals, two_batteries, grid_follow)
+    if calibration:
+        battery, *other_batteries = problem.batteries
+        calibrated = replace(
+            battery,
+            calibration_charge=True,
+            calibration_hold_hours=2.375,
+            calibration_earliest_at=START + timedelta(hours=8),
+            calibration_due_at=START + timedelta(hours=12),
+        )
+        problem = replace(problem, batteries=(calibrated, *other_batteries))
     snapshot = InputSnapshot(
         "documentation-example",
         "documentation-installation",
@@ -161,9 +172,9 @@ def _validated_example(two_batteries=False, *, grid_follow=True):
     return document, schedule
 
 
-def seed(directory, *, two_batteries=False, include_inactive_plan=False):
+def seed(directory, *, two_batteries=False, include_inactive_plan=False, calibration=False):
     """Copy the validated example into a fresh store, optionally with an inactive historical plan."""
-    document, schedule = _validated_example(two_batteries)
+    document, schedule = _validated_example(two_batteries, calibration=calibration)
     repository = SqlPlanRepository(directory)
     try:
         if include_inactive_plan:

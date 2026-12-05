@@ -87,6 +87,7 @@ const MILLISECONDS_PER_HOUR = 60 * MILLISECONDS_PER_MINUTE;
 const MAX_TIME_AXIS_LABELS = 6;
 const DAILY_DATE_LABEL_MIN_WIDTH_PX = 120;
 const FORECAST_PRICE_DASH = [2, 4];
+const CALIBRATION_HOLD_COLOR = "#b97800";
 const PRICE_EXTREME_COLORS = {cheapest: "#16816b", most_expensive: "#bf5c32"};
 const DAILY_PRICE_NOTES = {
     cheapest: "One of this day's 12 cheapest spot-price quarters",
@@ -1000,8 +1001,30 @@ function overviewPoints(entry) {
     return values;
 }
 
+/** Color the exact recorded hold, including a hold boundary inside a plotted interval. */
+function calibrationHoldBorder(calibration, normalColor) {
+    const end = Date.parse(calibration?.hold_until);
+    const hours = calibration?.hold_hours;
+    if (!Number.isFinite(end) || !Number.isFinite(hours) || hours <= 0) return undefined;
+    const start = end - hours * MILLISECONDS_PER_HOUR;
+    return ({chart, p0, p1}) => {
+        const first = p0.raw.x, last = p1.raw.x;
+        if (last <= first || last <= start || first >= end) return undefined;
+        if (first >= start && last <= end) return CALIBRATION_HOLD_COLOR;
+        const left = Math.max(0, (start - first) / (last - first));
+        const right = Math.min(1, (end - first) / (last - first));
+        const gradient = chart.ctx.createLinearGradient(p0.x, 0, p1.x, 0);
+        if (left > 0) gradient.addColorStop(left, normalColor);
+        gradient.addColorStop(left, CALIBRATION_HOLD_COLOR);
+        gradient.addColorStop(right, CALIBRATION_HOLD_COLOR);
+        if (right < 1) gradient.addColorStop(right, normalColor);
+        return gradient;
+    };
+}
+
 /** Convert the projected evidence and presentation settings into one Chart.js dataset. */
 function overviewDataset(entry, index, id, unit) {
+    const style = overviewDatasetStyle(entry, palette[index % palette.length]);
     return {
         label: entry.name,
         data: overviewPoints(entry),
@@ -1013,9 +1036,12 @@ function overviewDataset(entry, index, id, unit) {
         tooltipGroup: entry.tooltipGroup,
         calibration: entry.calibration,
         deviceState: entry.deviceState,
-        ...overviewDatasetStyle(entry, palette[index % palette.length]),
+        ...style,
         borderDash: entry.borderDash ?? (entry.reference ? [6, 4] : []),
-        segment: {borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined},
+        segment: {
+            borderColor: calibrationHoldBorder(entry.calibration, style.borderColor),
+            borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined,
+        },
         pointRadius: 0,
         pointHitRadius: 10,
         spanGaps: false,
