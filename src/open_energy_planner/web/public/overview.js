@@ -87,7 +87,7 @@ const MILLISECONDS_PER_HOUR = 60 * MILLISECONDS_PER_MINUTE;
 const MAX_TIME_AXIS_LABELS = 6;
 const DAILY_DATE_LABEL_MIN_WIDTH_PX = 120;
 const FORECAST_PRICE_DASH = [2, 4];
-const CALIBRATION_HOLD_COLOR = "#b97800";
+const CALIBRATION_HOLD_COLOR = "#b02673";
 const PRICE_EXTREME_COLORS = {cheapest: "#16816b", most_expensive: "#bf5c32"};
 const DAILY_PRICE_NOTES = {
     cheapest: "One of this day's 12 cheapest spot-price quarters",

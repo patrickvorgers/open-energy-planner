@@ -101,7 +101,7 @@ def test_retained_battery_chart_and_costs_use_one_saved_plan(app_page):
     indirect=True,
 )
 def test_planned_calibration_hold_colors_only_the_holding_battery(app_page):
-    """Show the solved, fractional hold as a solid amber part of each battery chart."""
+    """Show the solved, fractional hold as a solid magenta part of each battery chart."""
     page, url = app_page
     identity = open_plan(page, url)
     plan = page.request.get(url + f"/v1/plans/{identity}", headers=HEADERS).json()
@@ -135,7 +135,7 @@ def _assert_hold_chart(page, chart_id, hold):
                 label: dataset.label,
                 solid: dataset.borderDash.length === 0,
                 colored: chart.getDatasetMeta(index).dataset.segments.flatMap(({start, end, style}) =>
-                    style?.borderColor === '#b97800' ? [[dataset.data[start].x, dataset.data[end].x]] : []),
+                    style?.borderColor === '#b02673' ? [[dataset.data[start].x, dataset.data[end].x]] : []),
                 edge: chart.getDatasetMeta(index).dataset.segments.some(segment =>
                     dataset.data[segment.start].x < end && dataset.data[segment.end].x > end &&
                     Object.prototype.toString.call(segment.style?.borderColor) === '[object CanvasGradient]'),
