@@ -528,7 +528,9 @@ def test_directory_flush_error_reports_visible_bootstrap_replacement(tmp_path, m
 
 
 @pytest.mark.parametrize("boundary", ["interrupted-boot", "runtime-boot", "transfer", "restart"])
-def test_unwritable_failure_journal_keeps_maintenance_reachable(tmp_path, monkeypatch, boundary):
+def test_unwritable_failure_journal_keeps_maintenance_reachable(
+    tmp_path, monkeypatch, caplog, boundary
+):
     """A full volume during failure reporting cannot stop the listener or hide source recovery."""
     from open_energy_planner.runtime import maintenance
 
@@ -565,6 +567,9 @@ def test_unwritable_failure_journal_keeps_maintenance_reachable(tmp_path, monkey
             assert host.runner is None and host.engine is None
 
     asyncio.run(scenario())
+    if boundary == "runtime-boot":
+        assert "Database runtime boot failed (OSError)" in caplog.text
+        assert "fixture database unavailable" not in caplog.text
 
 
 @pytest.mark.parametrize("released", [False, True])

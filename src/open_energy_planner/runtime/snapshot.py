@@ -10,6 +10,7 @@ from aiohttp import web
 
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.service import ApplianceView
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from open_energy_planner.appliances.forecasting import ConsumerView
 from open_energy_planner.build_info import RELEASE
 from open_energy_planner.home_assistant.market_prices import price_request
@@ -104,15 +105,15 @@ class SnapshotProjection:
         """Use the published command deadline without mutating an archived plan."""
         return self.plan is not None and now < instant(self.plan["valid_until"])
 
-    def can_respond(self, current_state, current_appliances, state_locked, now, document):
+    def can_respond(self, authority: StartAuthority, current_appliances, state_locked, document):
         """Reject superseded plans or start requests after asynchronous preparation."""
-        if self.plan is not current_state["plan"] or self.enabled != current_state["enabled"]:
+        if self.plan is not authority.plan or self.enabled != authority.enabled:
             return False
         return all(
             not state_locked
             and self.appliances.same_inputs(current_appliances)
-            and self.valid_plan_at(now)
-            and now < instant(row["request"]["expires_at"])
+            and self.valid_plan_at(authority.now)
+            and authority.now < instant(row["request"]["expires_at"])
             for row in document["appliances"]["devices"]
             if row["request"]
         )
@@ -178,9 +179,11 @@ def create_snapshot_handler(
                 document = await asyncio.to_thread(projection.project)
             with phase(request, "snapshot_json"):
                 response = await asyncio.to_thread(web.json_response, document)
-            if projection.can_respond(
-                repository.state, lock.settings.appliances, lock.locked(), now(), document
-            ):
+            state = repository.state
+            current_appliances = lock.settings.appliances
+            state_locked = lock.locked()
+            authority = StartAuthority(now(), state["enabled"], state["plan"])
+            if projection.can_respond(authority, current_appliances, state_locked, document):
                 return response
             async with timed_lock(request, "snapshot_state_wait", lock):
                 projection = capture_projection(request, settlement, now(), ha_requests=ha_requests)

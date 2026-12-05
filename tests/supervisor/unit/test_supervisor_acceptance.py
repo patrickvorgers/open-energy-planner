@@ -393,6 +393,33 @@ def test_stopped_snapshot_checks_every_application_table(tmp_path, monkeypatch):
     assert after["future_feature"] != before["future_feature"]
 
 
+def test_running_plan_snapshot_queries_only_the_plan_archive(tmp_path, monkeypatch):
+    """Online retention evidence skips unrelated rows without changing plan fingerprints."""
+    monkeypatch.setattr(supervisor_smoke, "SUPERVISOR_ROOT", tmp_path)
+    data = tmp_path / "apps/data/local_open_energy_planner"
+    data.mkdir(parents=True)
+    with sqlite3.connect(data / "archive.sqlite3") as connection:
+        connection.execute("CREATE TABLE oep_archive_plans (id TEXT)")
+        connection.execute("INSERT INTO oep_archive_plans VALUES ('second'), ('first')")
+        connection.execute("CREATE TABLE unrelated (payload BLOB)")
+        connection.execute("INSERT INTO unrelated VALUES (zeroblob(1024))")
+    complete = supervisor_smoke.database_rows()
+    statements = []
+    connect = sqlite3.connect
+
+    def trace(*arguments, **options):
+        """Trace the real read-only SQLite connection."""
+        connection = connect(*arguments, **options)
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(supervisor_smoke.sqlite3, "connect", trace)
+    assert supervisor_smoke.database_rows(plans_only=True) == {
+        "oep_archive_plans": complete["oep_archive_plans"],
+    }
+    assert statements == ["PRAGMA query_only=ON", "BEGIN", 'SELECT * FROM "oep_archive_plans"']
+
+
 def test_update_rejects_an_ambiguous_source_before_stopping_the_app(monkeypatch):
     """A mutable branch name cannot be stamped as the updated component's immutable test provenance."""
     monkeypatch.setenv("OEP_TEST_SOURCE_REVISION", "main")
@@ -650,7 +677,13 @@ def test_retained_state_detects_replaced_or_missing_administration_token(tmp_pat
             "recorder_history": json.loads(json.dumps(history)),
         },
     )
-    monkeypatch.setattr(supervisor_smoke, "database_rows", lambda: {"oep_archive_plans": []})
+
+    def plan_snapshot(*, plans_only):
+        """The running-state check only needs plan retention."""
+        assert plans_only
+        return {"oep_archive_plans": []}
+
+    monkeypatch.setattr(supervisor_smoke, "database_rows", plan_snapshot)
     before = supervisor_smoke.retained_state()
     assert "original-private-authority" not in json.dumps(before)
     assert supervisor_smoke.retained_state() == before

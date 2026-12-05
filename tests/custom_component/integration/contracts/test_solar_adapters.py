@@ -777,6 +777,45 @@ def _cache_solar_forecast_providers(hass, oep_entry, providers, captured):
         provider.runtime_data = cache
 
 
+def _prepare_solar_transfer(coordinator, monkeypatch, *, extend_catalogue):
+    """Install cached providers and immutable catalogue input for the real transfer."""
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.open_energy_planner import catalogue as catalogue_module
+
+    hass = coordinator.hass
+    captured = dt_util.utcnow()
+    body, providers = _solar_transfer_fixture(monkeypatch, 1, captured)
+    if extend_catalogue:
+        _extend_solar_catalogue(body)
+    lookup = {provider.entry_id: provider for provider in providers}
+    original_get_entry = hass.config_entries.async_get_entry
+
+    def get_entry(identity):
+        """Keep actual OEP entries while supplying independent cached solar providers."""
+        return lookup.get(identity) or original_get_entry(identity)
+
+    async def catalogue(_hass, *, selected=None):
+        """Supply the same captured immutable metadata to the real transfer coordinator."""
+        return body
+
+    monkeypatch.setattr(hass.config_entries, "async_get_entry", get_entry)
+    _cache_solar_forecast_providers(hass, coordinator.entry, providers, captured)
+    monkeypatch.setattr(catalogue_module, "setup_catalogue", catalogue)
+    return body, captured
+
+
+def _assert_only_normalized_forecast_uploaded(uploads, accepted_uploads, captured):
+    """Require one accepted upload with the eligible meter and its normalized forecast quarter."""
+    assert len(uploads) == 1
+    assert accepted_uploads == [{"accepted": True}]
+    groups = uploads[0]["groups"]
+    assert [group["entity_id"] for group in groups] == ["sensor.small"]
+    assert groups[0]["providers"][0]["steps"] == [
+        {"start": captured.isoformat(), "duration_h": 0.25, "kwh": 0.25}
+    ]
+
+
 @pytest.mark.parametrize("transfer_result", ["accepted", "accepted_large", "partial", "mixed"])
 def test_forecast_capture_uses_only_accepted_normalized_catalogue(
     monkeypatch, transfer_result, request
@@ -787,9 +826,7 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
     from copy import deepcopy
 
     from aiohttp import ClientSession
-    from homeassistant.util import dt as dt_util
 
-    from custom_components.open_energy_planner import catalogue as catalogue_module
     from custom_components.open_energy_planner.solar_forecasts import FORECAST_ADAPTERS
     from tests.custom_component.support.chain import TOKEN, running_chain
 
@@ -800,32 +837,17 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
             peer_gateway=transfer_result == "accepted_large",
             fixture_devices=transfer_result != "accepted_large",
         ) as (
-            hass,
+            _hass,
             oep_entry,
             url,
             _root,
         ):
             coordinator = oep_entry.runtime_data
             coordinator.plan_watch_task.cancel()
-            captured = dt_util.utcnow()
-            body, providers = _solar_transfer_fixture(monkeypatch, 1, captured)
-            if transfer_result == "accepted_large":
-                _extend_solar_catalogue(body)
+            body, captured = _prepare_solar_transfer(
+                coordinator, monkeypatch, extend_catalogue=transfer_result == "accepted_large"
+            )
             original = deepcopy(body)
-            lookup = {provider.entry_id: provider for provider in providers}
-            original_get_entry = hass.config_entries.async_get_entry
-
-            def get_entry(identity):
-                """Keep actual OEP entries while supplying independent cached solar providers."""
-                return lookup.get(identity) or original_get_entry(identity)
-
-            monkeypatch.setattr(hass.config_entries, "async_get_entry", get_entry)
-            _cache_solar_forecast_providers(hass, oep_entry, providers, captured)
-
-            async def catalogue(_hass, *, selected=None):
-                """Supply the same captured immutable metadata to the real transfer coordinator."""
-                return body
-
             predicted_entries = []
             original_prediction = FORECAST_ADAPTERS["forecast_solar"]
 
@@ -834,7 +856,6 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
                 predicted_entries.append(provider.entry_id)
                 return await original_prediction(_hass, provider)
 
-            monkeypatch.setattr(catalogue_module, "setup_catalogue", catalogue)
             monkeypatch.setitem(FORECAST_ADAPTERS, "forecast_solar", prediction)
             captures, uploads, accepted_uploads = [], [], []
             accepted_devices = []
@@ -883,17 +904,12 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
                     after = (await response.json())["catalogue"]["data"]
             if transfer_result in ("accepted", "accepted_large"):
                 assert catalogue_accepted
-                assert len(uploads) == 1
-                assert accepted_uploads == [{"accepted": True}]
+                _assert_only_normalized_forecast_uploaded(uploads, accepted_uploads, captured)
                 assert len(captures) == 1
                 assert captures[0] == after["suggestions"]["solar_configurations"]
                 assert captures[0][0]["issue"] == "solar_configuration_incomplete"
                 assert captures[0][0]["providers"] == []
                 assert predicted_entries == ["other"]
-                assert [group["entity_id"] for group in uploads[0]["groups"]] == ["sensor.small"]
-                assert uploads[0]["groups"][0]["providers"][0]["steps"] == [
-                    {"start": captured.isoformat(), "duration_h": 0.25, "kwh": 0.25}
-                ]
                 assert after["entities"] == original["entities"]
                 assert after["suggestions"]["terms"] == original["suggestions"]["terms"]
                 if transfer_result == "accepted_large":

@@ -5,6 +5,26 @@ from datetime import datetime, timedelta
 import pytest
 
 
+@pytest.mark.parametrize(("kilowatts", "expected"), [(False, -420), (True, -0.42)])
+def test_both_fixture_topologies_project_the_same_signed_grid_power(kilowatts, expected):
+    """Split existing meters and fresh grid roles agree in watts or kilowatts."""
+    from test_environment.oep_test_fixture.grid import energy_by_role, net_grid_power
+
+    roles = {
+        "import_a": "grid_import",
+        "import_b": "grid_import",
+        "export": "grid_export",
+        "battery": "battery_charge",
+    }
+    existing = energy_by_role(
+        roles, {"import_a": 0.125, "import_b": 0.175, "export": 0.55, "battery": 0.2}
+    )
+    fresh = {"grid_import": 0.3, "grid_export": 0.55}
+    assert existing["battery_charge"] == 0.2
+    assert net_grid_power(existing, 580, kilowatts=kilowatts) == pytest.approx(expected)
+    assert net_grid_power(fresh, 580, kilowatts=kilowatts) == pytest.approx(expected)
+
+
 def _record_live_grid(start, grid, solar, consumers, sample):
     """Record both grid flow directions and preserve source and consumer counters."""
     from test_environment.oep_test_fixture.calculation.energy import quarter_energy

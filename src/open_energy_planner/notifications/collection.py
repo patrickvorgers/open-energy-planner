@@ -55,38 +55,39 @@ class NotificationCenter:
         """Let domain owners claim a cause before dependent generic fallbacks."""
         return sorted(self._sources.values(), key=lambda source: source.fallback)
 
-    def _failure(self, identity, error):
-        """Remember a failure transition and retain its stack without the private exception payload."""
-        first = identity not in self._failed
-        self._failed.add(identity)
-        # Provider exception text can contain private input. Retain stack frames only.
-        return (
-            (RuntimeError, RuntimeError("Notification source unavailable"), error.__traceback__)
-            if first
-            else None
-        )
+    def _attempt_source(self, identity, action, *arguments):
+        """Isolate each registered callback and log its first failure without private values."""
+        try:
+            return action(*arguments), True
+        except Exception as error:
+            if identity not in self._failed:
+                self._failed.add(identity)
+                traceback = (
+                    RuntimeError,
+                    RuntimeError("Notification source unavailable"),
+                    error.__traceback__,
+                )
+                _LOGGER.exception(
+                    "Notification source %s failed (%s)",
+                    identity[0],
+                    type(error).__name__,
+                    exc_info=traceback,
+                )
+            return None, False
 
     def explain(self, reason: str, detail: str | None = None) -> NoticeText | None:
         """Delegate a propagated cause to its owner without a central code registry."""
         for source in self._ordered():
             if source.explain is None:
                 continue
-            try:
-                text = source.explain(reason, detail)
-                if text is not None and not isinstance(text, NoticeText):
-                    raise TypeError("Invalid notification explanation")
-                self._failed.discard((source.owner, "explain"))
-                if text is not None:
-                    return text
-            except Exception as error:
-                # A provider failure must not stop other owners explaining this cause.
-                if evidence := self._failure((source.owner, "explain"), error):
-                    _LOGGER.exception(
-                        "Notification source %s failed (%s)",
-                        source.owner,
-                        type(error).__name__,
-                        exc_info=evidence,
-                    )
+            identity = source.owner, "explain"
+            text, succeeded = self._attempt_source(
+                identity, _read_source_explanation, source.explain, reason, detail
+            )
+            if succeeded:
+                self._failed.discard(identity)
+            if text is not None:
+                return text
         return None
 
     def document(self) -> dict:
@@ -95,30 +96,28 @@ class NotificationCenter:
         notices = {}
         unavailable = []
         for source in self._ordered():
-            try:
-                current = _read_source_notices(source)
-            except Exception as error:
-                # One failed provider must not clear its evidence or block other owners.
-                if evidence := self._failure((source.owner, "read"), error):
-                    _LOGGER.exception(
-                        "Notification source %s failed (%s)",
-                        source.owner,
-                        type(error).__name__,
-                        exc_info=evidence,
-                    )
-                current = None
+            identity = source.owner, "read"
+            current, _succeeded = self._attempt_source(identity, _read_source_notices, source)
             stale = current is None
             if stale:
                 unavailable.append(source.owner)
             else:
                 self._last[source.owner] = current
-                self._failed.discard((source.owner, "read"))
+                self._failed.discard(identity)
             for notice in self._last.get(source.owner, ()):
                 notices.setdefault(
                     notice.key,
                     notice.document(source.owner, stale=stale, fallback=source.fallback),
                 )
         return {"notifications": list(notices.values()), "unavailable_sources": unavailable}
+
+
+def _read_source_explanation(explain, reason, detail):
+    """Treat an invalid explanation as a source failure before consulting the next owner."""
+    text = explain(reason, detail)
+    if text is not None and not isinstance(text, NoticeText):
+        raise TypeError("Invalid notification explanation")
+    return text
 
 
 def _read_source_notices(source):

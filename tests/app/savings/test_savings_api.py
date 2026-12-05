@@ -142,16 +142,17 @@ def test_archived_savings_selects_revision_and_pages_from_one_head(tmp_path):
         documents = SqlDocuments(repository.engine, "savings")
         revisions = [f"{number:064x}" for number in range(22)]
         previous = None
-        for number, revision in enumerate(revisions):
-            descriptor = {
-                "revision": revision,
-                "previous_revision": previous,
-                "created_at": START.isoformat(),
-                "contract_version": f"contract-{number}",
-            }
-            documents.write(f"evaluation-{revision}.json", descriptor)
-            previous = revision
-        documents.write("head.json", descriptor)
+        with documents.transaction():
+            for number, revision in enumerate(revisions):
+                descriptor = {
+                    "revision": revision,
+                    "previous_revision": previous,
+                    "created_at": START.isoformat(),
+                    "contract_version": f"contract-{number}",
+                }
+                documents.write(f"evaluation-{revision}.json", descriptor)
+                previous = revision
+            documents.write("head.json", descriptor)
         asyncio.run(scenario(repository.engine, revisions))
 
 

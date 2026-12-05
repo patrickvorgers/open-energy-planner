@@ -44,8 +44,11 @@ def _saved_problem(cycle, grid_limit, prices):
 
 def _optimized_flow(index, cycle):
     """Keep the independent expected EV, boiler and cycle timing for one original quarter."""
+    early = index == 0
+    ev_ac_kwh, ev_stored_kwh, ev_power_w = (0, 0, 0) if early else (0.575, 0.46, 2300)
+    heat_ac_kwh, heat_end_c, heat_power_w = (0, 35, 0) if early else (0.5, 40, 2000)
     return {
-        "grid_import": 0 if index == 0 else 1.075 + (0.25 if cycle else 0),
+        "grid_import": 0 if early else 1.075 + (0.25 if cycle else 0),
         "grid_export": 0,
         "batteries": [],
         "inverters": [],
@@ -53,19 +56,19 @@ def _optimized_flow(index, cycle):
         "ev": [
             {
                 "session_id": "session",
-                "ac_kwh": 0 if index == 0 else 0.575,
-                "stored_kwh": 0 if index == 0 else 0.46,
-                "power_w": 0 if index == 0 else 2300,
+                "ac_kwh": ev_ac_kwh,
+                "stored_kwh": ev_stored_kwh,
+                "power_w": ev_power_w,
             }
         ],
         "thermal": [
             {
                 "device_id": "boiler",
-                "ac_kwh": 0 if index == 0 else 0.5,
-                "end_c": 35 if index == 0 else 40,
+                "ac_kwh": heat_ac_kwh,
+                "end_c": heat_end_c,
                 "shortfall_kwh": 0,
                 "unmet_draw_kwh": 0,
-                "power_w": 0 if index == 0 else 2000,
+                "power_w": heat_power_w,
             }
         ],
     }
@@ -270,6 +273,23 @@ def test_unknown_reference_policy_is_not_silently_treated_as_a_legacy_plan():
     plan["reference_policy"] = "unknown-reference-version"
     with pytest.raises(ValueError, match="Unsupported Planning reference policy"):
         comparison(plan)
+
+
+@pytest.mark.parametrize(
+    ("control", "available_w", "expected_w"),
+    [("variable", 999, 0), ("variable", 1000, 1000), ("on_off", 2299, 0), ("on_off", 2300, 2300)],
+)
+def test_reference_uses_the_minimum_on_power_for_each_control_mode(
+    control, available_w, expected_w
+):
+    """Variable charging may start at its minimum. Fixed charging requires full on-power."""
+    plan = document(grid_limit=available_w)
+    inputs = plan["input_snapshot"]["problem"]
+    inputs["thermal_work"] = []
+    inputs["ev_work"][0].update(control=control, minimum_w=1000)
+
+    _, service = reference_context(plan)
+    assert service[0]["ev"][0]["power_w"] == pytest.approx(expected_w)
 
 
 def test_partial_charge_stops_at_target_without_exceeding_fixed_on_power():

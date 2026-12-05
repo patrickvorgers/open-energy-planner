@@ -179,11 +179,12 @@ def _replace_links(connection, kind, namespace, references):
         connection.execute(
             DOCUMENT_LINKS.delete().where(DOCUMENT_LINKS.c.owner_id.in_(owners.values()))
         )
-    _write_links(connection, kind, namespace, changed, owners, old_targets)
+    used_targets = _write_links(connection, kind, namespace, changed, owners)
+    _forget_unused_targets(connection, old_targets.difference(used_targets))
 
 
-def _write_links(connection, kind, namespace, references, owners, old_targets):
-    """Persist changed links and reclaim dictionary entries no longer in use."""
+def _write_links(connection, kind, namespace, references, owners):
+    """Persist changed links and return the target IDs they still reference."""
     missing = [name for name, hashes in references.items() if hashes and name not in owners]
     if missing:
         first = next_archive_id(connection, DOCUMENT_LINK_OWNERS)
@@ -214,7 +215,7 @@ def _write_links(connection, kind, namespace, references, owners, old_targets):
     )
     for batch in batched(rows, VALUE_REFERENCE_BATCH_ROWS):
         connection.execute(DOCUMENT_LINKS.insert(), list(batch))
-    _forget_unused_targets(connection, old_targets.difference(targets.values()))
+    return targets.values()
 
 
 def _document_metadata(namespace, name, value, now):

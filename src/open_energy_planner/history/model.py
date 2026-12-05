@@ -3,7 +3,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import pairwise
-from math import isfinite
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR
 from open_energy_planner.prices.model import aware
@@ -24,13 +23,11 @@ class EnergyHour:
     def __post_init__(self):
         """Reject missing/nonfinite values and non-hourly timestamps rather than filling gaps."""
         object.__setattr__(self, "start", aware(self.start))
-        if self.start.minute or self.start.second or self.start.microsecond:
+        if any((self.start.minute, self.start.second, self.start.microsecond)):
             raise ValueError("History must use UTC hour boundaries")
         for value in (self.total_kwh, self.meter_kwh):
-            if (
-                type(value) not in (int, float)
-                or abs(value) > MAX_CUMULATIVE_ENERGY_KWH
-                or not isfinite(value)
+            if type(value) not in (int, float) or not (
+                -MAX_CUMULATIVE_ENERGY_KWH <= value <= MAX_CUMULATIVE_ENERGY_KWH
             ):
                 raise ValueError("Invalid energy history value")
         if self.meter_kwh < 0:

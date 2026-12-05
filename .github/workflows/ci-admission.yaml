@@ -2,6 +2,9 @@ name: Candidate admission and evidence
 on:
   workflow_call:
     outputs:
+      parked:
+        description: Ready candidate waiting for replacement RepoWise evidence.
+        value: ${{ jobs.candidate.outputs.parked }}
       reuse:
         description: Validated reuse of an identical successful candidate.
         value: ${{ jobs.candidate.outputs.reuse }}
@@ -15,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      parked: ${{ steps.admission.outputs.parked }}
       reuse: ${{ steps.reuse.outputs.reuse }}
     permissions:
       contents: read
@@ -28,12 +32,18 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Require current reviewed PR candidate
+        id: admission
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m script.ci.check_ci_candidate
+      - name: Parked before heavy candidate CI
+        if: steps.admission.outputs.parked == 'true'
+        run: echo 'Ready stopped before heavy CI for updated RepoWise evidence or a newer manual request.'
       - uses: ./.github/actions/quick-checks
+        if: steps.admission.outputs.parked != 'true'
       - name: Reuse an identical validated main merge when proven
         id: reuse
+        if: steps.admission.outputs.parked != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m script.ci.check_main_ci_reuse

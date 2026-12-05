@@ -7,6 +7,7 @@ from itertools import batched
 from re import fullmatch
 from zoneinfo import ZoneInfo
 
+from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.weather.run import FORECAST_WEATHER_POLICY
 
 from .boosting import (
@@ -17,7 +18,7 @@ from .boosting import (
     TrainingStatus,
     TrainingSummary,
 )
-from .calculation.model import version
+from .calculation.model import SolarInverter, SolarSource, version
 from .wire import document
 
 RETRYABLE_TRAINING = frozenset(
@@ -33,21 +34,22 @@ EVIDENCE_REVISIONS_PER_QUERY = 128
 
 
 @dataclass(frozen=True)
+class EvidenceRevisions:
+    """Optional committed meter and weather run generations from the worker snapshot."""
+
+    meter: int | None = None
+    weather_runs: int | None = None
+
+
+@dataclass(frozen=True)
 class TrainingEvidence:
-    """Captured history, weather and curtailment inputs for one source."""
+    """Captured history, weather, curtailment and evidence generations for one source."""
 
     history: object
     weather: tuple
     runs: tuple
     feedback: object
-
-
-@dataclass(frozen=True)
-class EvidenceRevisions:
-    """Optional committed meter and weather run generations from the worker snapshot."""
-
-    meter: int | None
-    weather_runs: int | None
+    revisions: EvidenceRevisions = EvidenceRevisions()
 
 
 def restore_result(store, reference, binding):
@@ -232,17 +234,11 @@ class DailySolarTraining:
 
     def prepare(
         self,
-        source,
-        inverter,
-        location,
-        history,
-        weather,
-        runs,
-        feedback,
-        now,
-        *,
-        evidence_revision=None,
-        run_evidence_revision=None,
+        source: SolarSource,
+        inverter: SolarInverter,
+        location: SiteLocation,
+        evidence: TrainingEvidence,
+        now: datetime,
     ):
         """Reuse today's completed result, retry changed incomplete inputs and skip unchanged new days.
 
@@ -252,8 +248,7 @@ class DailySolarTraining:
         """
         local = now.astimezone(ZoneInfo(location.timezone))
         boundary = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        revisions = EvidenceRevisions(evidence_revision, run_evidence_revision)
-        binding = self._training_binding(source, inverter, location, revisions)
+        binding = self._training_binding(source, inverter, location, evidence.revisions)
         name = "training-current-" + binding + ".json"
         pointer = self.store.documents.read(name) if self.store.documents.exists(name) else None
         day = local.date().isoformat()
@@ -268,7 +263,6 @@ class DailySolarTraining:
         }
         if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
             return self.usable(pointer, previous), token
-        evidence = TrainingEvidence(history, weather, runs, feedback)
         token["inputs"] = self._completed_input_version(evidence, boundary)
         if self._same_training_inputs(pointer, previous, token):
             if pointer["day"] != day:

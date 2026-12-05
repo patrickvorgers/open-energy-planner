@@ -1,12 +1,12 @@
 """Run early real HA contracts for setup, history conservation and command invalidation."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests.database.support.archive import list_documents, read_document
+from tests.database.support.archive import list_documents
 
 pytest.importorskip(
     "homeassistant", reason="Real HA integration suite runs in the pinned container"
@@ -344,7 +344,8 @@ async def _recorder_demand_forecast(monkeypatch, *, source_end=None):
 
 def test_app_demand_setup_reads_recorder_and_keeps_startup_without_history(monkeypatch):
     """Learn measured demand and retain recent Forecast Quality evidence through the real HA transport."""
-    import json
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
     async def scenario():
         """Check the original current forecast, source identities, quality archive and saved settings."""
@@ -356,18 +357,21 @@ def test_app_demand_setup_reads_recorder_and_keeps_startup_without_history(monke
             assert sum(step["duration_h"] for step in steps) == 48
             assert demand["forecast"]["steps"][0]["kwh"] == pytest.approx(0.1)
             assert demand["configuration"]["timezone"] == hass.config.time_zone
-            assert "current.json" in list_documents(root / "app", "demand")
-            quality_names = [
-                name
-                for name in list_documents(root / "app", "demand")
-                if name.startswith("quality-history-")
-            ]
+            names = list_documents(root / "app", "demand")
+            assert "current.json" in names
+            quality_names = [name for name in names if name.startswith("quality-history-")]
             assert quality_names, "The existing Recorder transport also archives quality evidence"
+            with closing(SqlPlanRepository(root / "app")) as archive:
+                documents = SqlDocuments(archive.engine, "demand")
+                receipts = documents.read_many(quality_names)
+                assert receipts.keys() == set(quality_names)
+                block_names = {receipts[name]["block"] for name in quality_names}
+                blocks = documents.read_many(sorted(block_names))
+                assert blocks.keys() == block_names
             # A partial calendar day can contain one point. Check the retained history across days.
             quality_hours = {}
             for quality_name in quality_names:
-                receipt = json.loads(read_document(root / "app", "demand", quality_name))
-                block = json.loads(read_document(root / "app", "demand", receipt["block"]))
+                block = blocks[receipts[quality_name]["block"]]
                 assert block["entity_id"] == "sensor.home_energy"
                 quality_hours.update(
                     {hour_start: total_kwh for hour_start, total_kwh, _ in block["hours"]}
