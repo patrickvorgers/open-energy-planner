@@ -1,11 +1,13 @@
 """Deliberately corrupt current per-device candidates to exercise independent validation."""
 
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
 from open_energy_planner.installation.validation import validate
-from open_energy_planner.optimization.domain import Costs, Status
+from open_energy_planner.optimization.domain import Battery, Costs, Status
+from open_energy_planner.optimization.export_bonus import ExportBonus
 from tests.app.solver_regression.cases import CORE, installation, intervals
 
 
@@ -105,3 +107,44 @@ def test_partial_production_cannot_masquerade_as_on_off_control(solver):
     costs = Costs(0, 0.04, 0, 0, -0.04, 0, -0.04)
     with pytest.raises(ValueError, match="Undeclared PV clipping"):
         validate(problem, replace(plan, flows=(forged,), costs=costs))
+
+
+def test_accept_reserve_recovery_and_clipped_export_across_bonus_reset(solver):
+    """Retain physical recovery and independently settle the original and reset bonus periods."""
+    problem = installation(
+        intervals((0.20, 0.07, 0.30), (0.03, 0.05, 0.11), pv=1.5),
+        battery=Battery(2, 0.25, minimum_kwh=0.5, recover_reserve=True),
+        battery_efficiency=0.95,
+        pv_efficiency=0.9,
+    )
+    checkpoints = tuple(step.start + timedelta(hours=step.duration_h) for step in problem.intervals)
+    bonus = ExportBonus(
+        "protected-export",
+        (0.03, 0.02, 0.04),
+        (3, 3, 3),
+        ("one", "one", "two"),
+        0.5,
+        prevent_battery_export=(True, True, True),
+    )
+    problem = replace(problem, export_bonuses=(bonus,), reserve_checkpoints=checkpoints)
+    result = solver.solve(problem)
+    assert result.status == Status.OPTIMAL
+    first, second, third = result.plan.flows
+    first_export = 1 - 0.25 / 0.95
+    assert first.batteries[0].end_kwh == pytest.approx(0.5)
+    assert first.inverters[0].clipping is True
+    assert (first.grid_export, second.grid_export, third.grid_export) == pytest.approx(
+        (first_export, 1, 1)
+    )
+    (settlement,) = result.plan.export_bonus_results
+    assert settlement.counters_kwh == pytest.approx((0.5 + first_export, 1.5 + first_export, 1))
+    costs = validate(problem, result.plan)
+    assert costs.bonus_income == pytest.approx(first_export * 0.03 + 0.02 + 0.04)
+    assert costs.cash_cost == pytest.approx(-(first_export * 0.06 + 0.05 + 0.11 + 0.02 + 0.04))
+
+    carried_counter = replace(
+        settlement, counters_kwh=(*settlement.counters_kwh[:2], 2.5 + first_export)
+    )
+    corrupted = replace(result.plan, export_bonus_results=(carried_counter,))
+    with pytest.raises(ValueError, match="^Bonus settlement$"):
+        validate(problem, corrupted)

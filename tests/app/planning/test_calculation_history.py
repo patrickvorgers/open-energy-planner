@@ -8,6 +8,59 @@ from open_energy_planner.synthetic import capture
 from tests.app.planning.test_planning_pipeline import NOW, service
 
 
+def test_worker_timeout_keeps_phase_in_calculation_detail_only(tmp_path):
+    """Retain diagnostic evidence from a timed-out child while keeping daily rows lightweight."""
+    from open_energy_planner.appliances.ev.fallback import EVFallbackAttempt
+    from open_energy_planner.optimization.domain import (
+        SolvePhase,
+        SolveProgress,
+        SolveResult,
+        Status,
+    )
+    from open_energy_planner.optimization.performance import CalculationHistory
+    from open_energy_planner.planning import PlanningOutcome
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    observed = SolveProgress(SolvePhase.FINANCIAL, True)
+    timeout = SolveResult(
+        Status.ERROR, None, "worker_timeout", 0, 0, None, timeout_progress=observed
+    )
+    primary = SolveResult(Status.NO_CANDIDATE, None, "ev_service_unproven", 0, 120, None)
+    attempt = EVFallbackAttempt(
+        "ev_service_unproven", 120, 120, "worker_timeout", 35, 30, False, observed
+    )
+    evidence = {"phase": "financial", "financial_candidate_seen": True}
+
+    repository = SqlPlanRepository(tmp_path)
+    try:
+        history = CalculationHistory(SqlDocuments(repository.engine, "planning"))
+        history.record(
+            capture(NOW),
+            PlanningOutcome(None, "worker_timeout", timeout),
+            NOW,
+            NOW + timedelta(seconds=125),
+            "worker_timeout",
+        )
+        later = NOW + timedelta(minutes=5)
+        history.record(
+            capture(later),
+            PlanningOutcome(None, "ev_service_unproven", primary, ev_fallback_attempt=attempt),
+            later,
+            later + timedelta(seconds=155),
+            "ev_service_unproven",
+        )
+        first_row, second_row = history.day(NOW.date().isoformat(), "UTC")
+        assert "timeout_progress" not in first_row and "ev_fallback_attempt" not in second_row
+        assert history.detail(first_row["id"])["timeout_progress"] == evidence
+        assert (
+            history.detail(second_row["id"])["ev_fallback_attempt"]["fallback_timeout_progress"]
+            == evidence
+        )
+    finally:
+        repository.close()
+
+
 def test_history_failure_cannot_block_validated_publication():
     """A broken history writer is invoked after publication and cannot change ready status or commands."""
 
@@ -161,7 +214,7 @@ def test_calculation_capture_preserves_zero_seconds_and_worker_relative_progress
     from dataclasses import replace
 
     from open_energy_planner.optimization.domain import SolveResult, SolveSample, Status
-    from open_energy_planner.optimization.performance import CalculationHistory
+    from open_energy_planner.optimization.performance import CalculationHistory, CalculationTiming
     from open_energy_planner.planning import PlanningOutcome
 
     history = CalculationHistory(None)
@@ -181,7 +234,8 @@ def test_calculation_capture_preserves_zero_seconds_and_worker_relative_progress
     finished = NOW + timedelta(seconds=5)
     outcome = PlanningOutcome(document, "candidate_rejected", result)
 
-    row = history.capture(snapshot, outcome, NOW, finished, outcome.reason)
+    timing = CalculationTiming(NOW, finished, outcome.reason)
+    row = history.capture(snapshot, outcome, timing)
 
     assert row["build_seconds"] == 0
     assert row["duration_seconds"] == 5
@@ -191,7 +245,7 @@ def test_calculation_capture_preserves_zero_seconds_and_worker_relative_progress
     assert row["currency"] == "EUR"
 
     without_worker_start = replace(outcome, result=replace(result, started_at=None))
-    row = history.capture(snapshot, without_worker_start, NOW, finished, outcome.reason)
+    row = history.capture(snapshot, without_worker_start, timing)
 
     assert row["worker_start_seconds"] is None
     assert row["first_candidate_seconds"] == 0

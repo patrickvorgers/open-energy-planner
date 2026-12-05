@@ -13,15 +13,19 @@ ENTITY = "sensor.washer_energy"
 POWER = "sensor.washer_power"
 
 
-def register_appliance_routes(app, service, *, live=None):
+def register_appliance_routes(app, service, *, live=None, repository=None):
     """Register real read and write routes around the same committed view as the composed app."""
-    repository = SimpleNamespace(state={"enabled": False, "plan": None}, pending_invalidation=False)
+    if repository is None:
+        repository = SimpleNamespace(
+            state={"enabled": False, "plan": None}, pending_invalidation=False
+        )
     demand = SimpleNamespace(consumers=service.consumers, forecast=None)
     ev = SimpleNamespace(state={"points": []})
     thermal = SimpleNamespace(meters=frozenset())
     lock = ApplicationStateLock()
     lock.bind_settings(service, demand, ev, thermal)
     register(app, service, repository, live, lock, ev, thermal, mark_command_free=mark_command_free)
+    return lock
 
 
 def readings(*, cycles=2):
@@ -76,13 +80,13 @@ def start_fine(service, start, end, now):
     """Use the real source-bound scan admission contract."""
     history.scan(
         service,
-        ENTITY,
-        POWER,
-        "processing",
-        start.isoformat(),
-        end.isoformat(),
+        history.ScanUpdate(
+            (ENTITY, POWER),
+            "processing",
+            (start.isoformat(), end.isoformat()),
+            resolution="5minute",
+        ),
         now,
-        resolution="5minute",
     )
 
 
@@ -91,15 +95,23 @@ def next_batch(service, rows, now, *, resolution="5minute"):
     pending = history.request(service.state["devices"][ENTITY], resolution=resolution)
     assert pending is not None
     assert instant(pending["end"]) - instant(pending["start"]) <= timedelta(days=7)
+    upload_sampled_window(service, rows, pending, now, resolution=resolution)
+    return pending
+
+
+def upload_sampled_window(service, rows, pending, now, *, resolution):
+    """Send one request with the input rows from its declared read window."""
     selected = [
         row
         for row in rows
         if instant(pending["read_start"]) <= instant(row["at"]) < instant(pending["read_end"])
     ]
     history.batch(
-        service, ENTITY, POWER, selected, False, **pending, now=now, resolution=resolution
+        service,
+        history.SampledRead((ENTITY, POWER), selected, False, pending),
+        now=now,
+        resolution=resolution,
     )
-    return pending
 
 
 def trace_refinement(monkeypatch):
@@ -129,7 +141,11 @@ def hourly_rows(start, powers):
 
 def begin(service, start, end):
     """Initialize the same source-bound range used by the Recorder transport."""
-    history.scan(service, ENTITY, POWER, "processing", start.isoformat(), end.isoformat(), NOW)
+    history.scan(
+        service,
+        history.ScanUpdate((ENTITY, POWER), "processing", (start.isoformat(), end.isoformat())),
+        NOW,
+    )
 
 
 def upload(service, rows):
@@ -141,5 +157,5 @@ def upload(service, rows):
         for row in rows
         if first - timedelta(hours=13) <= instant(row["at"]) < last + timedelta(hours=1)
     ]
-    history.batch(service, ENTITY, POWER, bounded, False, **pending, now=NOW)
+    history.batch(service, history.SampledRead((ENTITY, POWER), bounded, False, pending), now=NOW)
     return pending

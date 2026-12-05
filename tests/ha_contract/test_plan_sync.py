@@ -13,25 +13,21 @@ from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.home_assistant import plan_api
 from open_energy_planner.solar.runtime import SolarRuntime
-from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
+    SqlPlanRepository,
+    archive_engine,
+)
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
+from tests.database.support.archive import read_state
+from tests.database.support.query_evidence import executed_sql
 from tests.ha_contract.support.connection import TOKEN
 
 
 def test_command_projection_is_bounded_and_acknowledgement_idempotent(tmp_path, monkeypatch):
     """Read command status and a plan, then confirm only the first receipt needs a durable write."""
-    original = SqlPlanRepository.save
-    writes = []
 
-    def tracked_save(repository):
-        """Record the acknowledged plan whenever the real lifecycle commits durable state."""
-        original(repository)
-        writes.append(repository.state["acknowledged_plan"])
-
-    monkeypatch.setattr(SqlPlanRepository, "save", tracked_save)
-
-    async def scenario():
-        """Keep metadata and archive evidence out of the command plan response."""
+    async def scenario(engine):
+        """Keep archive evidence out of the command payload and verify actual receipt SQL."""
         headers = {
             "Authorization": "Bearer " + TOKEN,
             "X-OEP-View": "commands",
@@ -39,8 +35,23 @@ def test_command_projection_is_bounded_and_acknowledgement_idempotent(tmp_path, 
             "X-OEP-Build": BUILD_INFO["build"] or "",
         }
         async with TestClient(
-            TestServer(create_app(tmp_path, TOKEN, solver=ImmediateSolver()))
+            TestServer(
+                create_app(tmp_path, TOKEN, solver=ImmediateSolver(), database_engine=engine)
+            )
         ) as client:
+
+            async def acknowledge(payload):
+                """Send one receipt request and capture its plan checkpoint statements."""
+                with executed_sql(engine) as statements:
+                    async with client.post("/v1/ack", json=payload, headers=headers) as response:
+                        if response.status == 200:
+                            assert await response.json() == {"accepted": True}
+                        status = response.status
+                # The activity recorder uses this engine independently of acknowledgements.
+                return status, [
+                    statement for statement in statements if "oep_archive_state" in statement
+                ]
+
             plan_id = await published_plan(client, headers)
             async with client.get(
                 "/v1/ha/plan", params={"plan_id": plan_id}, headers=headers
@@ -51,19 +62,17 @@ def test_command_projection_is_bounded_and_acknowledgement_idempotent(tmp_path, 
             assert document.keys() == {"instance_id", "plan", "devices", "ev_points"}
             assert document["plan"]["plan_id"] == plan_id
             assert {"input_snapshot", "independent_costs"}.isdisjoint(document["plan"])
-            for _ in range(2):
-                async with client.post(
-                    "/v1/ack", json={"plan_id": plan_id}, headers=headers
-                ) as response:
-                    assert response.status == 200
-                    assert await response.json() == {"accepted": True}
+            payload = {"plan_id": plan_id}
+            status, statements = await acknowledge(payload)
+            assert status == 200
+            assert len(statements) == 1
+            assert statements[0].startswith("UPDATE oep_archive_state ")
+            assert await acknowledge(payload) == (200, [])
             for rejected, expected_status in (
                 (["invalid-acknowledgement"], 400),
                 ({"plan_id": "superseded-synthetic-plan"}, 409),
             ):
-                async with client.post("/v1/ack", json=rejected, headers=headers) as response:
-                    assert response.status == expected_status
-            assert writes.count(plan_id) == 1
+                assert await acknowledge(rejected) == (expected_status, [])
             async with client.get("/v1/ha/plan-status", headers=headers) as response:
                 assert (await response.json())["acknowledged_plan"] == plan_id
             async with client.get("/v1/snapshot", headers=headers) as response:
@@ -83,13 +92,15 @@ def test_command_projection_is_bounded_and_acknowledgement_idempotent(tmp_path, 
                 "/v1/ha/plan", params={"plan_id": plan_id}, headers=headers
             ) as response:
                 assert response.status == 409
-            async with client.post(
-                "/v1/ack", json={"plan_id": plan_id}, headers=headers
-            ) as response:
-                assert response.status == 409
-            assert writes.count(plan_id) == 1
+            assert await acknowledge(payload) == (409, [])
+            return plan_id
 
-    asyncio.run(scenario())
+    engine = archive_engine(tmp_path)
+    try:
+        plan_id = asyncio.run(scenario(engine))
+    finally:
+        engine.dispose()
+    assert read_state(tmp_path)["acknowledged_plan"] == plan_id
 
 
 def test_pause_revokes_inflight_projection_and_status_before_response(tmp_path, monkeypatch):

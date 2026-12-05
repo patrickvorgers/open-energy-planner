@@ -103,6 +103,27 @@ async def _active_plan(client, token):
     raise AssertionError("Synthetic planning did not publish an active plan")
 
 
+async def _verify_matching_window(client, token, plan_id, segments):
+    """Read the same committed segments through the compact Planning window."""
+    arguments = {"plan_id": plan_id, "start": segments[0]["start"], "end": segments[-1]["end"]}
+    params = {"name": "get_plan_window", "arguments": arguments}
+    _, response = await _rpc(client, "tools/call", params, credential=token)
+    window = response["result"]["structuredContent"]
+    assert window["plan_id"] == plan_id
+    assert window["optimizer_origin"] == arguments["start"]
+    origin = datetime.fromisoformat(window["optimizer_origin"])
+    for segment, packed in zip(segments, window["optimizer_intervals"], strict=True):
+        row = dict(zip(window["optimizer_columns"], packed, strict=True))
+        for edge in ("start", "end"):
+            assert (
+                row.pop(f"{edge}_offset_seconds")
+                == (datetime.fromisoformat(segment[edge]) - origin).total_seconds()
+            )
+        assert row == {
+            field: value for field, value in segment.items() if field not in ("start", "end")
+        }
+
+
 async def _verify_quarter(client, token):
     """Check original plan energy, interval allocation and rejection of stale arguments."""
     summary, archive = await _active_plan(client, token)
@@ -127,6 +148,7 @@ async def _verify_quarter(client, token):
         archive["expected_flows"][0]["grid_import"] * covered_hours / sample["duration_h"]
     )
     assert "steps" not in quarter and "input_snapshot" not in quarter
+    await _verify_matching_window(client, token, plan["plan_id"], quarter["segments"])
     _, response = await _rpc(
         client, "tools/call", {"name": "get_planning_status"}, credential=token
     )
@@ -329,5 +351,12 @@ def test_mcp_execution_reports_the_committed_plan_and_its_receipt_separately(tmp
             assert after["home_assistant_acknowledged_plan_id"] == plan_id
             assert after["current_plan_acknowledged"] is True
             assert after["automation_result"] is None
+            missing = {**call, "arguments": {"device_id": "unconfigured"}}
+            _, response = await _rpc(client, "tools/call", missing, credential=token)
+            assert response["result"]["isError"]
+            assert (
+                "No current plan or measurement evidence"
+                in response["result"]["content"][0]["text"]
+            )
 
     asyncio.run(scenario())

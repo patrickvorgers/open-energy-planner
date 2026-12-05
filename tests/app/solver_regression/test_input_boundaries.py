@@ -43,6 +43,32 @@ def test_below_reserve_input_preserves_measured_energy_and_configured_minimum():
     assert battery.minimum_kwh == 0.2
 
 
+def test_calibration_charge_is_boolean_in_the_frozen_installation():
+    """Reject an integer before it can enable a scheduled charging policy."""
+    configured = CORE[0].problem.batteries[0]
+    with pytest.raises(TypeError, match="^Calibration charge must be boolean$"):
+        replace(configured, calibration_charge=1)
+
+
+def test_calibration_hold_requires_an_aware_deadline():
+    """Reject an ambiguous local deadline before building native plan input."""
+    problem = CORE[0].problem
+    configured = problem.batteries[0]
+    naive_deadline = problem.intervals[0].start.replace(tzinfo=None)
+    with pytest.raises(ValueError, match="^Calibration hold requires an aware deadline$"):
+        replace(configured, calibration_hold_until=naive_deadline)
+
+
+@pytest.mark.parametrize("order", [(1, 0), (0, 0)])
+def test_reserve_checkpoints_require_distinct_chronological_endpoints(order):
+    """Reject valid interval endpoints if their sequence cannot guide reserve recovery."""
+    problem = CORE[0].problem
+    endpoints = tuple(step.start + timedelta(hours=step.duration_h) for step in problem.intervals)
+    checkpoints = tuple(endpoints[index] for index in order)
+    with pytest.raises(ValueError, match="^Invalid original reserve checkpoints$"):
+        replace(problem, reserve_checkpoints=checkpoints)
+
+
 def forbidden_imports(source, package):
     """Resolve absolute and relative import targets before checking independent-core boundaries."""
     forbidden = ("pyomo", "highspy", "open_energy_planner.optimization.adapters")

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -491,6 +491,101 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
     assert "Synthetic invalid provider data" not in caplog.text
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_superseded_live_weather_does_not_publish_health_or_schedule(tmp_path, monkeypatch, fails):
+    """The live weather worker discards old-site success and failure alike."""
+    from open_energy_planner.activities.api import EVENTS
+    from open_energy_planner.activities.events import Events
+    from open_energy_planner.storage.adapters.activities import ActivityStore
+
+    runtime = SolarRuntime(make_store(tmp_path, SolarStore))
+    runtime.configure(plant())
+    current = replace(SITE, longitude=7)
+    live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+    calls = []
+    source = SimpleNamespace(service={})
+
+    async def read(location, now):
+        """Return site-specific evidence and switch sites during the first provider response."""
+        calls.append(location)
+        source.service = {
+            "model": "ecmwf_ifs",
+            "policy": "discarded-site" if location == SITE else "retained-site",
+            "initialized_at": now.isoformat(),
+            "available_at": now.isoformat(),
+            "received_at": now.isoformat(),
+        }
+        if location == SITE:
+            live.report = SimpleNamespace(location=current)
+            if fails:
+                raise ValueError("Invalid old-site forecast response")
+        return weather(now)
+
+    @asynccontextmanager
+    async def factory():
+        """Provide the retargeting weather double to the real refresh worker."""
+        source.read = read
+        yield source
+
+    async def scenario():
+        """Check discarded-site health and deadlines before the current-site refresh."""
+        clock, sleeps, resume = controlled_poll(monkeypatch)
+        app = solar_app(runtime, live=live, weather_factory=factory)
+        events = Events(ActivityStore(runtime.store.documents.engine), lambda: clock[0])
+        app[EVENTS] = events
+        lifecycle = app.cleanup_ctx[1](app)
+        await anext(lifecycle)
+        try:
+            assert await asyncio.wait_for(sleeps.get(), 3) == 5
+            assert calls == [SITE]
+            assert not runtime.weather
+            terminal = [
+                row["value"]["state"]
+                for row in events.replay
+                if row["topic"] == "activity" and row["value"]["state"] != "running"
+            ]
+            assert terminal == ["skipped"]
+            assert "solar-weather" not in events.health
+            assert "solar-weather:weather" not in events.schedules
+
+            clock[0] += timedelta(seconds=5)
+            resume.put_nowait(None)
+            assert await asyncio.wait_for(sleeps.get(), 3) == 5
+            assert calls == [SITE, current]
+            assert runtime.weather == weather(clock[0])
+            assert events.health["solar-weather"]["state"] == "available"
+            _assert_active_site_solar_evidence(runtime, current, clock[0])
+        finally:
+            await lifecycle.aclose()
+            await events.close()
+
+    asyncio.run(scenario())
+
+
+def _assert_active_site_solar_evidence(runtime, location, now):
+    """Run the actual worker and inspect selected and staged evidence for the current site."""
+    from open_energy_planner.solar.calculation.model import version
+
+    job = runtime.job(now)
+    assert job is not None, runtime.issue
+    result = runtime.build(job)
+    assert runtime.install(result, now)
+    assert runtime.active_model("pv0") == "pvwatts-v2"
+    assert runtime.source_selection["pv0"]["active"] == "pvwatts"
+    assert runtime.candidate is None
+    archived = runtime.store.documents.read(f"forecast-{runtime.baseline.version}.json")
+    assert archived["forecast_weather_source"] == {
+        "model": "ecmwf_ifs",
+        "initialized_at": now.isoformat(),
+        "location_version": version(asdict(location)),
+        "weather_version": runtime.baseline.weather_version,
+        "policy": "retained-site",
+    }
+    context = runtime.store.documents.read(f"quality-candidates-{runtime.forecast.version}.json")
+    assert context["weather_service"]["policy"] == "retained-site"
+    assert context["forecasts"] == [runtime.baseline.version]
+
+
 @pytest.mark.parametrize("refresh_trigger", ["utc_day", "site"])
 def test_empty_historical_weather_waits_for_original_cache_invalidation(refresh_trigger, caplog):
     """An empty archive remains cached for its day/site. A later genuine archive result announces recovery."""
@@ -540,26 +635,37 @@ def test_empty_historical_weather_waits_for_original_cache_invalidation(refresh_
 
 
 def test_disabled_weather_producer_withdraws_health_and_schedule(tmp_path, monkeypatch):
-    """Removing PV or location retracts stale availability and upcoming weather work."""
+    """Removing PV retracts weather authority and restoring it captures a fresh provider run."""
     from open_energy_planner.activities.api import EVENTS
     from open_energy_planner.activities.events import Events
     from open_energy_planner.storage.adapters.activities import ActivityStore
 
     runtime = SolarRuntime(make_store(tmp_path, SolarStore))
     runtime.configure(plant())
+    reads = []
+    source = SimpleNamespace(service={})
 
     @asynccontextmanager
     async def factory():
         """Provide accepted weather without external requests."""
-        yield SimpleNamespace(read=read)
+        source.read = read
+        yield source
 
     async def read(location, now):
-        """Use physical synthetic hours for the current site."""
+        """Supply independent provider provenance for the initial and restored PV sources."""
+        reads.append((location, now))
+        source.service = {
+            "model": "ecmwf_ifs",
+            "policy": "initial-site-run" if len(reads) == 1 else "retained-site",
+            "initialized_at": now.isoformat(),
+            "available_at": now.isoformat(),
+            "received_at": now.isoformat(),
+        }
         return weather(now)
 
     async def scenario():
         """Drive the actual producer through active, disabled, restored and absent-location states."""
-        _clock, sleeps, resume = controlled_poll(monkeypatch)
+        clock, sleeps, resume = controlled_poll(monkeypatch)
         live = SimpleNamespace(report=SimpleNamespace(location=SITE))
         app = solar_app(runtime, live=live, weather_factory=factory)
         events = Events(ActivityStore(runtime.store.documents.engine), lambda: START)
@@ -585,10 +691,12 @@ def test_disabled_weather_producer_withdraws_health_and_schedule(tmp_path, monke
             assert "solar-weather" not in events.health
             assert "solar-weather:weather" not in events.schedules
             runtime.configure(plant())
+            clock[0] += timedelta(seconds=5)
             resume.put_nowait(None)
             await asyncio.wait_for(sleeps.get(), 3)
+            assert reads == [(SITE, START), (SITE, clock[0])]
             assert "solar-weather:weather" in events.schedules
-            events.availability("solar-weather", "available", "Synthetic usable weather.")
+            _assert_active_site_solar_evidence(runtime, SITE, clock[0])
             live.report = None
             resume.put_nowait(None)
             await asyncio.wait_for(sleeps.get(), 3)

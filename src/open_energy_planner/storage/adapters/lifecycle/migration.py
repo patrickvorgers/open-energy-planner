@@ -6,16 +6,11 @@ from uuid import uuid4
 from sqlalchemy import func, inspect, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 
-from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
-    META,
-    PLANS,
-    SCHEMA,
-    SCHEMA_VERSION,
-    STATE,
-    STATE_KEY,
-    SqlPlanRepository,
-)
 from open_energy_planner.storage.adapters.payloads import decode_payload
+
+from .schema import META, PLANS, SCHEMA, STATE
+from .schema_versions import SCHEMA_VERSION, read_schema_version
+from .sqlalchemy import STATE_KEY, SqlPlanRepository
 
 MIGRATION_BATCH_ROWS = 250
 PROBE_ID_LIMIT = 2**31 - 1
@@ -153,10 +148,7 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
         if not all(inspect(source).has_table(table.name) for table in SCHEMA.sorted_tables):
             raise ValueError("Source archive schema is incomplete")
         with source.connect() as connection:
-            if (
-                connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
-                != SCHEMA_VERSION
-            ):
+            if read_schema_version(connection) != SCHEMA_VERSION:
                 raise ValueError("Unsupported source archive schema")
             state_payload = connection.scalar(
                 select(STATE.c.payload).where(STATE.c.id == STATE_KEY)

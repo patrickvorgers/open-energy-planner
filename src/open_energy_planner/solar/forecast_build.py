@@ -9,9 +9,10 @@ from open_energy_planner.runtime.diagnostics.logging import failure_trace
 from .boosting import TrainingStatus
 from .calculation.model import ForecastSource, SolarForecast, version
 from .calculation.projection import limit_ac_production, live_forecast_grid
+from .fit_worker import LearningInputs
 from .ha_forecasts import HA_REFRESH_MAX_AGE
 from .model_policy import DEFAULT_GROUND_ALBEDO, DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE
-from .source_selection import choose_sources, ha_energies
+from .source_selection import SourceAlternatives, SourceEvidence, choose_sources, ha_energies
 from .wire import document, forecast_document
 
 EAST_WEST_ARRAY_SHARE = 0.5
@@ -115,16 +116,18 @@ class SolarForecastBuilder:
         )
         self._archive_forecast_inputs(baseline.weather_version, inputs.weather, histories)
         learning = learn(
-            inputs.configuration,
-            inputs.location,
-            histories,
-            hourly,
-            inputs.weather,
-            inputs.now,
-            inputs.forecast_runs,
-            feedback=inputs.feedback,
-            evidence_revisions=inputs.evidence_revisions,
-            run_evidence_revision=inputs.run_evidence_revision,
+            LearningInputs(
+                configuration=inputs.configuration,
+                location=inputs.location,
+                histories=histories,
+                hourly=hourly,
+                weather=inputs.weather,
+                now=inputs.now,
+                forecast_runs=inputs.forecast_runs,
+                feedback=inputs.feedback,
+                evidence_revisions=inputs.evidence_revisions,
+                run_evidence_revision=inputs.run_evidence_revision,
+            )
         )
         candidate, models, learning = self._predict_learned_candidate(inputs, grid, learning)
         self._archive_physical_forecasts(baseline, candidate, provenance)
@@ -242,13 +245,10 @@ class SolarForecastBuilder:
             entity: [row.version for row in providers]
             for entity, providers in inputs.ha_predictions.items()
         }
-        choices, statuses = choose_sources(
-            self.store,
-            inputs.configuration,
-            physical.baseline,
-            physical.candidate,
-            physical.calibrations,
-            ha,
+        forecasts = SourceAlternatives(
+            physical.baseline, physical.candidate, physical.calibrations, ha
+        )
+        evidence = SourceEvidence(
             histories,
             inputs.now,
             feedback=inputs.feedback,
@@ -265,6 +265,7 @@ class SolarForecastBuilder:
                 for source_id, row in physical.learning.items()
             },
         )
+        choices, statuses = choose_sources(self.store, inputs.configuration, forecasts, evidence)
         return choices, statuses, ha, issues, references
 
     @staticmethod

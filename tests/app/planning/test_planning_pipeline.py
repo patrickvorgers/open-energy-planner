@@ -14,7 +14,14 @@ from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
-from open_energy_planner.optimization.domain import Costs, SolveResult, Status
+from open_energy_planner.optimization.domain import (
+    Costs,
+    SolveOptions,
+    SolvePhase,
+    SolveProgress,
+    SolveResult,
+    Status,
+)
 from open_energy_planner.planning import (
     CommandMapper,
     PlanningCoordinator,
@@ -224,8 +231,14 @@ def test_stale_future_or_unsupported_input_is_not_solved(kind):
     asyncio.run(scenario())
 
 
-def test_input_expiring_during_solve_is_rejected_after_validation():
-    """Advance the clock past freshness during calculation. Reject the otherwise feasible result before publication."""
+def test_input_expiring_during_solve_is_rejected_after_validation(monkeypatch):
+    """Reject the otherwise feasible result before building commands from expired inputs."""
+
+    def unexpected_mapping(*_args):
+        """Fail if projection tries to use expired inputs."""
+        pytest.fail("Expired inputs reached the command mapper")
+
+    monkeypatch.setattr(CommandMapper, "build", unexpected_mapping)
 
     async def scenario():
         times = iter([NOW, NOW + timedelta(seconds=61)])
@@ -549,6 +562,72 @@ def test_native_worker_deadline_does_not_prevent_a_later_successful_worker():
     asyncio.run(scenario())
 
 
+def pause_at_solver_phase(payload, sender, budget, strategy):
+    """Use a real native solve in a spawned child, paused just after its requested phase report."""
+    from time import sleep
+
+    problem, pause_at = payload
+
+    def report(progress):
+        """Forward real evidence and let the parent deadline interrupt the selected phase."""
+        sender.send(progress)
+        if progress.phase == pause_at:
+            if pause_at == SolvePhase.RESULT_ASSEMBLY:
+                sender.send(SolveProgress(SolvePhase.RESULT_RETURN))
+            sleep(30)
+
+    solver = HighsSolver(observe_progress=report)
+    sender.send(solver.solve(problem, SolveOptions(budget, strategy)))
+    sender.close()
+
+
+@pytest.mark.parametrize(
+    ("pause_at", "last_phase", "candidate_seen"),
+    [(SolvePhase.RESERVE, "reserve", False), (SolvePhase.RESULT_ASSEMBLY, "result_return", True)],
+)
+def test_worker_deadline_retains_last_phase_without_returning_a_plan(
+    monkeypatch, pause_at, last_phase, candidate_seen
+):
+    """Differentiate a stall before financial search from a worker with an observed native candidate."""
+    from open_energy_planner.optimization.adapters.process import worker
+
+    monkeypatch.setattr(worker, "solve_in_child", pause_at_solver_phase)
+    stopped = asyncio.run(ProcessSolver(timeout_s=6).solve((capture(NOW).problem, pause_at)))
+    assert stopped.stop_reason == "worker_timeout"
+    assert stopped.plan is None
+    assert stopped.timeout_progress.phase == last_phase
+    assert stopped.timeout_progress.financial_candidate_seen is candidate_seen
+
+
+def test_worker_returns_final_result_without_progress_observer():
+    """Drain phase reports even when the caller only wants the solver result."""
+    from open_energy_planner.optimization.adapters.process.worker import run_child, solve_in_child
+
+    result = run_child(solve_in_child, capture(NOW).problem, 15, 10)
+    assert result.status == Status.OPTIMAL
+    assert result.plan is not None
+
+
+def test_progress_message_preserves_the_original_worker_deadline(monkeypatch):
+    """Progress consumes the original parent budget rather than starting another timeout."""
+    from unittest.mock import Mock
+
+    from open_energy_planner.optimization.adapters.process import worker
+
+    clock = iter((0.0, 0.25, 0.75, 1.01))
+    monkeypatch.setattr(worker, "monotonic", lambda: next(clock))
+    receiver = Mock()
+    receiver.poll.side_effect = (True, False)
+    receiver.recv.return_value = SolveProgress(SolvePhase.EV)
+    observed = []
+
+    with pytest.raises(TimeoutError, match="worker_timeout"):
+        worker._receive_child_result(receiver, 1, None, observed.append)
+
+    assert [call.args for call in receiver.poll.call_args_list] == [(0.75,), (0.25,)]
+    assert observed == [SolveProgress(SolvePhase.EV)]
+
+
 def test_closing_during_publication_preserves_the_confirmed_attempt_without_setting_ready():
     """Audit an acknowledged plan after close without reporting a new ready generation."""
 
@@ -701,11 +780,12 @@ def test_default_worker_passes_two_minute_budget_with_process_overhead(monkeypat
 
     expected_result = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 120, None)
 
-    def bounded_child(target, problem, timeout_s, solver_time_limit_s, strategy):
+    def bounded_child(target, problem, timeout_s, solver_time_limit_s, strategy, *, on_progress):
         """Inspect the actual child invocation at the production process boundary."""
         assert target is worker.solve_in_child
         assert timeout_s == 125
         assert solver_time_limit_s == 120
+        assert callable(on_progress)
         return expected_result
 
     monkeypatch.setattr(worker, "run_child", bounded_child)

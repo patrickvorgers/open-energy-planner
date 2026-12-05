@@ -193,6 +193,7 @@ def test_claim_checks_expiry_after_lock_and_worker_waits(tasks, monkeypatch, wai
         "invalidation",
         "disable",
         "replace_plan",
+        "plan_expiry",
         "expiry",
     ],
 )
@@ -208,13 +209,16 @@ def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, mon
 
     from open_energy_planner.appliances.cycles import api as appliance_api
     from open_energy_planner.appliances.cycles.service import ApplianceView
-    from open_energy_planner.runtime.settings_reads import ApplicationStateLock, mark_command_free
+    from tests.app.appliance.support import register_appliance_routes
 
     async def scenario():
         """Project a real start request, hold encoding, then let another owner finish an operation."""
         scheduled_task, plan, before = scheduled(tasks)
         current_time = before
         attempt = scheduled_task["attempt"]
+        if change == "plan_expiry":
+            # Make the plan end before the already issued attempt would expire.
+            plan["valid_until"] = (before + timedelta(seconds=30)).isoformat()
         original_document = ApplianceView.document
         entered, release = threading.Event(), threading.Event()
 
@@ -240,15 +244,8 @@ def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, mon
         repository = SimpleNamespace(
             state={"enabled": True, "plan": plan}, pending_invalidation=False
         )
-        demand = SimpleNamespace(consumers=tasks.consumers, forecast=None)
-        ev = SimpleNamespace(state={"points": []})
-        thermal = SimpleNamespace(meters=frozenset())
-        lock = ApplicationStateLock()
-        lock.bind_settings(tasks, demand, ev, thermal)
         app = web.Application()
-        appliance_api.register(
-            app, tasks, repository, None, lock, ev, thermal, mark_command_free=mark_command_free
-        )
+        lock = register_appliance_routes(app, tasks, repository=repository)
         async with TestClient(TestServer(app)) as client, AsyncExitStack() as concurrent_write:
             pending = asyncio.create_task(client.get("/v1/appliances"))
             try:
@@ -274,6 +271,8 @@ def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, mon
                     repository.state["enabled"] = False
                 elif change == "replace_plan":
                     repository.state["plan"] = dict(plan)
+                elif change == "plan_expiry":
+                    current_time = datetime.fromisoformat(plan["valid_until"])
                 else:
                     current_time = datetime.fromisoformat(attempt["expires_at"])
                 assert not pending.done()

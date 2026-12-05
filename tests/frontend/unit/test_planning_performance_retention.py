@@ -89,6 +89,67 @@ def test_api_hides_expired_diagnostics_even_before_cleanup(tmp_path, monkeypatch
         repository.close()
 
 
+def test_reading_retained_day_survives_neighbor_partition_cleanup(tmp_path, monkeypatch):
+    """The first retained DST day still loads if an expired UTC partition disappears."""
+    freeze_clock(monkeypatch, datetime(2026, 11, 7, 12, tzinfo=UTC))
+    repository = SqlPlanRepository(tmp_path)
+    documents = SqlDocuments(repository.engine, "planning")
+    history = performance.CalculationHistory(documents)
+    deadline = datetime(2026, 10, 24, 22, tzinfo=UTC)
+    expired = deadline - timedelta(seconds=1)
+    retained = (
+        datetime(2026, 10, 25, 0, 30, tzinfo=UTC),
+        datetime(2026, 10, 25, 1, 30, tzinfo=UTC),
+    )
+    for started in (expired, *retained):
+        history.record(capture(started), None, started, started, "planning_error")
+    exists, read_many, prune = documents.exists, documents.read_many, history.prune
+    key = "calculations-2026-10-24.json"
+    applied = False
+
+    def retire_partition():
+        """Remove the expired UTC partition exactly once at the simulated race."""
+        nonlocal applied
+        assert not applied
+        applied = prune(deadline)
+        assert applied and not exists(key)
+
+    def exists_after_cleanup(name):
+        """Report the partition present, then prune it before a separate read."""
+        present = exists(name)
+        if present and name == key:
+            retire_partition()
+        return present
+
+    def batch_after_cleanup(names):
+        """Prune the expired neighbor before the single snapshot read."""
+        assert key in names
+        retire_partition()
+        return read_many(names)
+
+    monkeypatch.setattr(performance.CalculationHistory, "prune", lambda self, before: False)
+    monkeypatch.setattr(documents, "exists", exists_after_cleanup)
+    monkeypatch.setattr(documents, "read_many", batch_after_cleanup)
+
+    async def scenario():
+        """Request the first retained local day and verify both repeated hours."""
+        app = web.Application()
+        performance.register(app, documents, lambda: "Europe/Amsterdam")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/v1/planning-performance?day=2026-10-25")
+            assert response.status == 200
+            value = await response.json()
+            assert [row["started_at"] for row in value["calculations"]] == [
+                instant.isoformat() for instant in retained
+            ]
+        assert applied
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        repository.close()
+
+
 def test_background_cleanup_runs_at_startup_and_while_idle(tmp_path, monkeypatch):
     """Startup removes expired diagnostics and the next local date cleans the boundary without another run."""
     clock = freeze_clock(monkeypatch, datetime(2026, 11, 18, 12, tzinfo=UTC))

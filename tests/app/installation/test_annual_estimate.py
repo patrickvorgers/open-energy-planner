@@ -73,3 +73,22 @@ def test_setup_estimate_requires_a_week_and_a_nonnegative_household_balance(
             "end": end,
             "extrapolated": True,
         }
+
+
+def test_setup_estimate_indexes_unbounded_meter_membership_once():
+    """Large valid Energy configurations need one membership scan and one balance scan."""
+
+    class MeterTerms(list):
+        """Count whole input traversals without a timing-dependent assertion."""
+
+        iterations = 0
+
+        def __iter__(self):
+            self.iterations += 1
+            return super().__iter__()
+
+    meters = [f"sensor.meter_{index}" for index in range(130)]
+    terms = MeterTerms({"entity_id": meter, "sign": 1} for meter in meters)
+    history = [{"entity_id": meter, "points": [[START, -1], [END, 6]]} for meter in meters]
+    assert annual_estimate(terms, history, now=NOW)["annual_kwh"] == 130 * 365
+    assert terms.iterations == 2
