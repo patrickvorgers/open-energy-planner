@@ -77,14 +77,14 @@ def _ready_transition(event, repository, number, base, head, client):
         raise VerificationError("GitHub Ready transition evidence unavailable")
     pr = result["data"]["repository"]["pullRequest"]
     nodes = pr["timelineItems"]["nodes"]
-    if (
-        pr["headRefOid"] != head
-        or pr["baseRefOid"] != base
-        or pr["isDraft"] is not False
-        or not nodes
-        or nodes[-1]["__typename"] != "ReadyForReviewEvent"
-        or _ready_timestamp(nodes[-1]["createdAt"]) != webhook_at
-        or (len(nodes) == 2 and _ready_timestamp(nodes[0]["createdAt"]) >= webhook_at)
+    current_revision = (pr["headRefOid"], pr["baseRefOid"], pr["isDraft"] is False)
+    if current_revision != (head, base, True):
+        raise VerificationError("Ready event is stale or its exact transition is ambiguous")
+    if not nodes or nodes[-1]["__typename"] != "ReadyForReviewEvent":
+        raise VerificationError("Ready event is stale or its exact transition is ambiguous")
+    observed_at = _ready_timestamp(nodes[-1]["createdAt"])
+    if observed_at != webhook_at or (
+        len(nodes) == 2 and _ready_timestamp(nodes[0]["createdAt"]) >= observed_at
     ):
         raise VerificationError("Ready event is stale or its exact transition is ambiguous")
     _require_no_later_candidate_label(pr["labelsApplied"], webhook_at)
@@ -376,13 +376,16 @@ def _repowise_report_evidence(output, state, findings):
 def _repowise_scan(checks, head, base, *, ready_at=None):
     """Return the latest matching scan, its README scope requirement and report evidence."""
     latest = latest_check(checks, "Repowise review", REPOWISE_APP_ID)
-    if (
-        ready_at is not None
-        and latest
-        and latest.get("status") in {"queued", "in_progress", "pending", "requested", "waiting"}
-    ):
-        raise ReadyCandidateParked
-    if not latest or latest.get("status") != "completed":
+    status = latest.get("status") if latest else None
+    if status != "completed":
+        if ready_at is not None and status in {
+            "queued",
+            "in_progress",
+            "pending",
+            "requested",
+            "waiting",
+        }:
+            raise ReadyCandidateParked
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
     conclusion = latest.get("conclusion")
     if conclusion not in {"success", "neutral"}:
@@ -396,21 +399,25 @@ def _repowise_scan(checks, head, base, *, ready_at=None):
         raise VerificationError("Missing or invalid RepoWise check output for this head and base")
     output = latest["output"]
     report = _repowise_report_evidence(output, state, findings)
-    if conclusion == "success" and state.get("status") != "skipped":
-        needs_scope = False
-    elif conclusion == "neutral" and _repowise_readme_skip(output, state):
-        needs_scope = True
-    else:
+    needs_scope = conclusion == "neutral"
+    acceptable_scope = (
+        _repowise_readme_skip(output, state) if needs_scope else state.get("status") != "skipped"
+    )
+    if not acceptable_scope:
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
-    completed_at = None
-    if ready_at is not None:
-        started_at = _ready_timestamp(latest.get("started_at"))
-        if started_at <= ready_at:
-            raise ReadyCandidateParked
-        completed_at = _ready_timestamp(latest.get("completed_at"))
-        if completed_at < started_at:
-            raise VerificationError("RepoWise completion precedes scan start")
+    completed_at = _ready_scan_completion(latest, ready_at) if ready_at is not None else None
     return latest["id"], needs_scope, report, completed_at
+
+
+def _ready_scan_completion(scan, ready_at):
+    """Prove the completed scan belongs to this Ready epoch and can be dispositioned."""
+    started_at = _ready_timestamp(scan.get("started_at"))
+    if started_at <= ready_at:
+        raise ReadyCandidateParked
+    completed_at = _ready_timestamp(scan.get("completed_at"))
+    if completed_at < started_at:
+        raise VerificationError("RepoWise completion precedes scan start")
+    return completed_at
 
 
 def _root_readme_blob(repository, revision, client):
