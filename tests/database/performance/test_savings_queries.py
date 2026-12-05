@@ -43,8 +43,8 @@ def test_three_year_period_query_aggregates_without_loading_all_detail(settlemen
     head, sample = retained_evaluation(docs)
     first, last = datetime(2022, 1, 1, tzinfo=UTC), datetime(2025, 1, 1, tzinfo=UTC)
     count = int((last - first).total_seconds() / 900)
-    for frames, evaluations in settlement_batches(sample, head["revision"], first, last):
-        with engine.begin() as connection:
+    with engine.begin() as connection:
+        for frames, evaluations in settlement_batches(sample, head["revision"], first, last):
             connection.execute(SETTLEMENT_FRAMES.insert(), frames)
             connection.execute(SETTLEMENT_EVALUATIONS.insert(), evaluations)
     begin = perf_counter()

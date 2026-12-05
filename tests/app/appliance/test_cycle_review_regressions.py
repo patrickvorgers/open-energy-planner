@@ -8,6 +8,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.service import ApplianceService, profile
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from tests.app.appliance.support import (
     ENTITY,
     NOW,
@@ -123,7 +124,7 @@ def test_interception_cannot_reopen_same_readiness_after_nonexecution_feedback(
     assert service.document(later, True, retry)["devices"][0]["request"] is None
     assert service.state["tasks"][ENTITY]["status"] == "execution_observed"
     with pytest.raises(ValueError):
-        service.claim(ENTITY, task_id, attempt["id"], later, True, retry)
+        service.claim(ENTITY, task_id, attempt["id"], StartAuthority(later, True, retry))
     with pytest.raises(ValueError, match="unresolved task"):
         service.submit(ENTITY, "second-readiness", later, later + timedelta(hours=3), later)
     service.cancel_task(ENTITY, task_id)

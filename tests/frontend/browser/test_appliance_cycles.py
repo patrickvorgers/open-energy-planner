@@ -6,6 +6,7 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import expect
 
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from tests.app.appliance.conftest import service as appliance_service_fixture
 from tests.app.appliance.support import (
     ENTITY,
@@ -562,7 +563,9 @@ def test_committed_cycle_execution_status_reaches_insights(app_page, cycle_servi
     cycle_service.tick(start, True, plan)
     data = cycle_service.read_view().document(start, True, plan)
     attempt = data["devices"][0]["request"]["attempt_id"]
-    assert cycle_service.claim(ENTITY, task["id"], attempt, start, True, plan)["authorized"]
+    assert cycle_service.claim(ENTITY, task["id"], attempt, StartAuthority(start, True, plan))[
+        "authorized"
+    ]
     page.route("**/v1/appliances", lambda route: route.fulfill(json=data))
     page.route(
         "**/v1/consumers?view=settings",
