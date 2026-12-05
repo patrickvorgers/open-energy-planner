@@ -136,6 +136,22 @@ def read_plan(profile):
     return plan
 
 
+def _export_image_ids(tags_by_target):
+    """Inspect all selected tags once and verify each target's shared image aliases."""
+    tags = [tag for group in tags_by_target.values() for tag in group]
+    if not tags:
+        return {}
+    images = json.loads(subprocess.check_output(["docker", "image", "inspect", *tags]))
+    ids_by_tag = {tag: image["Id"] for image in images for tag in image["RepoTags"]}
+    ids_by_target = {}
+    for target, group in tags_by_target.items():
+        identifiers = {ids_by_tag.get(f"{tag}:latest") for tag in group}
+        if len(identifiers) != 1 or None in identifiers:
+            raise RuntimeError("Shared image aliases do not identify the same build")
+        (ids_by_target[target],) = identifiers
+    return ids_by_target
+
+
 def export_images(profile):
     """Save built images with exact identities and publish machine and report-transfer outputs."""
     PREPARED.mkdir(parents=True, exist_ok=True)
@@ -144,18 +160,17 @@ def export_images(profile):
     plan["machines"] = machine_matrix(profile)
     plan["images"] = {}
     project = os.environ["COMPOSE_PROJECT_NAME"]
-    targets = sorted({image for lane in plan["lanes"] for image in lane_images(profile, lane)})
-    for target in targets:
-        aliases = [target, "db-tests", "provision-tests"] if target == "native" else [target]
-        tags = [f"{project}-{alias}" for alias in aliases]
-        identifiers = json.loads(subprocess.check_output(["docker", "image", "inspect", *tags]))
-        if len({image["Id"] for image in identifiers}) != 1:
-            raise RuntimeError("Shared image aliases do not identify the same build")
+    targets = sorted({image for machine in plan["machines"] for image in machine["images"]})
+    tags_by_target = {target: [f"{project}-{target}"] for target in targets}
+    if "native" in tags_by_target:
+        tags_by_target["native"].extend([f"{project}-db-tests", f"{project}-provision-tests"])
+    image_ids = _export_image_ids(tags_by_target)
+    for target, tags in tags_by_target.items():
         archive = PREPARED / f"{target}.tar"
         subprocess.run(["docker", "image", "save", "-o", str(archive), *tags], check=True)
         plan["images"][target] = {
             "sha256": file_digest(archive),
-            "image_id": identifiers[0]["Id"],
+            "image_id": image_ids[target],
             "tags": tags,
         }
     (PREPARED / "parallel-plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
