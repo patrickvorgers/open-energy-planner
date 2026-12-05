@@ -977,6 +977,7 @@ def test_appliance_work_profiles_attempts_and_rollback_share_active_backend(arch
     from datetime import timedelta
 
     from open_energy_planner.appliances.cycles.service import STATE_KEY, ApplianceService
+    from open_energy_planner.appliances.cycles.start_authority import StartAuthority
     from tests.app.appliance.test_appliances import ENTITY, START, scheduled, service
 
     engine, _root = archive
@@ -985,7 +986,7 @@ def test_appliance_work_profiles_attempts_and_rollback_share_active_backend(arch
     tasks.set_deadline_field(ENTITY, "date", "2026-10-25", "UTC", START + timedelta(days=1))
     tasks.set_deadline_field(ENTITY, "time", "06:00:00", "UTC", START + timedelta(days=1))
     current, plan, now = scheduled(tasks)
-    tasks.claim(ENTITY, current["id"], current["attempt"]["id"], now, True, plan)
+    tasks.claim(ENTITY, current["id"], current["attempt"]["id"], StartAuthority(now, True, plan))
     tasks.tick(now + timedelta(minutes=3), True, plan)
     reopened = ApplianceService(SqlDocuments(engine, "planning"), tasks.consumers)
     assert reopened.state["tasks"][ENTITY]["status"] == "start_not_confirmed"

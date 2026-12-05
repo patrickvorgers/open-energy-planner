@@ -102,11 +102,8 @@ def _charge(work, step, remaining, available_w):
         / SECONDS_PER_HOUR
     )
     power = min(work.maximum_w, max(0, int(available_w + REFERENCE_POWER_TOLERANCE_W)))
-    if (
-        power < work.minimum_w
-        or (work.control == "on_off" and power < work.maximum_w)
-        or remaining <= ENERGY_TOLERANCE_KWH
-    ):
+    minimum_w = work.maximum_w if work.control == "on_off" else work.minimum_w
+    if power < minimum_w or remaining <= ENERGY_TOLERANCE_KWH:
         power = 0.0
     rate = delivered_power(power, work.delivery_points) / WATTS_PER_KW
     duration = min(hours, remaining / rate) if rate else 0.0
