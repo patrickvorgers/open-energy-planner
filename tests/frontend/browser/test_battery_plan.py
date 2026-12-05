@@ -94,6 +94,66 @@ def test_retained_battery_chart_and_costs_use_one_saved_plan(app_page):
     assert page.request.get(original_url, headers=HEADERS).json() == original
 
 
+@pytest.mark.parametrize("app_site", ["battery_calibration_planning"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": width, "height": 900} for width in (1440, 390)],
+    indirect=True,
+)
+def test_planned_calibration_hold_colors_only_the_holding_battery(app_page):
+    """Show the solved, fractional hold as a solid magenta part of each battery chart."""
+    page, url = app_page
+    identity = open_plan(page, url)
+    plan = page.request.get(url + f"/v1/plans/{identity}", headers=HEADERS).json()
+    hold = plan["battery_calibration"]["battery"]
+    assert hold["estimated"] is True
+    assert hold["hold_hours"] == 2.375
+    assert "battery-2" not in plan["battery_calibration"]
+
+    page.locator("#battery-plan-panel > summary").click()
+    page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
+    images = Path("results/ci/calibration-hold-color")
+    images.mkdir(parents=True, exist_ok=True)
+    for chart_id in ("plan-chart", "battery-plan-chart"):
+        _assert_hold_chart(page, chart_id, hold)
+        canvas = page.locator(f"#{chart_id}")
+        canvas.evaluate("(element) => element.scrollIntoView({block: 'center', inline: 'nearest'})")
+        canvas.screenshot(path=str(images / f"{chart_id}-{page.viewport_size['width']}.png"))
+
+
+def _assert_hold_chart(page, chart_id, hold):
+    """Check the rendered line styles against the independently published hold window."""
+    state = page.evaluate(
+        """({chartId, hold}) => {
+            const chart = Chart.getChart(chartId);
+            const end = Date.parse(hold.hold_until);
+            const start = end - 2.375 * 60 * 60 * 1000;
+            const lines = chart.data.datasets
+                .map((dataset, index) => ({dataset, index}))
+                .filter(({dataset}) => dataset.yAxisID === 'soc');
+            return lines.map(({dataset, index}) => ({
+                label: dataset.label,
+                solid: dataset.borderDash.length === 0,
+                colored: chart.getDatasetMeta(index).dataset.segments.flatMap(({start, end, style}) =>
+                    style?.borderColor === '#b02673' ? [[dataset.data[start].x, dataset.data[end].x]] : []),
+                edge: chart.getDatasetMeta(index).dataset.segments.some(segment =>
+                    dataset.data[segment.start].x < end && dataset.data[segment.end].x > end &&
+                    Object.prototype.toString.call(segment.style?.borderColor) === '[object CanvasGradient]'),
+                start,
+                end,
+            }));
+        }""",
+        {"chartId": chart_id, "hold": hold},
+    )
+    home = next(line for line in state if line["label"] == "Example home battery: SoC")
+    garage = next(line for line in state if line["label"] == "Example garage battery: SoC")
+    assert home["solid"] and garage["solid"]
+    assert home["colored"] and home["edge"]
+    assert home["colored"][0][0] == home["start"]
+    assert all(home["start"] <= start < end <= home["end"] for start, end in home["colored"])
+    assert not garage["colored"] and not garage["edge"]
+
+
 def _open_battery_plan(page, images):
     """Keep the chart lazy until a keyboard or touch action opens the Battery plan."""
     panel = page.locator(".optimizer-scenario #battery-plan-panel")
