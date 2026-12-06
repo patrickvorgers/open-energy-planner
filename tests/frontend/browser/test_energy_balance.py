@@ -622,16 +622,12 @@ def test_incomplete_first_flow_keeps_metadata_names_gap_and_later_inspection(app
     page.get_by_label("Inspect planning time", exact=True).focus()
     page.keyboard.press("ArrowRight")
     expect(page.get_by_label("Inspect planning time", exact=True)).to_have_value("1")
-    page.get_by_text("Energy balance and source details", exact=True).click()
-    balance = (
-        page.locator("#inspect-values")
-        .get_by_role("heading", name="Installation energy balance", exact=True)
-        .locator("..")
+    converter = page.locator("#interval-evidence .evidence-inverter-group").first
+    balance = converter.get_by_role("heading", name="AC/DC flows and losses", exact=True).locator(
+        ".."
     )
     discharge = balance.get_by_text("Battery discharge: DC", exact=True)
     assert discharge.evaluate("term => term.nextElementSibling.textContent") == "4 kW"
-    soc = balance.get_by_text("Home battery: SoC", exact=True)
-    assert soc.evaluate("term => term.nextElementSibling.textContent") == "0.0 %"
     if missing == "interval":
         assert page.evaluate(
             "Chart.getChart(document.getElementById('energy-chart')).data.datasets[0].data.slice(0,2).map(point => point.y)"

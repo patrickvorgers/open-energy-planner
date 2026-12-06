@@ -337,8 +337,8 @@ function separateSolarInverters({inverters, units, sources}) {
 }
 
 /** Build one group per battery converter and keep only batteries attached to that converter. */
-function converterGroups({inverters, units}) {
-    return inverters.filter(inverter => units.some(unit => unit.inverter_id === inverter.inverter_id))
+function converterGroups({inverters, units}, allConverters) {
+    return inverters.filter(inverter => allConverters || units.some(unit => unit.inverter_id === inverter.inverter_id))
         .map((inverter, index) => ({
             id: inverter.inverter_id, inverter, name: `Battery converter ${index + 1}`,
             units: units.filter(unit => unit.inverter_id === inverter.inverter_id)
@@ -356,13 +356,13 @@ function balanceGroup(group, inventory, projection, acSolar) {
 }
 
 /** Project the saved plan into one installation AC balance and separate battery converter groups. */
-export function energyBalances(plan, labels) {
+export function energyBalances(plan, labels, {allConverters = false} = {}) {
     const problem = plan.input_snapshot?.problem || {};
     const intervals = problem.intervals || [];
     const inventory = {units: problem.batteries || [], sources: problem.pv_sources || [], inverters: problem.inverters || []};
     const consumption = deviceContributions(plan, intervals, labels);
     const projection = {plan, problem, intervals, labels, consumption};
     const acSolar = separateSolarInverters(inventory);
-    const groups = [{id: "plant", name: "Installation energy balance", units: inventory.units}, ...converterGroups(inventory)];
+    const groups = [{id: "plant", name: "Installation energy balance", units: inventory.units}, ...converterGroups(inventory, allConverters)];
     return groups.map(group => balanceGroup(group, inventory, projection, acSolar));
 }

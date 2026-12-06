@@ -1492,7 +1492,7 @@ def test_plan_evidence_is_readable_original_and_follows_selected_interval(app_pa
     expect(panel).to_be_visible()
     expect(panel).to_contain_text("Discharge power limit reached")
     expect(panel).to_contain_text("25.0 %")
-    price_card = panel.locator("article").filter(has_text="Forecast and original prices")
+    price_card = panel.get_by_role("heading", name="Electricity rates", exact=True).locator("..")
     expect(price_card).to_contain_text("0.30 EUR/kWh")
     expect(price_card).to_contain_text("Published")
     expect(page.locator("#plan-evidence-panel")).to_contain_text(
@@ -1570,7 +1570,7 @@ def test_evidence_loading_failure_and_retry_do_not_show_stale_values(app_page):
     page.get_by_role("button", name="Refresh overview", exact=True).click()
     expect(page.locator("#overview-status")).to_contain_text("Connected")
     expect(page.locator("#inspect-time")).to_be_enabled()
-    expect(page.locator("#interval-evidence")).to_contain_text("Forecast and original prices")
+    expect(page.locator("#interval-evidence")).to_contain_text("Electricity rates")
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

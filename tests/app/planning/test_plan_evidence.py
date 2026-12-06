@@ -33,6 +33,7 @@ def original_plan():
                     "start": START.isoformat(),
                     "end": (START + timedelta(minutes=15)).isoformat(),
                     "price_kind": "published",
+                    "native_resolution_minutes": 60,
                 }
             ],
         },
@@ -74,6 +75,7 @@ def test_evidence_preserves_original_inputs_and_never_claims_causation():
     assert interval["Export rate before conditional bonuses"] == -0.1
     assert interval["End SoC"] == 75
     assert interval["Market price evidence"] == "Published"
+    assert interval["Native resolution"] == 60
     notes = [note for item in result["intervals"][0]["cards"] for note in item["observations"]]
     assert notes == ["Charge power limit reached in this interval."]
     assert "because" not in json.dumps(result).lower()
@@ -95,8 +97,9 @@ def test_original_summary_and_interval_cards_keep_their_order():
         "Original expected financial components",
     ]
     assert [card["title"] for card in result["intervals"][0]["cards"]] == [
-        "Forecast and original prices: Selected interval",
-        "Household forecast: This interval",
+        "Forecast inputs",
+        "Electricity rates",
+        "Household forecast",
         "Planned grid exchange: AC",
         "House battery: Planned battery",
         "South roof: Solar",
@@ -145,9 +148,7 @@ def test_active_household_model_is_visible_per_interval_and_whole_plan(model, la
         item for item in result["summary"] if item["title"] == "Household forecast: Whole period"
     )
     selected = next(
-        item
-        for item in result["intervals"][0]["cards"]
-        if item["title"] == "Household forecast: This interval"
+        item for item in result["intervals"][0]["cards"] if item["title"] == "Household forecast"
     )
     for item in (whole, selected):
         assert label in facts([item])["Forecast model"]
@@ -208,7 +209,7 @@ def test_whole_horizon_totals_are_distinct_from_selected_quarter():
     assert totals["Available solar forecast: DC"] == 3
     assert totals["Total charge: DC terminal"] == 2
     assert totals["Final SoC"] == 100
-    assert facts(result["intervals"][0]["cards"])["Household demand: AC: This interval"] == 0.5
+    assert facts(result["intervals"][0]["cards"])["Household demand: AC"] == 0.5
 
 
 def test_missing_flows_keep_interval_indices_and_never_become_zero():
@@ -222,7 +223,7 @@ def test_missing_flows_keep_interval_indices_and_never_become_zero():
     assert result["intervals"][1]["start"] == second["start"]
     assert result["intervals"][1]["issue"]
     assert "Import" not in facts(result["intervals"][1]["cards"])
-    assert facts(result["intervals"][1]["cards"])["Household demand: AC: This interval"] == 0.5
+    assert facts(result["intervals"][1]["cards"])["Household demand: AC"] == 0.5
 
 
 @pytest.mark.parametrize(
@@ -241,7 +242,7 @@ def test_partial_device_records_remain_readable(collection, key, label):
     result = evidence(plan)["intervals"][0]
     assert result["issue"]
     assert facts(result["cards"])[label] is None
-    assert facts(result["cards"])["Household demand: AC: This interval"] == 0.5
+    assert facts(result["cards"])["Household demand: AC"] == 0.5
 
 
 @pytest.mark.parametrize("strategy", ["minimize cost", "minimize consumption"])
@@ -532,7 +533,7 @@ def test_household_label_excludes_service_energy_added_to_physical_context():
     physical = problem(pv_kwh=1.5, load_kwh=0.7)
     before = deepcopy(plan)
     rows = facts(interval_evidence(plan, physical, 0)["cards"])
-    assert rows["Household demand: AC: This interval"] == 0.5
+    assert rows["Household demand: AC"] == 0.5
     assert plan == before
 
 

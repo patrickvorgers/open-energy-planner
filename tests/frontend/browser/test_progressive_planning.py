@@ -144,19 +144,14 @@ def _assert_lazy_interval_evidence(page, evidence, captures):
     page.locator("#plan-evidence-panel").screenshot(
         path=str(captures / f"evidence-loading-{page.viewport_size['width']}.png")
     )
-    technical = page.locator("#inspect-values > details")
-    summary = technical.locator("summary")
-    summary.focus()
-    summary.press("Enter")
+    slider = page.locator("#inspect-time")
+    slider.focus()
     pending = evidence.pop()
     pending.fulfill(response=pending.fetch())
     expect(page.locator("#plan-evidence")).to_contain_text("Initial stored energy")
     expect(page.locator("#plan-evidence")).not_to_contain_text("Forecast version")
-    expect(page.locator("#interval-evidence")).to_contain_text("Forecast and original prices")
-    expect(summary).to_be_focused()
-    expect(technical).to_have_attribute("open", "")
-    summary.press("Enter")
-    expect(technical).not_to_have_attribute("open", "")
+    expect(page.locator("#interval-evidence")).to_contain_text("Forecast inputs")
+    expect(slider).to_be_focused()
     page.get_by_text("Understand this plan", exact=True).click()
     page.get_by_text("Understand this plan", exact=True).click()
     wait_for_product_reads(page)
@@ -349,7 +344,7 @@ def test_compact_planning_preserves_commands_costs_and_original_archive(app_page
     expect(page.locator("#plan-evidence")).to_contain_text("Initial stored energy")
     expect(page.locator("#plan-evidence")).not_to_contain_text("Forecast version")
     page.get_by_text("Selected interval details", exact=True).click()
-    expect(page.locator("#interval-evidence")).to_contain_text("Forecast and original prices")
+    expect(page.locator("#interval-evidence")).to_contain_text("Forecast inputs")
     expect(page.locator("#interval-evidence")).not_to_contain_text("Forecast version")
     expect(page.get_by_role("heading", name="Detailed interval values", exact=True)).to_be_visible()
     page.locator("#inspect-time").press("Home")
@@ -383,82 +378,69 @@ def expect_compact_cost_disclosures(page):
 
 
 def assert_keyboard_interval_evidence(page, original):
-    """Focus reveals the same original values, native resolution and source groups."""
-    values = page.locator("#inspect-values")
-    expect(
-        values.get_by_role(
-            "heading", name="Forecast and original prices: Selected interval", exact=True
-        )
-    ).to_be_visible()
+    """Keep archived tariff and inverter evidence in the same keyboard-readable interval."""
+    values = page.locator("#interval-evidence")
+    expect(values.get_by_role("heading", name="Forecast inputs", exact=True)).to_be_visible()
+    expect(values.get_by_text("Household demand: AC", exact=True)).to_be_visible()
+    expect(values.get_by_text("Available solar: DC", exact=True)).to_be_visible()
     expect(values.get_by_text("Stored energy", exact=True)).to_be_visible()
-    technical = values.locator("details")
-    expect(technical.get_by_text("Installation energy balance", exact=True)).not_to_be_visible()
+    expect(values.get_by_text(": This interval")).to_have_count(0)
+    rates = values.get_by_role("heading", name="Electricity rates").locator("..")
+    expect(rates.get_by_text("Native resolution", exact=True)).to_be_visible()
+    expect(rates.get_by_text("Market price evidence", exact=True)).to_be_visible()
+    expect(values.locator("details")).to_have_count(0)
+    expect(page.get_by_text("Energy balance and source details", exact=True)).to_have_count(0)
+    solar = values.get_by_role("region").filter(has_text="Example AC roof")
+    expect(solar).to_have_count(1)
+    expect(solar.get_by_role("heading", name="AC/DC flows and losses")).to_have_count(0)
     for control in page.locator(".inspector summary, #inspect-time").all():
         assert control.bounding_box()["height"] >= 44
-    if page.viewport_size["width"] < 500:
-        summary = technical.locator("summary")
-        summary.scroll_into_view_if_needed()
-        bounds = summary.bounding_box()
-        page.touchscreen.tap(bounds["x"] + 10, bounds["y"] + bounds["height"] - 2)
-        expect(technical.get_by_text("Installation energy balance", exact=True)).to_be_visible()
-        summary.press("Enter")
-        expect(technical.get_by_text("Installation energy balance", exact=True)).not_to_be_visible()
-    technical.locator("summary").focus()
-    technical.locator("summary").press("Enter")
-    expect(technical.get_by_text("Installation energy balance", exact=True)).to_be_visible()
-    expect(technical.get_by_text("Native resolution", exact=True)).to_be_visible()
-    expect(page.locator("#inspect-time")).to_have_value("0")
-    page.locator("#inspect-time").press("ArrowRight")
-    expect(page.locator("#inspect-time")).to_have_value("1")
-    expect(page.locator("#inspect-time")).to_be_focused()
-    expect(technical).to_have_attribute("open", "")
-    groups = page.locator("#interval-evidence .evidence-inverter-group")
+    assert_inverter_group_identity(values, original)
+    inspect = page.locator("#inspect-time")
+    inspect.press("ArrowRight")
+    expect(inspect).to_have_value("1")
+    expect(inspect).to_be_focused()
+    inspect.evaluate("input => {input.value = 48; input.dispatchEvent(new Event('input'));}")
+    technical = solar.get_by_role("heading", name="AC/DC flows and losses").locator("..")
+    expect(technical.get_by_text("Converter output to AC", exact=True)).to_be_visible()
+    expect(technical.get_by_text("Conversion losses", exact=True)).to_be_visible()
+    expect(technical.get_by_text("-0.2 kW", exact=True)).to_be_visible()
+    expect(technical.get_by_text("Battery charge: DC", exact=True)).to_have_count(0)
+    expect(technical.get_by_text("AC supply to converter", exact=True)).to_have_count(0)
+
+
+def assert_inverter_group_identity(values, original):
+    """Match both PV-only and battery inverter cards to the original archive."""
+    groups = values.locator(".evidence-inverter-group")
     assert groups.count() == len(original["input_snapshot"]["problem"]["inverters"])
     for inverter_index, inverter in enumerate(original["input_snapshot"]["problem"]["inverters"]):
-        group = page.locator("#interval-evidence").get_by_role(
-            "region", name=f"Inverter {inverter_index + 1}", exact=True
-        )
+        group = values.get_by_role("region", name=f"Inverter {inverter_index + 1}", exact=True)
         for source in original["input_snapshot"]["problem"]["pv_sources"]:
             if source["inverter_id"] == inverter["inverter_id"]:
                 expect(group).to_contain_text(original["comparison_names"][source["source_id"]])
 
 
 def capture_compact_planning(page):
-    """Capture the full reference plan and its open disclosures at the current width."""
+    """Capture the full reference plan and its selected interval at the current width."""
     captures = Path("results/ci/compact-planning")
     captures.mkdir(parents=True, exist_ok=True)
     page.evaluate("document.fonts.ready")
-    page.screenshot(
-        path=str(captures / f"planning-{page.viewport_size['width']}.png"), full_page=True
-    )
-    if page.viewport_size["width"] < 500:
-        page.set_viewport_size({"width": 390, "height": 1700})
+    width = page.viewport_size["width"]
+    page.screenshot(path=str(captures / f"planning-{width}.png"), full_page=True)
+    if width < 500:
+        page.set_viewport_size({"width": width, "height": 1700})
     panel = page.locator("#plan-evidence-panel")
     panel.evaluate("element => element.scrollIntoView({block:'center'})")
-    panel.screenshot(path=str(captures / f"commands-{page.viewport_size['width']}.png"))
-    page.locator("#inspect-time").evaluate(
-        "input => {input.value = Math.min(48, Number(input.max)); input.dispatchEvent(new Event('input', {bubbles:true}));}"
-    )
+    panel.screenshot(path=str(captures / f"commands-{width}.png"))
     selected = page.locator("#interval-evidence-panel")
-    technical = page.locator("#inspect-values > details")
-    technical.locator("summary").click()
-    if page.viewport_size["width"] < 500:
+    if width < 500:
         page.set_viewport_size(
-            {"width": 390, "height": int(selected.bounding_box()["height"]) + 200}
+            {"width": width, "height": int(selected.bounding_box()["height"]) + 200}
         )
         selected.evaluate(
             "element => window.scrollTo(0, window.scrollY + element.getBoundingClientRect().top - 100)"
         )
-    selected.screenshot(path=str(captures / f"interval-{page.viewport_size['width']}.png"))
-    technical.locator("summary").click()
-    if page.viewport_size["width"] < 500:
-        page.set_viewport_size(
-            {"width": 390, "height": int(selected.bounding_box()["height"]) + 200}
-        )
-        selected.evaluate(
-            "element => window.scrollTo(0, window.scrollY + element.getBoundingClientRect().top - 100)"
-        )
-    selected.screenshot(path=str(captures / f"technical-{page.viewport_size['width']}.png"))
+    selected.screenshot(path=str(captures / f"interval-{width}.png"))
 
 
 @pytest.mark.parametrize("app_site", ["solar_boundaries"], indirect=True)
@@ -591,9 +573,7 @@ def test_archived_appliance_cycle_remains_visible_after_interval_evidence_arrive
     page.get_by_text("Understand this plan", exact=True).click()
     page.get_by_text("Selected interval details", exact=True).click()
     values = page.locator("#interval-evidence")
-    expect(
-        values.get_by_role("heading", name="Household forecast: This interval", exact=True)
-    ).to_be_visible()
+    expect(values.get_by_role("heading", name="Household forecast", exact=True)).to_be_visible()
     appliance = values.locator("article").filter(
         has=page.get_by_role("heading", name="Example scheduled appliance", exact=True)
     )
@@ -664,5 +644,5 @@ def test_missing_physical_evidence_retains_original_solar_command_and_household_
         )
         == "Not recorded"
     )
-    recorded = values.get_by_text("Household demand: AC: This interval", exact=True)
+    recorded = values.get_by_text("Household demand: AC", exact=True)
     assert recorded.evaluate("term => term.nextElementSibling.textContent") == "0.113 kWh"
