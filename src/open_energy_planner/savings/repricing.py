@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -403,20 +404,17 @@ class PlanValuations:
             return
         rows = self.plans.list_plans(limit=REPRICING_BATCH_SIZE, before=queue["before"])
         versions = self._archive_contract_versions(rows)
-        valued = reused = failed = 0
-        for row in rows:
-            if versions.get(row["plan_id"]) == contract.version:
-                continue
-            result = self._process_plan(row, contract, book, now)
-            valued += result == "valued"
-            reused += result == "reused"
-            failed += result == "failed"
+        outcomes = Counter(
+            self._process_plan(row, contract, book, now)
+            for row in rows
+            if versions.get(row["plan_id"]) != contract.version
+        )
         queue.update(
             before=rows[-1]["plan_id"] if rows else queue["before"],
             complete=len(rows) < REPRICING_BATCH_SIZE,
         )
         self.documents.write("repricing.json", queue)
-        if valued and self.events:
+        if outcomes["valued"] and self.events:
             with self.events.thread_attempt(
                 "contract-valuations",
                 "settlement",
@@ -426,7 +424,8 @@ class PlanValuations:
                 self.events.finish_thread(
                     activity,
                     Outcome.COMPLETED,
-                    f"Updated {valued} plan valuations. Reused {reused}. Failed {failed}.",
+                    f"Updated {outcomes['valued']} plan valuations. "
+                    f"Reused {outcomes['reused']}. Failed {outcomes['failed']}.",
                     usable=True,
                 )
 
@@ -462,15 +461,7 @@ class PlanValuations:
                 raise ValueError("Archived plan unavailable")
             prepared = _repricing_inputs(plan, contract, book)
             _, counters = prepared
-            previous = self.latest(plan_id)
-            latest = previous["valuation"] or {}
-            if (
-                latest.get("contract_version") == contract.version
-                and latest.get("method") == METHOD
-                and latest.get("initial_counters") == counters
-            ):
-                if (previous["valuation_status"] or {}).get("issue"):
-                    self._clear_issue(plan_id, contract.version)
+            if self._reuse_latest(plan_id, contract.version, counters):
                 return "reused"
             name = "valuation-" + key([plan_id, contract.version, METHOD, counters]) + ".json"
             result = None
@@ -494,6 +485,20 @@ class PlanValuations:
             return "failed"
         self._publish_valuation(plan_id, contract.version, name, result)
         return "valued" if result is not None else "reused"
+
+    def _reuse_latest(self, plan_id, contract_version, counters):
+        """Keep a matching valuation, including results saved before effective keys."""
+        previous = self.latest(plan_id)
+        latest = previous["valuation"] or {}
+        if (
+            latest.get("contract_version") != contract_version
+            or latest.get("method") != METHOD
+            or latest.get("initial_counters") != counters
+        ):
+            return False
+        if (previous["valuation_status"] or {}).get("issue"):
+            self._clear_issue(plan_id, contract_version)
+        return True
 
     def _save_failure(self, plan_id, contract_version, now, error):
         """Record the failed attempt without changing the last successful valuation."""
