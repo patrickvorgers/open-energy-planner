@@ -235,14 +235,19 @@ Household demand and available solar describe original forecast inputs before th
 
 The **Price inputs** chart follows the selected latest or historical plan and shows its frozen prices. Newly received prices and changed contract rules appear when a new plan uses them. Without a plan, the same graph is explicitly labelled **Current tariff preview** and uses cached market prices with saved rules. Solid lines identify published prices and dotted lines identify forecast prices. A forecast price is not a later published settlement price. Conditional export bonus revenue can depend on eligibility and remaining allowance, so a preview rate is not a promise that every exported kWh earns it.
 
-The green lower edge marks each day's twelve cheapest spot-price quarters.
-The orange upper edge marks its twelve most expensive. Both the plan and the
-current tariff preview use the same complete calendar day in the installation
-timezone, including elapsed quarters. The first complete day of published
-prices fixes both selections permanently, including after restart. Changing the
-plan or the chart range only changes which marks are visible. Equal prices use
-chronological order and the two groups are disjoint. A complete day containing
-forecast prices shows provisional marks, which can move as new prices arrive.
+The green lower edge marks each day's cheapest spot-price quarters. The orange
+upper edge marks its most expensive quarters. Each group starts with twelve
+quarters and includes every quarter tied at the cutoff spot price, before
+display rounding. If every quarter has the same price, both edges mark the
+whole day. The **Cheapest spot-price quarters** and **Most expensive spot-price quarters** legend
+labels identify the two marks across the chart.
+
+Both the plan and the current tariff preview use the same complete calendar day
+in the installation timezone, including elapsed quarters. The first complete set
+of published prices is retained through restarts and later price corrections.
+Changing the plan or chart range changes which marks are visible. A complete
+day containing forecast prices shows provisional marks, which can move as new
+prices arrive.
 Incomplete days and older days without retained evidence show no marks. The
 tooltip names the spot-price selection and its status. Plan prices and tariff
 provenance continue to come from the selected plan.

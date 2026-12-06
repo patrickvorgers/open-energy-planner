@@ -58,9 +58,10 @@ Expiry and lead buckets use the refresh instant independently of the delivery
 day's start. Each touched installation-calendar day is sampled on UTC quarters,
 preserving 23/25-hour DST days. Elapsed quarter evidence survives rolling source
 replacement. Expired forecasts cannot fill future quarters. Gaps never become zero.
-A complete day selects twelve lowest and twelve highest spot market quarters.
-Equal prices use chronological order, excluding the selected lowest quarters from
-the highest set. Source edges inside a quarter use its duration-weighted rate.
+A complete day selects the lowest and highest spot-market quarters independently.
+Each selection includes every quarter tied at its twelfth price, ordered by UTC
+start within each tie. The selections can overlap when both cutoffs have the
+same price. Source edges inside a quarter use its duration-weighted rate.
 Contract formulas, bonuses and browser calculations do not affect this ranking.
 
 Incomplete days retain available quarters without a ranking. Complete days with
@@ -72,9 +73,11 @@ eviction. Keys include area, EUR currency, installation timezone and date.
 
 Authenticated `GET /v1/prices/daily?start=<instant>&end=<instant>` reads precomputed
 documents for at most four touched local dates. Both instants require timezones.
-Defaults cover the current planning horizon. The route does not fetch, write,
-rank or reprice plans. The Planning chart paints the same whole-day selections in original plans and
-the current preview. Its screen-reader description identifies provisional and
+Defaults cover the current planning horizon. The read derives both selections
+from the stored quarter prices, including for older documents. No source fetch,
+write or plan repricing is involved. The Planning chart paints the same
+whole-day selections in original plans and the current preview. Its
+screen-reader description identifies provisional and
 final quarters. The existing overview
 poll refreshes daily selections even when the selected current or historical plan
 does not change. Unchanged daily evidence preserves the chart. Existing plan prices
