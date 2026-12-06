@@ -2,7 +2,7 @@
 
 import json
 import logging
-from contextlib import nullcontext
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
@@ -11,6 +11,7 @@ from hashlib import sha256
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
+from ..activities.events import Outcome
 from ..contracts.compilation import BonusCompiler
 from ..contracts.export_meter import export_identity
 from ..contracts.model import TariffEvidence
@@ -330,14 +331,21 @@ def _reprice_inventory(plan, adjusted, original_reference, totals):
         costs["economic_cost"] = costs["grid_cash"] + costs["wear"] - costs["inventory_change"]
 
 
-def reprice(plan, contract, book, now):
+def _repricing_inputs(plan, contract, book):
+    """Resolve the actual and reference counter balances used by this original plan."""
+    reference = _original_reference(plan)
+    actual, baseline = initial_counters(plan, contract, book, reference)
+    return reference, {"ems": actual, "reference": baseline}
+
+
+def reprice(plan, contract, book, now, *, prepared=None):
     """Price identical original EMS/reference quantities using corrected rules, original prices and revalued inventory."""
     problem = physical_context(plan)
     adjusted, tariffs = corrected_problem(plan, contract)
-    original_reference = _original_reference(plan)
-    actual_counters, reference_counters = initial_counters(plan, contract, book, original_reference)
-    counters = {"ems": actual_counters, "reference": reference_counters}
-    starting_counters = {name: dict(values) for name, values in counters.items()}
+    original_reference, starting_counters = (
+        _repricing_inputs(plan, contract, book) if prepared is None else prepared
+    )
+    counters = {name: dict(values) for name, values in starting_counters.items()}
     bill_interval = _archived_billing(plan, contract, tariffs)
     expected_intervals = zip(problem.intervals, plan["expected_flows"], strict=True)
     totals = _reprice_flow_costs(expected_intervals, bill_interval, original_reference, counters)
@@ -388,21 +396,43 @@ class PlanValuations:
         """Reprice newest plans first, at most twenty per round. Never replace a successful result with failure."""
         if contract is None:
             return
-        generation = key([contract.version, book.version if book else None, METHOD])
+        generation = key(
+            [contract.version, book.version if book else None, METHOD, "effective-inputs"]
+        )
         queue = self._queue_for(generation)
         if queue["complete"]:
             return
         rows = self.plans.list_plans(limit=REPRICING_BATCH_SIZE, before=queue["before"])
         versions = self._archive_contract_versions(rows)
-        for row in rows:
-            if versions.get(row["plan_id"]) == contract.version:
-                continue
-            self._process_plan(row, contract, book, now, generation)
-        queue.update(
-            before=rows[-1]["plan_id"] if rows else queue["before"],
-            complete=len(rows) < REPRICING_BATCH_SIZE,
-        )
-        self.documents.write("repricing.json", queue)
+        outcomes = Counter()
+        try:
+            for row in rows:
+                if versions.get(row["plan_id"]) != contract.version:
+                    outcomes[self._process_plan(row, contract, book, now)] += 1
+            queue.update(
+                before=rows[-1]["plan_id"] if rows else queue["before"],
+                complete=len(rows) < REPRICING_BATCH_SIZE,
+            )
+            self.documents.write("repricing.json", queue)
+        finally:
+            self._summarize_successes(outcomes)
+
+    def _summarize_successes(self, outcomes):
+        """Report committed valuations even if a later archive operation interrupted the batch."""
+        if outcomes["valued"] and self.events:
+            with self.events.thread_attempt(
+                "contract-valuations",
+                "settlement",
+                "Recalculate plan values",
+                failure=REPRICING_ACTIVITY_FAILURE,
+            ) as activity:
+                self.events.finish_thread(
+                    activity,
+                    Outcome.COMPLETED,
+                    f"Updated {outcomes['valued']} plan valuations. "
+                    f"Reused {outcomes['reused']}. Failed {outcomes['failed']}.",
+                    usable=True,
+                )
 
     def _queue_for(self, generation):
         """Resume the saved cursor only for the same contract and counter generation."""
@@ -426,54 +456,66 @@ class PlanValuations:
                     continue
         return versions
 
-    def _process_plan(self, row, contract, book, now, generation):
-        """Save an immutable result and advance its pointer only after a successful valuation."""
-        context = plan_activity_context(row)
-        activity_context = (
-            self.events.thread_attempt(
-                "contract-valuations",
-                "settlement",
-                "Recalculate plan value",
-                context=context,
-                failure=REPRICING_ACTIVITY_FAILURE,
-            )
-            if self.events
-            else nullcontext()
-        )
-        with activity_context as activity:
-            plan_id = row["plan_id"]
-            try:
-                plan = self.plans.get_plan(plan_id)
-                if plan is None:
-                    raise ValueError("Archived plan unavailable")
-                context = plan_activity_context(plan)
-                result = reprice(plan, contract, book, now)
+    def _process_plan(self, row, contract, book, now):
+        """Reuse matching evidence while keeping failures separate from the last successful result."""
+        plan_id = row["plan_id"]
+        plan = None
+        try:
+            plan = self.plans.get_plan(plan_id)
+            if plan is None:
+                raise ValueError("Archived plan unavailable")
+            prepared = _repricing_inputs(plan, contract, book)
+            _, counters = prepared
+            if self._reuse_latest(plan_id, contract.version, counters):
+                return "reused"
+            name = "valuation-" + key([plan_id, contract.version, METHOD, counters]) + ".json"
+            result = None
+            if self.documents.exists(name):
+                cached = self.documents.read(name)
+                if (
+                    not self._matches_inputs(cached, contract.version, counters)
+                    or cached["plan_id"] != plan_id
+                ):
+                    raise ValueError("Archived valuation does not match the plan inputs")
+            else:
+                result = reprice(plan, contract, book, now, prepared=prepared)
                 result = json.loads(
                     json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
                 )
-            except (ValueError, KeyError, TypeError) as error:
-                self._save_failure(plan_id, contract.version, now, error)
-                if activity:
-                    from ..activities.events import Outcome
-
-                    self.events.finish_thread(
-                        activity,
-                        Outcome.FAILED,
-                        REPRICING_ACTIVITY_FAILURE,
-                        context=context,
-                    )
-                return
-            self._publish_valuation(plan_id, generation, result)
-            if activity:
-                from ..activities.events import Outcome
-
-                self.events.finish_thread(
-                    activity,
-                    Outcome.COMPLETED,
-                    "The updated plan valuation was saved. The original plan remains unchanged.",
-                    usable=True,
+        except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
+            self._save_failure(plan_id, contract.version, now, error)
+            if self.events:
+                context = plan_activity_context(plan or row)
+                with self.events.thread_attempt(
+                    "contract-valuations",
+                    "settlement",
+                    "Recalculate plan value",
                     context=context,
-                )
+                    failure=REPRICING_ACTIVITY_FAILURE,
+                ) as activity:
+                    self.events.finish_thread(activity, Outcome.FAILED, REPRICING_ACTIVITY_FAILURE)
+            return "failed"
+        self._publish_valuation(plan_id, contract.version, name, result)
+        return "valued" if result is not None else "reused"
+
+    def _reuse_latest(self, plan_id, contract_version, counters):
+        """Keep a matching valuation, including results saved before effective keys."""
+        previous = self.latest(plan_id)
+        if not self._matches_inputs(previous["valuation"], contract_version, counters):
+            return False
+        if (previous["valuation_status"] or {}).get("issue"):
+            self._clear_issue(plan_id, contract_version)
+        return True
+
+    @staticmethod
+    def _matches_inputs(valuation, contract_version, counters):
+        """Compare the effective inputs recorded with a successful valuation."""
+        return (
+            isinstance(valuation, dict)
+            and valuation.get("contract_version") == contract_version
+            and valuation.get("method") == METHOD
+            and valuation.get("initial_counters") == counters
+        )
 
     def _save_failure(self, plan_id, contract_version, now, error):
         """Record the failed attempt without changing the last successful valuation."""
@@ -491,18 +533,20 @@ class PlanValuations:
             },
         )
 
-    def _publish_valuation(self, plan_id, generation, result):
+    def _clear_issue(self, plan_id, contract_version):
+        """Clear an earlier failed correction after a result is available."""
+        self.documents.write(
+            "valueissue-" + key(plan_id) + ".json",
+            {"contract_version": contract_version, "issue": None},
+        )
+
+    def _publish_valuation(self, plan_id, contract_version, name, result):
         """Publish the immutable value and its success pointer in one transaction."""
-        plan_key = key(plan_id)
-        name = "valuation-" + key([plan_id, generation]) + ".json"
         with self.documents.transaction():
-            if not self.documents.exists(name):
+            if result is not None:
                 self.documents.write(name, result)
-            self.documents.write("planvalue-" + plan_key + ".json", name)
-            self.documents.write(
-                "valueissue-" + plan_key + ".json",
-                {"contract_version": result["contract_version"], "issue": None},
-            )
+            self.documents.write("planvalue-" + key(plan_id) + ".json", name)
+            self._clear_issue(plan_id, contract_version)
 
     def latest(self, plan_id):
         """Read the latest successful repricing separately from the latest attempted correction."""
