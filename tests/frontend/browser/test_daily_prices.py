@@ -356,9 +356,8 @@ def _fixture_dst_quarters(start, count, status):
     return rows, missing
 
 
-def _route_dst_price_preview(page, now, selection):
-    """Supply the market rank and a separate known/no-plan price preview."""
-    rows = selection["quarters"]
+def _route_price_preview(page, now, selection, rows):
+    """Supply complete-day market evidence independently of the preview tariff rows."""
     page.route(
         "**/v1/plans?*", lambda route: route.fulfill(json={"plans": [], "next_before": None})
     )
@@ -391,15 +390,22 @@ def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, cou
     page.clock.set_fixed_time(now)
     discover(page, url, timezone="Europe/Amsterdam")
     rows, missing = _fixture_dst_quarters(start, count, status)
-    chosen = {"cheapest": rows[50:66], "most_expensive": rows[-12:]}
+    market = [
+        {
+            **row,
+            "market_price": 0.05 if 51 <= index < 67 else 0.25 if index >= count - 12 else 0.1,
+        }
+        for index, row in enumerate(rows)
+    ]
+    chosen = {"cheapest": market[51:67], "most_expensive": market[-12:]}
     selection = {
         "day": day,
         "status": status,
         "currency": "EUR",
-        "quarters": rows,
+        "quarters": market,
         **{kind: [row["start"] for row in quarters] for kind, quarters in chosen.items()},
     }
-    _route_dst_price_preview(page, now, selection)
+    _route_price_preview(page, now, selection, rows)
     page.goto(url + "/overview")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -442,3 +448,46 @@ def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, cou
     assert canvas.evaluate("canvas => Chart.getChart(canvas).dailyPriceQuarters") == expected
     expect(legend.get_by_text("Cheapest spot-price quarters", exact=True)).to_be_visible()
     expect(legend.get_by_text("Most expensive spot-price quarters", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["prices_daily"], indirect=True)
+def test_flat_price_day_tooltip_shows_both_selections(app_page):
+    """A flat-price day gives the first visible quarter both spot-price tooltip labels."""
+    page, url = app_page
+    zone = ZoneInfo("Europe/Amsterdam")
+    start = datetime(2026, 11, 17, tzinfo=zone).astimezone(UTC)
+    now = start + timedelta(hours=12)
+    rows, _ = _fixture_dst_quarters(start, 96, "final")
+    rows = [{**row, "market_price": 0.1, "buy_price": 0.25} for row in rows]
+    starts = [row["start"] for row in rows]
+    selection = {
+        "day": "2026-11-17",
+        "status": "final",
+        "currency": "EUR",
+        "quarters": rows,
+        "cheapest": starts,
+        "most_expensive": starts,
+    }
+    page.clock.set_fixed_time(now)
+    discover(page, url, timezone="Europe/Amsterdam")
+    _route_price_preview(page, now, selection, rows)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#price-daily-status")).to_contain_text("Final selections are retained")
+
+    canvas = page.locator("#price-chart")
+    position = canvas.evaluate(
+        """(canvas, time) => {
+            const chart = Chart.getChart(canvas);
+            return {x: chart.scales.x.getPixelForValue(time), y: chart.chartArea.top + 15};
+        }""",
+        (now + timedelta(minutes=37)).timestamp() * 1000,
+    )
+    if page.viewport_size["width"] < 500:
+        canvas.tap(position=position)
+    else:
+        canvas.hover(position=position)
+    tooltip = page.locator("#price-chart-tooltip")
+    expect(tooltip).to_contain_text("One of this day's cheapest spot-price quarters")
+    expect(tooltip).to_contain_text("One of this day's most expensive spot-price quarters")
