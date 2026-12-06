@@ -227,6 +227,8 @@ def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
     """Use real HiGHS incumbents and verify that a zero proof preserves earlier power-limited recovery."""
     import highspy
 
+    from open_energy_planner.optimization.adapters.highs import recovery
+
     real_status = highspy.Highs.getModelStatus
     checkpoints = []
 
@@ -245,6 +247,8 @@ def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
         return getattr(highspy.HighsModelStatus, termination) if objective == 0 else actual
 
     monkeypatch.setattr(highspy.Highs, "getModelStatus", interrupted_zero)
+    # Exercise native stop statuses even when the previous incumbent could prove zero.
+    monkeypatch.setattr(recovery, "_incumbent_recovers_units", lambda *_args: False)
     value = problem(power=power, count=count)
     plan = solve(value)
     assert checkpoints == pytest.approx([*positive_checkpoints, 0])
@@ -295,6 +299,130 @@ def test_native_timeout_requires_a_feasible_exact_zero(monkeypatch, incumbent, e
     monkeypatch.setattr(recovery, "set_time_budget", exhaust_time)
     assert recovery._prove_reserve_checkpoint(native, [shortfall], perf_counter() + 10) == expected
     assert native.getModelStatus() == highspy.HighsModelStatus.kTimeLimit
+
+
+def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatch):
+    """Keep earlier positive locks and skip only the next exact zero proof."""
+    import highspy
+
+    from open_energy_planner.appliances.ev.model import EVWork, refine
+    from open_energy_planner.optimization.adapters.highs import recovery
+    from open_energy_planner.optimization.adapters.highs.installation import (
+        InstallationModelFactory,
+    )
+
+    base = problem(power=2000, count=3)
+    first = replace(base.batteries[0], battery=replace(base.batteries[0].battery, minimum_kwh=0.75))
+    vehicle = EVWork(
+        "charge",
+        "point",
+        "car",
+        START + timedelta(minutes=5),
+        START + timedelta(minutes=45),
+        10,
+        50,
+        51,
+        1400,
+        1400,
+        "on_off",
+    )
+    value = refine(replace(base, batteries=(first, replace(first, device_id="other"))), (vehicle,))
+    ends = [step.start + timedelta(hours=step.duration_h) for step in value.intervals]
+    checkpoints = [ends.index(boundary) for boundary in value.reserve_checkpoints]
+    assert checkpoints[0] > 0
+
+    class Factory(InstallationModelFactory):
+        def build(self, problem):
+            """Choose an allowed later stock among the first proof's ties."""
+            model = super().build(problem)
+            for key, _target in recovery._reserve_targets(problem):
+                energy = model.context.binding(key).variables["energy"]
+                model.context.native.addConstr(energy[checkpoints[1]] >= 0.75)
+            return model
+
+    native_proof = recovery._prove_reserve_checkpoint
+    proofs, first_vector = [], []
+
+    def observe_proof(native, shortfall, deadline):
+        """Record the first native incumbent before adding its aggregate lock."""
+        outcome = native_proof(native, shortfall, deadline)
+        proofs.append(outcome)
+        if not first_vector:
+            first_vector.extend(native.getSolution().col_value)
+        return outcome
+
+    native_seed = highspy.Highs.setSolution
+    seeds = []
+
+    def observe_seed(native, *args):
+        """Retain the real solver's seed acceptance with all new columns present."""
+        if len(args) == 1:
+            seeds.append(list(args[0].col_value))
+        return native_seed(native, *args)
+
+    monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", observe_proof)
+    monkeypatch.setattr(highspy.Highs, "setSolution", observe_seed)
+    result = HighsSolver(factory=Factory()).solve(value)
+    assert result.status == Status.OPTIMAL, result
+    assert proofs == [(pytest.approx(0.5), None)]
+    assert seeds[0] == [*first_vector, 0, 0]
+    assert [row.end_kwh for row in result.plan.flows[checkpoints[0]].batteries] == pytest.approx(
+        [0.5, 0.5]
+    )
+    assert all(
+        row.end_kwh >= 0.75 - recovery.RESERVE_PRIORITY_TOLERANCE_KWH
+        for flow in result.plan.flows[checkpoints[1] :]
+        for row in flow.batteries
+    )
+    validate(value, result.plan)
+
+
+@pytest.mark.parametrize(
+    ("valid", "feasible", "columns"),
+    [
+        (False, True, [0.5]),
+        (True, False, [0.5]),
+        (True, True, []),
+        (True, True, [float("nan")]),
+        (True, True, [0.6]),
+    ],
+)
+def test_unsafe_reserve_incumbents_cannot_be_reused(valid, feasible, columns):
+    """Reject invalid or incomplete native vectors and the newly added lock."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import highspy
+
+    from open_energy_planner.optimization.adapters.highs.recovery import _lock_incumbent
+
+    native = Mock()
+    native.getNumCol.return_value = 1
+    native.getSolution.return_value = SimpleNamespace(value_valid=valid, col_value=columns)
+    native.getInfo.return_value = SimpleNamespace(
+        primal_solution_status=highspy.SolutionStatus.kSolutionStatusFeasible if feasible else None
+    )
+    assert _lock_incumbent(native, [0], 0.5)[1] is None
+
+
+def test_reuse_requires_every_current_target_and_later_floor():
+    """Current targets are exact and later floor checks use the existing tolerance."""
+    from types import SimpleNamespace
+
+    from open_energy_planner.optimization.adapters.highs.recovery import (
+        RESERVE_PRIORITY_TOLERANCE_KWH,
+        _incumbent_recovers_units,
+    )
+
+    by_device = {"first": [0, 1], "second": [2, 3]}
+    context = SimpleNamespace(
+        binding=lambda key: SimpleNamespace(variables={"energy": by_device[key]})
+    )
+    units = [("first", 1), ("second", 1)]
+    floor = 1 - RESERVE_PRIORITY_TOLERANCE_KWH
+    assert _incumbent_recovers_units(context, units, 0, [1, floor, 1, floor])
+    assert not _incumbent_recovers_units(context, units, 0, [1, floor, floor, 1])
+    assert not _incumbent_recovers_units(context, units, 0, [1, floor, 1, floor - 1e-8])
 
 
 def test_impossible_household_balance_is_infeasible_not_merely_unrestored():

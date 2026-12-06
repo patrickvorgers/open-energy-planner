@@ -150,10 +150,40 @@ def _reserve_targets(problem):
     return targets
 
 
+def _lock_incumbent(native, shortfall, lock):
+    """Keep the original-column incumbent only if the new aggregate lock admits it."""
+    solution = native.getSolution()
+    columns = list(solution.col_value)
+    reusable = (
+        solution.value_valid
+        and native.getInfo().primal_solution_status
+        == highspy.SolutionStatus.kSolutionStatusFeasible
+        and len(columns) == native.getNumCol()
+        and all(isfinite(value) for value in columns)
+        and sum(columns[int(deficit)] for deficit in shortfall) <= lock
+    )
+    return columns, columns if reusable else None
+
+
+def _incumbent_recovers_units(context, units, interval_index, columns):
+    """Check exact zero now and every reserve floor that recovery would add."""
+    if columns is None:
+        return False
+    for key, target in units:
+        energy = context.binding(key).variables["energy"]
+        if columns[int(energy[interval_index])] < target or any(
+            columns[int(end)] < target - RESERVE_PRIORITY_TOLERANCE_KWH
+            for end in energy[interval_index + 1 :]
+        ):
+            return False
+    return True
+
+
 def _restore_checkpoints(context, problem, units, deadline):
     """Lock each proved aggregate optimum before progressing to the next original boundary."""
     native = context.native
     checkpoints = set(problem.reserve_checkpoints)
+    reusable = None
     for interval_index in range(len(problem.intervals)):
         step = problem.intervals[interval_index]
         if checkpoints and step.start + timedelta(hours=step.duration_h) not in checkpoints:
@@ -165,11 +195,19 @@ def _restore_checkpoints(context, problem, units, deadline):
                 deficit >= target - context.binding(key).variables["energy"][interval_index]
             )
             shortfall.append(deficit)
-        optimum, issue = _prove_reserve_checkpoint(native, shortfall, deadline)
-        if issue is not None:
-            return None, issue
-        columns = list(native.getSolution().col_value)
-        native.addConstr(sum(shortfall) <= max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH)
+        if _incumbent_recovers_units(context, units, interval_index, reusable):
+            if deadline <= perf_counter():
+                return None, "reserve_recovery_time_limit"
+            optimum = 0.0
+            lock = RESERVE_PRIORITY_TOLERANCE_KWH
+            columns = [*reusable, *([0.0] * len(shortfall))]
+        else:
+            optimum, issue = _prove_reserve_checkpoint(native, shortfall, deadline)
+            if issue is not None:
+                return None, issue
+            lock = max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH
+            columns, reusable = _lock_incumbent(native, shortfall, lock)
+        native.addConstr(sum(shortfall) <= lock)
         if optimum <= RESERVE_PRIORITY_TOLERANCE_KWH:
             # Recovery cannot be undone. Make that implied future floor explicit for presolve.
             _protect_recovered_units(context, native, units, interval_index)

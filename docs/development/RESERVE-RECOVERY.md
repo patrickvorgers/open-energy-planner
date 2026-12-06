@@ -35,6 +35,12 @@ zero with no valid primal solution cannot satisfy the priority. A positive
 shortfall still needs the ordinary native proof before it can be fixed. Earlier
 checkpoint locks and the existing fixation tolerance still apply. The original
 objective target and gap settings are restored before subsequent stages.
+After a positive checkpoint, the solver can prove the next zero shortfall
+without another native search. It reuses the full primal-feasible solution
+only when it satisfies the preceding lock, already meets every current target
+exactly, and meets all later reserve floors within the existing tolerance.
+The usual constraints are still added and the new deficit columns receive
+zero in the seed. Otherwise the next checkpoint uses the ordinary proof.
 Once all reserves are restored, explicitly bound subsequent energy stocks by
 that reserve (within the same numerical tolerance). This is already implied by
 the no-discharge invariant, and gives native presolve a stronger formulation.
