@@ -210,10 +210,91 @@ def test_unproven_priority_cannot_publish_a_financial_candidate(monkeypatch, ter
         "getModelStatus",
         lambda self: getattr(highspy.HighsModelStatus, termination),
     )
-    result = HighsSolver().solve(problem())
+    result = HighsSolver().solve(problem(power=1000, count=4))
     assert result.status == Status.NO_CANDIDATE
     assert result.plan is None
     assert result.stop_reason == "reserve_recovery_" + reason
+
+
+@pytest.mark.parametrize(
+    ("power", "count", "positive_checkpoints"),
+    [(4000, 2, ()), (2000, 3, (0.5,))],
+)
+@pytest.mark.parametrize("termination", ["kObjectiveTarget", "kTimeLimit"])
+def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
+    monkeypatch, power, count, positive_checkpoints, termination
+):
+    """Use real HiGHS incumbents and verify that a zero proof preserves earlier power-limited recovery."""
+    import highspy
+
+    real_status = highspy.Highs.getModelStatus
+    checkpoints = []
+
+    def interrupted_zero(native):
+        """For the true zero reserve incumbent only, exercise both accepted native stop statuses."""
+        actual = real_status(native)
+        target = native.getOptionValue("objective_target")[1]
+        if target <= 0 or actual not in (
+            highspy.HighsModelStatus.kOptimal,
+            highspy.HighsModelStatus.kObjectiveTarget,
+        ):
+            return actual
+        assert target < 1e-8
+        objective = native.getObjectiveValue()
+        checkpoints.append(objective)
+        return getattr(highspy.HighsModelStatus, termination) if objective == 0 else actual
+
+    monkeypatch.setattr(highspy.Highs, "getModelStatus", interrupted_zero)
+    value = problem(power=power, count=count)
+    plan = solve(value)
+    assert checkpoints == pytest.approx([*positive_checkpoints, 0])
+    expected = [1] * count if not positive_checkpoints else [0.5, 1, 1]
+    assert [row.batteries[0].end_kwh for row in plan.flows] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("incumbent", "expected"),
+    [
+        (None, (None, "reserve_recovery_time_limit")),
+        (0.25, (None, "reserve_recovery_time_limit")),
+        (0.0, (0.0, None)),
+    ],
+)
+def test_native_timeout_requires_a_feasible_exact_zero(monkeypatch, incumbent, expected):
+    """Stop real HiGHS before search and distinguish a feasible zero seed from other outcomes."""
+    from time import perf_counter
+
+    import highspy
+
+    from open_energy_planner.optimization.adapters.highs import recovery
+
+    native = highspy.Highs()
+    native.silent()
+    native.setOptionValue("presolve", "off")
+    native.setOptionValue("threads", 1)
+    choices = [native.addBinary() for _ in range(50)]
+    shortfall = native.addVariable(lb=0, ub=2)
+    native.addConstr(sum(choices) >= 20.5)
+    native.addConstr(shortfall >= 1 - choices[-1])
+    run = native.run
+
+    def run_with_seed():
+        """Offer a real incumbent to HiGHS after the reserve objective is installed."""
+        if incumbent is not None:
+            seed = highspy.HighsSolution()
+            seed.col_value, seed.value_valid = [1.0] * len(choices) + [incumbent], True
+            assert native.setSolution(seed) == highspy.HighsStatus.kOk
+        return run()
+
+    monkeypatch.setattr(native, "run", run_with_seed)
+
+    def exhaust_time(model, _remaining):
+        """Keep HiGHS from optimizing beyond its provided seed."""
+        assert model.setOptionValue("time_limit", 0) == highspy.HighsStatus.kOk
+
+    monkeypatch.setattr(recovery, "set_time_budget", exhaust_time)
+    assert recovery._prove_reserve_checkpoint(native, [shortfall], perf_counter() + 10) == expected
+    assert native.getModelStatus() == highspy.HighsModelStatus.kTimeLimit
 
 
 def test_impossible_household_balance_is_infeasible_not_merely_unrestored():
@@ -240,11 +321,14 @@ def test_expired_recovery_budget_restores_original_objective():
     model = InstallationModelFactory().build(value)
     before, sense = model.context.native.getObjective()
     original_gap = model.context.native.getOptionValue("mip_abs_gap")
+    model.context.native.setOptionValue("objective_target", -123.0)
+    original_target = model.context.native.getOptionValue("objective_target")
     assert prioritize_reserve(model, value, perf_counter() - 1) == "reserve_recovery_time_limit"
     after, after_sense = model.context.native.getObjective()
     assert str(after) == str(before)
     assert after_sense == sense
     assert model.context.native.getOptionValue("mip_abs_gap") == original_gap
+    assert model.context.native.getOptionValue("objective_target") == original_target
 
 
 def test_partial_reserve_proof_restores_money_settings_without_seeding(monkeypatch):
@@ -293,6 +377,9 @@ def test_proved_recovery_seeds_a_feasible_financial_incumbent(monkeypatch):
 
     model = InstallationModelFactory().build(problem())
     seeds = []
+    native = model.context.native
+    native.setOptionValue("objective_target", -123.0)
+    original_target = native.getOptionValue("objective_target")
     original = highspy.Highs.setSolution
 
     def seed(native, solution):
@@ -305,6 +392,7 @@ def test_proved_recovery_seeds_a_feasible_financial_incumbent(monkeypatch):
     assert len(seeds) == 1 and seeds[0][1] == [] and seeds[0][2] is True
     first = model.context.binding("bat:battery").variables["energy"][0]
     assert seeds[0][0][int(first)] == pytest.approx(1)
+    assert native.getOptionValue("objective_target") == original_target
     assert model.context.native.run() == highspy.HighsStatus.kOk
     assert model.context.native.getSolution().value_valid
 

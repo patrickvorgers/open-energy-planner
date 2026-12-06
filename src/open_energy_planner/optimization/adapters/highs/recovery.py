@@ -1,7 +1,7 @@
 """Lexicographic reserve restoration within the existing isolated native model."""
 
 from datetime import timedelta
-from math import isfinite
+from math import isfinite, nextafter
 from time import perf_counter
 
 import highspy
@@ -9,6 +9,8 @@ import highspy
 from ....installation.model import InstallationProblem
 
 RESERVE_PRIORITY_TOLERANCE_KWH = 1e-08
+# HiGHS checks its target with a strict comparison. No positive deficit meets this target.
+RESERVE_ZERO_OBJECTIVE_TARGET_KWH = nextafter(0.0, 1.0)
 
 
 def set_time_budget(native, remaining):
@@ -32,6 +34,11 @@ def _prove_reserve_checkpoint(native, shortfall, deadline):
     if native.run() == highspy.HighsStatus.kError:
         return None, "reserve_recovery_native_error"
     status = native.getModelStatus()
+    if status in (
+        highspy.HighsModelStatus.kObjectiveTarget,
+        highspy.HighsModelStatus.kTimeLimit,
+    ) and _feasible_zero_shortfall(native):
+        return 0.0, None
     if status != highspy.HighsModelStatus.kOptimal:
         if status == highspy.HighsModelStatus.kTimeLimit:
             return None, "reserve_recovery_time_limit"
@@ -42,6 +49,16 @@ def _prove_reserve_checkpoint(native, shortfall, deadline):
     if not isfinite(optimum):
         return None, "reserve_recovery_invalid_objective"
     return optimum, None
+
+
+def _feasible_zero_shortfall(native):
+    """Use the nonnegative objective bound only with a real, primal-feasible zero incumbent."""
+    return (
+        native.getSolution().value_valid
+        and native.getInfo().primal_solution_status
+        == highspy.SolutionStatus.kSolutionStatusFeasible
+        and native.getObjectiveValue() == 0.0
+    )
 
 
 def _protect_recovered_units(context, native, units, interval_index):
@@ -86,21 +103,30 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
     if not units:
         return None
     objective, sense = native.getObjective()
-    option_status, financial_gap = native.getOptionValue("mip_abs_gap")
+    gap_status, financial_gap = native.getOptionValue("mip_abs_gap")
+    target_status, previous_target = native.getOptionValue("objective_target")
     if (
-        option_status != highspy.HighsStatus.kOk
+        gap_status != highspy.HighsStatus.kOk
+        or target_status != highspy.HighsStatus.kOk
         or native.setOptionValue("mip_abs_gap", RESERVE_PRIORITY_TOLERANCE_KWH)
         != highspy.HighsStatus.kOk
     ):
         raise ValueError("Rejected reserve priority precision")
     try:
+        if (
+            native.setOptionValue("objective_target", RESERVE_ZERO_OBJECTIVE_TARGET_KWH)
+            != highspy.HighsStatus.kOk
+        ):
+            raise ValueError("Rejected reserve zero objective target")
         columns, issue = _restore_checkpoints(context, problem, units, deadline)
         if issue is not None:
             return issue
     finally:
         native.setObjective(objective, sense)
-        if native.setOptionValue("mip_abs_gap", financial_gap) != highspy.HighsStatus.kOk:
-            raise ValueError("Rejected original financial precision")
+        restored_gap = native.setOptionValue("mip_abs_gap", financial_gap)
+        restored_target = native.setOptionValue("objective_target", previous_target)
+        if restored_gap != highspy.HighsStatus.kOk or restored_target != highspy.HighsStatus.kOk:
+            raise ValueError("Rejected original solver options")
     # Adding the final priority row invalidates HiGHS' automatic incumbent reuse.
     seed = highspy.HighsSolution()
     seed.col_value, seed.value_valid = columns, True

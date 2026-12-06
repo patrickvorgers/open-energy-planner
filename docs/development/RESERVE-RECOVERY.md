@@ -29,7 +29,12 @@ these mandatory priorities. See [consumption strategy](CONSUMPTION-STRATEGY.md).
 
 Recovery uses an absolute numerical proof/fixation tolerance of `1e-8 kWh`.
 It must not spend the shared budget proving distinctions below that precision.
-The original financial gap setting is restored before cost optimization.
+Every checkpoint has a nonnegative shortfall objective. A native objective
+target lets HiGHS stop as soon as it finds a feasible exact zero. A reported
+zero with no valid primal solution cannot satisfy the priority. A positive
+shortfall still needs the ordinary native proof before it can be fixed. Earlier
+checkpoint locks and the existing fixation tolerance still apply. The original
+objective target and gap settings are restored before subsequent stages.
 Once all reserves are restored, explicitly bound subsequent energy stocks by
 that reserve (within the same numerical tolerance). This is already implied by
 the no-discharge invariant, and gives native presolve a stronger formulation.
