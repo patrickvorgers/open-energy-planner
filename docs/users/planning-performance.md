@@ -56,7 +56,7 @@ The solver budget applies to solver work. Total elapsed time can also include wo
 If an EV charging schedule cannot be verified, OEP can retry with a plan that
 includes the expected charging load and issues no new charging commands. The
 primary calculation has its full solver budget. The fallback has a separate
-30-second solver budget. The details list the elapsed duration, solver budget and stop reason for each attempt.
+30-second solver budget. The details list the elapsed duration, solver budget and stop reason for each attempt. If a worker time limit has a recorded phase, the reason names that phase. **Technical details** shows the last reserve check reached and the counts proved by the solver or reused from an earlier solution, when recorded.
 
 For an EV scheduling timeout, review the active request in **Energy > EV charging**. If your request is flexible, choose a later departure or a lower target that still meets your needs. For a recurring battery reserve timeout, compare reported charge with the inverter and verify that the configured reserve, battery charge rate and net import limit match your installation. A timeout by itself does not identify a faulty setting.
 

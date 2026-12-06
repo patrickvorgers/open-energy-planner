@@ -264,7 +264,18 @@ def test_chart_click_selects_inline_timeout_from_a_full_synthetic_day(app_page):
     expect(detail.locator("#calculation-attempts")).to_contain_text(
         "Battery reserve time limit reached"
     )
+    expect(detail.locator("#calculation-attempts")).to_contain_text(
+        "Last reported phase was EV charging"
+    )
     expect(detail.locator("#calculation-cost")).to_be_hidden()
+    reserve_evidence = detail.locator("#calculation-facts")
+    expect(reserve_evidence).to_be_hidden()
+    detail.get_by_text("Technical details", exact=True).click()
+    expect(reserve_evidence).to_contain_text("Primary reserve checks")
+    expect(reserve_evidence).to_contain_text("Reached check 2. Solver proved 1. Reused 1.")
+    expect(reserve_evidence).to_contain_text("Fallback reserve checks")
+    expect(reserve_evidence).to_contain_text("Reached check 1. Solver proved 0. Reused 0.")
+    detail.get_by_text("Technical details", exact=True).click()
     detail.get_by_text("Check settings if this keeps happening").click()
     expect(detail.locator("#calculation-checks")).to_contain_text("battery charge")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -309,10 +320,13 @@ def _route_full_day(page, url, target_index):
         **target,
         "progress": [],
         "ev_fallback_attempt": {
-            "primary_reason": "ev_service_time_limit",
+            "primary_reason": "worker_timeout",
+            "primary_timeout_progress": {"phase": "ev", "financial_candidate_seen": False},
+            "primary_reserve_proof": {"checkpoint": 2, "native_proved": 1, "reused": 1},
             "primary_seconds": 121.8,
             "primary_budget_seconds": 120,
             "fallback_reason": "reserve_recovery_time_limit",
+            "fallback_reserve_proof": {"checkpoint": 1, "native_proved": 0, "reused": 0},
             "fallback_seconds": 32,
             "fallback_budget_seconds": 30,
             "used": False,

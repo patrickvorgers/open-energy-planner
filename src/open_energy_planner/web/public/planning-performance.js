@@ -140,11 +140,16 @@ function fillFacts(list, entries) {
 }
 
 /** Keep unrecorded optional diagnostics out of the default summary. */
-function renderCalculationFacts(row) {
+function renderCalculationFacts(row, attempts) {
  const values = [["Strategy", row.strategy === "minimize consumption" ? "Minimize consumption" : "Minimize cost"]];
  if (Number.isFinite(row.intervals)) values.push(["Calculation intervals", row.intervals]);
  if (Number.isFinite(row.build_seconds)) values.push(["Preparation", seconds(row.build_seconds)]);
  if (Number.isFinite(row.first_candidate_seconds)) values.push(["First candidate observed", seconds(row.first_candidate_seconds)]);
+ for (const [label, , , , , reserve] of attempts) {
+  if (!Number.isInteger(reserve?.checkpoint) || !Number.isInteger(reserve.native_proved) || !Number.isInteger(reserve.reused)) continue;
+  const name = label.startsWith("Fallback") ? "Fallback reserve checks" : "Primary reserve checks";
+  values.push([name, `Reached check ${reserve.checkpoint}. Solver proved ${reserve.native_proved}. Reused ${reserve.reused}.`]);
+ }
  fillFacts(find("calculation-facts"), values);
 }
 
@@ -158,24 +163,41 @@ const STOP_LABELS = {
 /** Give each completed attempt its own duration, budget and stop reason. */
 function calculationAttempts(row) {
  const attempt = row.ev_fallback_attempt;
- if (!attempt) return [["Primary calculation", row.duration_seconds, row.time_limit_seconds, row.stop_reason]];
+ if (!attempt) {
+  return [["Primary calculation", row.duration_seconds, row.time_limit_seconds, row.stop_reason,
+   row.timeout_progress, row.reserve_proof]];
+ }
  return [
-  ["Primary calculation with EV scheduling", attempt.primary_seconds, attempt.primary_budget_seconds, attempt.primary_reason],
-  ["Fallback calculation without EV scheduling", attempt.fallback_seconds, attempt.fallback_budget_seconds, attempt.fallback_reason],
+  ["Primary calculation with EV scheduling", attempt.primary_seconds, attempt.primary_budget_seconds, attempt.primary_reason, attempt.primary_timeout_progress, attempt.primary_reserve_proof],
+  ["Fallback calculation without EV scheduling", attempt.fallback_seconds, attempt.fallback_budget_seconds, attempt.fallback_reason, attempt.fallback_timeout_progress, attempt.fallback_reserve_proof],
  ];
+}
+
+const WORKER_PHASES = {
+ worker_startup: "worker startup", model_build: "model preparation", reserve: "battery reserve recovery",
+ thermal: "thermal planning", appliances: "appliance scheduling", ev: "EV charging",
+ calibration: "battery calibration", consumption: "consumption optimization", financial: "cost optimization",
+ result_assembly: "result preparation", ere_comparison: "ERE comparison", result_return: "result transfer",
+};
+
+/** Refine a generic worker timeout only when the last reported phase is known. */
+function stopLabel(reason, progress) {
+ if (reason !== "worker_timeout") return STOP_LABELS[reason] ?? optionLabel(reason);
+ const phase = WORKER_PHASES[progress?.phase];
+ return phase ? `Worker time limit reached. Last reported phase was ${phase}.` : "Worker time limit reached";
 }
 
 /** Present the recorded attempt before any optional diagnostics. */
 function renderCalculationAttempts(attempts) {
  const container = find("calculation-attempts");
  container.replaceChildren();
- for (const [label, elapsed, budget, reason] of attempts) {
+ for (const [label, elapsed, budget, reason, progress] of attempts) {
   const section = document.createElement("section"), header = document.createElement("header");
   const title = document.createElement("h4"), status = document.createElement("p"), facts = document.createElement("dl");
   section.className = "calculation-attempt";
   title.textContent = label;
-  if (reason) status.textContent = STOP_LABELS[reason] ?? optionLabel(reason);
-  status.classList.toggle("failure", Boolean(reason?.includes("time_limit")));
+  if (reason) status.textContent = stopLabel(reason, progress);
+  status.classList.toggle("failure", reason === "worker_timeout" || Boolean(reason?.includes("time_limit")));
   header.append(title, status);
   const values = [];
   if (Number.isFinite(elapsed)) values.push(["Elapsed", seconds(elapsed)]);
@@ -188,9 +210,11 @@ function renderCalculationAttempts(attempts) {
 
 /** Give only the checks supported by the recorded phases. */
 function renderCalculationAdvice(attempts) {
- const reasons = new Set(attempts.map(attempt => attempt[3]));
- const ev = reasons.has("ev_service_time_limit") || reasons.has("ev_service_unproven");
- const reserve = reasons.has("reserve_recovery_time_limit");
+ const reasons = new Set(attempts.map(([, , , reason, progress]) => (
+  reason === "worker_timeout" ? progress?.phase : reason
+ )));
+ const ev = reasons.has("ev") || reasons.has("ev_service_time_limit") || reasons.has("ev_service_unproven");
+ const reserve = reasons.has("reserve") || reasons.has("reserve_recovery_time_limit");
  const list = find("calculation-checks");
  list.replaceChildren();
  find("calculation-advice").hidden = !ev && !reserve;
@@ -286,7 +310,7 @@ function renderDetail(row) {
  const attempts = calculationAttempts(row);
  renderCalculationAttempts(attempts);
  renderCalculationAdvice(attempts);
- renderCalculationFacts(row);
+ renderCalculationFacts(row, attempts);
  renderCostHistory(row);
  find("calculation-content").hidden = false;
 }
