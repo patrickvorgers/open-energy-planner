@@ -210,19 +210,20 @@ function renderCalculationAttempts(attempts) {
 
 /** Give only the checks supported by the recorded phases. */
 function renderCalculationAdvice(attempts) {
- const reasons = new Set(attempts.map(([, , , reason, progress]) => (
+ const reasons = attempts.map(([, , , reason, progress]) => (
   reason === "worker_timeout" ? progress?.phase : reason
- )));
- const ev = reasons.has("ev") || reasons.has("ev_service_time_limit") || reasons.has("ev_service_unproven");
- const reserve = reasons.has("reserve") || reasons.has("reserve_recovery_time_limit");
+ ));
+ const ev = reasons.some(reason => ["ev", "ev_service_time_limit", "ev_service_unproven"].includes(reason));
+ const reserve = reasons.some(reason => ["reserve", "reserve_recovery_time_limit"].includes(reason));
+ const hasAdvice = ev || reserve;
  const list = find("calculation-checks");
  list.replaceChildren();
- find("calculation-advice").hidden = !ev && !reserve;
+ find("calculation-advice").hidden = !hasAdvice;
  find("calculation-action").hidden = !ev;
  const checks = [];
  if (ev) checks.push("In Settings → Appliances, verify the vehicle and charge point power limits against your equipment.");
  if (reserve) checks.push("Compare the battery charge reported in Home Assistant with your inverter. In Settings → Installation, verify the planning reserve and battery charging limit.");
- if (ev || reserve) checks.push("In Settings → Installation, verify that Maximum grid import matches your permitted connection limit.");
+ if (hasAdvice) checks.push("In Settings → Installation, verify that Maximum grid import matches your permitted connection limit.");
  for (const check of checks) {
   const item = document.createElement("li");
   item.textContent = check;
