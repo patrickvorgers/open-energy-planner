@@ -84,10 +84,10 @@ EV kWh. It can include a partial credit or zero credit.
 If a quarter contains more than one charging fragment, these rates are
 weighted by the planned participating EV energy.
 
-Enable **Import rate incl. ERE** under **Chart series** to show the estimate as
-a dashed line during scheduled charging. The line is off by default. Supplier
-import rates, price rankings and energy costs continue to use the original
-electricity rates.
+**Import rate incl. ERE** appears by default as a dashed line during scheduled
+charging when the plan has an ERE rate. You can hide it under **Chart series**.
+Supplier import rates, price rankings and energy costs continue to use the
+original electricity rates.
 
 ### Read the battery plan
 

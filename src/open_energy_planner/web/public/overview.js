@@ -107,7 +107,7 @@ const PRICE_SERIES = {
     bonus: {name: "Export rate incl. bonus", color: "#9255b7"},
     ere: {name: "Import rate incl. ERE", color: "#2452d6", borderDash: [4, 3]},
 };
-const hiddenPriceSeries = new Set([PRICE_SERIES.ere.name]);
+const hiddenPriceSeries = new Set();
 let linkedInterval = null;
 let planningQuarters = new Map();
 const isLinkedChart = id => LINKED_CHART_IDS.includes(id);
