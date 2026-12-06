@@ -61,9 +61,9 @@ async def _read_final_delivery_day(session, url, evidence, headers):
     params = _series_period(evidence)
     document = await _read_daily_prices(session, url, params, headers)
     assert document["days"][0]["status"] == "final"
-    assert document["days"][0]["cheapest"] == [
-        point.start.isoformat() for point in evidence.points[:12]
-    ]
+    starts = [point.start.isoformat() for point in evidence.points]
+    assert document["days"][0]["cheapest"] == starts
+    assert document["days"][0]["most_expensive"] == starts
     for invalid in (
         {"start": "2026-11-17T00:00:00", "end": "2026-11-18T00:00:00Z"},
         {"start": "private-query-sentinel"},

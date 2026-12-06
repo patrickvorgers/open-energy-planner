@@ -120,17 +120,44 @@ def test_repeated_hour_ranges_keep_later_quarters_and_exclude_expired_gap_fills(
     assert len(source_step) == 1 and source_step[0].source_version == alternative.version
 
 
-def test_equal_prices_have_stable_disjoint_twelve_quarter_sets(selection_store):
-    """Chronological ties choose the first twelve low quarters and the next twelve high quarters."""
+def test_flat_day_marks_every_quarter_at_both_ends_even_for_legacy_archive(selection_store):
+    """A flat day expands both groups without rewriting the legacy final document."""
     adapter, area = selection_store
     evidence = source(area, date(2026, 11, 17), flat=True)
     service, daily = service_for(adapter, area, (evidence,))
     now = evidence.received_at
     daily.update(service.daily_timeline(now), area, "Europe/Amsterdam", now)
     result = daily.read(area, "Europe/Amsterdam", now, now + timedelta(days=1))[0]
-    assert result["cheapest"] == [point.start.isoformat() for point in evidence.points[:12]]
-    assert result["most_expensive"] == [point.start.isoformat() for point in evidence.points[12:24]]
-    assert not set(result["cheapest"]) & set(result["most_expensive"])
+    all_starts = [point.start.isoformat() for point in evidence.points]
+    assert result["cheapest"] == result["most_expensive"] == all_starts
+
+    # Simulate the archived selections written by the old ranking rule.
+    key = daily._name(area, "Europe/Amsterdam", now.astimezone(ZoneInfo("Europe/Amsterdam")).date())
+    legacy = {**result, "cheapest": all_starts[:12], "most_expensive": all_starts[12:24]}
+    daily.documents.write(key, legacy)
+    assert daily.read(area, "Europe/Amsterdam", now, now + timedelta(days=1)) == [result]
+    assert daily.documents.read(key) == legacy
+
+
+def test_both_price_cutoffs_include_all_ties(selection_store):
+    """Two tied plateaus extend the groups to 16 low and 14 high quarters."""
+    adapter, area = selection_store
+    evidence = source(area, date(2026, 11, 17))
+    points = tuple(
+        replace(point, value=-0.5)
+        if index < 16
+        else replace(point, value=0.9)
+        if index >= 82
+        else point
+        for index, point in enumerate(evidence.points)
+    )
+    service, daily = service_for(adapter, area, (replace(evidence, points=points),))
+    start, end = points[0].start, points[-1].end
+    daily.update(service.daily_timeline(start), area, "Europe/Amsterdam", start)
+
+    (result,) = daily.read(area, "Europe/Amsterdam", start, end)
+    assert result["cheapest"] == [point.start.isoformat() for point in points[:16]]
+    assert result["most_expensive"] == [point.start.isoformat() for point in points[-14:]]
 
 
 def test_forecasts_change_until_final_day_then_survive_restart_and_correction(selection_store):

@@ -90,8 +90,8 @@ const FORECAST_PRICE_DASH = [2, 4];
 const CALIBRATION_HOLD_COLOR = "#b02673";
 const PRICE_EXTREME_COLORS = {cheapest: "#16816b", most_expensive: "#bf5c32"};
 const DAILY_PRICE_NOTES = {
-    cheapest: "One of this day's 12 cheapest spot-price quarters",
-    most_expensive: "One of this day's 12 most expensive spot-price quarters"
+    cheapest: "One of this day's cheapest spot-price quarters",
+    most_expensive: "One of this day's most expensive spot-price quarters"
 };
 const LINKED_CHART_IDS = ["plan-chart", "price-chart"];
 const INTERVAL_POINTER_EVENTS = new Set(["mousemove", "touchstart", "touchmove"]);
@@ -673,7 +673,6 @@ async function loadDailyPrices(instance) {
 }
 /** Project only the quarters named by the backend's ranking, preserving its order. */
 function marketRankingDescription(day, extreme, label, marks) {
-    const heading = `${dateLabel(day.day)}: ${label}: ${day.status === "final" ? "Final" : "Provisional"}`;
     const intervals = [];
     for (const selected of day[extreme] || []) {
         const quarter = day.quarters.find(quarter => quarter.start === selected);
@@ -681,13 +680,14 @@ function marketRankingDescription(day, extreme, label, marks) {
         marks.push({start: Date.parse(quarter.start), end: Date.parse(quarter.end), extreme, status: day.status});
         intervals.push(`${when(quarter.start)} to ${when(quarter.end)}: ${money(quarter.market_price)} ${day.currency}/kWh`);
     }
-    return `${heading}: ${intervals.join(": ")}`;
+    const status = day.status === "final" ? "Final" : "Provisional";
+    return `${dateLabel(day.day)}: ${label}: ${status}: ${intervals.join(": ")}`;
 }
 
 /** Describe which complete-day rankings can change and which days have no ranking. */
 function marketRankingStatus(days, descriptions) {
     const provisional = days.some(day => day.status === "provisional"), incomplete = !days.length || days.some(day => day.status === "incomplete");
-    return `Spot market prices ranked across each complete installation day, including elapsed quarters. ${provisional ? "Provisional selections can change with new prices. " : ""}${days.some(day => day.status === "final") ? "Final selections are retained. " : ""}${incomplete ? "Incomplete days have no ranking. " : ""}${descriptions.join(": ")}`;
+    return `Spot market prices ranked across each complete installation day, including elapsed quarters. Includes all quarters tied at the cutoff price. ${provisional ? "Provisional selections can change with new prices. " : ""}${days.some(day => day.status === "final") ? "Final selections are retained. " : ""}${incomplete ? "Incomplete days have no ranking. " : ""}${descriptions.join(": ")}`;
 }
 
 /** Project the shared whole-day selections and their accessible explanation. */
@@ -698,8 +698,8 @@ function updateMarketRankings(instance, status, days) {
     instance.dailyPriceQuarters = [];
     for (const day of days) {
         if (day.status === "incomplete") continue;
-        descriptions.push(marketRankingDescription(day, "cheapest", "12 cheapest quarters", instance.dailyPriceQuarters));
-        descriptions.push(marketRankingDescription(day, "most_expensive", "12 most expensive quarters", instance.dailyPriceQuarters));
+        descriptions.push(marketRankingDescription(day, "cheapest", "Cheapest spot-price quarters", instance.dailyPriceQuarters));
+        descriptions.push(marketRankingDescription(day, "most_expensive", "Most expensive spot-price quarters", instance.dailyPriceQuarters));
     }
     status.textContent = marketRankingStatus(days, descriptions);
     instance.dailyPriceDocument = dailyDocument;
@@ -710,10 +710,10 @@ function updateMarketRankings(instance, status, days) {
 /** Show a retained market rank only when it covers the selected time or full interval. */
 function dailyPriceNotes(time, interval = null) {
     const marks = charts.get("price-chart")?.dailyPriceQuarters ?? [];
-    const mark = marks.find(({start, end}) => interval
+    return marks.filter(({start, end}) => interval
         ? start <= interval.coveredStart && end >= interval.coveredEnd
-        : start <= time && time < end);
-    return mark ? [`${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`] : [];
+        : start <= time && time < end)
+        .map(mark => `${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`);
 }
 
 /** Supply interval evidence and identify any retained whole-day market ranking. */

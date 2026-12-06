@@ -88,40 +88,48 @@ def _build_quarters(timeline, previous, day, now):
     return quarters
 
 
-def _rank_extremes(quarters):
-    """Rank disjoint cheapest and most expensive groups with chronological price ties."""
-    ranked = sorted(quarters, key=lambda row: (row["market_price"], row["start"]))
-    cheapest = [row["start"] for row in ranked[:EXTREME_QUARTERS]]
-    highest = sorted(
-        ranked[EXTREME_QUARTERS:], key=lambda row: (-row["market_price"], row["start"])
-    )
-    return cheapest, [row["start"] for row in highest[:EXTREME_QUARTERS]]
+def _rank_extreme(quarters, direction):
+    """Select all exact price ties at one end, in price then UTC order."""
+    ranked = sorted(quarters, key=lambda row: (direction * row["market_price"], row["start"]))
+    cutoff = ranked[EXTREME_QUARTERS - 1]["market_price"]
+    return [row["start"] for row in ranked if direction * row["market_price"] <= direction * cutoff]
+
+
+def _with_rankings(document):
+    """Derive both selections from retained complete-day prices, including older documents."""
+    if document["status"] == DailyPriceStatus.INCOMPLETE:
+        return document
+    quarters = document["quarters"]
+    return document | {
+        "cheapest": _rank_extreme(quarters, 1),
+        "most_expensive": _rank_extreme(quarters, -1),
+    }
 
 
 def _daily_document(day, area, quarters):
     """Project the retained day's readiness and rank only complete local-day coverage."""
     complete = len(quarters) * QUARTER == day.end - day.start
     status = DailyPriceStatus.INCOMPLETE
-    cheapest, most_expensive = [], []
     if complete:
         status = (
             DailyPriceStatus.FINAL
             if all(row["price_kind"] == PriceKind.PUBLISHED for row in quarters)
             else DailyPriceStatus.PROVISIONAL
         )
-        cheapest, most_expensive = _rank_extremes(quarters)
-    return {
-        "day": day.local_date.isoformat(),
-        "start": day.start.isoformat(),
-        "end": day.end.isoformat(),
-        "timezone": day.timezone,
-        "market_area": area,
-        "currency": "EUR",
-        "status": status,
-        "quarters": quarters,
-        "cheapest": cheapest,
-        "most_expensive": most_expensive,
-    }
+    return _with_rankings(
+        {
+            "day": day.local_date.isoformat(),
+            "start": day.start.isoformat(),
+            "end": day.end.isoformat(),
+            "timezone": day.timezone,
+            "market_area": area,
+            "currency": "EUR",
+            "status": status,
+            "quarters": quarters,
+            "cheapest": [],
+            "most_expensive": [],
+        }
+    )
 
 
 class DailyPrices:
@@ -153,7 +161,7 @@ class DailyPrices:
         while day <= last:
             name = self._name(area, timezone, day)
             if self.documents.exists(name):
-                days.append(self.documents.read(name))
+                days.append(_with_rankings(self.documents.read(name)))
             else:
                 days.append(
                     {"day": day.isoformat(), "status": DailyPriceStatus.INCOMPLETE, "quarters": []}
@@ -165,8 +173,8 @@ class DailyPrices:
         """Refresh derived evidence from a captured source timeline on the storage worker.
 
         Rank all quarters of each local day touched by the planning horizon,
-        including 23/25-hour DST days. Ties use chronological order. Extremes
-        need complete coverage. Highest and lowest sets never overlap.
+        including 23/25-hour DST days. Extremes need complete coverage and
+        include all ties at both cutoffs.
         """
         zone = ZoneInfo(timezone)
         day = now.astimezone(zone).date()

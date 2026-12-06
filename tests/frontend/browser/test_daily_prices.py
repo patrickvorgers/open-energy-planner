@@ -81,14 +81,16 @@ def test_price_daily_marks_and_accessible_description_follow_backend(app_page):
     expect(page.get_by_label("Whole-day spot-price selections", exact=True)).to_have_count(0)
     expect(page.locator("#price-daily-detail")).to_have_count(0)
     description = page.get_by_role("img", name="Price inputs", exact=True)
-    expect(description).to_have_accessible_description(re.compile("12 most expensive quarters"))
+    expect(description).to_have_accessible_description(
+        re.compile("Most expensive spot-price quarters")
+    )
     expect(
         description.locator("..").get_by_role("list", name="Chart calendar days")
     ).to_be_visible()
     page.get_by_role("button", name="Full period", exact=True).click()
     directory = Path("results/ci")
     directory.mkdir(parents=True, exist_ok=True)
-    page.locator("figure").filter(has=page.locator("#price-chart")).screenshot(
+    page.locator(".linked-price").screenshot(
         path=str(directory / f"daily-prices-{page.viewport_size['width']}.png")
     )
     page.get_by_role("button", name="Next 6 hours", exact=True).click()
@@ -207,7 +209,7 @@ def test_original_plan_keeps_frozen_prices_and_uses_final_daily_ranks(app_page):
     assert suspect not in {mark["start"] for mark in fixed}
     page.get_by_role("button", name="Next 24 hours", exact=True).click()
     canvas.press("Home")
-    expect(page.locator("#price-chart-tooltip")).to_contain_text("12 cheapest spot-price quarters")
+    expect(page.locator("#price-chart-tooltip")).to_contain_text("cheapest spot-price quarters")
     canvas.press("Escape")
     width = page.viewport_size["width"]
     page.locator("section").filter(has=canvas).filter(
@@ -237,7 +239,7 @@ def test_original_plan_keeps_frozen_prices_and_uses_final_daily_ranks(app_page):
     assert canvas.evaluate(read_marks) == fixed
     canvas.press("Home")
     expect(page.locator("#price-chart-tooltip")).to_contain_text(
-        "12 most expensive spot-price quarters"
+        "most expensive spot-price quarters"
     )
     canvas.press("ArrowRight")
     canvas.press("ArrowRight")
@@ -389,7 +391,7 @@ def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, cou
     page.clock.set_fixed_time(now)
     discover(page, url, timezone="Europe/Amsterdam")
     rows, missing = _fixture_dst_quarters(start, count, status)
-    chosen = {"cheapest": rows[6:18], "most_expensive": rows[-12:]}
+    chosen = {"cheapest": rows[50:66], "most_expensive": rows[-12:]}
     selection = {
         "day": day,
         "status": status,
@@ -421,6 +423,13 @@ def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, cou
         for row in quarters
     ]
     assert marks == expected
+    page.get_by_role("button", name="Full period", exact=True).click()
+    legend = page.locator(".price-daily-key")
+    expect(legend.get_by_text("Cheapest spot-price quarters", exact=True)).to_be_visible()
+    expect(legend.get_by_text("Most expensive spot-price quarters", exact=True)).to_be_visible()
+    expect(page.locator(".price-daily-key")).to_have_attribute(
+        "title", "Includes all quarters tied at the cutoff price."
+    )
     data = canvas.evaluate(
         "canvas => Chart.getChart(canvas).data.datasets.map(series => series.data)"
     )
@@ -431,3 +440,5 @@ def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, cou
     assert data[0][-1]["priceKind"] == ("published" if status == "final" else "forecast")
     page.get_by_role("button", name="Next 6 hours", exact=True).click()
     assert canvas.evaluate("canvas => Chart.getChart(canvas).dailyPriceQuarters") == expected
+    expect(legend.get_by_text("Cheapest spot-price quarters", exact=True)).to_be_visible()
+    expect(legend.get_by_text("Most expensive spot-price quarters", exact=True)).to_be_visible()
