@@ -14,6 +14,7 @@ from open_energy_planner.appliances.cycles.api import CYCLE_STATUS
 from open_energy_planner.appliances.ev.api import EV_SETTINGS
 from open_energy_planner.appliances.thermal.api import THERMAL_STATUS
 from open_energy_planner.mcp.planning import PlanningToolError
+from open_energy_planner.mcp.protocol import TOOLS, _dispatch
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.notifications.model import NoticeText, Notification
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
@@ -125,12 +126,22 @@ def test_diagnostics_and_operating_tools_avoid_private_configuration(tmp_path):
     asyncio.run(scenario())
 
 
-def test_mcp_keeps_both_representations_of_a_large_tool_result():
-    """Tool output remains available even when both representations exceed one MiB."""
-    from open_energy_planner.mcp.protocol import _tool_result
-
+@pytest.mark.parametrize("tool", TOOLS, ids=lambda tool: tool["name"])
+def test_mcp_dispatcher_keeps_large_results_for_every_registered_tool(tool):
+    """Both transports share this dispatcher. Every tool can return its selected evidence."""
+    name = tool["name"]
+    arguments = {field: "synthetic" for field in tool["inputSchema"].get("required", ())}
     evidence = {"description": "x" * (550 * 1024)}
-    result = _tool_result(evidence)
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }
+    response = asyncio.run(_dispatch(message, {name: lambda **_arguments: evidence}))
+    assert response.status == 200
+    assert len(response.body) > 1024**2
+    result = json.loads(response.body)["result"]
     assert not result.get("isError")
     assert result["structuredContent"] == evidence
     assert json.loads(result["content"][0]["text"]) == evidence

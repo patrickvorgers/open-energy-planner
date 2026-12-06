@@ -126,6 +126,9 @@ flowchart TD
 | `get_planning_performance` | Up to 30 recent calculation summaries for a day, plus the total and the slowest run for the whole day. Supply a calculation ID for its phases and recorded solver progress. |
 | `get_data_storage` | Active database size and capacity, plus retained growth measurements for a week, month or quarter. |
 
+List and time-series tools use their own row or time-window limits. Use the
+returned cursor where a tool offers one to read more results.
+
 Use an ISO timestamp with a UTC offset for the quarter or period tools. When
 asking about a particular calendar day, use the installation's local date.
 For example, ask “What blocked my plan and what can I check?”, “Will the EV
