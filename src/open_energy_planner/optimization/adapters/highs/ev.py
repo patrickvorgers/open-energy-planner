@@ -27,10 +27,9 @@ def full_power(context, work):
     """Declare a fixed on/off level or continuous AC watts within one physical conversion band."""
     native = context.native
     on = native.addBinary()
-    power = native.addVariable(lb=0, ub=work.maximum_w)
     if work.control == "on_off":
-        native.addConstr(power == work.maximum_w * on)
-        return on, power, delivered_power(work.maximum_w, work.delivery_points) * on
+        return on, work.maximum_w * on, delivered_power(work.maximum_w, work.delivery_points) * on
+    power = native.addVariable(lb=0, ub=work.maximum_w)
     selected, powers, stored = [], [], []
     for (left, delivered_left), (right, delivered_right) in pairwise(work.delivery_points):
         lower, upper = max(work.minimum_w, left), min(work.maximum_w, right)
