@@ -1742,14 +1742,14 @@ function appendIntervalBatteryEvidence({plan, flow, command, intervalIndex, batt
         const target = command?.devices?.[battery.device_id];
         const text = target?.mode === "follow_grid_target" ? "Zero on the meter (local regulation)" : target?.power_w != null ? `${Math.round(target.power_w)} W fixed power (+ discharge)` : "No command";
         const inverter = identities.find((unit) => unit.device_id === battery.device_id)?.inverter_id;
-        deviceValues.push(intervalCard(name, [["Control", text], ["Stored energy", battery.end_kwh, "kWh"]], inverterGroups.get(inverter)));
+        const group = inverterGroups.get(inverter);
+        deviceValues.push(intervalCard(name, [["Control", text], ["Stored energy", battery.end_kwh, "kWh"]], group));
         const attribution = plan.battery_flow_attribution?.[intervalIndex]?.[battery.device_id];
         for (const {key, title, routes} of BATTERY_FLOW_GROUPS) {
             const values = batteryRouteValues(battery, attribution, key);
             const facts = routes.filter(([route]) => values?.[route] >= BATTERY_FLOW_DISPLAY_MIN)
                 .map(([route, label]) => [label, values[route], "kWh"]);
-            const group = inverterGroups.get(inverter);
-            if (facts.length && group) batteryFlowValues.push(intervalCard(`${name}: ${title}`, facts, group));
+            if (facts.length) batteryFlowValues.push(intervalCard(`${name}: ${title}`, facts, group));
         }
     }
 }
