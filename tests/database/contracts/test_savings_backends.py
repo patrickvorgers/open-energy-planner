@@ -514,6 +514,74 @@ def test_retained_export_seed_does_not_limit_current_estimates(settlement, monke
     assert result["scenarios"]["actual"]["totals"]["bonus"] == pytest.approx(0.1)
 
 
+def test_repricing_reuses_effective_inputs_and_summarizes_successes(settlement, monkeypatch):
+    """Repeated books only update eligible plans when their used seed balances change."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from open_energy_planner.savings import repricing
+    from tests.app.savings.test_plan_repricing import original_plan
+
+    _runtime, _store, docs, _engine, plans = settlement
+    original = original_plan()
+    for plan_id in ("first", "second"):
+        plans.state["plan"] = {**original, "plan_id": plan_id}
+        plans.save()
+    source_rows = plans.list_plans()
+    monkeypatch.setattr(
+        plans,
+        "list_plans",
+        lambda **_: [r for r in source_rows if r["plan_id"] in {"first", "second"}],
+    )
+    monkeypatch.setattr(
+        repricing,
+        "initial_counters",
+        lambda plan, _contract, book, _reference: (
+            {"applicable": book.used if plan["plan_id"] == "first" else 0},
+            {},
+        ),
+    )
+    calculations = []
+    summaries = []
+    calculate = repricing.reprice
+
+    def track(plan, *args, **kwargs):
+        calculations.append(plan["plan_id"])
+        return calculate(plan, *args, **kwargs)
+
+    @contextmanager
+    def thread_attempt(_owner, _kind, title, **_):
+        yield title
+
+    def finish_thread(title, outcome, detail, **_):
+        summaries.append((title, outcome.value, detail))
+
+    monkeypatch.setattr(repricing, "reprice", track)
+    values = repricing.PlanValuations(docs, plans)
+    values.events = SimpleNamespace(thread_attempt=thread_attempt, finish_thread=finish_thread)
+    selected = contract(buy="0.4")
+
+    values.process(selected, SimpleNamespace(version="first", used=0), END)
+    original_value = values.latest("first")
+    assert set(calculations) == {"first", "second"}
+    assert summaries == [
+        ("Recalculate plan values", "completed", "Updated 2 plan valuations. Reused 0. Failed 0.")
+    ]
+
+    values.process(selected, SimpleNamespace(version="irrelevant", used=0), END)
+    assert len(calculations) == 2 and len(summaries) == 1
+    assert values.latest("first") == original_value
+
+    values.process(selected, SimpleNamespace(version="changed", used=1), END)
+    assert calculations[2:] == ["first"]
+    assert values.latest("first")["valuation"]["initial_counters"]["ems"] == {"applicable": 1}
+    assert summaries[-1][2] == "Updated 1 plan valuations. Reused 1. Failed 0."
+
+    values.process(selected, SimpleNamespace(version="reverted", used=0), END)
+    assert len(calculations) == 3 and len(summaries) == 2
+    assert values.latest("first") == original_value
+
+
 def test_repricing_failure_hides_private_exception_values(settlement, monkeypatch, caplog):
     """Private pricing evidence cannot enter returned status, logs or overwrite the successful valuation."""
     from open_energy_planner.savings import repricing
@@ -539,7 +607,7 @@ def test_repricing_failure_hides_private_exception_values(settlement, monkeypatc
     assert "PRIVATE_REPRICING_TOKEN_AND_ARCHIVE_VALUE" not in caplog.text
     diagnostics = [row for row in caplog.records if row.name.endswith("savings.repricing")]
     assert diagnostics and all(row.exc_info is None for row in diagnostics)
-    assert "ValueError" in diagnostics[0].getMessage()
+    assert any("ValueError" in record.getMessage() for record in diagnostics)
 
 
 def test_repricing_activity_identifies_plan_period_and_preserves_safe_failure(

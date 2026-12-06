@@ -24,6 +24,21 @@ simulation and needs no historical SoC, original physical forecast, wear rate or
 terminal valuation. It does require frozen, disjoint AC measurement bindings,
 published prices and dated contract rules.
 
+### Revaluing original plans
+
+The correction worker scans up to twenty historical plans per round. It
+compares the corrected contract revision, valuation method and starting
+balances actually used by each original and reference scenario. A new counter
+book can resume the scan without creating a new valuation for unrelated
+changes. Matching results are reused after restart. Each result records the
+counter book and evaluation time used when it was first calculated. A later
+failure keeps the last successful financial result available.
+
+One activity summarizes all newly calculated results in a batch. Reuse-only
+batches add no success entry. Individual failures retain their archived-plan
+context and recovery guidance. The correction worker keeps existing valuation
+documents and leaves settled daily totals and original plans intact.
+
 ## Cash calculation flow
 
 ```mermaid
