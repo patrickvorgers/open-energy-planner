@@ -175,6 +175,14 @@ def test_price_chart_defaults_to_the_ere_price_on_charging_quarters(app_page):
     expect(conditional_price).not_to_be_checked()
     series_menu.click()
     expect(legend.locator(".planning-series").filter(has_text=label)).to_be_hidden()
+    assert price_chart.evaluate(
+        """(canvas, label) => {
+        const chart = Chart.getChart(canvas);
+        const index = chart.data.datasets.findIndex(dataset => dataset.label === label);
+        return index >= 0 && !chart.isDatasetVisible(index);
+    }""",
+        label,
+    )
 
 
 def original_interval_credit(plan, time):
