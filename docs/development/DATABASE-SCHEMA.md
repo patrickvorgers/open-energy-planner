@@ -2051,8 +2051,8 @@ and local ISO date. Each document contains `day` (ISO calendar date), `start` an
 `end` (aware ISO UTC instants), `timezone` (IANA name), `market_area`, `currency`,
 `status` (`incomplete`, `provisional` or `final`), `quarters` (ordered records with
 aware UTC `start`/`end`, finite `market_price` in EUR/kWh and `price_kind`), and
-`cheapest`/`most_expensive` (arrays of twelve selected quarter-start instants when
-coverage is complete, otherwise empty). Each UTC quarter lasts fifteen minutes.
+`cheapest`/`most_expensive` (arrays of quarter-start instants, including all ties at
+the twelfth price in each direction for a complete day, otherwise empty). Each UTC quarter lasts fifteen minutes.
 A local DST day therefore contains 92 or 100 quarters. No SQL columns, indexes or
 constraints change. Shared document transactions and engine lifecycle guards own
 atomicity. The refresh worker serializes these writes with financial publication.
@@ -2063,10 +2063,12 @@ Future forecast quarters require currently usable source coverage. Provisional
 rankings may change. Published corrections replace earlier published quarters until
 the whole day is final. Forecasts never replace published quarters. The first
 completely published document is final and remains
-immutable, including after published corrections. Equal prices break ties by UTC
-start, with the cheapest twelve excluded from the most-expensive selection.
-Retention is indefinite. Ordinary shared-schema backup and cross-backend transfer
-include these documents. HTTP and browser consumers only read the selections.
+immutable, including after published corrections. Ties are ordered by UTC start.
+The two selections can overlap when both cutoffs have the same price. Reads
+derive the selections from retained quarter prices, including for legacy
+documents, without rewriting the retained evidence. Retention is indefinite.
+Ordinary shared-schema backup and cross-backend transfer include these documents.
+The browser consumes the projected selections.
 Original plan evidence and current settlement-price corrections are independent.
 
 Within `oep_documents`, namespace `prices`, `SourceSelection` owns

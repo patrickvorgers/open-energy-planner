@@ -11,7 +11,7 @@ from open_energy_planner.storage.adapters.documents import SqlDocuments
 
 
 def seed(service, engine):
-    """Retain today's published prices and two forecast days with visible morning/evening peaks."""
+    """Retain a published day and two forecast days with varied prices and tied cutoffs."""
     now = datetime.now(UTC)
     zone = ZoneInfo("Europe/Amsterdam")
     today = now.astimezone(zone).date()
@@ -33,6 +33,10 @@ def seed(service, engine):
                 + 0.23 * math.exp(-(((hour - 18) / 2) ** 2))
                 - 0.10 * math.exp(-(((hour - 13) / 2) ** 2))
             )
+            if 12 <= hour < 16:
+                value = -0.04
+            elif 17 <= hour < 20.5:
+                value = 0.35
             points.append(PricePoint(at, at + timedelta(minutes=15), value, kind, 15))
             at += timedelta(minutes=15)
         sources.append(
