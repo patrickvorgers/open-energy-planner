@@ -180,6 +180,25 @@ class SolveProgress:
 
 
 @dataclass(frozen=True, slots=True)
+class ReserveProof:
+    """Keep summary evidence for the last original reserve checkpoint, in kWh."""
+
+    checkpoint: int
+    native_proved: int
+    reused: int
+    status: str
+    best_feasible_shortfall_kwh: float | None
+    dual_bound_kwh: float | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReserveProofProgress(SolveProgress):
+    """Transport only the current summary over the solver's existing progress channel."""
+
+    evidence: ReserveProof
+
+
+@dataclass(frozen=True, slots=True)
 class SolveResult:
     """Return an optional candidate, termination reason, timings and objective bound.
 
@@ -212,6 +231,7 @@ class SolveResult:
     time_limit_seconds: float | None = None
     started_at: datetime | None = None
     timeout_progress: SolveProgress | None = None
+    reserve_proof: ReserveProof | None = None
 
 
 @dataclass(frozen=True, slots=True)

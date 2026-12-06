@@ -12,6 +12,7 @@ def test_worker_timeout_keeps_phase_in_calculation_detail_only(tmp_path):
     """Retain diagnostic evidence from a timed-out child while keeping daily rows lightweight."""
     from open_energy_planner.appliances.ev.fallback import EVFallbackAttempt
     from open_energy_planner.optimization.domain import (
+        ReserveProof,
         SolvePhase,
         SolveProgress,
         SolveResult,
@@ -23,12 +24,28 @@ def test_worker_timeout_keeps_phase_in_calculation_detail_only(tmp_path):
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
     observed = SolveProgress(SolvePhase.FINANCIAL, True)
+    proof = ReserveProof(3, 2, 0, "reserve_recovery_time_limit", 0.6, 0.5)
     timeout = SolveResult(
-        Status.ERROR, None, "worker_timeout", 0, 0, None, timeout_progress=observed
+        Status.ERROR,
+        None,
+        "worker_timeout",
+        0,
+        0,
+        None,
+        timeout_progress=observed,
+        reserve_proof=proof,
     )
     primary = SolveResult(Status.NO_CANDIDATE, None, "ev_service_unproven", 0, 120, None)
     attempt = EVFallbackAttempt(
-        "ev_service_unproven", 120, 120, "worker_timeout", 35, 30, False, observed
+        "ev_service_unproven",
+        120,
+        120,
+        "worker_timeout",
+        35,
+        30,
+        False,
+        observed,
+        fallback_reserve_proof=proof,
     )
     evidence = {"phase": "financial", "financial_candidate_seen": True}
 
@@ -52,10 +69,17 @@ def test_worker_timeout_keeps_phase_in_calculation_detail_only(tmp_path):
         )
         first_row, second_row = history.day(NOW.date().isoformat(), "UTC")
         assert "timeout_progress" not in first_row and "ev_fallback_attempt" not in second_row
+        assert all("reserve_proof" not in row for row in (first_row, second_row))
         assert history.detail(first_row["id"])["timeout_progress"] == evidence
         assert (
             history.detail(second_row["id"])["ev_fallback_attempt"]["fallback_timeout_progress"]
             == evidence
+        )
+        without_proof = history.detail(second_row["id"])
+        assert "reserve_proof" not in without_proof
+        assert (
+            without_proof["ev_fallback_attempt"]["fallback_reserve_proof"]
+            == (history.detail(first_row["id"])["reserve_proof"])
         )
     finally:
         repository.close()

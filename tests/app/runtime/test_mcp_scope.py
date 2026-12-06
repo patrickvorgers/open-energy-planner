@@ -124,6 +124,68 @@ def test_diagnostics_and_operating_tools_avoid_private_configuration(tmp_path):
     asyncio.run(scenario())
 
 
+def test_planning_performance_detail_retains_bounded_worker_reserve_proof(tmp_path):
+    """Resolve real worker evidence and an older record through the scoped MCP endpoint."""
+    from dataclasses import asdict, replace
+
+    from open_energy_planner.installation.validation import validate
+    from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+    from open_energy_planner.optimization.performance import CalculationHistory
+    from open_energy_planner.planning import PlanningOutcome
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+    from open_energy_planner.synthetic import capture
+    from tests.app.installation.test_reserve_recovery import problem
+
+    async def scenario():
+        """Persist a native observation beside history written without reserve evidence."""
+        now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+        snapshot = replace(capture(now), problem=problem(power=2000, count=3))
+        result = await ProcessSolver().solve(snapshot.problem)
+        validate(snapshot.problem, result.plan)
+        proof = result.reserve_proof
+        assert proof.status == "proved" and proof.native_proved >= 1
+        assert proof.checkpoint == proof.native_proved + proof.reused
+        assert proof.best_feasible_shortfall_kwh == 0
+
+        repository = SqlPlanRepository(tmp_path)
+        try:
+            history = CalculationHistory(SqlDocuments(repository.engine, "planning"))
+            for index, value in enumerate((replace(result, reserve_proof=None), result)):
+                started = now + timedelta(minutes=index)
+                history.record(
+                    snapshot,
+                    PlanningOutcome(None, "published", value),
+                    started,
+                    started,
+                    "published",
+                )
+            day = now.date().isoformat()
+            legacy, current = history.day(day, "UTC")
+        finally:
+            repository.close()
+
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], solver=ImmediateSolver())
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            for row, expected in ((legacy, None), (current, asdict(proof))):
+                result = await _call(
+                    client, token, "get_planning_performance", calculation_id=row["id"]
+                )
+                detail = result["structuredContent"]["calculation"]
+                assert detail.get("reserve_proof") == expected
+                assert "snapshot_id" not in detail
+            listing = await _call(client, token, "get_planning_performance", day=day)
+            assert current["id"] in {
+                row["id"] for row in listing["structuredContent"]["calculations"]
+            }
+            assert all(
+                "reserve_proof" not in row for row in listing["structuredContent"]["calculations"]
+            )
+
+    asyncio.run(scenario())
+
+
 def test_activity_cursor_and_current_work(tmp_path):
     """Stored outcomes page without duplicates and scheduled work stays separately labeled."""
 

@@ -7,6 +7,7 @@ from time import perf_counter
 import highspy
 
 from ....installation.model import InstallationProblem
+from ...domain import ReserveProof
 
 RESERVE_PRIORITY_TOLERANCE_KWH = 1e-08
 # HiGHS checks its target with a strict comparison. No positive deficit meets this target.
@@ -24,31 +25,42 @@ def set_time_budget(native, remaining):
         raise ValueError("Rejected remaining solve time limit")
 
 
-def _prove_reserve_checkpoint(native, shortfall, deadline):
+def _checkpoint_bounds(native):
+    """Read finite evidence for this completed native run without copying its vector."""
+    info = native.getInfo()
+    if not info.valid:
+        return None, None
+    bound = info.mip_dual_bound
+    best = info.objective_function_value
+    feasible = info.primal_solution_status == highspy.SolutionStatus.kSolutionStatusFeasible
+    return best if feasible and isfinite(best) else None, bound if isfinite(bound) else None
+
+
+def _prove_reserve_checkpoint(native, shortfall, deadline, *, diagnostics=False):
     """Prove a finite aggregate shortfall or identify why the priority stopped."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
-        return None, "reserve_recovery_time_limit"
+        return None, "reserve_recovery_time_limit", (None, None)
     set_time_budget(native, remaining)
     native.setObjective(sum(shortfall))
     if native.run() == highspy.HighsStatus.kError:
-        return None, "reserve_recovery_native_error"
+        return None, "reserve_recovery_native_error", (None, None)
     status = native.getModelStatus()
+    bounds = _checkpoint_bounds(native) if diagnostics else (None, None)
     if status in (
         highspy.HighsModelStatus.kObjectiveTarget,
         highspy.HighsModelStatus.kTimeLimit,
     ) and _feasible_zero_shortfall(native):
-        return 0.0, None
+        return 0.0, None, bounds
     if status != highspy.HighsModelStatus.kOptimal:
         if status == highspy.HighsModelStatus.kTimeLimit:
-            return None, "reserve_recovery_time_limit"
-        return None, "reserve_recovery_" + (
-            "infeasible" if status == highspy.HighsModelStatus.kInfeasible else "unproven"
-        )
+            return None, "reserve_recovery_time_limit", bounds
+        reason = "infeasible" if status == highspy.HighsModelStatus.kInfeasible else "unproven"
+        return None, "reserve_recovery_" + reason, bounds
     optimum = native.getObjectiveValue()
     if not isfinite(optimum):
-        return None, "reserve_recovery_invalid_objective"
-    return optimum, None
+        return None, "reserve_recovery_invalid_objective", bounds
+    return optimum, None, bounds
 
 
 def _feasible_zero_shortfall(native):
@@ -68,7 +80,7 @@ def _protect_recovered_units(context, native, units, interval_index):
             native.addConstr(end >= target - RESERVE_PRIORITY_TOLERANCE_KWH)
 
 
-def prioritize_reserve(model, problem: InstallationProblem, deadline):
+def prioritize_reserve(model, problem: InstallationProblem, deadline, *, observe=None):
     """Minimize aggregate unmet reserve at successive original interval ends before money.
 
     Nonempty reserve_checkpoints restrict priority to those interval ends, so EV
@@ -88,6 +100,7 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
         model: Built native model owning the HiGHS context and device bindings.
         problem: Typed batteries, intervals and optional original reserve_checkpoints.
         deadline: Absolute perf_counter() timestamp shared with the money solve.
+        observe: Optional publisher of bounded reserve proof summaries.
 
     Returns:
         None if no battery participates or all priorities were proved. Otherwise
@@ -118,7 +131,7 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
             != highspy.HighsStatus.kOk
         ):
             raise ValueError("Rejected reserve zero objective target")
-        columns, issue = _restore_checkpoints(context, problem, units, deadline)
+        columns, issue = _restore_checkpoints(context, problem, units, deadline, observe)
         if issue is not None:
             return issue
     finally:
@@ -150,14 +163,46 @@ def _reserve_targets(problem):
     return targets
 
 
-def _restore_checkpoints(context, problem, units, deadline):
+def _lock_incumbent(native, shortfall, lock):
+    """Keep the original-column incumbent only if the new aggregate lock admits it."""
+    solution = native.getSolution()
+    columns = list(solution.col_value)
+    reusable = (
+        solution.value_valid
+        and native.getInfo().primal_solution_status
+        == highspy.SolutionStatus.kSolutionStatusFeasible
+        and len(columns) == native.getNumCol()
+        and all(isfinite(value) for value in columns)
+        and sum(columns[int(deficit)] for deficit in shortfall) <= lock
+    )
+    return columns, columns if reusable else None
+
+
+def _incumbent_recovers_units(context, units, interval_index, columns):
+    """Check exact zero now and every reserve floor that recovery would add."""
+    if columns is None:
+        return False
+    for key, target in units:
+        energy = context.binding(key).variables["energy"]
+        if columns[int(energy[interval_index])] < target or any(
+            columns[int(end)] < target - RESERVE_PRIORITY_TOLERANCE_KWH
+            for end in energy[interval_index + 1 :]
+        ):
+            return False
+    return True
+
+
+def _restore_checkpoints(context, problem, units, deadline, observe):
     """Lock each proved aggregate optimum before progressing to the next original boundary."""
     native = context.native
     checkpoints = set(problem.reserve_checkpoints)
+    reusable = None
+    checkpoint = native_proved = reused = 0
     for interval_index in range(len(problem.intervals)):
         step = problem.intervals[interval_index]
         if checkpoints and step.start + timedelta(hours=step.duration_h) not in checkpoints:
             continue
+        checkpoint += 1
         shortfall = []
         for key, target in units:
             deficit = native.addVariable(lb=0, ub=target)
@@ -165,11 +210,26 @@ def _restore_checkpoints(context, problem, units, deadline):
                 deficit >= target - context.binding(key).variables["energy"][interval_index]
             )
             shortfall.append(deficit)
-        optimum, issue = _prove_reserve_checkpoint(native, shortfall, deadline)
+        if _incumbent_recovers_units(context, units, interval_index, reusable):
+            optimum = 0.0
+            lock = RESERVE_PRIORITY_TOLERANCE_KWH
+            columns = [*reusable, *([0.0] * len(shortfall))]
+            issue = "reserve_recovery_time_limit" if deadline <= perf_counter() else None
+            bounds = (None, None) if issue else (0.0, 0.0)
+            reused += int(issue is None)
+        else:
+            optimum, issue, bounds = _prove_reserve_checkpoint(
+                native, shortfall, deadline, diagnostics=observe is not None
+            )
+            if issue is None:
+                lock = max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH
+                columns, reusable = _lock_incumbent(native, shortfall, lock)
+                native_proved += 1
+        if observe is not None:
+            observe(ReserveProof(checkpoint, native_proved, reused, issue or "proved", *bounds))
         if issue is not None:
             return None, issue
-        columns = list(native.getSolution().col_value)
-        native.addConstr(sum(shortfall) <= max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH)
+        native.addConstr(sum(shortfall) <= lock)
         if optimum <= RESERVE_PRIORITY_TOLERANCE_KWH:
             # Recovery cannot be undone. Make that implied future floor explicit for presolve.
             _protect_recovered_units(context, native, units, interval_index)

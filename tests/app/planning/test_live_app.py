@@ -208,9 +208,9 @@ async def send(session, url, config, *, soc=50, fault=False, now=None):
         return await response.json()
 
 
-async def wait_ready(session, url):
+async def wait_ready(session, url, *, polls=100):
     """Poll boundedly for completed planning and require a ready validated candidate."""
-    for _ in range(100):
+    for _ in range(polls):
         async with session.get(url + "/v1/snapshot") as response:
             state = await response.json()
         if state["planning"]["status"] in ("ready", "failed"):
@@ -270,7 +270,7 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
             url = str(server.make_url("/")).rstrip("/")
             state = await configure(session, url)
             await send(session, url, state["measurement_config"], now=current)
-            original = (await wait_ready(session, url))["plan"]
+            original = (await wait_ready(session, url, polls=1000))["plan"]
             original_record = read_plan(tmp_path, original["plan_id"])
             assert original_record["expected_flows"][1]["batteries"][0]["discharge_kwh"] > 0
             assert native_calls == [()]

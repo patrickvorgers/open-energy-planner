@@ -35,6 +35,19 @@ zero with no valid primal solution cannot satisfy the priority. A positive
 shortfall still needs the ordinary native proof before it can be fixed. Earlier
 checkpoint locks and the existing fixation tolerance still apply. The original
 objective target and gap settings are restored before subsequent stages.
+After a positive checkpoint, the solver can prove the next zero shortfall
+without another native search. It reuses the full primal-feasible solution
+only when it satisfies the preceding lock, already meets every current target
+exactly, and meets all later reserve floors within the existing tolerance.
+The usual constraints are still added and the new deficit columns receive
+zero in the seed. Otherwise the next checkpoint uses the ordinary proof.
+The retained Planning Performance detail and its MCP calculation lookup expose
+the latest original checkpoint number, counts of native and reused proofs, its
+status and any finite best feasible deficit and dual bound in kWh. Reuse records
+the analytical zero bound. A killed worker can report only the last received
+checkpoint summary and its separate timeout phase. If the EV fallback ran,
+the attempt keeps the primary and fallback summaries separately. Older records,
+rounds without reserve checkpoints and the daily list omit this evidence.
 Once all reserves are restored, explicitly bound subsequent energy stocks by
 that reserve (within the same numerical tolerance). This is already implied by
 the no-discharge invariant, and gives native presolve a stronger formulation.

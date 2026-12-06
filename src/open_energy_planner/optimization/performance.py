@@ -60,7 +60,12 @@ class CalculationHistory:
             else (None, None, None)
         )
         attempt_evidence = asdict(attempt) if attempt is not None else {}
-        for key in ("primary_timeout_progress", "fallback_timeout_progress"):
+        for key in (
+            "primary_timeout_progress",
+            "fallback_timeout_progress",
+            "primary_reserve_proof",
+            "fallback_reserve_proof",
+        ):
             if attempt_evidence.get(key) is None:
                 attempt_evidence.pop(key, None)
         return {
@@ -84,6 +89,7 @@ class CalculationHistory:
         samples = row.pop("progress")
         attempt = row.pop("ev_fallback_attempt", None)
         timeout_progress = row.pop("timeout_progress", None)
+        reserve_proof = row.pop("reserve_proof", None)
         started = datetime.fromisoformat(row["started_at"])
         key = "calculations-" + started.astimezone(UTC).date().isoformat() + ".json"
         with self.documents.transaction():
@@ -91,6 +97,8 @@ class CalculationHistory:
             detail = {**row, "progress": samples}
             if timeout_progress is not None:
                 detail["timeout_progress"] = timeout_progress
+            if reserve_proof is not None:
+                detail["reserve_proof"] = reserve_proof
             if attempt is not None:
                 detail["ev_fallback_attempt"] = attempt
                 row["time_limit_seconds"] = attempt["primary_budget_seconds"]
@@ -157,6 +165,7 @@ class CalculationHistory:
 def _solver_measurements(result, started):
     """Detach native solver metrics and express progress on the whole-round clock."""
     timeout_progress = result.timeout_progress if result else None
+    reserve_proof = result.reserve_proof if result else None
     return {
         "time_limit_seconds": result.time_limit_seconds if result else None,
         "stop_reason": result.stop_reason if result else None,
@@ -164,6 +173,7 @@ def _solver_measurements(result, started):
         "solve_seconds": result.solve_seconds if result else None,
         "financial_started_seconds": result.financial_started_seconds if result else None,
         **({"timeout_progress": asdict(timeout_progress)} if timeout_progress is not None else {}),
+        **({"reserve_proof": asdict(reserve_proof)} if reserve_proof is not None else {}),
         **_worker_timing(result, started),
     }
 
