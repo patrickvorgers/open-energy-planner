@@ -302,8 +302,9 @@ quarters preserve their stationary-device control groups. Arrival/departure clip
 windows use continuous AC-watt setpoints. The existing whole-watt stationary
 battery contract is unchanged. HA displays watts without decimals, while the
 automation receives calculation precision. Physical charger rounding remains in
-the user's action and measured SoC corrects the next plan. On/off uses the
-applicable maximum. One final partial
+the user's action and measured SoC corrects the next plan. Each full on/off
+window uses one binary choice. The selected AC power and useful battery power
+are their respective fixed rates multiplied by that choice. One final partial
 window may stop early at a lower- or upper-limit power from a finite stop
 catalogue. Other device commands keep their original groups when billing segments
 split. Every segment checks actual active power. A short high-power pulse is
