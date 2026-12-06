@@ -345,7 +345,6 @@ def _assert_battery_source_evidence(page, point, images):
     # The captured PV example is within the first day of original quarter hours.
     for _ in range(point["index"]):
         inspector.press("ArrowRight")
-    page.get_by_text("Energy balance and source details", exact=True).press("Enter")
     sources = page.locator("#inspect-values article").filter(
         has=page.get_by_role("heading", name="Example home battery: Charging sources")
     )

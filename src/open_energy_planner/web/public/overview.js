@@ -1314,25 +1314,25 @@ function showChartRangeCosts({start, end}) {
 function intervalCard(title, rows, group) {
     return {title, facts: rows.map(([label, value, unit = ""]) => ({label, value, unit})), observations: [], ...(group ? {group} : {})};
 }
-/** Present recorded interval quantities separately from optional signed technical balances. */
+/** Present archived interval values and group technical evidence by inverter identity. */
 function renderIntervalValues(step, evidence) {
     const parent = $("inspect-values");
     if (!step) { parent.textContent = "No planned intervals available."; return; }
     let values = parent.querySelector("#interval-evidence");
     if (!values) {
         parent.replaceChildren();
-        const period = document.createElement("p"), technical = document.createElement("details"), summary = document.createElement("summary"), balances = document.createElement("div");
-        period.className = "interval-values-period";
+        const period = document.createElement("p");
         values = document.createElement("div");
+        period.className = "interval-values-period";
         values.id = "interval-evidence"; values.className = "evidence-grid"; values.setAttribute("aria-label", "Selected interval evidence");
-        summary.textContent = "Energy balance and source details"; balances.className = "evidence-grid";
-        technical.append(summary, balances); parent.append(period, values, technical);
+        parent.append(period, values);
     }
     const period = parent.querySelector(".interval-values-period");
     period.hidden = Boolean(evidence); period.textContent = `From ${when(step.start)} to ${when(step.end)}`;
-    evidenceCards(values, evidence?.cards?.length ? [...evidence.cards, ...step.applianceValues] : step.values);
-    evidenceCards(parent.querySelector("details > .evidence-grid"), [step.priceSource, ...step.batteryFlowValues, ...step.balances]);
+    const cards = evidence?.cards?.length ? [...evidence.cards, ...step.applianceValues] : step.values;
+    evidenceCards(values, [...cards, ...step.balances, ...step.batteryFlowValues]);
 }
+
 /** Explain exact interval advice with keyboard/touch access independent of canvas tooltips. */
 function inspect() {
     const step = inspectSteps[Number($("inspect-time").value)];
@@ -1742,13 +1742,14 @@ function appendIntervalBatteryEvidence({plan, flow, command, intervalIndex, batt
         const target = command?.devices?.[battery.device_id];
         const text = target?.mode === "follow_grid_target" ? "Zero on the meter (local regulation)" : target?.power_w != null ? `${Math.round(target.power_w)} W fixed power (+ discharge)` : "No command";
         const inverter = identities.find((unit) => unit.device_id === battery.device_id)?.inverter_id;
-        deviceValues.push(intervalCard(name, [["Control", text], ["Stored energy", battery.end_kwh, "kWh"]], inverterGroups.get(inverter)));
+        const group = inverterGroups.get(inverter);
+        deviceValues.push(intervalCard(name, [["Control", text], ["Stored energy", battery.end_kwh, "kWh"]], group));
         const attribution = plan.battery_flow_attribution?.[intervalIndex]?.[battery.device_id];
         for (const {key, title, routes} of BATTERY_FLOW_GROUPS) {
             const values = batteryRouteValues(battery, attribution, key);
             const facts = routes.filter(([route]) => values?.[route] >= BATTERY_FLOW_DISPLAY_MIN)
                 .map(([route, label]) => [label, values[route], "kWh"]);
-            if (facts.length) batteryFlowValues.push(intervalCard(`${name}: ${title}`, facts));
+            if (facts.length) batteryFlowValues.push(intervalCard(`${name}: ${title}`, facts, group));
         }
     }
 }
@@ -1810,7 +1811,7 @@ function originalApplianceValues(plan, index) {
         const energy = task.interval_kwh[index];
         if (energy > 0) {
             const name = plan.comparison_names?.[task.entity_id] || "Appliance";
-            applianceValues.push(intervalCard(name, [["Energy in this interval", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
+            applianceValues.push(intervalCard(name, [["Planned energy", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
         }
     }
     return applianceValues;
@@ -1868,25 +1869,31 @@ function originalIntervalEvidence(plan, step, index, context) {
         ...intervalEreEvidence(plan, flow, {time, end, index, rates, currency}),
         ...rates,
         values: [
-            intervalCard("Energy in this interval", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
-            intervalCard("Electricity rates", [["Import", prices.buy_price, `${currency}/kWh`], ["Export", prices.sell_price, `${currency}/kWh`]]),
+            intervalCard("Energy flows", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
+            intervalCard("Electricity rates", [
+                ["Import", prices.buy_price, `${currency}/kWh`],
+                ["Export", prices.sell_price, `${currency}/kWh`],
+                ["Market price evidence", tariff ? optionLabel(tariff.price_kind || "unknown") : null],
+                ["Native resolution", tariff?.native_resolution_minutes, "minutes"],
+            ]),
             ...applianceValues, ...deviceValues
         ],
         applianceValues, batteryFlowValues,
-        priceSource: intervalCard("Price source", [["Market rate", tariff ? optionLabel(tariff.price_kind || "unknown") : null], ["Native resolution", tariff?.native_resolution_minutes, "minutes"]]),
         balances: []};
 }
 
-/** Attach independently projected technical balances in the original interval order. */
+/** Attach local physical flows without repeating the installation chart or battery SoC. */
 function attachOriginalBalanceCards(intervals, balances, inverterGroups) {
-    intervals.forEach((step, index) => {
-        step.balances = balances.map((group) => {
-            const result = intervalCard(group.inverter ? inverterGroups.get(group.id)?.title || "Inverter" : group.name,
-                group.series.map((series) => [series.name, series.type === "bar" ? series.intervals[index]?.value : series.points[index * 2 + 1]?.[1], series.type === "bar" ? "kW" : "%"]));
-            if (group.missing) result.observations.push(`${group.missing} interval(s) have unavailable physical evidence. Missing values are not zero.`);
-            return result;
+    for (const group of balances) {
+        const inverter = inverterGroups.get(group.id);
+        intervals.forEach((step, index) => {
+            const recorded = group.series.filter(series => series.type === "bar")
+                .map(series => [series.name, series.intervals[index]?.value, "kW"]);
+            const facts = recorded.filter(([, value]) => Number.isFinite(value) && Math.abs(value) >= BATTERY_FLOW_DISPLAY_MIN);
+            if (recorded.every(([, value]) => value == null)) facts.push(["Physical evidence", null]);
+            if (facts.length) step.balances.push(intervalCard("AC/DC flows and losses", facts, inverter));
         });
-    });
+    }
 }
 
 /**
@@ -1906,9 +1913,9 @@ function prepareOriginalPlanEvidence(plan, currency) {
     const points = {buy, sell, spot, bonusSell, demandForecast, solarForecast};
     const context = {intervals, currency, bonusRules, batteryLabels, identities, inverterGroups, points};
     intervals.forEach((step, index) => inspectSteps.push(originalIntervalEvidence(plan, step, index, context)));
-    const balances = energyBalances(plan, new Map([...Object.entries(plan.comparison_names || {}), ...batteryLabels]));
+    const balances = energyBalances(plan, new Map([...Object.entries(plan.comparison_names || {}), ...batteryLabels]), {allConverters: true});
     planningQuarters = planningQuarterReadouts(inspectSteps);
-    attachOriginalBalanceCards(inspectSteps, balances, inverterGroups);
+    attachOriginalBalanceCards(inspectSteps, balances.slice(1), inverterGroups);
     return {
         balance: balances[0], batteryLabels, bonusRules,
         points
