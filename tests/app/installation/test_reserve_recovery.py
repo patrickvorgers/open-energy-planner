@@ -297,7 +297,14 @@ def test_native_timeout_requires_a_feasible_exact_zero(monkeypatch, incumbent, e
         assert model.setOptionValue("time_limit", 0) == highspy.HighsStatus.kOk
 
     monkeypatch.setattr(recovery, "set_time_budget", exhaust_time)
-    assert recovery._prove_reserve_checkpoint(native, [shortfall], perf_counter() + 10) == expected
+    optimum, issue, bounds = recovery._prove_reserve_checkpoint(
+        native, [shortfall], perf_counter() + 10, diagnostics=True
+    )
+    assert (optimum, issue) == expected
+    if incumbent is None:
+        assert bounds[0] is None
+    else:
+        assert bounds[0] == pytest.approx(incumbent)
     assert native.getModelStatus() == highspy.HighsModelStatus.kTimeLimit
 
 
@@ -310,6 +317,7 @@ def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatc
     from open_energy_planner.optimization.adapters.highs.installation import (
         InstallationModelFactory,
     )
+    from open_energy_planner.optimization.domain import ReserveProof, ReserveProofProgress
 
     base = problem(power=2000, count=3)
     first = replace(base.batteries[0], battery=replace(base.batteries[0].battery, minimum_kwh=0.75))
@@ -343,10 +351,10 @@ def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatc
     native_proof = recovery._prove_reserve_checkpoint
     proofs, first_vector = [], []
 
-    def observe_proof(native, shortfall, deadline):
+    def observe_proof(native, shortfall, deadline, *, diagnostics):
         """Record the first native incumbent before adding its aggregate lock."""
-        outcome = native_proof(native, shortfall, deadline)
-        proofs.append(outcome)
+        outcome = native_proof(native, shortfall, deadline, diagnostics=diagnostics)
+        proofs.append(outcome[:2])
         if not first_vector:
             first_vector.extend(native.getSolution().col_value)
         return outcome
@@ -362,9 +370,13 @@ def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatc
 
     monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", observe_proof)
     monkeypatch.setattr(highspy.Highs, "setSolution", observe_seed)
-    result = HighsSolver(factory=Factory()).solve(value)
+    events = []
+    result = HighsSolver(factory=Factory(), observe_progress=events.append).solve(value)
     assert result.status == Status.OPTIMAL, result
     assert proofs == [(pytest.approx(0.5), None)]
+    reserve = [event.evidence for event in events if isinstance(event, ReserveProofProgress)]
+    assert reserve[0] == ReserveProof(1, 1, 0, "proved", pytest.approx(0.5), pytest.approx(0.5))
+    assert reserve[1:] == [ReserveProof(2, 1, 1, "proved", 0, 0)]
     assert seeds[0] == [*first_vector, 0, 0]
     assert [row.end_kwh for row in result.plan.flows[checkpoints[0]].batteries] == pytest.approx(
         [0.5, 0.5]

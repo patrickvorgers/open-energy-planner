@@ -53,7 +53,12 @@ _CALCULATION_FIELDS = (
     "stop_reason",
     "time_limit_seconds",
 )
-_CALCULATION_DETAIL_FIELDS = (*_CALCULATION_FIELDS, "timeout_progress", "ev_fallback_attempt")
+_CALCULATION_DETAIL_FIELDS = (
+    *_CALCULATION_FIELDS,
+    "timeout_progress",
+    "ev_fallback_attempt",
+    "reserve_proof",
+)
 _CONFIGURATION_FIELDS = (
     "version",
     "import_limit_w",

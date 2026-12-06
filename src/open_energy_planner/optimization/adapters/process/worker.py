@@ -13,6 +13,7 @@ from open_energy_planner.appliances.ev.fallback import (
 )
 from open_energy_planner.optimization.domain import (
     DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
+    ReserveProofProgress,
     SolveOptions,
     SolvePhase,
     SolveProgress,
@@ -160,6 +161,8 @@ class ProcessSolver:
                 usable,
                 alternative.timeout_progress,
                 primary.timeout_progress,
+                primary_reserve_proof=primary.reserve_proof,
+                fallback_reserve_proof=alternative.reserve_proof,
             )
             if self.failed_capture is not None:
                 base_input = (
@@ -222,10 +225,14 @@ class ProcessSolver:
     ):
         """Use the shared bounded child lifecycle and retain the existing solver failure contract."""
         last_progress = None
+        reserve_proof = None
 
         def remember(progress):
             """Carry a native candidate observation forward even if the worker entered another phase."""
-            nonlocal last_progress
+            nonlocal last_progress, reserve_proof
+            if isinstance(progress, ReserveProofProgress):
+                reserve_proof = progress.evidence
+                return
             if last_progress is not None and last_progress.financial_candidate_seen:
                 progress = replace(progress, financial_candidate_seen=True)
             last_progress = progress
@@ -245,13 +252,22 @@ class ProcessSolver:
             )
             if not isinstance(result, SolveResult):
                 raise ValueError("Invalid worker result")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
-            return result
+            return replace(result, reserve_proof=reserve_proof) if reserve_proof else result
         except TimeoutError:
             return SolveResult(
-                Status.ERROR, None, "worker_timeout", 0, 0, None, timeout_progress=last_progress
+                Status.ERROR,
+                None,
+                "worker_timeout",
+                0,
+                0,
+                None,
+                timeout_progress=last_progress,
+                reserve_proof=reserve_proof,
             )
         except (OSError, RuntimeError, ValueError):
-            return SolveResult(Status.ERROR, None, "worker_failed", 0, 0, None)
+            return SolveResult(
+                Status.ERROR, None, "worker_failed", 0, 0, None, reserve_proof=reserve_proof
+            )
 
 
 def _receive_child_result(receiver, timeout_s, cancel, on_progress):

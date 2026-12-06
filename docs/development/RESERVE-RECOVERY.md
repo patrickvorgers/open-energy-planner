@@ -41,6 +41,13 @@ only when it satisfies the preceding lock, already meets every current target
 exactly, and meets all later reserve floors within the existing tolerance.
 The usual constraints are still added and the new deficit columns receive
 zero in the seed. Otherwise the next checkpoint uses the ordinary proof.
+The retained Planning Performance detail and its MCP calculation lookup expose
+the latest original checkpoint number, counts of native and reused proofs, its
+status and any finite best feasible deficit and dual bound in kWh. Reuse records
+the analytical zero bound. A killed worker can report only the last received
+checkpoint summary and its separate timeout phase. If the EV fallback ran,
+the attempt keeps the primary and fallback summaries separately. Older records,
+rounds without reserve checkpoints and the daily list omit this evidence.
 Once all reserves are restored, explicitly bound subsequent energy stocks by
 that reserve (within the same numerical tolerance). This is already implied by
 the no-discharge invariant, and gives native presolve a stronger formulation.

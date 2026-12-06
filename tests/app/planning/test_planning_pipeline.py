@@ -590,13 +590,19 @@ def test_worker_deadline_retains_last_phase_without_returning_a_plan(
 ):
     """Differentiate a stall before financial search from a worker with an observed native candidate."""
     from open_energy_planner.optimization.adapters.process import worker
+    from tests.app.installation.test_reserve_recovery import problem
 
     monkeypatch.setattr(worker, "solve_in_child", pause_at_solver_phase)
-    stopped = asyncio.run(ProcessSolver(timeout_s=6).solve((capture(NOW).problem, pause_at)))
+    stopped = asyncio.run(ProcessSolver(timeout_s=6).solve((problem(), pause_at)))
     assert stopped.stop_reason == "worker_timeout"
     assert stopped.plan is None
     assert stopped.timeout_progress.phase == last_phase
     assert stopped.timeout_progress.financial_candidate_seen is candidate_seen
+    if pause_at == SolvePhase.RESERVE:
+        assert stopped.reserve_proof is None
+    else:
+        assert stopped.reserve_proof.status == "proved"
+        assert stopped.reserve_proof.native_proved == 1
 
 
 def test_worker_returns_final_result_without_progress_observer():

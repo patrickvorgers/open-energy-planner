@@ -18,6 +18,7 @@ from open_energy_planner.optimization.adapters.highs.recovery import (
     set_time_budget,
 )
 from open_energy_planner.optimization.domain import (
+    ReserveProofProgress,
     SolveOptions,
     SolvePhase,
     SolveProgress,
@@ -87,7 +88,15 @@ def _report_progress(observer, phase, financial_candidate_seen=False):
 def _prioritize_service(model, problem, deadline, observer):
     """Prove reserve and device priorities in order within the shared deadline."""
     _report_progress(observer, SolvePhase.RESERVE)
-    recovery_issue = prioritize_reserve(model, problem, deadline)
+
+    def report_reserve(evidence):
+        """Publish the latest counters on the existing worker progress channel."""
+        observer(ReserveProofProgress(SolvePhase.RESERVE, evidence=evidence))
+
+    if observer is None:
+        recovery_issue = prioritize_reserve(model, problem, deadline)
+    else:
+        recovery_issue = prioritize_reserve(model, problem, deadline, observe=report_reserve)
     if recovery_issue:
         status = {
             "reserve_recovery_infeasible": Status.INFEASIBLE,
