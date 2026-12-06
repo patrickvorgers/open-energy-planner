@@ -90,6 +90,12 @@ and carries no EV
 dispatch. A stop in reserve, calibration or any other non-EV phase cannot
 authorize the base as an EV fallback.
 
+HiGHS clears its candidate when the objective changes. The EV priority stage
+reoffers a complete candidate when it switches to a departure objective and
+when it restores the financial objective. The candidate is a starting point for
+the native search. Every departure priority still requires proof before a plan
+can pass independent validation and be published.
+
 The HA OS test installation intermittently exhausted the previous 30-second
 budget. The larger ceiling gives difficult inputs and slower machines more time.
 It does not delay a solve that finishes earlier. The exact cause of those

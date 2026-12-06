@@ -252,6 +252,42 @@ def test_ev_stage_can_use_the_full_primary_budget(monkeypatch):
     assert result.plan is not None
 
 
+def test_ev_and_financial_search_keep_the_previous_full_candidate(monkeypatch):
+    """Keep HiGHS candidates across reserve, EV and money objectives on the real solver path."""
+    import highspy
+
+    from open_energy_planner.optimization.domain import SolvePhase
+
+    phase = None
+    valid_starts = {}
+    run = highspy.Highs.run
+
+    def observe(progress):
+        """Track the phase that owns the next native search."""
+        nonlocal phase
+        phase = progress.phase
+
+    def record_start(native):
+        """Observe the native start before letting HiGHS solve normally."""
+        solution = native.getSolution()
+        if phase in (SolvePhase.EV, SolvePhase.FINANCIAL):
+            valid_starts[phase] = solution.value_valid
+        return run(native)
+
+    monkeypatch.setattr(highspy.Highs, "run", record_start)
+    base = replace(
+        problem((), limit=14000),
+        inverters=(SolarInverter("hybrid", 4000, 1, True),),
+        batteries=(BatteryState("stationary", "hybrid", Battery(4, 0, 0.5, recover_reserve=True)),),
+    )
+    inputs = refine(base, (work(),))
+    result = HighsSolver(observe_progress=observe).solve(inputs)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    validate(inputs, result.plan)
+    assert sum(flow.ev[0].stored_kwh for flow in result.plan.flows) == pytest.approx(0.6)
+    assert valid_starts == {SolvePhase.EV: True, SolvePhase.FINANCIAL: True}
+
+
 @pytest.mark.parametrize(
     ("native_status", "expected_reason"),
     [("kTimeLimit", "ev_service_time_limit"), ("kInfeasible", "ev_service_unproven")],

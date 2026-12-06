@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from itertools import pairwise
+from math import isfinite
 from time import perf_counter
 
 import highspy
@@ -164,12 +165,24 @@ def extract(context, problem, interval_index, values):
     return tuple(flows)
 
 
+def _set_objective_with_candidate(native, expression, sense=highspy.ObjSense.kMinimize):
+    """Reoffer a complete candidate after HiGHS clears it on objective changes."""
+    candidate = native.getSolution()
+    native.setObjective(expression, sense)
+    if (
+        candidate.value_valid
+        and all(isfinite(value) for value in candidate.col_value)
+        and native.setSolution(candidate) != highspy.HighsStatus.kOk
+    ):
+        raise ValueError("EV objective candidate was rejected")
+
+
 def _lock_ev_priority(native, expression, maximum_service, deadline):
     """Lock proved useful charge for one departure group and preserve its incumbent."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return "ev_service_time_limit"
-    native.setObjective(-expression)
+    _set_objective_with_candidate(native, -expression)
     if (
         native.setOptionValue("objective_target", -maximum_service + EV_ENERGY_TOLERANCE_KWH)
         != highspy.HighsStatus.kOk
@@ -234,5 +247,5 @@ def prioritize_service(model, problem, deadline):
                 return issue
     finally:
         native.setOptionValue("objective_target", previous_target)
-        native.setObjective(objective, sense)
+        _set_objective_with_candidate(native, objective, sense)
     return None
