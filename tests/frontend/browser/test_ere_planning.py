@@ -82,8 +82,8 @@ def test_price_days_allocate_the_original_ere_estimate(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["ere_planning"], indirect=True)
-def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_page):
-    """Show the conditional rate as a dashed segment and keep it available in the tooltip."""
+def test_price_chart_defaults_to_the_ere_price_on_charging_quarters(app_page):
+    """Show the conditional rate by default and honor the legend preference."""
     page, url = app_page
     page.clock.set_fixed_time(START)
     page.goto(url + "/overview")
@@ -99,7 +99,7 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
     label = "Import rate incl. ERE"
     series_menu.click()
     conditional_price = legend.get_by_role("checkbox", name=label)
-    expect(conditional_price).not_to_be_checked()
+    expect(conditional_price).to_be_checked()
     series_menu.click()
     selected = select_price_quarter(price_chart, active=True)
     plan_id = page.locator("#plan-version").input_value()
@@ -125,7 +125,6 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
     expect(tooltip.locator(".chart-tooltip-explanation").filter(has_text="ERE")).to_have_count(0)
 
     series_menu.click()
-    conditional_price.check()
     color = "rgb(36, 82, 214)"
     expect(conditional_price.locator("..").locator(".series-swatch")).to_have_css(
         "background-color", color
@@ -169,6 +168,20 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
         });
     }""",
         {"label": label, "time": quiet["time"]},
+    )
+
+    series_menu.click()
+    conditional_price.uncheck()
+    expect(conditional_price).not_to_be_checked()
+    series_menu.click()
+    expect(legend.locator(".planning-series").filter(has_text=label)).to_be_hidden()
+    assert price_chart.evaluate(
+        """(canvas, label) => {
+        const chart = Chart.getChart(canvas);
+        const index = chart.data.datasets.findIndex(dataset => dataset.label === label);
+        return index >= 0 && !chart.isDatasetVisible(index);
+    }""",
+        label,
     )
 
 
