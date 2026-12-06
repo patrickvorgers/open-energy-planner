@@ -31,11 +31,13 @@ compares the corrected contract revision, valuation method and starting
 balances actually used by each original and reference scenario. A new counter
 book can resume the scan without creating a new valuation for unrelated
 changes. Matching results are reused after restart. Each result records the
-counter book and evaluation time used when it was first calculated. A later
-failure keeps the last successful financial result available.
+counter book and evaluation time used when it was first calculated. The
+worker reads a cached result before switching to it. A damaged or missing
+cache entry leaves the last successful financial result available.
 
-One activity summarizes all newly calculated results in a batch. Reuse-only
-batches add no success entry. Individual failures retain their archived-plan
+One activity summarizes the newly committed results, including those saved
+before an interruption. Reuse-only batches add no success entry. Individual
+failures retain their archived-plan
 context and recovery guidance. The correction worker keeps existing valuation
 documents and leaves settled daily totals and original plans intact.
 

@@ -404,16 +404,21 @@ class PlanValuations:
             return
         rows = self.plans.list_plans(limit=REPRICING_BATCH_SIZE, before=queue["before"])
         versions = self._archive_contract_versions(rows)
-        outcomes = Counter(
-            self._process_plan(row, contract, book, now)
-            for row in rows
-            if versions.get(row["plan_id"]) != contract.version
-        )
-        queue.update(
-            before=rows[-1]["plan_id"] if rows else queue["before"],
-            complete=len(rows) < REPRICING_BATCH_SIZE,
-        )
-        self.documents.write("repricing.json", queue)
+        outcomes = Counter()
+        try:
+            for row in rows:
+                if versions.get(row["plan_id"]) != contract.version:
+                    outcomes[self._process_plan(row, contract, book, now)] += 1
+            queue.update(
+                before=rows[-1]["plan_id"] if rows else queue["before"],
+                complete=len(rows) < REPRICING_BATCH_SIZE,
+            )
+            self.documents.write("repricing.json", queue)
+        finally:
+            self._summarize_successes(outcomes)
+
+    def _summarize_successes(self, outcomes):
+        """Report committed valuations even if a later archive operation interrupted the batch."""
         if outcomes["valued"] and self.events:
             with self.events.thread_attempt(
                 "contract-valuations",
@@ -465,12 +470,19 @@ class PlanValuations:
                 return "reused"
             name = "valuation-" + key([plan_id, contract.version, METHOD, counters]) + ".json"
             result = None
-            if not self.documents.exists(name):
+            if self.documents.exists(name):
+                cached = self.documents.read(name)
+                if (
+                    not self._matches_inputs(cached, contract.version, counters)
+                    or cached["plan_id"] != plan_id
+                ):
+                    raise ValueError("Archived valuation does not match the plan inputs")
+            else:
                 result = reprice(plan, contract, book, now, prepared=prepared)
                 result = json.loads(
                     json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
                 )
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, FileNotFoundError) as error:
             self._save_failure(plan_id, contract.version, now, error)
             if self.events:
                 context = plan_activity_context(plan or row)
@@ -489,16 +501,21 @@ class PlanValuations:
     def _reuse_latest(self, plan_id, contract_version, counters):
         """Keep a matching valuation, including results saved before effective keys."""
         previous = self.latest(plan_id)
-        latest = previous["valuation"] or {}
-        if (
-            latest.get("contract_version") != contract_version
-            or latest.get("method") != METHOD
-            or latest.get("initial_counters") != counters
-        ):
+        if not self._matches_inputs(previous["valuation"], contract_version, counters):
             return False
         if (previous["valuation_status"] or {}).get("issue"):
             self._clear_issue(plan_id, contract_version)
         return True
+
+    @staticmethod
+    def _matches_inputs(valuation, contract_version, counters):
+        """Compare the effective inputs recorded with a successful valuation."""
+        return (
+            isinstance(valuation, dict)
+            and valuation.get("contract_version") == contract_version
+            and valuation.get("method") == METHOD
+            and valuation.get("initial_counters") == counters
+        )
 
     def _save_failure(self, plan_id, contract_version, now, error):
         """Record the failed attempt without changing the last successful valuation."""

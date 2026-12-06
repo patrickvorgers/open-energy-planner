@@ -563,6 +563,7 @@ def test_repricing_reuses_effective_inputs_and_summarizes_successes(settlement, 
 
     values.process(selected, SimpleNamespace(version="first", used=0), END)
     original_value = values.latest("first")
+    original_name = docs.read("planvalue-" + repricing.key("first") + ".json")
     assert set(calculations) == {"first", "second"}
     assert summaries == [
         ("Recalculate plan values", "completed", "Updated 2 plan valuations. Reused 0. Failed 0.")
@@ -580,6 +581,77 @@ def test_repricing_reuses_effective_inputs_and_summarizes_successes(settlement, 
     values.process(selected, SimpleNamespace(version="reverted", used=0), END)
     assert len(calculations) == 3 and len(summaries) == 2
     assert values.latest("first") == original_value
+
+    # A bad cached result must leave the readable current result published.
+    values.process(selected, SimpleNamespace(version="changed-again", used=1), END)
+    latest = values.latest("first")["valuation"]
+    read = docs.read
+
+    def read_with_damage(name):
+        if name == original_name:
+            raise ValueError("Invalid cached valuation")
+        return read(name)
+
+    monkeypatch.setattr(docs, "read", read_with_damage)
+    values.process(selected, SimpleNamespace(version="damaged", used=0), END)
+    status = values.latest("first")
+    assert status["valuation"] == latest
+    assert status["valuation_status"]["issue"] == repricing.REPRICING_FAILURE_MESSAGE
+    assert summaries[-1][1] == "failed"
+    assert len(calculations) == 3
+
+    values.process(selected, SimpleNamespace(version="later", used=2), END)
+    assert calculations[3:] == ["first"]
+    assert values.latest("first")["valuation_status"]["issue"] is None
+
+
+def test_repricing_summarizes_committed_work_when_the_batch_is_interrupted(settlement, monkeypatch):
+    """Keep the success evidence and retry the unfinished batch after a transient archive error."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from open_energy_planner.savings import repricing
+    from tests.app.savings.test_plan_repricing import original_plan
+
+    _runtime, _store, docs, _engine, plans = settlement
+    for plan_id in ("first", "second"):
+        plans.state["plan"] = {**original_plan(), "plan_id": plan_id}
+        plans.save()
+    rows = {row["plan_id"]: row for row in plans.list_plans()}
+    monkeypatch.setattr(plans, "list_plans", lambda **_: [rows["first"], rows["second"]])
+    load_plan = plans.get_plan
+
+    def interrupt(plan_id):
+        if plan_id == "second":
+            raise OSError("Transient database read failure")
+        return load_plan(plan_id)
+
+    monkeypatch.setattr(plans, "get_plan", interrupt)
+    summaries = []
+    events = SimpleNamespace(
+        thread_attempt=lambda *_args, **_kwargs: nullcontext(),
+        finish_thread=lambda _, outcome, detail, **_kwargs: summaries.append(
+            (outcome.value, detail)
+        ),
+    )
+    values = repricing.PlanValuations(docs, plans)
+    values.events = events
+    selected = contract(buy="0.4")
+    with pytest.raises(OSError, match="Transient database read failure"):
+        values.process(selected, None, END)
+    assert values.latest("first")["valuation"] is not None
+    assert values.latest("second")["valuation"] is None
+    assert not docs.exists("repricing.json")
+    assert summaries == [("completed", "Updated 1 plan valuations. Reused 0. Failed 0.")]
+
+    monkeypatch.setattr(plans, "get_plan", load_plan)
+    values = repricing.PlanValuations(docs, plans)
+    values.events = events
+    values.process(selected, None, END)
+    assert values.latest("second")["valuation"] is not None
+    assert docs.read("repricing.json")["complete"]
+    assert summaries[-1] == ("completed", "Updated 1 plan valuations. Reused 1. Failed 0.")
+    assert len(summaries) == 2
 
 
 def test_repricing_failure_hides_private_exception_values(settlement, monkeypatch, caplog):
