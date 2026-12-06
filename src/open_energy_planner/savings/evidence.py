@@ -492,50 +492,49 @@ def _solar_cards(plan, sources, record, names, inverter_groups):
 
 
 def _converter_cards(problem, interval, flow, inverter_groups):
-    """Report each converter result using its recorded AC limits and clipping flag."""
+    """Report all archived converters, with missing outcomes kept unknown."""
     cards = []
     for converter in problem.inverters:
         dispatch = next(
             (
                 item
-                for item in flow.get("inverters", [])
+                for item in (flow or {}).get("inverters", [])
                 if item["inverter_id"] == converter.inverter_id
             ),
-            None,
+            {},
         )
-        if dispatch is not None:
-            cards.append(
-                card(
-                    "Connection and limits",
-                    [
-                        fact("AC import", dispatch.get("import_kwh"), "kWh"),
-                        fact("AC export", dispatch.get("export_kwh"), "kWh"),
-                        fact("Shared AC limit", converter.ac_limit_w, "W"),
-                        fact(
-                            "Physical clipping recorded",
-                            "Yes"
-                            if dispatch.get("clipping") is True
-                            else "No"
-                            if dispatch.get("clipping") is False
-                            else None,
-                        ),
-                        fact("Conversion efficiency", converter.efficiency * PERCENT, "%"),
-                    ],
-                    power_limit(
-                        "Shared AC import limit",
-                        dispatch.get("import_kwh"),
-                        interval.duration_h,
-                        converter.ac_limit_w,
-                    )
-                    + power_limit(
-                        "Shared AC export limit",
-                        dispatch.get("export_kwh"),
-                        interval.duration_h,
-                        converter.ac_limit_w,
+        cards.append(
+            card(
+                "Connection and limits",
+                [
+                    fact("AC import", dispatch.get("import_kwh"), "kWh"),
+                    fact("AC export", dispatch.get("export_kwh"), "kWh"),
+                    fact("Shared AC limit", converter.ac_limit_w, "W"),
+                    fact(
+                        "Physical clipping recorded",
+                        "Yes"
+                        if dispatch.get("clipping") is True
+                        else "No"
+                        if dispatch.get("clipping") is False
+                        else None,
                     ),
-                    group=inverter_groups[converter.inverter_id],
+                    fact("Conversion efficiency", converter.efficiency * PERCENT, "%"),
+                ],
+                power_limit(
+                    "Shared AC import limit",
+                    dispatch.get("import_kwh"),
+                    interval.duration_h,
+                    converter.ac_limit_w,
                 )
+                + power_limit(
+                    "Shared AC export limit",
+                    dispatch.get("export_kwh"),
+                    interval.duration_h,
+                    converter.ac_limit_w,
+                ),
+                group=inverter_groups[converter.inverter_id],
             )
+        )
     return cards
 
 
@@ -586,36 +585,36 @@ def _covering_entry(rows, start, default):
     )
 
 
-def _interval_forecast_card(plan, interval, interval_index, currency):
-    """Read the selected interval's archived demand, solar and tariff evidence."""
-    tariff = _covering_entry(
-        plan["input_snapshot"].get("tariff_evidence", []), interval.start, None
-    )
+def _interval_forecast_card(plan, interval, interval_index):
+    """Report the frozen forecast quantities separately from prices."""
     return card(
-        "Forecast and original prices: Selected interval",
+        "Forecast inputs",
         [
             fact(
-                "Household demand: AC: This interval",
+                "Household demand: AC",
                 plan["input_snapshot"]["problem"]["intervals"][interval_index]["load_kwh"],
                 "kWh",
             ),
-            fact("Available solar: DC: This interval", interval.pv_kwh, "kWh"),
-            fact(
-                "Import rate before conditional bonuses",
-                interval.buy_price,
-                currency + "/kWh",
-            ),
-            fact(
-                "Export rate before conditional bonuses",
-                interval.sell_price,
-                currency + "/kWh",
-            ),
+            fact("Available solar: DC", interval.pv_kwh, "kWh"),
+        ],
+    )
+
+
+def _interval_rate_card(plan, interval, currency):
+    """Describe the archived tariff and its source together."""
+    tariff = _covering_entry(plan["input_snapshot"].get("tariff_evidence", []), interval.start, {})
+    return card(
+        "Electricity rates",
+        [
+            fact("Import rate before conditional bonuses", interval.buy_price, currency + "/kWh"),
+            fact("Export rate before conditional bonuses", interval.sell_price, currency + "/kWh"),
             fact(
                 "Market price evidence",
                 {"published": "Published", "forecast": "Forecast"}.get(
-                    tariff.get("price_kind") if tariff else None, "Not recorded"
+                    tariff.get("price_kind"), "Not recorded"
                 ),
             ),
+            fact("Native resolution", tariff.get("native_resolution_minutes"), "minutes"),
         ],
     )
 
@@ -661,15 +660,15 @@ def interval_evidence(plan, problem, interval_index):
         for converter_index, converter in enumerate(problem.inverters)
     }
     cards = [
-        _interval_forecast_card(plan, interval, interval_index, currency),
-        card("Household forecast: This interval", forecast_facts(plan, "demand")),
+        _interval_forecast_card(plan, interval, interval_index),
+        _interval_rate_card(plan, interval, currency),
+        card("Household forecast", forecast_facts(plan, "demand")),
     ]
     if flow is not None:
         cards.append(_interval_grid_card(problem, interval, flow))
         cards.extend(_battery_cards(problem.batteries, record, names, inverter_groups))
     cards.extend(_solar_cards(plan, problem.pv_sources, record, names, inverter_groups))
-    if flow is not None:
-        cards.extend(_converter_cards(problem, interval, flow, inverter_groups))
+    cards.extend(_converter_cards(problem, interval, flow, inverter_groups))
     cards.extend(bonus_cards(plan, interval_index))
     complete = _complete_interval_outcomes(problem, flow)
     return {
