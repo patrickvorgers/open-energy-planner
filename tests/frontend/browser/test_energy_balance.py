@@ -500,14 +500,15 @@ def _assert_balance_touch_and_interval_details(page, canvas, popup):
         page.get_by_text("Selected interval details", exact=True).click()
     page.get_by_label("Inspect planning time", exact=True).focus()
     page.keyboard.press("ArrowRight")
-    technical = page.locator("#inspect-values > details")
-    technical.locator("summary").focus()
-    technical.locator("summary").press("Enter")
-    inverter = technical.locator("article").filter(
+    expect(page.get_by_label("Inspect planning time", exact=True)).to_be_focused()
+    inverter = page.locator("#inspect-values .evidence-inverter-group").filter(
         has=page.get_by_role("heading", name="Inverter 1", exact=True)
     )
     expect(inverter.get_by_role("heading", name="Inverter 1", exact=True)).to_be_visible()
-    expect(inverter.get_by_text("AC supply to converter", exact=True)).to_be_visible()
+    technical = inverter.get_by_role("heading", name="AC/DC flows and losses").locator("..")
+    expect(technical.get_by_text("Converter output to AC", exact=True)).to_be_visible()
+    expect(technical.get_by_text("-1.44 kW", exact=True)).to_be_visible()
+    expect(technical.get_by_text("AC supply to converter", exact=True)).to_have_count(0)
 
 
 @pytest.mark.parametrize("storage", [False, True])

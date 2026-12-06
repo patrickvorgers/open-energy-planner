@@ -1791,9 +1791,12 @@ def test_converter_gap_is_explained_without_hiding_complete_installation_balance
     )
     page.get_by_text("Understand this plan", exact=True).click()
     page.get_by_text("Selected interval details", exact=True).click()
-    expect(page.locator("#inspect-values")).to_contain_text(
-        "1 interval(s) have unavailable physical evidence"
+    inverter = page.locator("#inspect-values .evidence-inverter-group").filter(
+        has=page.get_by_role("heading", name="Inverter 1", exact=True)
     )
+    technical = inverter.get_by_role("heading", name="AC/DC flows and losses").locator("..")
+    expect(technical.get_by_text("Physical evidence", exact=True)).to_be_visible()
+    expect(technical.get_by_text("Not recorded", exact=True)).to_be_visible()
     expect(page.locator("[id^=converter-balance]")).to_have_count(0)
 
 

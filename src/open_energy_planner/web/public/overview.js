@@ -1887,9 +1887,10 @@ function attachOriginalBalanceCards(intervals, balances, inverterGroups) {
     for (const group of balances) {
         const inverter = inverterGroups.get(group.id);
         intervals.forEach((step, index) => {
-            const facts = group.series.filter(series => series.type === "bar")
-                .map(series => [series.name, series.intervals[index]?.value, "kW"])
-                .filter(([, value]) => Number.isFinite(value) && Math.abs(value) >= BATTERY_FLOW_DISPLAY_MIN);
+            const recorded = group.series.filter(series => series.type === "bar")
+                .map(series => [series.name, series.intervals[index]?.value, "kW"]);
+            const facts = recorded.filter(([, value]) => Number.isFinite(value) && Math.abs(value) >= BATTERY_FLOW_DISPLAY_MIN);
+            if (recorded.every(([, value]) => value == null)) facts.push(["Physical evidence", null]);
             if (facts.length) step.balances.push(intervalCard("AC/DC flows and losses", facts, inverter));
         });
     }
