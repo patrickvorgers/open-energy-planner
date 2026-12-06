@@ -28,33 +28,22 @@ universal device count that guarantees timely plans on every host.
 1. Choose the **Day** in the Home Assistant timezone, or use **Today**.
 2. Read the **Calculation time** chart.
 3. Enable **Show additional calculations between quarter hours** when you need to include intermediate rounds.
-4. Click the relevant bar to open its recorded details.
+4. Click a bar to see its details below the graph. The graph outlines the selected bar and repeats its time below the legend.
 
-There is no duplicate calculation list below the chart. With a keyboard, focus
-the chart and use Left or Right to select a bar, Home or End to jump to the first
-or last bar, and Enter or Space to open its details. The selected time, result
-and duration are announced. The chart itself exposes the selected calculation
-to assistive technology. There is no separate selection or action bar. Closing
-the popup returns focus to its opener.
-Refresh retains the selected calculation when it is still present. Enable
-additional calculations to navigate those bars too. Empty or failed history
-reads cannot open an old calculation under the newly selected day.
+With a keyboard, focus the chart and use Left or Right to select a bar, Home or End to jump, and Enter or Space to show its details. The selection announces the time, result and duration. On a phone, use **Back to chart** to jump back from the details.
 
-If history or details cannot be read within five seconds, the page shows recovery
-advice. Use **Refresh** to retry history, or close and reopen the calculation
-popup to retry its details. Repeated refresh clicks share the pending read.
-Choosing another day replaces that read. Reading or retrying never changes your
-plans or recorded history.
+Refresh keeps the inspected calculation when it is still visible. Changing to a day or filter that excludes it closes its details. Use **Refresh** to retry history and **Retry details** to retry a calculation. Reading or retrying never changes your plans or recorded history.
 
 The stacked bars separate the first observed financial candidate from further calculation time when both were recorded. An unknown first-candidate time produces a total-only bar. Missing historical progress cannot be reconstructed from the total duration.
 
 Hover over either section of a bar to see one tooltip for that calculation,
 including both recorded stages, the total duration and the publication result.
 Times use at most one decimal place in your browser's number format. Missing
-first-candidate times remain explicitly unrecorded. Clicking the bar still opens
-the full calculation dialog. Its progress tooltip uses the same time precision.
+first-candidate times remain explicitly unrecorded. Clicking the bar shows the calculation details below. The optional cost plot uses the same time precision.
 
-[![One synthetic day with 96 calculation bars and direct detail access, without a duplicate list.](../assets/planning-performance.png)](../assets/planning-performance.png)
+[![One synthetic day with 96 calculation bars and the selected calculation open below the chart.](../assets/planning-performance.png)](../assets/planning-performance.png)
+
+[View the same calculation on mobile](../assets/planning-performance-mobile.png).
 
 *Blue and amber separate the observed first candidate from further calculation. Purple marks runs without a recorded first time. These are synthetic history records, not a solver benchmark.*
 
@@ -67,18 +56,17 @@ The solver budget applies to solver work. Total elapsed time can also include wo
 If an EV charging schedule cannot be verified, OEP can retry with a plan that
 includes the expected charging load and issues no new charging commands. The
 primary calculation has its full solver budget. The fallback has a separate
-30-second solver budget. When both attempts ran, the dialog lists the elapsed
-duration, solver budget and stop reason for each.
+30-second solver budget. The details list the elapsed duration, solver budget and stop reason for each attempt.
+
+For an EV scheduling timeout, review the active request in **Energy > EV charging**. If your request is flexible, choose a later departure or a lower target that still meets your needs. For a recurring battery reserve timeout, compare reported charge with the inverter and verify that the configured reserve, battery charge rate and net import limit match your installation. A timeout by itself does not identify a faulty setting.
 
 ## Read plan improvement
 
-The calculation dialog shows observed candidate costs and a best possible bound when available. **Remaining possible improvement** is a model-quality bound in currency and, where defined, a percentage. It is not percentage completed or an estimate of remaining seconds.
+Open **Cost optimization** when there are recorded cost changes. A single observation or unchanged costs do not create a chart. When a lower bound is available, **Remaining possible improvement** is a model-quality bound in currency and, where defined, a percentage. It is not percentage completed or an estimate of remaining seconds.
 
 For example, a candidate cost of EUR 10.00 and a valid lower bound of EUR 9.80 leave at most EUR 0.20 improvement under that model. This does not promise the solver will find it. Costs include the stated stored-energy valuation and are not a supplier bill or measured savings.
 
 Compare progress within one calculation. Two calculations can have different inputs, goals and horizons, so their costs are not directly comparable. A slow bar alone cannot identify the cause. Use the detail's strategy, interval count, preparation time, service priorities and outcome before reporting a problem.
-
-On a phone, the calculation dialog fills the screen. Use **Close** to return to the same history. An absent progress sequence remains explicitly unavailable rather than becoming an invented improvement curve.
 
 **Next:** [Read the resulting plan](read-your-plan.md), or [report a problem with useful context](troubleshooting.md#ask-for-help-safely).
 
@@ -88,5 +76,4 @@ Use the shared calendar control to select one whole day, or its previous/next
 arrows to move by a day. **Today** and **Yesterday** are available in the calendar.
 Dates outside the backend's fourteen-day window are disabled in the calendar,
 shortcuts and manual date form. A refresh moves an expired selection to the first
-retained day and reloads it. Existing chart calculations and detail dialogs keep
-their original behavior. Removed details still offer safe refresh guidance.
+retained day and reloads it. Removed details offer refresh guidance.

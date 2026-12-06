@@ -54,7 +54,7 @@ def _assert_performance_day(page, url, window, capture):
     page.goto(url + "/planning-performance")
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#performance-summary")).to_contain_text("3 completed calculations")
+    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "1")
     expect(page.locator("#performance-status")).to_have_text("")
     extra = page.get_by_label("Show additional calculations between quarter hours")
     expect(extra).not_to_be_checked()
@@ -432,7 +432,7 @@ def test_skipped_calendar_date_remains_responsive(app_page):
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
 def test_repeated_local_calculation_times_are_distinct(app_page):
-    """Amsterdam's two 02:00 minutes stay distinguishable in keyboard access, dialog and chart tooltip."""
+    """Amsterdam's two 02:00 minutes stay distinguishable in keyboard access, inline details and chart tooltip."""
     page, url = app_page
     discover(page, url)
     evidence = page.request.get(
@@ -460,7 +460,7 @@ def test_repeated_local_calculation_times_are_distinct(app_page):
     page.goto(url + "/planning-performance")
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#performance-summary")).to_contain_text("3 completed calculations")
+    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     canvas = page.locator("#performance-chart")
     canvas.focus()
     for index, suffix in ((0, "(1 of 2)"), (1, "(2 of 2)")):
