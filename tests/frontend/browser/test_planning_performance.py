@@ -18,7 +18,7 @@ from tests.frontend.browser.helpers import (
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
-def test_daily_calculation_chart_dialog_and_day_navigation(app_page):
+def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
     """Default to HA today, preserve exact durations, show unknown first times and allow keyboard details."""
     page, url = app_page
     discover(page, url)
@@ -29,67 +29,75 @@ def test_daily_calculation_chart_dialog_and_day_navigation(app_page):
     today = datetime.now(ZoneInfo("Europe/Amsterdam")).date()
     expect_day(page, today.isoformat())
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
-    expect(page.locator("#performance-summary")).to_contain_text("3 completed calculations")
-    dialog = page.get_by_role("dialog")
-    _inspect_recorded_detail(page, dialog)
+    expect(page.locator("#performance-summary")).to_be_hidden()
+    detail = page.locator("#calculation-detail")
+    _inspect_recorded_detail(page, detail)
     page.locator("#performance-chart").focus()
     page.locator("#performance-chart").press("End")
     page.locator("#performance-chart").press("Enter")
-    expect(dialog.locator("#calculation-summary")).to_contain_text("not recorded")
-    expect(dialog.locator("#calculation-facts")).to_contain_text("4 s elapsed: Solver budget 120 s")
-    expect(dialog.locator("#calculation-facts")).to_contain_text(
-        "EV charging schedule could not be verified"
-    )
-    expect(dialog.locator("#calculation-facts")).to_contain_text("2 s elapsed: Solver budget 30 s")
-    expect(dialog.locator("#calculation-facts")).to_contain_text("Optimal")
-    dialog.get_by_text("Calculation details", exact=True).click()
-    facts = dialog.locator("#calculation-facts")
+    expect(detail.get_by_role("heading", name="Fallback plan published")).to_be_visible()
+    attempts = detail.locator(".calculation-attempt")
+    expect(attempts.nth(0)).to_contain_text("EV charging schedule could not be verified")
+    expect(attempts.nth(0)).to_contain_text("4 s")
+    expect(attempts.nth(0)).to_contain_text("120 s")
+    expect(attempts.nth(1)).to_contain_text("Optimal")
+    expect(attempts.nth(1)).to_contain_text("2 s")
+    expect(attempts.nth(1)).to_contain_text("30 s")
+    expect(detail.get_by_role("link", name="Open EV charging")).to_have_attribute("href", "/ev")
+    expect(detail.locator("#calculation-cost")).to_be_hidden()
+    detail.get_by_text("Technical details", exact=True).click()
+    facts = detail.locator("#calculation-facts")
     expect(facts).to_be_visible()
     facts.scroll_into_view_if_needed()
     page.screenshot(
         path=f"results/ci/planning-performance/ev-retry-{page.viewport_size['width']}.png"
     )
 
-    page.get_by_role("button", name="Close", exact=True).click()
     choose_day(page, (today - timedelta(days=1)).isoformat())
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "0")
+    expect(detail).to_be_hidden()
+    expect(page.locator("#calculation-selection")).to_be_hidden()
     choose_day(page, (today - timedelta(days=13)).isoformat())
     expect(page.locator("#performance-summary")).to_contain_text("No completed calculations")
     choose_today(page)
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-    _assert_deep_link_and_read_failure(page, url, today, dialog)
+    _assert_deep_link_and_read_failure(page, url, today, detail)
 
 
-def _inspect_recorded_detail(page, dialog):
-    """Check timed progress, the mobile layout and the focus restored by Escape."""
+def _inspect_recorded_detail(page, detail):
+    """Check inline placement, selected time, and disclosure of measured progress."""
     action = page.locator("#performance-chart")
     action.focus()
     page.keyboard.press("Enter")
-    expect(dialog).to_be_visible()
-    expect(dialog.locator("#calculation-summary")).to_contain_text("4 s")
-    expect(dialog.locator("#calculation-cost-note")).to_contain_text(re.compile(r"0[.,]06 EUR"))
-    expect(dialog.locator("#calculation-proof")).to_contain_text(re.compile(r"2[.,]0%"))
+    expect(detail).to_be_visible()
+    expect(detail.locator("#calculation-summary")).to_contain_text("22 s")
+    expect(page.locator("#calculation-selection")).to_contain_text("08:00")
+    expect(detail.locator("#calculation-time")).to_contain_text("08:00")
+    expect(detail.locator("#improvement-chart")).to_be_hidden()
+    detail.get_by_text("Cost optimization", exact=True).click()
+    expect(detail.locator("#calculation-cost-note")).to_contain_text(re.compile(r"0[.,]06 EUR"))
+    expect(detail.locator("#calculation-proof")).to_contain_text(re.compile(r"2[.,]0%"))
+    page.wait_for_function(
+        "() => Boolean(Chart.getChart(document.getElementById('improvement-chart')))"
+    )
     time_bounds = page.locator("#improvement-chart").evaluate("""canvas => {
         const chart = Chart.getChart(canvas), x = chart.scales.x;
         return [x.min, x.max, x.getPixelForValue(22) - chart.chartArea.right];
     }""")
     assert time_bounds == pytest.approx([0, 22, 0])
-    box = dialog.bounding_box()
-    if page.viewport_size["width"] < 500:
-        assert box["y"] == 0 and box["height"] == page.viewport_size["height"]
+    assert detail.evaluate(
+        'element => Boolean(document.querySelector("#performance-chart").compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)'
+    )
     capture = Path("results/ci/planning-performance")
     capture.mkdir(parents=True, exist_ok=True)
     width = page.viewport_size["width"]
     page.screenshot(path=str(capture / f"detail-{width}.png"), full_page=False)
-    page.keyboard.press("Escape")
-    expect(dialog).not_to_be_visible()
-    expect(action).to_be_focused()
     page.screenshot(path=str(capture / f"overview-{width}.png"), full_page=True)
 
 
-def _assert_deep_link_and_read_failure(page, url, today, dialog):
+def _assert_deep_link_and_read_failure(page, url, today, detail):
     """Keep summary reads lightweight, honor one detail deep link and sanitize failed detail reads."""
     response = page.request.get(
         url + "/v1/planning-performance", headers={"Authorization": f"Bearer {TOKEN}"}
@@ -105,15 +113,15 @@ def _assert_deep_link_and_read_failure(page, url, today, dialog):
     )
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(dialog).to_be_visible()
-    expect(dialog.locator("#calculation-summary")).to_contain_text("4 s")
+    expect(detail).to_be_visible()
+    expect(detail.locator("#calculation-summary")).to_contain_text("22 s")
     assert (
         "calculation=" not in page.url and "keep=1" in page.url and page.url.endswith("#selection")
     )
-    page.get_by_role("button", name="Close", exact=True).click()
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.locator("#performance-status")).to_have_text("")
-    expect(dialog).not_to_be_visible()
+    expect(detail).to_be_visible()
+    expect(page.locator("#calculation-selection")).to_contain_text("08:00")
     page.route(
         "**/v1/planning-performance/" + identity,
         lambda route: route.fulfill(status=503, body="private details"),
@@ -121,8 +129,9 @@ def _assert_deep_link_and_read_failure(page, url, today, dialog):
     page.locator("#performance-chart").focus()
     page.locator("#performance-chart").press("Home")
     page.locator("#performance-chart").press("Enter")
-    expect(dialog.locator("#calculation-summary")).to_contain_text("could not be loaded")
-    expect(dialog).not_to_contain_text("private details")
+    expect(detail.locator("#calculation-summary")).to_contain_text("could not be loaded")
+    expect(detail).not_to_contain_text("private details")
+    expect(detail.get_by_role("button", name="Retry details")).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
@@ -137,20 +146,19 @@ def test_rejected_candidates_do_not_report_timeout_as_the_publication_cause(app_
     selection = page.locator("#performance-chart")
     expect(selection).to_have_attribute("aria-valuemax", "2")
     selection.focus()
-    dialog = page.get_by_role("dialog")
+    detail = page.locator("#calculation-detail")
     for index in range(3):
         selection.press("Home")
         for _ in range(index):
             selection.press("ArrowRight")
         _assert_rejection_outcome(page.locator("#performance-selected"), index == 2)
         selection.press("Enter")
-        _assert_rejection_outcome(dialog.locator("#calculation-summary"), index == 2)
+        _assert_rejection_outcome(detail, index == 2)
         if index == 0:
             captures = Path("results/ci/planning-performance")
             captures.mkdir(parents=True, exist_ok=True)
             width = page.viewport_size["width"]
             page.screenshot(path=str(captures / f"rejected-detail-{width}.png"), full_page=False)
-        page.get_by_role("button", name="Close", exact=True).click()
         if index == 0:
             page.evaluate("window.scrollTo({top: 0, left: 0, behavior: 'instant'})")
             page.screenshot(path=str(captures / f"rejected-overview-{width}.png"), full_page=True)
@@ -209,12 +217,12 @@ def test_expired_calculation_details_offer_safe_recovery(app_page, status):
     expect(selection).to_have_attribute("aria-valuemax", "2")
     selection.focus()
     selection.press("Enter")
-    dialog = page.get_by_role("dialog")
-    expect(dialog).to_be_visible()
-    expect(dialog.locator("#calculation-summary")).to_contain_text(
+    detail = page.locator("#calculation-detail")
+    expect(detail).to_be_visible()
+    expect(detail.locator("#calculation-summary")).to_contain_text(
         "These calculation details are no longer available. Refresh history and choose a recent day."
     )
-    expect(dialog).not_to_contain_text("private details")
+    expect(detail).not_to_contain_text("private details")
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
@@ -225,5 +233,109 @@ def test_invalid_day_link_recovers_to_the_backend_day(app_page):
     page.goto(url + "/planning-performance?day=not-a-calendar-day")
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#performance-summary")).to_contain_text("3 completed calculations")
+    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     expect_day(page, datetime.now(ZoneInfo("Europe/Amsterdam")).date().isoformat())
+
+
+@pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
+def test_chart_click_selects_inline_timeout_from_a_full_synthetic_day(app_page):
+    """Render a representative day and keep the selected timeout linked to its bar."""
+    page, url = app_page
+    discover(page, url)
+    target_index = 36
+    _route_full_day(page, url, target_index)
+    page.goto(url + "/planning-performance")
+    page.get_by_label("Installation API token").fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "95")
+
+    canvas = page.locator("#performance-chart")
+    coordinates = canvas.evaluate(
+        """(canvas, index) => {
+            const bar = Chart.getChart(canvas).getDatasetMeta(2).data[index];
+            return {x: bar.x, y: (bar.y + bar.base) / 2};
+        }""",
+        target_index,
+    )
+    canvas.click(position=coordinates)
+    expect(page.locator("#calculation-selection")).to_have_text("Selected calculation 09:00")
+    detail = page.locator("#calculation-detail")
+    expect(detail.get_by_role("heading", name="No plan published")).to_be_visible()
+    expect(detail.locator("#calculation-attempts")).to_contain_text(
+        "Battery reserve time limit reached"
+    )
+    expect(detail.locator("#calculation-attempts")).to_contain_text(
+        "Last reported phase was EV charging"
+    )
+    expect(detail.locator("#calculation-cost")).to_be_hidden()
+    reserve_evidence = detail.locator("#calculation-facts")
+    expect(reserve_evidence).to_be_hidden()
+    detail.get_by_text("Technical details", exact=True).click()
+    expect(reserve_evidence).to_contain_text("Primary reserve checks")
+    expect(reserve_evidence).to_contain_text("Reached check 2. Solver proved 1. Reused 1.")
+    expect(reserve_evidence).to_contain_text("Fallback reserve checks")
+    expect(reserve_evidence).to_contain_text("Reached check 1. Solver proved 0. Reused 0.")
+    detail.get_by_text("Technical details", exact=True).click()
+    detail.get_by_text("Check settings if this keeps happening").click()
+    expect(detail.locator("#calculation-checks")).to_contain_text("battery charge")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    width = page.viewport_size["width"]
+    capture = Path("results/ci/planning-performance")
+    capture.mkdir(parents=True, exist_ok=True)
+    page.evaluate("window.scrollTo(0,0)")
+    page.screenshot(path=str(capture / f"full-day-inline-{width}.png"), full_page=True)
+
+
+def _route_full_day(page, url, target_index):
+    """Supply synthetic timing records and their own complete detail for one day."""
+    response = page.request.get(
+        url + "/v1/planning-performance", headers={"Authorization": f"Bearer {TOKEN}"}
+    )
+    evidence = response.json()
+    start = datetime.fromisoformat(evidence["day"]).replace(tzinfo=ZoneInfo(evidence["timezone"]))
+    rows = []
+    for index in range(96):
+        started = start + timedelta(minutes=15 * index)
+        duration = 22 + (index * 37 + index // 4 * 3) % 103
+        rows.append(
+            {
+                **evidence["calculations"][0],
+                "id": f"synthetic-{index}",
+                "started_at": started.isoformat(),
+                "duration_seconds": duration,
+                "first_candidate_seconds": None if index % 9 == 0 else duration * 0.6,
+            }
+        )
+    target = rows[target_index]
+    target.update(
+        reason="time_limit",
+        stop_reason="ev_service_time_limit",
+        plan_id=None,
+        duration_seconds=121.8,
+        first_candidate_seconds=None,
+    )
+    evidence["calculations"] = rows
+    detail = {
+        **target,
+        "progress": [],
+        "ev_fallback_attempt": {
+            "primary_reason": "worker_timeout",
+            "primary_timeout_progress": {"phase": "ev", "financial_candidate_seen": False},
+            "primary_reserve_proof": {"checkpoint": 2, "native_proved": 1, "reused": 1},
+            "primary_seconds": 121.8,
+            "primary_budget_seconds": 120,
+            "fallback_reason": "reserve_recovery_time_limit",
+            "fallback_reserve_proof": {"checkpoint": 1, "native_proved": 0, "reused": 0},
+            "fallback_seconds": 32,
+            "fallback_budget_seconds": 30,
+            "used": False,
+        },
+    }
+
+    def respond(route):
+        """Keep archive detail and day records aligned."""
+        identity = route.request.url.rsplit("/", 1)[-1].split("?", 1)[0]
+        route.fulfill(json=detail if identity == target["id"] else evidence)
+
+    page.route("**/v1/planning-performance**", respond)

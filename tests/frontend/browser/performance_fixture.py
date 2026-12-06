@@ -36,10 +36,9 @@ def seed(directory):
             0.2,
             duration - 0.2,
             -0.51,
-            progress=(
-                SolveSample(first or duration, -0.44, -0.6),
-                SolveSample(duration, -0.5, -0.51),
-            ),
+            progress=(SolveSample(duration, -0.5, -0.51),)
+            if index == 2
+            else (SolveSample(first or duration, -0.44, -0.6), SolveSample(duration, -0.5, -0.51)),
             financial_started_seconds=1,
             first_candidate_seconds=first,
             time_limit_seconds=30 if index == 2 else 120,

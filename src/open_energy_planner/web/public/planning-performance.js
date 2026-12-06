@@ -13,7 +13,7 @@ const MINUTE_MILLISECONDS = 60 * 1000;
 let clockOccurrences = new Map();
 /** Distinguish repeated installation-local minutes without displaying timezone names. */
 const occurrence = value => clockOccurrences.get(Math.floor(new Date(value).getTime()/MINUTE_MILLISECONDS)) || "";
-const clock = value => when(value,{hour:"2-digit",minute:"2-digit"}) + occurrence(value);
+const clock = value => when(value,{hour:"2-digit",minute:"2-digit",hourCycle:"h23"}) + occurrence(value);
 const bottomLegend = {id:"performanceBottomLegend",beforeLayout(chart){chart.options.plugins.legend.position="bottom";}};
 const QUARTER_MILLISECONDS = 15 * MINUTE_MILLISECONDS;
 const MAX_TIME_LABELS = 8;
@@ -34,7 +34,7 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
    : fallback;
  }
 }
-let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0;
+let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
 /** Map an unsuccessful status to the page-owned failure categories. */
 function rejectRead(status, context) {
  if (status === 401) throw new ConnectionRequiredError();
@@ -97,57 +97,138 @@ function outcome(row) {
  return timeBudgetReached ? "No plan published: Time budget reached" : "No plan published";
 }
 
-/** Reset the previous observation before fetching the new details. */
-function prepareDetail(row, dialog) {
+/** Remove the current detail and cancel its now irrelevant request. */
+function clearDetail() {
+ detailVersion++;
+ detailId = null;
+ pendingReads.get("detail")?.controller.abort();
  detailChart?.destroy();
  detailChart = null;
- find("calculation-summary").textContent = "Loading calculation details.";
- find("calculation-time").textContent = when(row.started_at) + occurrence(row.started_at);
- for (const id of ["calculation-facts", "calculation-cost-note", "calculation-proof", "calculation-samples"]) {
-  find(id).replaceChildren();
- }
- if (!dialog.open) dialog.showModal();
+ find("calculation-detail").hidden = true;
+ find("calculation-selection").hidden = true;
 }
 
-/** Keep the timing and result facts in their existing reading order. */
-function renderCalculationFacts(row) {
- const priorities = row.financial_started_seconds == null
-  ? "Not separately recorded"
-  : seconds(Math.max(0, row.financial_started_seconds - row.build_seconds));
- const strategy = row.strategy === "minimize consumption" ? "Minimize consumption" : "Minimize cost";
- const values = [
-  ["Preparation", seconds(row.build_seconds)],
-  ["Service priorities", priorities],
-  ["Strategy", strategy],
-  ["Calculation intervals", row.intervals],
-  ...solverAttemptFacts(row),
-  ["Result", outcome(row)],
- ];
- const facts = find("calculation-facts");
- facts.replaceChildren();
- for (const [label, value] of values) {
+/** Reflect the inspected calculation independently of the focused keyboard bar. */
+function prepareDetail(row, reveal) {
+ detailId = row.id;
+ detailChart?.destroy();
+ detailChart = null;
+ find("calculation-content").hidden = true;
+ find("calculation-retry").hidden = true;
+ find("calculation-cost").open = false;
+ find("calculation-technical").open = false;
+ find("calculation-summary").textContent = "Loading calculation details.";
+ find("calculation-heading").textContent = "Calculation";
+ find("calculation-time").textContent = `${dateLabel(performanceDay.value.start)}, ${clock(row.started_at)}`;
+ find("calculation-selection").textContent = `Selected calculation ${clock(row.started_at)}`;
+ find("calculation-selection").hidden = false;
+ find("calculation-detail").hidden = false;
+ chart?.draw();
+ if (reveal && matchMedia("(max-width:640px)").matches) find("calculation-heading").focus();
+}
+
+/** Fill a description list using only text nodes for archived values. */
+function fillFacts(list, entries) {
+ list.replaceChildren();
+ for (const [label, value] of entries) {
   const group = document.createElement("div"), term = document.createElement("dt"), description = document.createElement("dd");
   term.textContent = label;
   description.textContent = value;
   group.append(term, description);
-  facts.append(group);
+  list.append(group);
  }
 }
 
-/** Give both attempts their own elapsed duration, solver budget and final reason. */
-function solverAttemptFacts(row) {
+/** Keep unrecorded optional diagnostics out of the default summary. */
+function renderCalculationFacts(row, attempts) {
+ const values = [["Strategy", row.strategy === "minimize consumption" ? "Minimize consumption" : "Minimize cost"]];
+ if (Number.isFinite(row.intervals)) values.push(["Calculation intervals", row.intervals]);
+ if (Number.isFinite(row.build_seconds)) values.push(["Preparation", seconds(row.build_seconds)]);
+ if (Number.isFinite(row.first_candidate_seconds)) values.push(["First candidate observed", seconds(row.first_candidate_seconds)]);
+ for (const [label, , , , , reserve] of attempts) {
+  if (!Number.isInteger(reserve?.checkpoint) || !Number.isInteger(reserve.native_proved) || !Number.isInteger(reserve.reused)) continue;
+  const name = label.startsWith("Fallback") ? "Fallback reserve checks" : "Primary reserve checks";
+  values.push([name, `Reached check ${reserve.checkpoint}. Solver proved ${reserve.native_proved}. Reused ${reserve.reused}.`]);
+ }
+ fillFacts(find("calculation-facts"), values);
+}
+
+const STOP_LABELS = {
+ ev_service_time_limit: "EV charging time limit reached",
+ ev_service_unproven: "EV charging schedule could not be verified",
+ reserve_recovery_time_limit: "Battery reserve time limit reached",
+ battery_calibration_time_limit: "Battery calibration time limit reached",
+};
+
+/** Give each completed attempt its own duration, budget and stop reason. */
+function calculationAttempts(row) {
  const attempt = row.ev_fallback_attempt;
- if (!attempt) return [["Solver time budget", seconds(row.time_limit_seconds)]];
- const reason = {
-  ev_service_time_limit: "EV charging time limit reached",
-  ev_service_unproven: "EV charging schedule could not be verified",
- };
+ if (!attempt) {
+  return [["Primary calculation", row.duration_seconds, row.time_limit_seconds, row.stop_reason,
+   row.timeout_progress, row.reserve_proof]];
+ }
  return [
-  ["Primary attempt", `${seconds(attempt.primary_seconds)} elapsed: Solver budget ${seconds(attempt.primary_budget_seconds)}`],
-  ["Primary stop reason", reason[attempt.primary_reason] || "Unavailable"],
-  ["Fallback attempt", `${seconds(attempt.fallback_seconds)} elapsed: Solver budget ${seconds(attempt.fallback_budget_seconds)}`],
-  ["Fallback stop reason", optionLabel(attempt.fallback_reason)],
+  ["Primary calculation with EV scheduling", attempt.primary_seconds, attempt.primary_budget_seconds, attempt.primary_reason, attempt.primary_timeout_progress, attempt.primary_reserve_proof],
+  ["Fallback calculation without EV scheduling", attempt.fallback_seconds, attempt.fallback_budget_seconds, attempt.fallback_reason, attempt.fallback_timeout_progress, attempt.fallback_reserve_proof],
  ];
+}
+
+const WORKER_PHASES = {
+ worker_startup: "worker startup", model_build: "model preparation", reserve: "battery reserve recovery",
+ thermal: "thermal planning", appliances: "appliance scheduling", ev: "EV charging",
+ calibration: "battery calibration", consumption: "consumption optimization", financial: "cost optimization",
+ result_assembly: "result preparation", ere_comparison: "ERE comparison", result_return: "result transfer",
+};
+
+/** Refine a generic worker timeout only when the last reported phase is known. */
+function stopLabel(reason, progress) {
+ if (reason !== "worker_timeout") return STOP_LABELS[reason] ?? optionLabel(reason);
+ const phase = WORKER_PHASES[progress?.phase];
+ return phase ? `Worker time limit reached. Last reported phase was ${phase}.` : "Worker time limit reached";
+}
+
+/** Present the recorded attempt before any optional diagnostics. */
+function renderCalculationAttempts(attempts) {
+ const container = find("calculation-attempts");
+ container.replaceChildren();
+ for (const [label, elapsed, budget, reason, progress] of attempts) {
+  const section = document.createElement("section"), header = document.createElement("header");
+  const title = document.createElement("h4"), status = document.createElement("p"), facts = document.createElement("dl");
+  section.className = "calculation-attempt";
+  title.textContent = label;
+  if (reason) status.textContent = stopLabel(reason, progress);
+  status.classList.toggle("failure", reason === "worker_timeout" || Boolean(reason?.includes("time_limit")));
+  header.append(title, status);
+  const values = [];
+  if (Number.isFinite(elapsed)) values.push(["Elapsed", seconds(elapsed)]);
+  if (Number.isFinite(budget)) values.push(["Solver budget", seconds(budget)]);
+  fillFacts(facts, values);
+  section.append(header, facts);
+  container.append(section);
+ }
+}
+
+/** Give only the checks supported by the recorded phases. */
+function renderCalculationAdvice(attempts) {
+ const reasons = attempts.map(([, , , reason, progress]) => (
+  reason === "worker_timeout" ? progress?.phase : reason
+ ));
+ const ev = reasons.some(reason => ["ev", "ev_service_time_limit", "ev_service_unproven"].includes(reason));
+ const reserve = reasons.some(reason => ["reserve", "reserve_recovery_time_limit"].includes(reason));
+ const hasAdvice = ev || reserve;
+ const list = find("calculation-checks");
+ list.replaceChildren();
+ find("calculation-advice").hidden = !hasAdvice;
+ find("calculation-action").hidden = !ev;
+ const checks = [];
+ if (ev) checks.push("In Settings → Appliances, verify the vehicle and charge point power limits against your equipment.");
+ if (reserve) checks.push("Compare the battery charge reported in Home Assistant with your inverter. In Settings → Installation, verify the planning reserve and battery charging limit.");
+ if (hasAdvice) checks.push("In Settings → Installation, verify that Maximum grid import matches your permitted connection limit.");
+ for (const check of checks) {
+  const item = document.createElement("li");
+  item.textContent = check;
+  list.append(item);
+ }
 }
 
 /** Report the model's bound only when the last sample supplies one. */
@@ -196,36 +277,56 @@ function renderSampleTable(samples) {
  }
 }
 
-/** Render the retained facts and measurements in the current dialog. */
-function renderDetail(row) {
- const samples = row.progress || [], first = samples[0], last = samples.at(-1);
- const firstTime = row.first_candidate_seconds == null
-  ? "First candidate time was not recorded."
-  : `First candidate observed after ${seconds(row.first_candidate_seconds)}.`;
- find("calculation-time").textContent = when(row.started_at) + occurrence(row.started_at);
- find("calculation-summary").textContent = `${outcome(row)}: Total ${seconds(row.duration_seconds)}. ${firstTime}`;
- renderCalculationFacts(row);
- const unit = row.currency || "contract currency";
- find("calculation-cost-note").textContent = samples.length > 1
-  ? `Observed improvement within this calculation: ${money(Math.max(0, first.objective - last.objective))} ${unit}.`
-  : "No sequence of improvements was recorded. A single point does not establish when the first candidate was found.";
- find("calculation-proof").textContent = improvementBound(last, unit);
- detailChart?.destroy();
- detailChart = createImprovementChart(samples, unit);
- renderSampleTable(samples);
+/** A chart requires a measured cost change at a later timestamp. */
+function hasCostHistory(samples) {
+ const first = samples.find(sample => Number.isFinite(sample.elapsed_seconds) && Number.isFinite(sample.objective));
+ return Boolean(first && samples.some(sample => Number.isFinite(sample.elapsed_seconds)
+  && Number.isFinite(sample.objective) && sample.elapsed_seconds > first.elapsed_seconds
+  && sample.objective !== first.objective));
 }
 
-/** Native dialog preserves focus, Escape dismissal and background inertness. */
-async function detail(row) {
- const version = ++detailVersion, dialog = find("calculation-detail");
- prepareDetail(row, dialog);
+/** Keep uninformative cost plots out of the calculation details. */
+function renderCostHistory(row) {
+ const details = find("calculation-cost"), samples = row.progress || [];
+ details.hidden = !hasCostHistory(samples);
+ details.ontoggle = null;
+ if (details.hidden) return;
+ const first = samples[0], last = samples.at(-1), unit = row.currency || "contract currency";
+ find("calculation-cost-note").textContent = `Observed cost reduction: ${money(Math.max(0, first.objective - last.objective))} ${unit}.`;
+ find("calculation-proof").textContent = improvementBound(last, unit);
+ renderSampleTable(samples);
+ details.ontoggle = () => {
+  if (details.open && !details.hidden && !detailChart) detailChart = createImprovementChart(samples, unit);
+ };
+}
+
+/** Surface plan publication before explaining stages and optional measurements. */
+function renderDetail(row) {
+ const fallbackPublished = row.reason === "published" && row.ev_fallback_attempt?.used;
+ const [result, qualifier] = outcome(row).split(": ");
+ find("calculation-heading").textContent = fallbackPublished ? "Fallback plan published" : result;
+ const explanation = fallbackPublished ? "EV scheduling deferred" : qualifier;
+ const elapsed = `Total calculation ${seconds(row.duration_seconds)}.`;
+ find("calculation-summary").textContent = explanation ? `${explanation}. ${elapsed}` : elapsed;
+ const attempts = calculationAttempts(row);
+ renderCalculationAttempts(attempts);
+ renderCalculationAdvice(attempts);
+ renderCalculationFacts(row, attempts);
+ renderCostHistory(row);
+ find("calculation-content").hidden = false;
+}
+
+/** Ignore late results from a previously selected calculation or day. */
+async function detail(row, reveal = true) {
+ const version = ++detailVersion;
+ prepareDetail(row, reveal);
  try {
   const observation = await api(`v1/planning-performance/${encodeURIComponent(row.id)}`, "detail");
-  if (version === detailVersion && dialog.open) renderDetail(observation);
+  if (version === detailVersion) renderDetail(observation);
  } catch (error) {
-  if (version === detailVersion && dialog.open) {
-   reportReadFailure("calculation-summary", error, "Calculation details could not be loaded. Close this popup and try again.");
-  }
+  if (version !== detailVersion) return;
+  reportReadFailure("calculation-summary", error, "Calculation details could not be loaded. Try again.");
+  find("calculation-retry").hidden = error instanceof CalculationUnavailableError || error instanceof ConnectionRequiredError;
  }
 }
 
@@ -298,6 +399,28 @@ function quarterWidths(minimum) {
     const width = Math.abs(axis.getPixelForValue(minimum + QUARTER_MILLISECONDS) - axis.getPixelForValue(minimum)) * 0.9;
     for (const bar of meta.data) bar.width = width;
    }
+  },
+ };
+}
+
+/** Mark the bar whose details are shown, even if its data series is hidden. */
+function inspectedCalculationMarker() {
+ return {
+  id: "inspectedCalculationMarker",
+  beforeDatasetsDraw(source) {
+   const row = plottedRows.find(item => item.id === detailId);
+   if (!row) return;
+   const {ctx, chartArea, scales: {x}} = source;
+   const center = x.getPixelForValue(Date.parse(row.started_at));
+   const width = Math.max(6, Math.abs(x.getPixelForValue(x.min + QUARTER_MILLISECONDS) - x.getPixelForValue(x.min)));
+   const left = Math.max(chartArea.left, center - width / 2);
+   const right = Math.min(chartArea.right, center + width / 2);
+   ctx.save();
+   ctx.fillStyle = "#dceffa";
+   ctx.strokeStyle = "#006da6";
+   ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top);
+   ctx.strokeRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top);
+   ctx.restore();
   },
  };
 }
@@ -392,15 +515,13 @@ function renderHistoryLegend() {
  });
 }
 
-/** Report the unfiltered day while distinguishing a day with only additional runs. */
+/** Show a chart message only when there is nothing to inspect. */
 function renderDaySummary() {
- if (!rows.length) {
-  find("performance-summary").textContent = "No completed calculations were recorded for this day. History begins after this feature is installed.";
-  return;
- }
- const longest = seconds(Math.max(...rows.map(row => row.duration_seconds)));
- const extraAdvice = plottedRows.length ? "" : " Enable additional calculations to view this day's recorded runs.";
- find("performance-summary").textContent = `${rows.length} completed calculations: Longest ${longest}.${extraAdvice}`;
+ const summary = find("performance-summary");
+ summary.hidden = Boolean(plottedRows.length);
+ summary.textContent = rows.length
+  ? "Enable additional calculations to view this day's recorded runs."
+  : "No completed calculations were recorded for this day. History begins after this feature is installed.";
 }
 
 /** Render the complete selected day and retain its original archived calculation identities. */
@@ -412,17 +533,20 @@ function render() {
  if (maximum <= minimum) {
   chart = null;
   plottedRows = [];
+  clearDetail();
   renderSelection();
   find("performance-legend").replaceChildren();
+  find("performance-summary").hidden = false;
   find("performance-summary").textContent = "The selected calendar day does not exist in the Home Assistant installation timezone.";
   return;
  }
  // Recorded starts identify quarter-minute runs, not their unrecorded trigger cause.
  const showAdditional = find("performance-extra").checked;
  plottedRows = rows.filter(row => showAdditional || new Date(row.started_at).getUTCMinutes() % 15 === 0);
+ if (detailId && !plottedRows.some(row => row.id === detailId)) clearDetail();
  renderDaySummary();
  chart = new Chart(find("performance-chart"), {
-  plugins: [quarterWidths(minimum)], type: "bar", data: {datasets: historyBands()},
+  plugins: [quarterWidths(minimum), inspectedCalculationMarker()], type: "bar", data: {datasets: historyBands()},
   options: {
    responsive: true, maintainAspectRatio: false, animation: false, onClick: openClickedCalculation,
    scales: {x: historyTimeAxis(minimum, maximum), y: {stacked: true, min: 0, title: {display: true, text: "Seconds"}}},
@@ -449,12 +573,20 @@ function openLinkedCalculation() {
  address.searchParams.delete("calculation");
  history.replaceState(null, "", address);
  const row = rows.find(candidate => candidate.id === linkedId);
- if (row && !find("calculation-detail").open) detail(row);
+ if (!row) return;
+ if (!plottedRows.some(candidate => candidate.id === row.id)) {
+  find("performance-extra").checked = true;
+  render();
+ }
+ selectedId = row.id;
+ renderSelection();
+ detail(row, false);
 }
 
 /** Ignore late responses after a day change. Failed reads clear stale data rather than misdate it. */
 async function load() {
  const version = ++requestVersion;
+ if (performanceDay.value.start !== loadedDay) clearDetail();
  loading = true;
  renderSelection();
  find("performance-status").textContent = "Loading calculation history.";
@@ -469,9 +601,11 @@ async function load() {
    return;
   }
   rows = data.calculations;
+  loadedDay = data.day;
   loading = false;
   render();
   find("performance-status").textContent = "";
+  if (detailId) detail(plottedRows.find(row => row.id === detailId), false);
   openLinkedCalculation();
  } catch (error) {
   if (version !== requestVersion) return;
@@ -526,8 +660,14 @@ function handleChartKey(event) {
 find("performance-chart").addEventListener("focus", showSelection);
 find("performance-chart").addEventListener("keydown", handleChartKey);
 
-find("calculation-detail").addEventListener("close",()=>{if(find("calculation-detail").open)return;detailVersion++;pendingReads.get("detail")?.controller.abort();detailChart?.destroy();detailChart=null;});
-find("calculation-close").addEventListener("click",()=>find("calculation-detail").close());
+find("calculation-back").addEventListener("click", () => find("performance-chart").focus());
+find("calculation-detail").addEventListener("keydown", event => {
+ if (event.key === "Escape") find("performance-chart").focus();
+});
+find("calculation-retry").addEventListener("click", () => {
+ const row = plottedRows.find(item => item.id === detailId);
+ if (row) detail(row, false);
+});
 find("performance-extra").addEventListener("change",render);
 find("performance-refresh").addEventListener("click",load);
 find("connect").addEventListener("submit",event=>{event.preventDefault();token=find("token").value;find("token").value="";find("connect").hidden=true;load();});
