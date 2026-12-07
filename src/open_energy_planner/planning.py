@@ -274,54 +274,78 @@ class CommandMapper:
         return plan_document(snapshot, result, costs, generated_at)
 
 
-def _matching_battery_directions(snapshot, original, flows):
-    """Match complete solver intervals, never compacted commands or stored energy."""
-    fields = ("load_kwh", "pv_kwh", "buy_price", "sell_price")
-    current = {
+_HINT_INTERVAL_FIELDS = ("load_kwh", "pv_kwh", "buy_price", "sell_price")
+
+
+def _indexed_hint_intervals(intervals):
+    """Index the current physical and price inputs by each exact solver slot."""
+    return {
         (interval.start, interval.duration_h): (
             index,
-            tuple(getattr(interval, key) for key in fields),
+            tuple(getattr(interval, key) for key in _HINT_INTERVAL_FIELDS),
             dict(interval.pv_sources),
         )
-        for index, interval in enumerate(snapshot.problem.intervals)
+        for index, interval in enumerate(intervals)
     }
+
+
+def _matching_battery_directions(snapshot, original, flows):
+    """Match complete solver intervals, never compacted commands or stored energy."""
+    current = _indexed_hint_intervals(snapshot.problem.intervals)
     devices = {unit.device_id for unit in snapshot.problem.batteries}
     hints = {}
     for interval, flow in zip(original["problem"]["intervals"], flows, strict=True):
-        start = datetime.fromisoformat(interval["start"])
-        duration = interval["duration_h"]
-        match = current.get((start, duration))
-        if match is None or match[1:] != (
-            tuple(interval[key] for key in fields),
-            dict(interval["pv_sources"]),
-        ):
+        index = _matching_hint_index(current, interval)
+        if index is None:
             continue
-        index = match[0]
         for battery in flow["batteries"]:
-            identity = battery["device_id"]
-            charge, discharge = battery["charge_kwh"], battery["discharge_kwh"]
-            if identity not in devices or not all(isfinite(value) for value in (charge, discharge)):
-                continue
-            if min(charge, discharge) < 0:
-                continue
-            if (charge > DEFAULT_VALIDATION_TOLERANCE) != (
-                discharge > DEFAULT_VALIDATION_TOLERANCE
-            ):
-                hints[index, identity] = int(charge > DEFAULT_VALIDATION_TOLERANCE)
+            hint = _battery_direction(battery, devices)
+            if hint is not None:
+                identity, direction = hint
+                hints[index, identity] = direction
     return tuple((index, identity, direction) for (index, identity), direction in hints.items())
+
+
+def _matching_hint_index(current, interval):
+    """Use a past slot only when its timing, rates, load and PV inputs exactly match."""
+    start = datetime.fromisoformat(interval["start"])
+    match = current.get((start, interval["duration_h"]))
+    if match is None or match[1:] != (
+        tuple(interval[key] for key in _HINT_INTERVAL_FIELDS),
+        dict(interval["pv_sources"]),
+    ):
+        return None
+    return match[0]
+
+
+def _battery_direction(battery, devices):
+    """Accept an unambiguous flow direction for a current device."""
+    identity = battery["device_id"]
+    charge, discharge = battery["charge_kwh"], battery["discharge_kwh"]
+    if identity not in devices or not all(isfinite(value) for value in (charge, discharge)):
+        return None
+    if min(charge, discharge) < 0:
+        return None
+    charging = charge > DEFAULT_VALIDATION_TOLERANCE
+    discharging = discharge > DEFAULT_VALIDATION_TOLERANCE
+    return (identity, int(charging)) if charging != discharging else None
+
+
+def _eligible_hint_plan(snapshot, plan):
+    """Require the current live source and an eligible, compatible published plan."""
+    return (
+        snapshot.source == "home_assistant"
+        and isinstance(plan, dict)
+        and plan.get("solution_status") in (Status.OPTIMAL, Status.FEASIBLE)
+        and plan.get("config_revision") == snapshot.config_revision
+        and plan.get("strategy") == snapshot.strategy
+        and not plan.get("ev_control_deferred")
+    )
 
 
 def _published_battery_directions(snapshot, plan, now):
     """Read optional battery-direction hints only from compatible published live evidence."""
-    if snapshot.source != "home_assistant" or not isinstance(plan, dict):
-        return ()
-    if plan.get("solution_status") not in (Status.OPTIMAL, Status.FEASIBLE):
-        return ()
-    if (
-        plan.get("config_revision") != snapshot.config_revision
-        or plan.get("strategy") != snapshot.strategy
-        or plan.get("ev_control_deferred")
-    ):
+    if not _eligible_hint_plan(snapshot, plan):
         return ()
     try:
         valid_until = datetime.fromisoformat(plan["valid_until"])
@@ -433,7 +457,7 @@ class PlanningService:
 
     async def _check_candidate(self, snapshot, result):
         """Independently verify physics, costs and the optional consumption optimum."""
-        if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
+        if not _candidate_available(result):
             return None
         costs = await asyncio.to_thread(self.validator, snapshot.problem, result.plan)
         metrics = await asyncio.to_thread(evaluate_consumption, snapshot.problem, result.plan)
@@ -445,7 +469,7 @@ class PlanningService:
 
     async def _validate_and_map(self, snapshot, result, attempt, checked):
         """Project the selected candidate using current command validity and verified costs."""
-        if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
+        if not _candidate_available(result):
             return PlanningOutcome(None, result.stop_reason, result)
         evidence = checked or await self._check_candidate(snapshot, result)
         if evidence is None:
@@ -475,6 +499,11 @@ class PlanningService:
             return None
         document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
         return document if snapshot.current_at(self.clock()) else None
+
+
+def _candidate_available(result):
+    """Require a solver-success status and the physical candidate it attests to."""
+    return result.status in (Status.OPTIMAL, Status.FEASIBLE) and result.plan is not None
 
 
 def _consumption_proof_rejected(result, metrics):

@@ -260,13 +260,17 @@ def _finish_natural_hold(row, hold_hours, ended_at):
 
 def _interrupt_holds(row, previous, valid_capture, hold_hours):
     """End interrupted holds using only the last contiguous evidence and rearm after discharge."""
-    continuous = valid_capture is not None and _neighboring_capture(previous, valid_capture.at)
-    discharged = valid_capture is not None and valid_capture.discharged()
-    if not continuous or discharged:
-        row["hold_started_at"] = None
-        if row.get(NATURAL_HOLD_STARTED_AT):
-            ended_at = valid_capture.at if continuous else previous
-            _finish_natural_hold(row, hold_hours, ended_at)
+    ended_at, discharged = previous, False
+    if valid_capture is not None:
+        continuous = _neighboring_capture(previous, valid_capture.at)
+        discharged = valid_capture.discharged()
+        if continuous:
+            if not discharged:
+                return
+            ended_at = valid_capture.at
+    row["hold_started_at"] = None
+    if row.get(NATURAL_HOLD_STARTED_AT):
+        _finish_natural_hold(row, hold_hours, ended_at)
     if discharged and row["completed_at"]:
         row[NATURAL_HOLD_STARTED_AT] = None
 
@@ -437,15 +441,18 @@ class BatteryCalibration:
         valid = _matching_capture_pair(battery, capture.soc, capture.power, capture.at)
         valid_capture = capture if valid else None
         _interrupt_holds(row, previous, valid_capture, battery.calibration_hold_hours)
-        if valid and not row.get(NATURAL_HOLD_STARTED_AT) and row["completed_at"] == before[1]:
-            start_allowed = _start_allowed(row, before[0], battery, capture.at)
-            self._track_hold(row, capture, start_allowed, battery.calibration_hold_hours)
+        if valid:
+            self._track_hold(battery, row, capture, before)
         row["observed_at"] = capture.at.isoformat()
         return _hold_state(row) != before
 
-    def _track_hold(self, row, capture, start_allowed, hold_hours):
-        """Preserve protected holds and observe distinct natural holds outside that route."""
-        _record_hold(row, capture, start_allowed, hold_hours)
+    def _track_hold(self, battery, row, capture, before):
+        """Advance protected or natural holds only when the capture did not complete one."""
+        hold_started, completed_at, *_ = before
+        if row.get(NATURAL_HOLD_STARTED_AT) or row["completed_at"] != completed_at:
+            return
+        start_allowed = _start_allowed(row, hold_started, battery, capture.at)
+        _record_hold(row, capture, start_allowed, battery.calibration_hold_hours)
         if row["hold_started_at"] or (start_allowed and capture.full()):
             row.pop(NATURAL_HOLD_STARTED_AT, None)
         elif capture.full() and NATURAL_HOLD_STARTED_AT in row:
