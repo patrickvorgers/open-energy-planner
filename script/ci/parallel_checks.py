@@ -12,7 +12,6 @@ from xml.etree import ElementTree
 from script.ci import check_suite_completion as completion
 from script.ci.browser_suites import (
     BROWSER_MACHINES,
-    collections,
     combine_reports,
     execution_reports,
     machine_workers,
@@ -96,14 +95,10 @@ def machine_matrix(profile):
     return machines
 
 
-def browser_counts(directory, machine):
-    """Count one machine's proven assigned cases without claiming the entire browser suite passed."""
-    execution_reports(directory, machine=machine)
-    return {
-        "browser": sum(
-            len(record["selected"]) for record in collections(directory, machine=machine)
-        )
-    }
+def browser_counts(directory, machine, *, preflight=None):
+    """Count passing cases from the JUnit snapshot validated against the assigned inventory."""
+    reports = execution_reports(directory, machine=machine, preflight=preflight)
+    return {"browser": sum(len(report.findall(".//testcase")) for report in reports)}
 
 
 def identity(profile):
@@ -273,16 +268,11 @@ def _validated_browser_reports(source, machine_index, document):
     reported_machine = document.get("browser_machine")
     if type(reported_machine) is not int or reported_machine != machine_index:
         raise RuntimeError("Browser machine evidence does not match its assignment")
-    counts = browser_counts(source, machine_index)
-    allowed_reports = set()
-    for worker in machine_workers(machine_index):
-        location = worker_directory(source, worker)
-        original = worker_directory(PREPARED / "preflight", worker) / "browser-collected.json"
-        expected = json.loads(original.read_text("utf-8"))
-        collected = json.loads((location / "browser-collected.json").read_text("utf-8"))
-        if collected != expected:
-            raise RuntimeError("Browser execution inventory differs from original preflight")
-        allowed_reports.add((location / "ui.xml").relative_to(source))
+    counts = browser_counts(source, machine_index, preflight=PREPARED / "preflight")
+    allowed_reports = {
+        (worker_directory(source, worker) / "ui.xml").relative_to(source)
+        for worker in machine_workers(machine_index)
+    }
     return counts, allowed_reports
 
 
