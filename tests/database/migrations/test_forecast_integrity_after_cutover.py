@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
 from open_energy_planner.storage.adapters.lifecycle.retention import thin
@@ -19,6 +20,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema_versions import read_
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.migrations.test_archive_migration import route
+from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.forecast_blocks import EDGE, FULL, change_stored_value, forecast
 from tests.ha_contract.support.commands import command_plan
 
@@ -48,12 +50,15 @@ def seed_forecasts_and_plans(repository, full, edge, legacy):
     with repository.engine.begin() as connection:
         connection.execute(
             DOCUMENTS.insert().values(
-                namespace="demand", name=LEGACY, payload=encode_payload(legacy)
+                id=next_archive_id(connection, DOCUMENTS),
+                namespace="demand",
+                name=LEGACY,
+                payload=encode_payload(legacy),
             )
         )
         connection.execute(
             DOCUMENT_METADATA.update()
-            .where(DOCUMENT_METADATA.c.name.in_((FULL, EDGE)))
+            .where(document_metadata_key(FULL) | document_metadata_key(EDGE))
             .values(created_at=START.isoformat(timespec="microseconds"))
         )
 

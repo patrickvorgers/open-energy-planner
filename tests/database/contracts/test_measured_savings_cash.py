@@ -5,20 +5,24 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
     SAVINGS_CASH_DAYS,
+    SAVINGS_DAYS,
     SETTLEMENT_FRAMES,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
+from tests.database.support.plan_identity import activation_key, plan_key
 
 
 def test_gap_does_not_block_later_cash_or_require_soc_or_a_simulated_battery(
@@ -123,7 +127,9 @@ def test_provisional_old_day_replays_without_migrating_its_existing_archive(sett
     with engine.begin() as connection:
         connection.execute(
             SAVINGS_CASH_DAYS.insert().values(
-                start=stamp(start),
+                day_id=select(SAVINGS_DAYS.c.id)
+                .where(SAVINGS_DAYS.c.start == stamp(start))
+                .scalar_subquery(),
                 end=stamp(end),
                 day=older["day"],
                 currency="EUR",
@@ -146,8 +152,6 @@ def test_provisional_old_day_replays_without_migrating_its_existing_archive(sett
     assert cash["actual_cost"] == pytest.approx(0.60)
     assert cash["breakdown"]["actual"]["purchase"] == pytest.approx(0.60)
     with engine.connect() as connection:
-        from sqlalchemy import select
-
         assert connection.scalar(select(SAVINGS_CASH_DAYS.c.savings)) == 1
 
 
@@ -493,7 +497,7 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
         with engine.begin() as connection:
             connection.execute(
                 ACTIVATION_CONTEXTS.delete().where(
-                    ACTIVATION_CONTEXTS.c.activated_at == stamp(moment)
+                    ACTIVATION_CONTEXTS.c.activation_id == activation_key(stamp(moment))
                 )
             )
             connection.execute(
@@ -501,11 +505,16 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
             )
             connection.execute(
                 ACTIVATIONS.insert().values(
-                    activated_at=stamp(moment), plan_id=identity, context_hash=digest(bindings())
+                    id=next_archive_id(connection, ACTIVATIONS),
+                    activated_at=stamp(moment),
+                    plan_id=plan_key(identity),
+                    context_hash=digest(bindings()),
                 )
             )
             connection.execute(
-                ACTIVATION_CONTEXTS.insert().values(activated_at=stamp(moment), plan_id=identity)
+                ACTIVATION_CONTEXTS.insert().values(
+                    activation_id=activation_key(stamp(moment)), plan_id=plan_key(identity)
+                )
             )
     request = runtime.request(
         START + timedelta(hours=2),
@@ -538,15 +547,30 @@ def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlem
     plans.save()
     with engine.begin() as connection:
         connection.execute(
-            ACTIVATION_CONTEXTS.delete().where(ACTIVATION_CONTEXTS.c.activated_at == stamp(START))
+            ACTIVATION_CONTEXTS.delete().where(
+                ACTIVATION_CONTEXTS.c.activation_id == activation_key(stamp(START))
+            )
         )
         connection.execute(ACTIVATIONS.delete().where(ACTIVATIONS.c.activated_at == stamp(START)))
+        first_id = next_archive_id(connection, ACTIVATIONS)
         connection.execute(
             ACTIVATIONS.insert(),
             [
-                {"activated_at": stamp(midnight - timedelta(hours=1)), "plan_id": "original-plan"},
-                {"activated_at": stamp(midnight - timedelta(minutes=30)), "plan_id": None},
-                {"activated_at": stamp(END), "plan_id": "changed-market"},
+                {
+                    "id": first_id,
+                    "activated_at": stamp(midnight - timedelta(hours=1)),
+                    "plan_id": connection.scalar(select(plan_key("original-plan"))),
+                },
+                {
+                    "id": first_id + 1,
+                    "activated_at": stamp(midnight - timedelta(minutes=30)),
+                    "plan_id": None,
+                },
+                {
+                    "id": first_id + 2,
+                    "activated_at": stamp(END),
+                    "plan_id": connection.scalar(select(plan_key("changed-market"))),
+                },
             ],
         )
         retain(

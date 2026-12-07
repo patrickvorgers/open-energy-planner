@@ -5,13 +5,14 @@ from dataclasses import asdict
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
 from open_energy_planner.savings.runtime import SavingsRuntime
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore, stamp
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
@@ -23,6 +24,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 )
 from tests.app.savings.support.scenarios import END, START, bindings, frame, problem
 from tests.database.support.backends import BACKENDS
+from tests.database.support.plan_identity import plan_key
 
 
 @pytest.fixture(params=BACKENDS, ids=[item[0] for item in BACKENDS])
@@ -58,9 +60,16 @@ def settlement(request, tmp_path):
         plans.state["plan"] = document
         plans.save()
         with engine.begin() as connection:
-            activation = {"activated_at": stamp(START), "plan_id": document["plan_id"]}
-            connection.execute(ACTIVATIONS.insert(), activation)
-            connection.execute(ACTIVATION_CONTEXTS.insert(), activation)
+            activation = {
+                "activated_at": stamp(START),
+                "plan_id": connection.scalar(select(plan_key(document["plan_id"]))),
+            }
+            activation_id = next_archive_id(connection, ACTIVATIONS)
+            connection.execute(ACTIVATIONS.insert(), {**activation, "id": activation_id})
+            connection.execute(
+                ACTIVATION_CONTEXTS.insert(),
+                {"activation_id": activation_id, "plan_id": activation["plan_id"]},
+            )
             retain(
                 connection,
                 (

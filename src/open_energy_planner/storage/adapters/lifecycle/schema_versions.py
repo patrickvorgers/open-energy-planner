@@ -2,10 +2,10 @@
 
 from collections.abc import Callable
 
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, literal, select
 from sqlalchemy.engine import Connection
 
-from .schema import META, SCHEMA
+from .schema import DOCUMENTS, META, SCHEMA
 
 SCHEMA_VERSION = 1
 SCHEMA_META_ID = 1
@@ -22,7 +22,7 @@ def read_schema_version(connection):
 def _create_baseline(connection, existing_tables, required):
     """Permit creating a schema only when no application data requires an explicit conversion."""
     if required or any(
-        connection.execute(select(table).limit(1)).first() is not None
+        connection.execute(select(literal(1)).select_from(table).limit(1)).first() is not None
         for table in SCHEMA.tables.values()
         if table.name in existing_tables
     ):
@@ -51,6 +51,12 @@ def _apply_conversions(connection, version):
 def prepare_archive_schema(connection, *, required):
     """Validate an existing archive or initialize an empty one in the caller's transaction."""
     existing_tables = set(inspect(connection).get_table_names())
+    if DOCUMENTS.name in existing_tables and "id" not in {
+        column["name"] for column in inspect(connection).get_columns(DOCUMENTS.name)
+    }:
+        raise ValueError(
+            "Archive uses the old reference layout. Prepare it with the offline reference copy tool"
+        )
     version = read_schema_version(connection) if META.name in existing_tables else None
     if version is None:
         _create_baseline(connection, existing_tables, required)

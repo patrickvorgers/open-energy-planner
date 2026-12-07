@@ -11,9 +11,12 @@ from aiohttp.test_utils import TestServer
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS, DOCUMENT_METADATA
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import START
+from tests.database.support.document_retention import metadata_key as document_metadata_key
+from tests.database.support.plan_identity import plan_key
 
 
 def application(repository, *, activate=False):
@@ -28,7 +31,9 @@ def application(repository, *, activate=False):
         with repository.engine.begin() as connection:
             connection.execute(
                 ACTIVATIONS.insert().values(
-                    activated_at=stamp(START), plan_id="synthetic-maintenance"
+                    id=next_archive_id(connection, ACTIVATIONS),
+                    activated_at=stamp(START),
+                    plan_id=plan_key("synthetic-maintenance"),
                 )
             )
     app = web.Application()
@@ -62,7 +67,7 @@ def test_forecast_expiry_continues_while_settlement_prerequisites_are_missing(tm
     with repository.engine.begin() as connection:
         connection.execute(
             DOCUMENT_METADATA.update()
-            .where(DOCUMENT_METADATA.c.namespace == "solar")
+            .where(document_metadata_key(namespace="solar"))
             .values(created_at=stored_at)
         )
 

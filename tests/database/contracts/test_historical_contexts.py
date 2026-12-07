@@ -14,10 +14,12 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
     PLAN_CONTEXTS,
+    PLAN_IDENTITIES,
     PLANS,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import END, START, contract
+from tests.database.support.plan_identity import plan_key
 
 
 def test_settlement_replay_survives_removal_of_complete_original_plan(settlement):
@@ -30,10 +32,10 @@ def test_settlement_replay_survives_removal_of_complete_original_plan(settlement
     with engine.begin() as connection:
         connection.execute(
             ACTIVATIONS.update()
-            .where(ACTIVATIONS.c.plan_id == "original-plan")
+            .where(ACTIVATIONS.c.plan_id == plan_key("original-plan"))
             .values(plan_id=None)
         )
-        connection.execute(PLANS.delete().where(PLANS.c.plan_id == "original-plan"))
+        connection.execute(PLANS.delete().where(PLANS.c.plan_id == plan_key("original-plan")))
     reopened = SqlPlanRepository(".", engine=engine)
     assert reopened.get_plan("original-plan") is None
     assert reopened.get_context("original-plan") == expected_context
@@ -54,7 +56,7 @@ def test_context_corruption_cannot_silently_change_historical_physics(settlement
     with engine.begin() as connection:
         connection.execute(
             PLAN_CONTEXTS.update()
-            .where(PLAN_CONTEXTS.c.plan_id == "original-plan")
+            .where(PLAN_CONTEXTS.c.plan_id == plan_key("original-plan"))
             .values(payload='{"plan_id":"original-plan","input_snapshot":{}}')
         )
     with pytest.raises(ValueError, match="Historical calculation context hash mismatch"):
@@ -73,12 +75,14 @@ def test_missing_context_read_verifies_archive_identity_without_writing(settleme
     plans.save()
     with engine.begin() as connection:
         reference = connection.scalar(
-            select(PLANS.c.record_ref).where(PLANS.c.plan_id == "original-plan")
+            select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_key("original-plan"))
         )
         connection.execute(ACTIVATION_CONTEXTS.delete())
         connection.execute(PLAN_CONTEXTS.delete())
         connection.execute(
-            PLANS.update().where(PLANS.c.plan_id == wrong_identity).values(record_ref=reference)
+            PLANS.update()
+            .where(PLANS.c.plan_id == plan_key(wrong_identity))
+            .values(record_ref=reference)
         )
     with pytest.raises(ValueError, match="Archived plan identity mismatch"):
         plans.get_context(wrong_identity)
@@ -86,7 +90,11 @@ def test_missing_context_read_verifies_archive_identity_without_writing(settleme
     with engine.connect() as connection:
         assert connection.scalars(select(PLAN_CONTEXTS.c.plan_id)).all() == []
         assert connection.scalars(select(ACTIVATION_CONTEXTS.c.plan_id)).all() == []
-        assert set(connection.scalars(select(PLANS.c.plan_id))) == {
+        assert set(
+            connection.scalars(
+                select(PLAN_IDENTITIES.c.plan_id).select_from(PLANS.join(PLAN_IDENTITIES))
+            )
+        ) == {
             "original-plan",
             wrong_identity,
         }

@@ -19,8 +19,8 @@ from open_energy_planner.storage.adapters.forecast_blocks import (
     unpack_document,
     unpack_documents,
 )
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
-    DOCUMENT_OWNER,
     forget_documents,
     index_document,
     reference_hashes,
@@ -182,28 +182,33 @@ class SqlDocuments:
                 )
             else:
                 payload = encode_payload(serialized)
-            metadata_key = (DOCUMENT_METADATA.c.namespace == self.namespace) & (
-                DOCUMENT_METADATA.c.name == name
-            )
-            document_exists, metadata_exists = connection.execute(
-                select(
-                    select(DOCUMENTS.c.name).where(key).exists(),
-                    select(DOCUMENT_METADATA.c.name).where(metadata_key).exists(),
-                )
-            ).one()
-            if document_exists:
-                connection.execute(DOCUMENTS.update().where(key).values(payload=payload))
-            else:
+            existing = connection.execute(
+                select(DOCUMENTS.c.id, DOCUMENT_METADATA.c.document_id)
+                .select_from(DOCUMENTS.outerjoin(DOCUMENT_METADATA))
+                .where(key)
+            ).first()
+            if existing is None:
+                document_id = next_archive_id(connection, DOCUMENTS)
                 connection.execute(
-                    DOCUMENTS.insert().values(namespace=self.namespace, name=name, payload=payload)
+                    DOCUMENTS.insert().values(
+                        id=document_id, namespace=self.namespace, name=name, payload=payload
+                    )
+                )
+                metadata_exists = False
+            else:
+                document_id, indexed_id = existing
+                metadata_exists = indexed_id is not None
+                connection.execute(
+                    DOCUMENTS.update().where(DOCUMENTS.c.id == document_id).values(payload=payload)
                 )
             if forecast:
-                replace_forecast_links(connection, self.namespace, name, block_ids)
+                replace_forecast_links(connection, document_id, block_ids)
             index_document(
                 connection,
                 self.namespace,
                 name,
                 document,
+                document_id=document_id,
                 metadata_exists=metadata_exists,
             )
 
@@ -237,17 +242,8 @@ class SqlDocuments:
     def _indexed_payloads(self, names):
         """Read payload and exact reference index state together in the writer transaction."""
         documents = (
-            DOCUMENTS.join(
-                DOCUMENT_METADATA,
-                (DOCUMENT_METADATA.c.namespace == DOCUMENTS.c.namespace)
-                & (DOCUMENT_METADATA.c.name == DOCUMENTS.c.name),
-            )
-            .outerjoin(
-                DOCUMENT_LINK_OWNERS,
-                (DOCUMENT_LINK_OWNERS.c.owner_kind == DOCUMENT_OWNER)
-                & (DOCUMENT_LINK_OWNERS.c.owner_namespace == DOCUMENTS.c.namespace)
-                & (DOCUMENT_LINK_OWNERS.c.owner_name == DOCUMENTS.c.name),
-            )
+            DOCUMENTS.join(DOCUMENT_METADATA)
+            .outerjoin(DOCUMENT_LINK_OWNERS)
             .outerjoin(DOCUMENT_LINKS)
             .outerjoin(DOCUMENT_LINK_TARGETS)
         )
@@ -288,10 +284,13 @@ class SqlDocuments:
         """Idempotently delete one exact namespace-owned identity in the shared transaction."""
         key = self._key(name)
         with self.transaction():
-            block_ids = forecast_block_ids(self.pending.connection, self.namespace, (name,))
-            self.pending.connection.execute(DOCUMENTS.delete().where(key))
-            collect_unused_forecast_blocks(self.pending.connection, block_ids)
-            forget_documents(self.pending.connection, self.namespace, (name,))
+            connection = self.pending.connection
+            document_id = connection.scalar(select(DOCUMENTS.c.id).where(key))
+            if document_id is not None:
+                block_ids = forecast_block_ids(connection, (document_id,))
+                forget_documents(connection, (document_id,))
+                connection.execute(DOCUMENTS.delete().where(DOCUMENTS.c.id == document_id))
+                collect_unused_forecast_blocks(connection, block_ids)
 
     def _forecast_prefix_pages(self, prefix):
         """Close the SQL cursor before reading blocks, including on MySQL streaming drivers."""

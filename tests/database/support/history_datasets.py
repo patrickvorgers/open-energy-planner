@@ -4,6 +4,12 @@ from datetime import UTC, datetime, timedelta
 from itertools import product
 from json import JSONEncoder
 
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    SETTLEMENT_EVALUATIONS,
+    SETTLEMENT_FRAMES,
+)
+
 START = datetime(2021, 10, 22, tzinfo=UTC)
 END = datetime(2026, 10, 22, tzinfo=UTC)
 WINDOW_START = END - timedelta(days=30)
@@ -145,3 +151,16 @@ def retained_evaluation(documents):
     documents.write("head.json", head)
     documents.write("evaluation-" + head["revision"] + ".json", head)
     return head, settlement_sample()
+
+
+def seed_settlement_rows(connection, frames, evaluations):
+    """Bind the fixture's original chronological rows to their own numeric frame keys."""
+    first = next_archive_id(connection, SETTLEMENT_FRAMES)
+    ids = {frame["start"]: uid for uid, frame in enumerate(frames, first)}
+    connection.execute(
+        SETTLEMENT_FRAMES.insert(), [{"id": ids[frame["start"]], **frame} for frame in frames]
+    )
+    connection.execute(
+        SETTLEMENT_EVALUATIONS.insert(),
+        [{"frame_id": ids[row.pop("start")], **row} for row in evaluations],
+    )

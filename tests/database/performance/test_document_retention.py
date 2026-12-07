@@ -4,17 +4,20 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from open_energy_planner.storage.adapters import forecast_blocks
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, stamp, thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
+    DOCUMENTS,
     PLANS,
 )
 from tests.database.support.backends import BACKENDS
+from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.document_retention import seed_orphan_plan_values
 from tests.database.support.forecast_blocks import forecast
 
@@ -39,7 +42,7 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
     with engine.begin() as connection:
         connection.execute(
             DOCUMENT_METADATA.update()
-            .where(DOCUMENT_METADATA.c.namespace == "solar")
+            .where(document_metadata_key(namespace="solar"))
             .values(created_at=(NOW - timedelta(days=31)).isoformat(timespec="microseconds"))
         )
     maintenance.write("archive-retention.json", {"stage": "complete", "after": None})
@@ -77,6 +80,27 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
     record_testsuite_property("document_retention_decoded_bytes", sum(decoded))
 
 
+def seed_metadata(connection, rows):
+    """Build matching catalogue and metadata rows without per-document writes."""
+    first = next_archive_id(connection, DOCUMENTS)
+    connection.execute(
+        DOCUMENTS.insert(),
+        [
+            {
+                "id": uid,
+                "namespace": row.pop("namespace"),
+                "name": row.pop("name"),
+                "payload": "null",
+            }
+            for uid, row in enumerate(rows, first)
+        ],
+    )
+    connection.execute(
+        DOCUMENT_METADATA.insert(),
+        [{"document_id": uid, **row} for uid, row in enumerate(rows, first)],
+    )
+
+
 def seed_sqlite_expiry_page(engine, solar, old, young, protected):
     """Write a protected page before a later old page and leave unrelated index history."""
     for index in range(256):
@@ -90,8 +114,8 @@ def seed_sqlite_expiry_page(engine, solar, old, young, protected):
             .values(created_at=old)
         )
     with engine.begin() as connection:
-        connection.execute(
-            DOCUMENT_METADATA.insert(),
+        seed_metadata(
+            connection,
             [
                 {
                     "namespace": "contracts",
@@ -128,6 +152,10 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
     young = NOW.isoformat(timespec="microseconds")
     protected = [f"{index:064x}" for index in range(128)]
     seed_sqlite_expiry_page(engine, solar, old, young, protected)
+    with engine.connect() as connection:
+        last_id = connection.scalar(
+            select(DOCUMENTS.c.id).where(DOCUMENTS.c.name == f"forecast-{255:064x}.json")
+        )
     counts, plans, handles = [], [], set()
     costs = {}
 
@@ -159,10 +187,10 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
         assert maintain_documents(maintenance, NOW) == 0
         first_steps = sum(counts)
         cursor = maintenance.read("archive-retention.json")["after"]
-        assert len(cursor) == 4 and cursor[0] == "forecast"
+        assert len(cursor) == 3 and cursor[0] == "forecast"
         with engine.begin() as connection:
-            connection.execute(
-                DOCUMENT_METADATA.insert(),
+            seed_metadata(
+                connection,
                 [
                     {
                         "namespace": "demand",
@@ -181,8 +209,7 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
         assert reopened.read("archive-retention.json")["after"] == [
             "forecast",
             old,
-            "solar",
-            f"forecast-{255:064x}.json",
+            last_id,
         ]
     finally:
         event.remove(engine, "before_cursor_execute", observe)
@@ -207,20 +234,18 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
 def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
     settlement, record_testsuite_property
 ):
-    """MySQL seeks beyond twenty thousand earlier same-age keys using all four expiry index parts."""
+    """MySQL seeks beyond twenty thousand earlier same-age keys using all three expiry index parts."""
     _runtime, _store, maintenance, engine, _plans = settlement
     solar = SqlDocuments(engine, "solar")
     old = (NOW - timedelta(days=31)).isoformat(timespec="microseconds")
-    for index in range(128):
-        solar.write(f"forecast-{index + 60000:064x}.json", {"version": f"{index + 60000:064x}"})
     with engine.begin() as connection:
         connection.execute(
             DOCUMENT_METADATA.update()
             .where(DOCUMENT_METADATA.c.kind == "forecast")
             .values(created_at=old)
         )
-        connection.execute(
-            DOCUMENT_METADATA.insert(),
+        seed_metadata(
+            connection,
             [
                 {
                     "namespace": "solar",
@@ -233,8 +258,8 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
             ],
         )
     with engine.begin() as connection:
-        connection.execute(
-            DOCUMENT_METADATA.insert(),
+        seed_metadata(
+            connection,
             [
                 {
                     "namespace": "solar",
@@ -246,9 +271,21 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
                 for index in range(20000)
             ],
         )
+    with engine.connect() as connection:
+        last_old = connection.scalar(
+            select(DOCUMENTS.c.id).where(DOCUMENTS.c.name == f"forecast-{19999:064x}.json")
+        )
+    for index in range(128):
+        identity = f"{index + 60000:064x}"
+        solar.write(f"forecast-{identity}.json", {"version": identity})
+    with engine.begin() as connection:
+        connection.execute(
+            DOCUMENT_METADATA.update()
+            .where(DOCUMENT_METADATA.c.kind == "forecast")
+            .values(created_at=old)
+        )
     maintenance.write(
-        "archive-retention.json",
-        {"stage": "complete", "after": ["forecast", old, "solar", f"forecast-{25000:064x}.json"]},
+        "archive-retention.json", {"stage": "complete", "after": ["forecast", old, last_old]}
     )
     plans = []
 
@@ -281,11 +318,10 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
             pending.extend(value.values())
         elif isinstance(value, list):
             pending.extend(value)
-    assert len(tables) == 1
-    table = tables[0]
+    table = next(item for item in tables if item["table_name"] == "oep_document_metadata")
     assert table["key"] == "oep_document_expiry"
     assert table["access_type"] == "range"
-    assert table["used_key_parts"] == ["kind", "created_at", "namespace", "name"]
+    assert table["used_key_parts"] == ["kind", "created_at", "document_id"]
     assert table["rows_examined_per_scan"] < 512
     record_testsuite_property(
         "document_retention_mysql_resume_estimated_rows", table["rows_examined_per_scan"]

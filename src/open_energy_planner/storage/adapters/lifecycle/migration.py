@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.storage.adapters.payloads import decode_payload
 
-from .schema import META, PLANS, SCHEMA, STATE
+from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
 from .schema_versions import SCHEMA_VERSION, read_schema_version
 from .sqlalchemy import STATE_KEY, SqlPlanRepository
 
@@ -119,9 +119,12 @@ def _verify_original_plans(source):
         for batch in _batches(catalogue, PLANS):
             for row in batch:
                 try:
-                    SqlPlanRepository._read_referenced_plan(
-                        records, row["plan_id"], row["record_ref"]
+                    plan_id = records.scalar(
+                        select(PLAN_IDENTITIES.c.plan_id).where(
+                            PLAN_IDENTITIES.c.id == row["plan_id"]
+                        )
                     )
+                    SqlPlanRepository._read_referenced_plan(records, plan_id, row["record_ref"])
                 except SQLAlchemyError:
                     raise OSError("Archive read failed") from None
 

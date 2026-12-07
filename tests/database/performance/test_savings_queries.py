@@ -5,7 +5,11 @@ from datetime import timedelta
 import pytest
 
 from tests.app.savings.support.scenarios import END, bindings, frame
-from tests.database.support.history_datasets import retained_evaluation, settlement_batches
+from tests.database.support.history_datasets import (
+    retained_evaluation,
+    seed_settlement_rows,
+    settlement_batches,
+)
 from tests.database.support.query_evidence import executed_sql, query_count
 
 
@@ -34,19 +38,13 @@ def test_three_year_period_query_aggregates_without_loading_all_detail(settlemen
     from datetime import UTC, datetime
     from time import perf_counter
 
-    from open_energy_planner.storage.adapters.lifecycle.schema import (
-        SETTLEMENT_EVALUATIONS,
-        SETTLEMENT_FRAMES,
-    )
-
     runtime, _store, docs, engine, _plans = settlement
     head, sample = retained_evaluation(docs)
     first, last = datetime(2022, 1, 1, tzinfo=UTC), datetime(2025, 1, 1, tzinfo=UTC)
     count = int((last - first).total_seconds() / 900)
     with engine.begin() as connection:
         for frames, evaluations in settlement_batches(sample, head["revision"], first, last):
-            connection.execute(SETTLEMENT_FRAMES.insert(), frames)
-            connection.execute(SETTLEMENT_EVALUATIONS.insert(), evaluations)
+            seed_settlement_rows(connection, frames, evaluations)
     begin = perf_counter()
     with executed_sql(engine) as annual_sql:
         result = runtime.overview(

@@ -5,13 +5,17 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from itertools import batched
 
-from sqlalchemy import func, select
+from sqlalchemy import func, null, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.savings.model import (
     CASH_COMPONENTS,
     CASH_POLICY_VERSION,
     MAX_BATCH_INTERVALS,
+)
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
+    archive_id_seed,
+    next_archive_id,
 )
 from open_energy_planner.storage.adapters.lifecycle.evidence import activation_history
 from open_energy_planner.storage.adapters.lifecycle.schema import (
@@ -101,16 +105,16 @@ def _daily_report_values(report):
     return values
 
 
-def _replace_daily_cash(connection, day_key, report, values):
+def _replace_daily_cash(connection, day_id, report, values):
     """Rebuild the matching cash index under the caller's report transaction."""
     connection.execute(
-        SAVINGS_UNCAPPED_DAYS.delete().where(SAVINGS_UNCAPPED_DAYS.c.start == day_key)
+        SAVINGS_UNCAPPED_DAYS.delete().where(SAVINGS_UNCAPPED_DAYS.c.day_id == day_id)
     )
     if report["policy"] != CASH_POLICY_VERSION:
         return
     connection.execute(
         SAVINGS_UNCAPPED_DAYS.insert().values(
-            start=day_key,
+            day_id=day_id,
             end=values["end"],
             day=values["day"],
             currency=values["currency"],
@@ -214,22 +218,26 @@ class SettlementStore:
                 return
             values = _daily_report_values(report)
             if old:
+                day_id = old["id"]
                 connection.execute(
-                    SAVINGS_DAYS.update().where(SAVINGS_DAYS.c.start == day_key).values(**values)
+                    SAVINGS_DAYS.update().where(SAVINGS_DAYS.c.id == day_id).values(**values)
                 )
             else:
-                connection.execute(SAVINGS_DAYS.insert().values(start=day_key, **values))
-            _replace_daily_cash(connection, day_key, report, values)
+                day_id = next_archive_id(connection, SAVINGS_DAYS)
+                connection.execute(SAVINGS_DAYS.insert().values(id=day_id, start=day_key, **values))
+            _replace_daily_cash(connection, day_id, report, values)
             _advance_daily_progress(documents, report, next_day)
 
     def activations(self, start, end):
         """Read the last advice state and subsequent changes for one metering interval."""
         history = activation_history()
+        query = select(
+            history.c.activated_at, history.c.plan_id, history.c.enabled, history.c.context_hash
+        )
         with self.engine.connect() as connection:
             initial = (
                 connection.execute(
-                    select(history)
-                    .where(history.c.activated_at <= stamp(start))
+                    query.where(history.c.activated_at <= stamp(start))
                     .order_by(history.c.activated_at.desc())
                     .limit(1)
                 )
@@ -238,12 +246,10 @@ class SettlementStore:
             )
             later = (
                 connection.execute(
-                    select(history)
-                    .where(
+                    query.where(
                         history.c.activated_at > stamp(start),
                         history.c.activated_at < stamp(end),
-                    )
-                    .order_by(history.c.activated_at)
+                    ).order_by(history.c.activated_at)
                 )
                 .mappings()
                 .all()
@@ -270,7 +276,8 @@ class SettlementStore:
             "estimated_seconds",
             *(f"{kind}_{component}" for kind in CASH_SCENARIOS for component in CASH_COMPONENTS),
         )
-        bounds = (table.c.start >= stamp(start), table.c.end <= stamp(end))
+        joined = SAVINGS_DAYS.join(table)
+        bounds = (SAVINGS_DAYS.c.start >= stamp(start), table.c.end <= stamp(end))
         amounts = [func.sum(table.c[key]).label(key) for key in columns]
         summary = dict(
             connection.execute(
@@ -279,7 +286,9 @@ class SettlementStore:
                     func.count(func.distinct(table.c.currency)).label("currencies"),
                     func.min(table.c.currency).label("currency"),
                     *amounts,
-                ).where(*bounds)
+                )
+                .select_from(joined)
+                .where(*bounds)
             )
             .mappings()
             .one()
@@ -294,10 +303,11 @@ class SettlementStore:
             for row in connection.execute(
                 select(
                     calendar_bin.label("period"),
-                    func.min(table.c.start).label("start"),
+                    func.min(SAVINGS_DAYS.c.start).label("start"),
                     func.max(table.c.end).label("end"),
                     *amounts,
                 )
+                .select_from(joined)
                 .where(*bounds)
                 .group_by(calendar_bin)
                 .order_by(calendar_bin)
@@ -319,9 +329,7 @@ class SettlementStore:
             rows = (
                 connection.execute(
                     select(SAVINGS_DAYS)
-                    .join(
-                        SAVINGS_UNCAPPED_DAYS, SAVINGS_UNCAPPED_DAYS.c.start == SAVINGS_DAYS.c.start
-                    )
+                    .join(SAVINGS_UNCAPPED_DAYS)
                     .where(SAVINGS_DAYS.c.start >= stamp(start), SAVINGS_DAYS.c.end <= stamp(end))
                     .order_by(SAVINGS_DAYS.c.start)
                     .limit(DAILY_CHART_WINDOW_DAYS)
@@ -334,8 +342,8 @@ class SettlementStore:
     def put_frames(self, frames, context=None, active_connection=None):
         """Retain original metering in bounded batches inside one writer transaction.
 
-        Use one lookup and at most one bulk insert per batch, keeping memory and
-        SQL parameters bounded regardless of the size of the input stream.
+        Read existing rows once per batch and allocate the new key range once.
+        Bounded batches keep memory and SQL parameters independent of stream size.
         Compare retained evidence and duplicates in the same batch using their
         original JSON. Only unrecorded intervals may be inserted.
         """
@@ -344,15 +352,22 @@ class SettlementStore:
             if active_connection is not None
             else lifecycle_transaction(self.engine) as connection
         ):
+            first_id = None
             for batch in batched(frames, MAX_BATCH_INTERVALS):
                 stamped = [(stamp(frame.start), frame) for frame in batch]
-                retained = dict(
-                    connection.execute(
-                        select(SETTLEMENT_FRAMES.c.start, SETTLEMENT_FRAMES.c.payload).where(
-                            SETTLEMENT_FRAMES.c.start.in_({start for start, _ in stamped})
-                        )
-                    ).all()
+                stored = select(SETTLEMENT_FRAMES.c.start, SETTLEMENT_FRAMES.c.payload).where(
+                    SETTLEMENT_FRAMES.c.start.in_({start for start, _ in stamped})
                 )
+                if first_id is None:
+                    # Include the next private key in the first batch's one indexed read.
+                    seeded = stored.add_columns(null()).union_all(
+                        select(null(), null(), archive_id_seed(SETTLEMENT_FRAMES))
+                    )
+                    rows = connection.execute(seeded).all()
+                    first_id = next(seed for start, _, seed in rows if start is None)
+                    retained = {start: payload for start, payload, _ in rows if start is not None}
+                else:
+                    retained = dict(connection.execute(stored).all())
                 inserts = []
                 for start, frame in stamped:
                     document = canonical({"frame": frame.record(), "context": context})
@@ -366,7 +381,10 @@ class SettlementStore:
                     elif decode_payload(previous) != document:
                         raise ValueError("Settlement evidence is immutable")
                 if inserts:
+                    for frame_id, row in enumerate(inserts, first_id):
+                        row["id"] = frame_id
                     connection.execute(SETTLEMENT_FRAMES.insert(), inserts)
+                    first_id += len(inserts)
 
     def frames(self, after=None, *, end=None, limit=MAX_BATCH_INTERVALS):
         """Read bounded chronological batches using the interval primary key."""
@@ -428,12 +446,13 @@ class SettlementStore:
                     json.loads(decode_payload(payload))
                     for payload in connection.scalars(
                         select(SETTLEMENT_EVALUATIONS.c.payload)
+                        .select_from(SETTLEMENT_FRAMES.join(SETTLEMENT_EVALUATIONS))
                         .where(
                             SETTLEMENT_EVALUATIONS.c.revision == revision,
-                            SETTLEMENT_EVALUATIONS.c.start >= stamp(start),
-                            SETTLEMENT_EVALUATIONS.c.start < stamp(end),
+                            SETTLEMENT_FRAMES.c.start >= stamp(start),
+                            SETTLEMENT_FRAMES.c.start < stamp(end),
                         )
-                        .order_by(SETTLEMENT_EVALUATIONS.c.start)
+                        .order_by(SETTLEMENT_FRAMES.c.start)
                         .limit(MAX_DETAIL_INTERVALS)
                     )
                 ]
@@ -464,23 +483,26 @@ class SettlementStore:
     def summary(self, revision, start, end):
         """Aggregate full periods in SQL without loading years of interval JSON into RAM or a browser."""
         table = SETTLEMENT_EVALUATIONS
+        joined = SETTLEMENT_FRAMES.join(table)
         keys = [
             f"{scenario}_{key}" for scenario in ("actual", "reference") for key in TOTAL_KEYS
         ] + ["savings", "avoided_import_kwh", "estimated", "duration_h"]
         where = (
             (table.c.revision == revision)
-            & (table.c.start >= stamp(start))
-            & (table.c.start < stamp(end))
+            & (SETTLEMENT_FRAMES.c.start >= stamp(start))
+            & (SETTLEMENT_FRAMES.c.start < stamp(end))
         )
         monthly = end - start > timedelta(days=DAILY_CHART_WINDOW_DAYS)
-        day = func.substr(table.c.start, 1, 7 if monthly else 10)
+        day = func.substr(SETTLEMENT_FRAMES.c.start, 1, 7 if monthly else 10)
         with self.engine.connect() as connection:
             totals = (
                 connection.execute(
                     select(
                         func.count().label("count"),
                         *(func.coalesce(func.sum(table.c[key]), 0).label(key) for key in keys),
-                    ).where(where)
+                    )
+                    .select_from(joined)
+                    .where(where)
                 )
                 .mappings()
                 .one()
@@ -488,6 +510,7 @@ class SettlementStore:
             daily = (
                 connection.execute(
                     select(day.label("day"), func.sum(table.c.savings).label("savings"))
+                    .select_from(joined)
                     .where(where)
                     .group_by(day)
                     .order_by(day)

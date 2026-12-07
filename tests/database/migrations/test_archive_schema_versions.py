@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import inspect, select
 
 from open_energy_planner.storage.adapters.lifecycle import schema_versions
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, META, SAVINGS_CASH_DAYS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
@@ -36,53 +37,6 @@ def test_unregistered_versions_reject_without_repairing_old_tables(settlement, u
     assert source.get_plan(source.state["plan"]["plan_id"]) == source.state["plan"]
 
 
-def test_development_marker_reset_preserves_archive(settlement, monkeypatch):
-    """An offline reset changes only the singleton and reopens the existing archive."""
-    _runtime, _store, _documents, engine, source = settlement
-    with engine.begin() as connection:
-        connection.execute(META.update().where(META.c.id == 1).values(version=2))
-        connection.execute(META.insert().values(id=99, version=2))
-        before = {
-            table.name: set(connection.execute(select(table)).all())
-            for table in META.metadata.sorted_tables
-            if table is not META
-        }
-
-    with pytest.raises(ValueError, match="Unsupported archive schema version"):
-        SqlPlanRepository(".", engine=engine)
-    with engine.begin() as connection:
-        changed = connection.execute(
-            META.update().where(META.c.id == 1, META.c.version == 2).values(version=1)
-        )
-        assert changed.rowcount == 1
-        assert version(connection) == 1
-        assert connection.scalar(select(META.c.version).where(META.c.id == 99)) == 2
-        assert {
-            table.name: set(connection.execute(select(table)).all())
-            for table in META.metadata.sorted_tables
-            if table is not META
-        } == before
-
-    reopened = SqlPlanRepository(".", engine=engine)
-    assert reopened.state == source.state
-    assert reopened.get_plan(source.state["plan"]["plan_id"]) == source.state["plan"]
-
-    with engine.begin() as connection:
-        changed = connection.execute(
-            META.update().where(META.c.id == 1, META.c.version == 1).values(version=2)
-        )
-        assert changed.rowcount == 1
-        assert version(connection) == 2
-        assert {
-            table.name: set(connection.execute(select(table)).all())
-            for table in META.metadata.sorted_tables
-            if table is not META
-        } == before
-
-    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", 2)
-    assert SqlPlanRepository(".", engine=engine).state == source.state
-
-
 def test_current_schema_with_missing_table_is_not_recreated(settlement):
     """A current marker cannot silently legitimize a database that lost a table."""
     _runtime, _store, _documents, engine, _source = settlement
@@ -108,7 +62,12 @@ def _write_conversion_evidence(connection):
     """Write observable synthetic data using only the connection passed to the step."""
     assert version(connection) == 1
     connection.execute(
-        DOCUMENTS.insert().values(namespace="test", name="step.json", payload='{"step":2}')
+        DOCUMENTS.insert().values(
+            id=next_archive_id(connection, DOCUMENTS),
+            namespace="test",
+            name="step.json",
+            payload='{"step":2}',
+        )
     )
 
 
@@ -171,3 +130,30 @@ def test_failed_step_rolls_back_version_and_earlier_writes(settlement, monkeypat
             connection.scalar(select(DOCUMENTS.c.payload).where(DOCUMENTS.c.namespace == "test"))
             is None
         )
+
+
+def test_old_development_layout_with_the_same_marker_is_rejected_read_only(tmp_path):
+    """The old physical schema must stop before creating or altering runtime tables."""
+    from sqlalchemy import create_engine
+
+    engine = create_engine(f"sqlite:///{(tmp_path / 'old-reference-layout.sqlite').as_posix()}")
+    try:
+        with engine.begin() as writer:
+            META.create(writer)
+            writer.execute(META.insert().values(id=1, version=1))
+            writer.exec_driver_sql(
+                "CREATE TABLE oep_documents (namespace TEXT, name TEXT, payload TEXT, PRIMARY KEY (namespace, name))"
+            )
+            writer.exec_driver_sql(
+                "INSERT INTO oep_documents VALUES (?, ?, ?)", ("weather", "old.json", '{"value":1}')
+            )
+        with pytest.raises(ValueError, match="Archive uses the old reference layout"):
+            SqlPlanRepository(tmp_path, engine=engine)
+        with engine.connect() as reader:
+            assert set(inspect(reader).get_table_names()) == {"oep_archive_meta", "oep_documents"}
+            assert reader.exec_driver_sql("SELECT * FROM oep_documents").all() == [
+                ("weather", "old.json", '{"value":1}')
+            ]
+            assert version(reader) == 1
+    finally:
+        engine.dispose()

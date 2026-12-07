@@ -191,7 +191,7 @@ interrupted execution keeps its identity, original start, and existing context.
 Live replay, availability, schedules and notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
 for asynchronous-write limits and subscription recovery.
 
-## Relationships with plans
+## Internal archive references
 
 Solid relationships below are SQL foreign keys. Other references, such as a
 contract version inside JSON or an evaluation revision in a document, are
@@ -199,15 +199,26 @@ application-validated logical references rather than SQL constraints.
 
 ```mermaid
 erDiagram
+    oep_archive_plans |o--|| oep_plan_identities : plan_id
+    oep_plan_contexts |o--|| oep_plan_identities : plan_id
     oep_archive_plans }o--|| oep_archive_records : record_ref
     oep_archive_parts }o--|| oep_archive_records : owner
     oep_archive_parts }o--o| oep_archive_records : record_ref
     oep_archive_parts }o--o| oep_archive_values : value_ref
     oep_archive_state }o--o| oep_archive_plans : plan_id
     oep_plan_activations }o--o| oep_archive_plans : plan_id
-    oep_activation_contexts }o--|| oep_plan_activations : activated_at
+    oep_activation_contexts |o--|| oep_plan_activations : activation_id
     oep_activation_contexts }o--|| oep_plan_contexts : plan_id
-    oep_settlement_evaluations }o--|| oep_settlement_frames : start
+    oep_settlement_evaluations }o--|| oep_settlement_frames : frame_id
+    oep_savings_cash_days |o--|| oep_savings_days : day_id
+    oep_savings_uncapped_days |o--|| oep_savings_days : day_id
+    oep_document_metadata |o--|| oep_documents : document_id
+    oep_document_link_owners |o--o| oep_documents : document_id
+    oep_document_link_owners |o--o| oep_archive_values : value_id
+    oep_document_links }o--|| oep_document_link_owners : owner_id
+    oep_document_links }o--|| oep_document_link_targets : target_id
+    oep_forecast_block_links }o--|| oep_documents : document_id
+    oep_forecast_block_links }o--|| oep_forecast_blocks : block_id
 ```
 
 Parts have exactly one child reference: either a value or another record. Plans,
@@ -263,7 +274,7 @@ not execution commands or measurements. The absence of this policy preserves
 legacy fixed EV/thermal service. Shared JSON storage, hashes and cross-backend
 transfer preserve the exact policy and reference rows. No SQL schema changes.
 
-The SQL archive schema remains version 1. The execution document's `schema: 2`
+The SQL archive schema starts at version 1. The execution document's `schema: 2`
 is a separate JSON protocol version. It does not imply a SQL table migration.
 Current calculations freeze an `InstallationProblem` under
 `input_snapshot.problem` and publish per-device installation flows:
@@ -351,18 +362,26 @@ Design DDL steps for idempotent restart and a documented backup/restore path,
 and test interrupted steps on each real backend. Do not scatter conversions
 across readers, writers or background jobs.
 
-The registry intentionally starts empty. A development archive marked as
-version 2 is rejected on startup and left intact. For an already prepared
-development archive, stop all archive writers, take a consistent backup and
-verify the table layout, plan and activation contexts, and document reference
-index. Then use separate maintenance to change only the singleton version
-marker from 2 to 1. Both markers describe the same layout in those development
-builds. Stored values and the backend transfer procedure are unchanged.
+The current development baseline retains schema version 1 and stores numeric
+references. An earlier development archive can also carry marker 1 while
+using the old layout. Startup detects that layout before updating the database.
+Changing the version marker cannot convert the tables.
 
-If deployment of the new build fails, stop its writers and restore the marker
-to 2 before restarting the previous matching app and integration. Use the
-verified backup if the archive itself needs recovery. These maintenance steps
-are separate from application packages.
+To use data from the old layout, stop all archive writers and take a
+consistent copy of the old database. Prepare a new database with the current
+layout using a separate maintenance operation outside OEP. Preserve the
+names, timestamps, hashes, original payloads and references. When changing
+the forecast-retention seek fields, restart that cursor from its first page.
+Verify the converted copy's schema and foreign keys, compare row counts and
+open its active plan and retained forecasts before changing the binding.
+Activate the validated copy separately. If activation fails, stop its writers
+and point the prior build back to the untouched source. Writes made after the
+switch stay in the copy.
+
+Ordinary same-layout transfer copies private IDs with the archived rows.
+The next write allocates above the largest live ID. The app never triggers
+SQLite VACUUM. Compare compacted copies when measuring the physical savings
+so free pages are treated consistently.
 
 ### `oep_archive_values`
 
@@ -371,7 +390,8 @@ blocks are stored once and referenced from many plan versions.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `digest` | String(64), PK | SHA-256 identity of canonical JSON content. |
+| `id` | Signed BigInteger, PK | Private leaf key. |
+| `digest` | String(64), unique | SHA-256 identity of canonical JSON content. |
 | `payload` | Text | Exact canonical finite JSON value, verified during reconstruction. |
 
 ### `oep_archive_records`
@@ -381,7 +401,8 @@ represents the reconstructed object, not a separate payload row.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `digest` | String(64), PK | SHA-256 identity of the complete reconstructed object. |
+| `id` | Signed BigInteger, PK | Private record key. |
+| `digest` | String(64), unique | SHA-256 identity of the complete reconstructed object. |
 
 ### `oep_archive_parts`
 
@@ -390,13 +411,20 @@ reuse unchanged fields independently of changing measurements. Arrays remain blo
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `owner` | String(64), PK, FK → oep_archive_records.digest | Record containing this field. |
+| `owner` | Signed BigInteger, PK, FK → oep_archive_records.id | Record containing this field. |
 | `field` | String(128), PK | Exact case-sensitive JSON member name. |
-| `value_ref` | String(64), nullable, FK → oep_archive_values.digest | Leaf value. Null when the child is a record. |
-| `record_ref` | String(64), nullable, FK → oep_archive_records.digest | Child record. Null when the child is a value. |
+| `value_ref` | Signed BigInteger, nullable, FK → oep_archive_values.id | Leaf value. Null when the child is a record. |
+| `record_ref` | Signed BigInteger, nullable, FK → oep_archive_records.id | Child record. Null when the child is a value. |
 
 The `oep_one_part_reference` check requires exactly one non-null child reference.
 Reconstruction also checks hashes and the adapter's maximum nesting depth.
+
+### `oep_plan_identities`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed BigInteger, PK | Shared private key for the original, historical context and active references. |
+| `plan_id` | String(128), unique | Stable identity used by APIs, retained evidence, and acknowledgements. |
 
 ### `oep_archive_plans`
 
@@ -405,8 +433,8 @@ different content fails. Metadata avoids loading full plan JSON for history list
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `plan_id` | String(128), PK | Stable plan identity used by APIs and acknowledgements. |
-| `record_ref` | String(64), FK → oep_archive_records.digest | Full original plan: commands, grid, inputs, assumptions, expected flows and economics. |
+| `plan_id` | Signed BigInteger, PK, FK → oep_plan_identities.id | Link to the public plan identity. |
+| `record_ref` | Signed BigInteger, FK → oep_archive_records.id | Full original plan: commands, grid, inputs, assumptions, expected flows and economics. |
 | `generated_at` | String(40) | Normalized UTC creation time for history ordering. |
 | `strategy` | String(128) | Original optimization strategy, retained independently of the user's current setting. |
 | `solution_status` | String(128) | Solver outcome stored with the original plan. |
@@ -419,7 +447,7 @@ Mutable singleton runtime checkpoint. It is not an additional historical plan.
 | --- | --- | --- |
 | `id` | Integer, PK | Singleton state identity, normally 1. |
 | `payload` | Text | Canonical runtime state excluding the plan object: `instance_id`, boolean `enabled`, `last_control_id`, `acknowledged_plan`, and `measurement_config` once sources are stored. Invalidation clears the separate `plan_id` and records an activation, rather than adding a payload flag. |
-| `plan_id` | String(128), nullable, FK → oep_archive_plans.plan_id | Current retained plan, or null when no plan is retained. Its presence alone does not establish current command validity. |
+| `plan_id` | Signed BigInteger, nullable, FK → oep_archive_plans.plan_id | Current retained plan, or null when no plan is retained. Its presence alone does not establish current command validity. |
 
 Recording a Home Assistant receipt updates only `payload` and requires the
 stored `plan_id` to match the receipt. The app commits the write before exposing
@@ -433,8 +461,9 @@ time and activation time serve different purposes. Settlement needs activation t
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `activated_at` | String(40), PK | UTC time the app commits the change. Not proof of physical execution or an HA acknowledgement. |
-| `plan_id` | String(128), nullable, FK → oep_archive_plans.plan_id | Complete plan associated with the change. Null for removal/invalidation or after deliberate thinning. Durable logical identity then remains in `oep_activation_contexts`. |
+| `id` | Signed BigInteger, PK | Private identity for the activation context relationship. |
+| `activated_at` | String(40), unique | UTC time the app commits the change. Not proof of physical execution or an HA acknowledgement. |
+| `plan_id` | Signed BigInteger, nullable, FK → oep_archive_plans.plan_id | Complete plan associated with the change. Null for removal/invalidation or after deliberate thinning. Durable logical identity then remains in `oep_activation_contexts`. |
 | `enabled` | Integer, default 1 | Boolean flag encoded as 0/1. Whether execution was enabled. |
 | `context_hash` | String(64), default empty string | Hash of comparison bindings to detect installation/source changes. Empty when no plan. |
 
@@ -456,7 +485,7 @@ Thinning requires both the stored projection and the durable activation links.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `plan_id` | String(128), PK, binary collation | Original logical plan identity, independent of full-plan retention. |
+| `plan_id` | Signed BigInteger, PK, FK → oep_plan_identities.id | Identity shared with the original independently of full-plan retention. |
 | `generated_at` | String(40) | Fixed-width UTC generation time. Indexed with plan ID by `oep_plan_context_chronology`. |
 | `controls` | Text / LONGTEXT | Permanent finite JSON list of controlled consumer entity IDs for Forecast Quality. |
 | `controls_hash` | String(64) | Canonical decoded control-list SHA-256. |
@@ -471,8 +500,8 @@ Logical resolution coalesces the full-plan ID and this preserved context ID.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `activated_at` | String(40), PK, FK → oep_plan_activations.activated_at | Exact original recorded activation time. |
-| `plan_id` | String(128), FK → oep_plan_contexts.plan_id, binary collation | Permanent logical context identity. Does not reactivate disabled or expired advice. |
+| `activation_id` | Signed BigInteger, PK, FK → oep_plan_activations.id | Activation carrying the exact original timestamp. |
+| `plan_id` | Signed BigInteger, FK → oep_plan_contexts.plan_id | Permanent logical context identity. Does not reactivate disabled or expired advice. |
 
 ## Durable documents
 
@@ -484,26 +513,25 @@ The adapter permits updates. Immutability and payload validation belong to the o
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `namespace` | String(128), PK | Owning namespace with the same capacity as `oep_documents.namespace`. |
-| `name` | String(128), PK | Exact flat key in `oep_documents`. |
+| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Metadata for one exact document. |
 | `created_at` | String(40), required | First storage time as fixed-width UTC ISO microseconds. Rewrites preserve this age. |
 | `identity` | String(64), nullable | SHA-256 family identity for explicitly expiring solar/demand document kinds. |
 | `kind` | String(32), nullable | Recognized forecast, model-parameter or diagnostic archive kind. Other documents are roots and do not expire here. |
 
 The lifecycle owner writes metadata and payloads in the same transaction. The
-`oep_document_expiry` index covers `kind`, `created_at`, `namespace`, `name`. The
-`oep_document_family` index covers `namespace`, `identity`. The logical document
-relationship is maintained by transactional write/delete hooks rather than a
-foreign key.
+`oep_document_expiry` index covers `kind`, `created_at`, `document_id`. The
+family index can resolve identities across namespaces before the catalogue join.
+Deleting the document cascades to its metadata.
 
 ### `oep_document_link_owners`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Signed 64-bit integer, PK | Private ID for a live reference owner. SQLite uses its row ID representation. |
-| `owner_kind` | String(32), unique with namespace and name | `document` or shared plan `value`. |
-| `owner_namespace` | String(128), unique with kind and name | Document namespace or empty for a plan value. |
-| `owner_name` | String(128), unique with kind and namespace | Flat document name or plan-value digest. |
+| `document_id` | Signed BigInteger, nullable, unique FK → oep_documents.id | Document owner. |
+| `value_id` | Signed BigInteger, nullable, unique FK → oep_archive_values.id | Shared plan-value owner. |
+
+Exactly one owner column is populated.
 
 ### `oep_document_link_targets`
 
@@ -526,13 +554,12 @@ The shared transaction guard serializes allocation above the greatest live ID.
 Transfer preserves IDs by copying the dictionaries before their links, with no
 database sequence state to restore.
 
-Owners logically reference `oep_documents` or `oep_archive_values`. Retention
-checks their existence before protecting targets. Hash-shaped nonreferences may
+Owner IDs reference existing rows in `oep_documents` or `oep_archive_values`. Retention determines whether their references protect the current candidates. Hash-shaped nonreferences may
 retain extra evidence. Cross-family cycles are retained conservatively. Replacement
 and deletion update edges and discard unused dictionary entries in the same writer
 transaction. Plan publication handles owner and link batches separately and changes
 only its shared value owners. Expiry removes document bodies in protection-check order
-and batches their link and metadata cleanup by namespace before committing.
+and batches its numeric link and metadata cleanup before committing.
 
 ### `oep_forecast_blocks`
 
@@ -543,19 +570,11 @@ and batches their link and metadata cleanup by namespace before committing.
 | `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks and model selection records have no slice lookup bucket. |
 | `payload` | Binary | Original ordered interval rows or an array containing one model selection record, encoded as UTF-8 JSON or a smaller gzip member. |
 
-### `oep_forecast_manifests`
-
-| Field | Type / key | Meaning and use |
-| --- | --- | --- |
-| `id` | Signed BigInteger, PK | Private owner pointer for compact block relations. |
-| `namespace` | String(128), part of unique key and FK | Logical document namespace. The pair with `name` points to `oep_documents`. Document deletion cascades to its manifest. |
-| `name` | String(128), part of unique key and FK | Original document identity within the namespace. |
-
 ### `oep_forecast_block_links`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `manifest_id` | Signed BigInteger, PK, FK | Owner in `oep_forecast_manifests`. Manifest deletion cascades to its links. |
+| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast document. Document deletion cascades to its block links. |
 | `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
 
 The link table records ownership once per document and block. The document
@@ -569,8 +588,9 @@ and explicit deletion reclaim a block only after its last owner is removed.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `namespace` | String(128), PK | Validated module namespace from the list below. |
-| `name` | String(128), PK | Flat document key, such as `current.json`, a version or an evaluation pointer. |
+| `id` | Signed BigInteger, PK | Private key used in the metadata and ownership tables. |
+| `namespace` | String(128), unique with name | Validated module namespace from the list below. |
+| `name` | String(128), unique with namespace | Flat logical key, such as `current.json`, a version or an evaluation pointer. |
 | `payload` | Text | Finite JSON object, array, scalar or null, decoded and validated by its typed owner. |
 
 Solar `forecast-<version>.json` retains the issued values and provenance for a source/model forecast. Live weather-derived issues retain native projected quarters through the available contiguous coverage. Successive plan snapshots can reference the same issue and retain their own planning intervals. Revalidation of unchanged inputs updates only in-memory freshness. The archive document and its content identity continue to use the original issue time. Older retained intervals are read through the same duration-aware representation.
@@ -588,9 +608,7 @@ records in shared blocks. An integer at either model selection path restores
 one dictionary. The existing document and block links keep each record until
 its final forecast owner expires or is deleted. This format needs no new table
 or schema version. Previously archived inline model selection remains readable.
-Existing archives need no conversion to start. A one-time repack, if wanted,
-is an offline maintenance operation on a verified copy. Keep the pre-update
-archive for rollback to a version that only understands interval references.
+Existing inline forecast payloads remain readable after transferring the SQL archive.
 
 Solar `training-current-<binding>.json` selects a durable daily training attempt
 and last usable same-binding report. Its fields are `binding`, HA-local `day`,
@@ -638,7 +656,7 @@ the baseline and Ridge usable. Original forecast and component documents retain
 their issued steps and weather references independently of model weights.
 
 Savings `archive-retention.json` stores `stage` (`complete`) and a nullable
-lexical `after` cursor with `[kind, created_at, namespace, name]`. Expiry seeks
+indexed `after` cursor with `[kind, created_at, document_id]`. Expiry seeks
 each admitted kind's indexed age range without scanning non-expiring roots or
 young forecasts. The current write paths maintain the complete reference index.
 Each batch inspects or deletes at most 128 eligible detail rows. Only unreferenced solar/demand forecasts, companion
@@ -1342,7 +1360,8 @@ repeated intervals within one capture. Conflicting replacement fails explicitly.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `start` | String(40), PK | UTC interval start, inclusive. |
+| `id` | Signed BigInteger, PK | Private frame key. |
+| `start` | String(40), unique | UTC interval start, inclusive. |
 | `end` | String(40) | UTC interval end, exclusive. Not necessarily a whole quarter. |
 | `payload` | Text | JSON `{frame, context}`: selected source evidence plus its binding/counter/location context. |
 
@@ -1369,7 +1388,7 @@ support SQL period aggregation without loading years of JSON.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `revision` | String(64), PK | Logical identity of this continuous evaluation and its assumptions. |
-| `start` | String(40), PK, FK → oep_settlement_frames.start | Measured interval evaluated. |
+| `frame_id` | Signed BigInteger, PK, FK → oep_settlement_frames.id | Original measured interval evaluated. |
 | `payload` | Text | Full interval result: end, quality, both scenarios, tariff evidence and evaluation details. |
 | `actual_purchase` | Double | Actual scenario's signed grid purchase cost. |
 | `reference_purchase` | Double | Reference scenario's signed grid purchase cost. |
@@ -1425,7 +1444,8 @@ Null costs mean unavailable, while a measured/evaluated zero is stored as zero.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `start` | String(40), PK | Inclusive fixed-width UTC start of the original local day. |
+| `id` | Signed BigInteger, PK | Private daily report key. |
+| `start` | String(40), unique | Inclusive fixed-width UTC start of the original local day. |
 | `end` | String(40) | Exclusive fixed-width UTC end, including 23/25-hour DST days. |
 | `day` | String(40) | HA local ISO calendar date, used for daily/monthly SQL chart bins. |
 | `timezone` | String(128) | HA timezone defining this historical calendar identity. |
@@ -1501,7 +1521,7 @@ before deleting the parent. No cascade is declared.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `start` | String(40), PK, FK to `oep_savings_days.start` | Inclusive fixed-width UTC day start. |
+| `day_id` | Signed BigInteger, PK, FK → oep_savings_days.id | Daily report containing the UTC day start. |
 | `end` | String(40) | Exclusive fixed-width UTC day end. |
 | `day` | String(40) | HA-local ISO date for daily/monthly chart bins. |
 | `currency` | String(32) | Cost currency. Mixed-currency aggregates are rejected. |
@@ -1526,7 +1546,7 @@ backend transfers include it.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `start` | String(40), PK, FK to `oep_savings_days.start` | Inclusive UTC day start. |
+| `day_id` | Signed BigInteger, PK, FK → oep_savings_days.id | Daily report containing the UTC day start. |
 | `end` | String(40) | Exclusive UTC day end. |
 | `day` | String(40) | HA-local ISO date for chart grouping. |
 | `currency` | String(32) | Currency shared by both estimates. |
@@ -1563,15 +1583,15 @@ the secondary indexes listed here. No per-JSON-field or speculative index is imp
 | `oep_savings_day_finalization(finalized_at, start)` | Provisional/final calendar checkpoint selection. |
 | Value/record PK `digest`. Parts PK `(owner, field)` | Batched block reuse and field reconstruction of one retained plan. |
 | Document PK `(namespace, name)` | Exact configuration/version/current-pointer reads. |
-| Activation PK `activated_at` | Last activation at/before an interval, subsequent changes and configuration-boundary scans. |
+| Unique activation index on `activated_at` | Last activation at/before an interval, subsequent changes and configuration-boundary scans. |
 | Pair PK `(area, bucket, cohort, target)` | Idempotent forecast-pair insertion. |
 | `oep_price_pair_targets(area, bucket, target)` | Bounded scoring window without scanning every retained receipt cohort. |
 | Actual PK `(area, target)` | Published-hour join during matched scoring. |
 | Decision PK `(area, bucket, day)` | Latest daily preference per area and lead bucket. |
 | Published price PK `(area, currency, start)` | Delivery-period settlement price reads. |
 | Event PK `sequence`. `oep_published_event_area(area, currency, sequence)` | Global committed ingestion sequence and per-area/currency correction cursor scans. |
-| Frame PK `start` | Bounded chronological evidence capture/replay. |
-| Evaluation PK `(revision, start)` | Interval detail and SQL sums within one revision/date range. Day/month chart bins. |
+| Unique frame index on `start` | Bounded chronological evidence capture/replay. |
+| Evaluation PK `(revision, frame_id)` and the unique frame start index | Interval detail and SQL sums within one revision/date range. Day/month chart bins. |
 | Settlement state PK `revision` | Resume a specific continuous evaluation. |
 
 These support implemented access patterns. A filtered activation scan or grouped
@@ -1689,7 +1709,7 @@ corrected import, end stocks, independent counters and exact tariff versions.
 Failed records retain the reason, never fabricated numeric scores. Captures,
 evaluations and referenced original plans are retained indefinitely. Only the
 current bounded reference index changes transactionally. All documents are copied
-by complete cross-backend transfer. Names use the existing namespace/name primary
+by complete cross-backend transfer. Names use the existing unique namespace/name
 key. Frame/price reads use their existing time/area indexes. No extra index is
 needed for three point-read evaluations and one pending capture per family.
 
@@ -1727,7 +1747,7 @@ with unavailable-input reasons. `weather_features_used` reports actual temperatu
 feature use. Component `status` reflects its daily selection readiness.
 
 The same `demand` namespace retains these research weather-learning JSON contracts through
-the existing `oep_documents` namespace/name primary key. No new SQL table,
+the existing `oep_documents` unique namespace/name key. No new SQL table,
 column, index or database engine is introduced:
 
 | Name | Immutable content or pointer contract |
@@ -1937,7 +1957,7 @@ missing household, component or PV forecasts remain explicit even when another
 family had usable midnight evidence.
 
 `quality-days.json` is the descending retained date index. Baseline and index
-commit atomically through the existing namespace/name primary key. Day listing
+commit atomically through the existing unique namespace/name key. Day listing
 returns at most 20 dates per page and does not prune history. Controlled-consumer
 eligibility reuses the existing atomic activation history and immutable original
 plan fields. Publication time assigns controls to the day, including the plan
@@ -1947,7 +1967,7 @@ scores are derived read results in kWh or percent, not stored as measurements.
 These documents participate in all four backend persistence/migration contracts
 without new SQL columns, tables, indexes, relationships or external stores.
 
-The existing `demand` document namespace additionally owns `quality-history-<binding-sha256>-YYYY-MM-DD.json` daily pointers. A pointer contains `block`, `received_at` and `request`. The binding hashes `entity_id`, HA registry `device_id` and source `unit`. `quality-block-<sha256>.json` is immutable and contains `entity_id` plus `hours`, tuples of UTC hour start, cumulative normalized kWh and meter kWh. `quality-receipt-<sha256>.json` retains each admitted pointer revision. Requests retain source, UTC start/end, configuration binding and request version. Daily addressing uses the existing namespace/name primary key. Receipt admission reads the affected daily pointers and their original blocks in bounded batches within the same transaction that installs the replacement. No global listing or new SQL index is required.
+The existing `demand` document namespace additionally owns `quality-history-<binding-sha256>-YYYY-MM-DD.json` daily pointers. A pointer contains `block`, `received_at` and `request`. The binding hashes `entity_id`, HA registry `device_id` and source `unit`. `quality-block-<sha256>.json` is immutable and contains `entity_id` plus `hours`, tuples of UTC hour start, cumulative normalized kWh and meter kWh. `quality-receipt-<sha256>.json` retains each admitted pointer revision. Requests retain source, UTC start/end, configuration binding and request version. Daily addressing uses the existing unique namespace/name key. Receipt admission reads the affected daily pointers and their original blocks in bounded batches within the same transaction that installs the replacement. No global listing or new SQL index is required.
 
 The same namespace owns immutable `quality-components-<household-forecast-version>.json` references to the same-issue individual composite forecast archive. This preserves component evidence when a different household model was selected. Existing forecast documents remain the prediction authority.
 
@@ -1996,7 +2016,7 @@ archived. This bounded cache does not prune current planning confirmations.
 
 Both `bonus-counters` and `savings-bonus-counters` may additionally contain immutable
 `<seed-digest>.origin.json` records owned by `CounterStore`. These use the existing
-`oep_documents` primary key and active SQLAlchemy engine. There is no SQL schema or
+`oep_documents` catalogue key and active SQLAlchemy engine. There is no SQL schema or
 index change. Complete database-backend transfer includes these documents.
 
 The digest identifies normalized exact seed content. `seed` repeats that identity

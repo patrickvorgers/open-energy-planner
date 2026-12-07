@@ -18,9 +18,9 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENTS,
     FORECAST_BLOCK_LINKS,
     FORECAST_BLOCKS,
-    FORECAST_MANIFESTS,
 )
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
+from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.forecast_blocks import (
     CHANGED,
     EDGE,
@@ -78,7 +78,12 @@ def test_composite_forecasts_share_exact_model_selection(archive):  # noqa: F811
             .where(DOCUMENTS.c.namespace == "demand", DOCUMENTS.c.name == original_name)
             .values(payload=payload)
         )
-        replace_forecast_links(connection, "demand", original_name, blocks)
+        document_id = connection.scalar(
+            select(DOCUMENTS.c.id).where(
+                DOCUMENTS.c.namespace == "demand", DOCUMENTS.c.name == original_name
+            )
+        )
+        replace_forecast_links(connection, document_id, blocks)
     assert _block_count(engine) == 1
 
     documents.write(first_name, original)
@@ -174,24 +179,20 @@ def test_expiring_forecast_keeps_shared_blocks_until_last_owner_expires(archive)
     old = (now - timedelta(days=31)).isoformat(timespec="microseconds")
     with engine.begin() as connection:
         connection.execute(
-            DOCUMENT_METADATA.update()
-            .where(DOCUMENT_METADATA.c.name == FULL)
-            .values(created_at=old)
+            DOCUMENT_METADATA.update().where(document_metadata_key(FULL)).values(created_at=old)
         )
     assert maintain_documents(maintenance, now) == 1
     assert documents.read(EDGE) == edge
     assert _block_count(engine) == 2
     with engine.begin() as connection:
         connection.execute(
-            DOCUMENT_METADATA.update()
-            .where(DOCUMENT_METADATA.c.name == EDGE)
-            .values(created_at=old)
+            DOCUMENT_METADATA.update().where(document_metadata_key(EDGE)).values(created_at=old)
         )
     assert maintain_documents(maintenance, now) == 1
     assert _block_count(engine) == 0
 
 
-def test_replacing_manifest_with_plain_document_cascades_links(archive):  # noqa: F811
+def test_replacing_manifest_with_plain_document_releases_links(archive):  # noqa: F811
     """Retiring one large manifest leaves its shared blocks and plain replacement readable."""
     engine, _ = archive
     documents = SqlDocuments(engine, "demand")
@@ -222,12 +223,18 @@ def test_replacing_manifest_with_plain_document_cascades_links(archive):  # noqa
     with _sql_capture(engine, capture):
         documents.write(FULL, plain)
 
-    assert deletes == ["oep_forecast_manifests"]
+    assert deletes == ["oep_forecast_block_links"]
     assert documents.read_many([FULL, EDGE]) == {FULL: plain, EDGE: edge}
     assert _block_count(engine) == 1
     with engine.connect() as connection:
         assert connection.scalar(select(func.count()).select_from(FORECAST_BLOCK_LINKS)) == 1
-        assert list(connection.scalars(select(FORECAST_MANIFESTS.c.name))) == [EDGE]
+        assert list(
+            connection.scalars(
+                select(DOCUMENTS.c.name)
+                .select_from(FORECAST_BLOCK_LINKS.join(DOCUMENTS))
+                .distinct()
+            )
+        ) == [EDGE]
     documents.delete(EDGE)
     assert _block_count(engine) == 0
     assert documents.read(FULL) == plain
