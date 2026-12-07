@@ -37,7 +37,10 @@ def intern_archive_ids(connection, table, key, values, *, new_fields=None):
         for batch in batched(additions.items(), ARCHIVE_ID_BATCH):
             connection.execute(
                 table.insert(),
-                [{"id": uid, key.name: identity, **fields(identity)} for identity, uid in batch],
+                [
+                    {"id": archive_id, key.name: identity, **fields(identity)}
+                    for identity, archive_id in batch
+                ],
             )
         ids.update(additions)
     return ids, missing

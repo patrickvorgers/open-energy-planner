@@ -156,7 +156,7 @@ def retained_evaluation(documents):
 def seed_settlement_rows(connection, frames, evaluations):
     """Bind the fixture's original chronological rows to their own numeric frame keys."""
     first = next_archive_id(connection, SETTLEMENT_FRAMES)
-    ids = {frame["start"]: uid for uid, frame in enumerate(frames, first)}
+    ids = {frame["start"]: frame_id for frame_id, frame in enumerate(frames, first)}
     connection.execute(
         SETTLEMENT_FRAMES.insert(), [{"id": ids[frame["start"]], **frame} for frame in frames]
     )

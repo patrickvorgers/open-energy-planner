@@ -87,17 +87,17 @@ def seed_metadata(connection, rows):
         DOCUMENTS.insert(),
         [
             {
-                "id": uid,
+                "id": document_id,
                 "namespace": row.pop("namespace"),
                 "name": row.pop("name"),
                 "payload": "null",
             }
-            for uid, row in enumerate(rows, first)
+            for document_id, row in enumerate(rows, first)
         ],
     )
     connection.execute(
         DOCUMENT_METADATA.insert(),
-        [{"document_id": uid, **row} for uid, row in enumerate(rows, first)],
+        [{"document_id": document_id, **row} for document_id, row in enumerate(rows, first)],
     )
 
 

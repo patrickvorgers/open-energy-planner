@@ -43,7 +43,7 @@ def seed_orphan_plan_values(engine, count, references):
             identities,
             new_fields=lambda _: {"payload": payload},
         )
-        index_plan_values(connection, [(uid, payload) for uid in ids.values()])
+        index_plan_values(connection, [(value_id, payload) for value_id in ids.values()])
     return identities
 
 
