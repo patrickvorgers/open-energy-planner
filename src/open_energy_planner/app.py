@@ -85,6 +85,7 @@ from .solar.storage import SolarStore
 from .storage.adapters.documents import SqlDocuments
 from .storage.series import SeriesArchive
 from .storage.writes import complete_write
+from .weather.service import LiveWeatherRecipients, TemperatureHistoryRecipient, WeatherPolling
 from .weather.service import register as register_live_weather
 from .weather.service import register_history as register_weather_history
 
@@ -170,8 +171,8 @@ class _DemandAppInputs:
     snapshot: Callable[[web.Request], Awaitable[web.StreamResponse]]
     refresh_preferences: Callable[[], None]
 
-    def register(self, app):
-        """Use the route registrar's builder to schedule forecasts in the background."""
+    def register(self, app, weather_documents, temperature_polling):
+        """Register routes, demand forecasts and independent historical temperature input."""
         build = register_demand(
             app,
             self.demand,
@@ -182,6 +183,17 @@ class _DemandAppInputs:
             self.snapshot,
         )
         _register_demand_worker(app, self, build)
+        register_weather_history(
+            app,
+            self.live,
+            self.lock,
+            weather_documents,
+            temperature_polling,
+            TemperatureHistoryRecipient(
+                needs_history=lambda: self.demand.configuration is not None,
+                receive_history=self.demand.weather,
+            ),
+        )
 
 
 def _register_demand_worker(app, inputs, build):
@@ -356,15 +368,22 @@ def _register_weather_inputs(app, live, lock, sources):
             default=None,
         )
 
-    def receive_live_weather(location, rows, service, reference, until, received_at):
+    def receive_live_weather(location, publication):
         """Send one accepted run to the two independent prediction owners."""
         from .weather.model import TemperatureHour
 
-        solar.set_weather(location, rows, service=service, received_at=received_at)
+        solar.set_weather(
+            location,
+            publication.rows,
+            service=publication.service,
+            received_at=publication.received_at,
+        )
         demand.set_live_weather(
-            tuple(TemperatureHour(row.start, row.celsius, row.received_at) for row in rows),
-            reference,
-            until,
+            tuple(
+                TemperatureHour(row.start, row.celsius, row.received_at) for row in publication.rows
+            ),
+            publication.reference,
+            publication.until,
         )
 
     async def receive_original_runs(location, runs):
@@ -382,14 +401,18 @@ def _register_weather_inputs(app, live, lock, sources):
         app,
         live,
         lock,
-        sources.factory,
         sources.store,
-        oldest_original_run_history,
-        lambda: solar_configured() or demand.configuration is not None,
-        receive_live_weather,
-        lambda: solar_configured() or device_weather_configured(),
-        receive_original_runs,
-        solar_api.SOLAR_WORKER_POLL_SECONDS,
+        WeatherPolling(
+            factory=sources.factory,
+            oldest_history=oldest_original_run_history,
+            poll_seconds=solar_api.SOLAR_WORKER_POLL_SECONDS,
+        ),
+        LiveWeatherRecipients(
+            needs_live=lambda: solar_configured() or demand.configuration is not None,
+            receive_live=receive_live_weather,
+            needs_original_runs=lambda: solar_configured() or device_weather_configured(),
+            receive_original_runs=receive_original_runs,
+        ),
     )
 
 
@@ -524,12 +547,11 @@ def _register_price_worker(
                             "Previously accepted prices keep their original expiry. Check source and storage status.",
                             retry_seconds=PRICE_SCHEDULE_POLL_SECONDS,
                         )
-                    try:
+                    # A scheduled poll and an explicit wake-up both start another refresh.
+                    with suppress(TimeoutError):
                         await asyncio.wait_for(
                             refresh_requested.wait(), PRICE_SCHEDULE_POLL_SECONDS
                         )
-                    except TimeoutError:
-                        pass
 
             task = asyncio.create_task(update_prices())
             try:
@@ -752,9 +774,14 @@ async def _publish_candidate(
             ev=ev,
             contracts=contracts,
         )
-        from .forecast_quality.api import capture_sources
+        from .forecast_quality.api import ForecastQualitySources, capture_sources
 
-        capture_sources(document, demand, solar, setup_catalogue.value, ev, thermal)
+        capture_sources(
+            document,
+            ForecastQualitySources(demand=demand, solar=solar, catalogue=setup_catalogue),
+            ev,
+            thermal,
+        )
         repository.state["plan"] = document
         try:
             cancellation = await complete_write(appliances.accept_plan, document)
@@ -1113,29 +1140,34 @@ def _register_financial_and_forecast_apis(
         lambda: live.report.location if live and live.report else None,
         mutation_lock=savings_mutation_lock,
     )
+    from .forecast_selection.api import ForecastModelSources
     from .forecast_selection.api import register as register_model_selection
+    from .forecast_selection.runtime import ModelSelection
+    from .forecast_selection.storage import SelectionStore
 
-    refresh_preferences = register_model_selection(
-        app,
+    selection = ModelSelection(
+        SelectionStore(SqlDocuments(repository.engine, "planning")),
         repository,
         savings_runtime.store,
         contracts,
         bonus_counters,
-        installation,
-        demand,
-        solar,
-        strategy,
+    )
+    refresh_preferences = register_model_selection(
+        app,
+        selection,
+        ForecastModelSources(
+            installation=installation, demand=demand, solar=solar, strategy=strategy
+        ),
         lock,
         enabled=live is not None and installation_basis,
     )
+    from .forecast_quality.api import ForecastQualitySources
     from .forecast_quality.api import register as register_forecast_quality
 
     forecast_history_request = register_forecast_quality(
         app,
         repository,
-        demand,
-        solar,
-        setup_catalogue,
+        ForecastQualitySources(demand=demand, solar=solar, catalogue=setup_catalogue),
         lock,
         satellite_factory,
         weather_documents=weather_documents,
@@ -1433,6 +1465,7 @@ def create_app(
         planning_status=planning_status,
     )
 
+    oldest_demand_history = partial(_oldest_demand_history, demand)
     _DemandAppInputs(
         demand=demand,
         live=live,
@@ -1442,20 +1475,14 @@ def create_app(
         persist_then_install=persist_then_install,
         snapshot=lambda request: snapshot(request),
         refresh_preferences=lambda: refresh_preferences(),
-    ).register(app)
-
-    oldest_demand_history = partial(_oldest_demand_history, demand)
-
-    register_weather_history(
+    ).register(
         app,
-        live,
-        lock,
-        weather_factory,
         weather_store.documents,
-        oldest_demand_history,
-        lambda: demand.configuration is not None,
-        demand.weather,
-        PRICE_SCHEDULE_POLL_SECONDS,
+        WeatherPolling(
+            factory=weather_factory,
+            oldest_history=oldest_demand_history,
+            poll_seconds=PRICE_SCHEDULE_POLL_SECONDS,
+        ),
     )
 
     def install_price_service(service):

@@ -176,13 +176,8 @@ def _clear_learning_date(restored, configuration, monkeypatch):
     return revalidated
 
 
-def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_quarantine(
-    tmp_path,
-    monkeypatch,
-):
-    """A deliberate post-replacement start binds new identity while date removal restores the original blocked cohort."""
-    from open_energy_planner.solar.calculation.model import version
-
+def _import_two_original_meter_cohorts(tmp_path):
+    """Finish the original bounded imports for two meters before replacing one meter."""
     runtime = runtime_case(tmp_path, count=2)
     for _ in range(2):
         discover(runtime, first="2025-01-01T00:00:00+00:00")
@@ -190,6 +185,31 @@ def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_
             pending = runtime.request(NOW)
             report = chunk_report(pending)
             runtime.receive(pending["version"], report.history, NOW, report=report)
+    return runtime
+
+
+def _configure_replacement_meter_start(runtime):
+    """Persist the new learning date for the replacement while leaving the second source intact."""
+    configuration = replace(
+        runtime.configuration,
+        sources=(
+            replace(runtime.configuration.sources[0], learning_start="2026-01-05T00:00:00+00:00"),
+            runtime.configuration.sources[1],
+        ),
+    )
+    runtime.store.save(configuration)
+    runtime.configure(configuration)
+    return configuration
+
+
+def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_quarantine(
+    tmp_path,
+    monkeypatch,
+):
+    """A deliberate post-replacement start binds new identity while date removal restores the original blocked cohort."""
+    from open_energy_planner.solar.calculation.model import version
+
+    runtime = _import_two_original_meter_cohorts(tmp_path)
     original_histories = runtime.histories.copy()
     original_chunks = list(runtime.history_import.states["sensor.pv0"]["chunks"])
     documents = runtime.store.documents
@@ -204,15 +224,7 @@ def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_
     assert runtime.history_issues["sensor.pv0"] == "history_continuity_unavailable"
     old_quarantine = "history-import-quarantine-" + version("sensor.pv0") + ".json"
     old_fault = documents.read(old_quarantine)
-    configuration = replace(
-        runtime.configuration,
-        sources=(
-            replace(runtime.configuration.sources[0], learning_start="2026-01-05T00:00:00+00:00"),
-            runtime.configuration.sources[1],
-        ),
-    )
-    runtime.store.save(configuration)
-    runtime.configure(configuration)
+    configuration = _configure_replacement_meter_start(runtime)
     assert "sensor.pv0" not in runtime.histories
     assert "sensor.pv0" not in runtime.history_issues
     assert runtime.histories["sensor.pv1"] == original_histories["sensor.pv1"]
@@ -232,10 +244,22 @@ def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_
     assert documents.read(old_quarantine) == old_fault
     for descriptor in original_chunks:
         assert documents.exists("history-import-chunk-" + descriptor["reference"] + ".json")
+    _assert_restore_and_remove_learning_date(
+        runtime, configuration, original_histories, original_chunks, new_identity, monkeypatch
+    )
+
+
+def _assert_restore_and_remove_learning_date(
+    runtime, configuration, original_histories, original_chunks, replacement_identity, monkeypatch
+):
+    """Restart with the replacement, then clear the date and restart the original quarantined cohort."""
+    documents = runtime.store.documents
     restored = SolarRuntime(SolarStore(documents))
     assert restored.histories == runtime.histories
     assert restored.history_issues == {}
-    assert restored.history_import.states["sensor.pv0"]["statistics_identity"] == new_identity
+    assert (
+        restored.history_import.states["sensor.pv0"]["statistics_identity"] == replacement_identity
+    )
     revalidated = _clear_learning_date(restored, configuration, monkeypatch)
     assert revalidated == [("sensor.pv0", None)] * len(original_chunks)
     assert restored.histories == original_histories

@@ -1,46 +1,50 @@
 """Authenticated model status and a background lifecycle independent of real commands."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 from contextlib import suppress
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from aiohttp import web
 
 from open_energy_planner.forecast_quality.policy import FORECAST_MODELS
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
-from ..storage.adapters.documents import SqlDocuments
 from ..storage.writes import complete_write
 from .runtime import FamilyRevisions, ModelSelection, variants
-from .storage import SelectionStore
+
+if TYPE_CHECKING:
+    from ..demand.runtime import DemandRuntime
+    from ..installation.storage import InstallationStore
+    from ..optimization.storage import StrategyStore
+    from ..solar.runtime import SolarRuntime
 
 MODEL_WORKER_POLL_SECONDS = 30
 
 
-def register(
-    app,
-    plans,
-    settlements,
-    contracts,
-    counters,
-    installation,
-    demand,
-    solar,
-    strategy,
-    lock,
-    *,
-    enabled,
-):
-    """Compose existing forecasts, SQL stores and native workers without adding another HA connection."""
-    runtime = ModelSelection(
-        SelectionStore(SqlDocuments(plans.engine, "planning")),
-        plans,
-        settlements,
-        contracts,
-        counters,
+@dataclass(frozen=True, kw_only=True)
+class ForecastModelSources:
+    """Identify the live definitions used to match each plan to its model comparison family."""
+
+    installation: InstallationStore
+    demand: DemandRuntime
+    solar: SolarRuntime
+    strategy: StrategyStore
+
+
+def register(app, runtime: ModelSelection, sources: ForecastModelSources, lock, *, enabled):
+    """Expose existing forecasts and run owned comparisons without opening another HA connection."""
+    plans, contracts, counters = runtime.plans, runtime.contracts, runtime.counters
+    installation, demand, solar, strategy = (
+        sources.installation,
+        sources.demand,
+        sources.solar,
+        sources.strategy,
     )
     from ..activities.api import EVENTS
 
