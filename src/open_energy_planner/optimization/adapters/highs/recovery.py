@@ -1,5 +1,6 @@
 """Lexicographic reserve restoration within the existing isolated native model."""
 
+from contextlib import contextmanager
 from datetime import timedelta
 from math import isfinite, nextafter
 from time import perf_counter
@@ -51,6 +52,11 @@ def _prove_reserve_checkpoint(native, shortfall, deadline, *, diagnostics=False,
             native.clearSolver()
     if native.run() == highspy.HighsStatus.kError:
         return None, "reserve_recovery_native_error", (None, None)
+    return _checkpoint_result(native, diagnostics)
+
+
+def _checkpoint_result(native, diagnostics):
+    """Interpret the completed native run without accepting an unproved positive deficit."""
     status = native.getModelStatus()
     bounds = _checkpoint_bounds(native) if diagnostics else (None, None)
     if status in (
@@ -121,6 +127,21 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline, *, observe
     units = _reserve_targets(problem)
     if not units:
         return None
+    with _reserve_options(native):
+        columns, issue = _restore_checkpoints(context, problem, units, deadline, observe)
+        if issue is not None:
+            return issue
+    # Adding the final priority row invalidates HiGHS' automatic incumbent reuse.
+    seed = highspy.HighsSolution()
+    seed.col_value, seed.value_valid = columns, True
+    if native.setSolution(seed) != highspy.HighsStatus.kOk:
+        raise ValueError("Rejected feasible reserve recovery seed")
+    return None
+
+
+@contextmanager
+def _reserve_options(native):
+    """Apply reserve precision temporarily and restore the financial objective and options."""
     objective, sense = native.getObjective()
     gap_status, financial_gap = native.getOptionValue("mip_abs_gap")
     target_status, previous_target = native.getOptionValue("objective_target")
@@ -137,21 +158,13 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline, *, observe
             != highspy.HighsStatus.kOk
         ):
             raise ValueError("Rejected reserve zero objective target")
-        columns, issue = _restore_checkpoints(context, problem, units, deadline, observe)
-        if issue is not None:
-            return issue
+        yield
     finally:
         native.setObjective(objective, sense)
         restored_gap = native.setOptionValue("mip_abs_gap", financial_gap)
         restored_target = native.setOptionValue("objective_target", previous_target)
         if restored_gap != highspy.HighsStatus.kOk or restored_target != highspy.HighsStatus.kOk:
             raise ValueError("Rejected original solver options")
-    # Adding the final priority row invalidates HiGHS' automatic incumbent reuse.
-    seed = highspy.HighsSolution()
-    seed.col_value, seed.value_valid = columns, True
-    if native.setSolution(seed) != highspy.HighsStatus.kOk:
-        raise ValueError("Rejected feasible reserve recovery seed")
-    return None
 
 
 def _reserve_targets(problem):
@@ -212,40 +225,29 @@ def _checkpoint_start(context, units, interval_index, columns):
 def _restore_checkpoints(context, problem, units, deadline, observe):
     """Lock each proved aggregate optimum before progressing to the next original boundary."""
     native = context.native
-    checkpoints = set(problem.reserve_checkpoints)
     reusable = None
-    checkpoint = native_proved = reused = 0
-    for interval_index in range(len(problem.intervals)):
-        step = problem.intervals[interval_index]
-        if checkpoints and step.start + timedelta(hours=step.duration_h) not in checkpoints:
-            continue
-        checkpoint += 1
-        shortfall = []
-        for key, target in units:
-            deficit = native.addVariable(lb=0, ub=target)
-            native.addConstr(
-                deficit >= target - context.binding(key).variables["energy"][interval_index]
-            )
-            shortfall.append(deficit)
+    native_proved = reused = 0
+
+    def candidate_for(checkpoint, interval_index, shortfall, previous):
+        """Use an auxiliary seed only at the first checkpoint."""
+        if checkpoint == 1:
+            return first_checkpoint_seed(context, problem, shortfall, deadline)
+        return _checkpoint_start(context, units, interval_index, previous)
+
+    for checkpoint, interval_index in enumerate(_reserve_checkpoint_indices(problem), start=1):
+        shortfall = _add_checkpoint_shortfall(context, units, interval_index)
         if _incumbent_recovers_units(context, units, interval_index, reusable):
             optimum = 0.0
             lock = RESERVE_PRIORITY_TOLERANCE_KWH
-            columns = [*reusable, *([0.0] * len(shortfall))]
-            issue = "reserve_recovery_time_limit" if deadline <= perf_counter() else None
-            bounds = (None, None) if issue else (0.0, 0.0)
+            columns, issue, bounds = _reuse_zero_checkpoint(reusable, len(shortfall), deadline)
             reused += int(issue is None)
         else:
-            candidate = (
-                first_checkpoint_seed(context, problem, shortfall, deadline)
-                if checkpoint == 1
-                else _checkpoint_start(context, units, interval_index, reusable)
-            )
             optimum, issue, bounds = _prove_reserve_checkpoint(
                 native,
                 shortfall,
                 deadline,
                 diagnostics=observe is not None,
-                candidate=candidate,
+                candidate=candidate_for(checkpoint, interval_index, shortfall, reusable),
             )
             if issue is None:
                 lock = max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH
@@ -261,3 +263,32 @@ def _restore_checkpoints(context, problem, units, deadline, observe):
             _protect_recovered_units(context, native, units, interval_index)
             break
     return columns, None
+
+
+def _reserve_checkpoint_indices(problem):
+    """Keep the original ends selected before any dispatch-grid refinement."""
+    checkpoints = set(problem.reserve_checkpoints)
+    for index, interval in enumerate(problem.intervals):
+        if not checkpoints or interval.start + timedelta(hours=interval.duration_h) in checkpoints:
+            yield index
+
+
+def _add_checkpoint_shortfall(context, units, interval_index):
+    """Add one deficit column for each participating battery at this boundary."""
+    native = context.native
+    shortfall = []
+    for key, target in units:
+        deficit = native.addVariable(lb=0, ub=target)
+        native.addConstr(
+            deficit >= target - context.binding(key).variables["energy"][interval_index]
+        )
+        shortfall.append(deficit)
+    return shortfall
+
+
+def _reuse_zero_checkpoint(incumbent, deficit_count, deadline):
+    """Extend a proved zero-deficit incumbent while honoring the common deadline."""
+    columns = [*incumbent, *([0.0] * deficit_count)]
+    if deadline <= perf_counter():
+        return columns, "reserve_recovery_time_limit", (None, None)
+    return columns, None, (0.0, 0.0)
