@@ -8,9 +8,14 @@ import pytest
 from sqlalchemy import event, func, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.forecast_blocks import (
+    pack_forecast,
+    replace_forecast_links,
+)
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
+    DOCUMENTS,
     FORECAST_BLOCK_LINKS,
     FORECAST_BLOCKS,
     FORECAST_MANIFESTS,
@@ -52,6 +57,58 @@ def test_forecast_slices_reuse_exact_blocks(archive):  # noqa: F811
     assert _block_count(engine) == 2
     documents.delete(EDGE)
     assert _block_count(engine) == 0
+
+
+def test_composite_forecasts_share_exact_model_selection(archive):  # noqa: F811
+    """Keep old inline evidence readable and preserve each owner of shared records."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "demand")
+    original_name = "consumer-forecast-" + "a" * 64 + ".json"
+    first_name = "consumer-forecast-" + "b" * 64 + ".json"
+    second_name = "consumer-forecast-" + "c" * 64 + ".json"
+    changed_name = "consumer-forecast-" + "d" * 64 + ".json"
+    selection = {"selected": "ridge", "windows": [{"date": "2026-01-01", "mae": 0.125}]}
+    components = {"devices": [{"model_selection": selection}], "residual_selection": selection}
+    original = {**forecast(0, 24), "components": components}
+    documents.write(original_name, original)
+    with engine.begin() as connection:
+        payload, blocks = pack_forecast(connection, original)
+        connection.execute(
+            DOCUMENTS.update()
+            .where(DOCUMENTS.c.namespace == "demand", DOCUMENTS.c.name == original_name)
+            .values(payload=payload)
+        )
+        replace_forecast_links(connection, "demand", original_name, blocks)
+    assert _block_count(engine) == 1
+
+    documents.write(first_name, original)
+    second = {**original, "issue": "another publication"}
+    documents.write(second_name, second)
+    assert _block_count(engine) == 2
+    changed = {
+        **original,
+        "components": {**components, "residual_selection": {**selection, "selected": "profile"}},
+    }
+    documents.write(changed_name, changed)
+    assert _block_count(engine) == 3
+    restored = documents.read_many([original_name, first_name, second_name, changed_name])
+    assert restored == {
+        original_name: original,
+        first_name: original,
+        second_name: second,
+        changed_name: changed,
+    }
+    restored[first_name]["components"]["residual_selection"]["windows"][0]["mae"] = 9
+    assert restored[second_name] == second
+    assert restored[first_name]["components"]["devices"][0]["model_selection"] == selection
+
+    documents.delete(first_name)
+    documents.delete(changed_name)
+    assert _block_count(engine) == 2
+    assert documents.read(second_name) == second
+    documents.delete(second_name)
+    assert _block_count(engine) == 1
+    assert documents.read(original_name) == original
 
 
 @pytest.mark.parametrize("compressed", [False, True])
