@@ -36,13 +36,18 @@ def _checkpoint_bounds(native):
     return best if feasible and isfinite(best) else None, bound if isfinite(bound) else None
 
 
-def _prove_reserve_checkpoint(native, shortfall, deadline, *, diagnostics=False):
+def _prove_reserve_checkpoint(native, shortfall, deadline, *, diagnostics=False, candidate=None):
     """Prove a finite aggregate shortfall or identify why the priority stopped."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return None, "reserve_recovery_time_limit", (None, None)
     set_time_budget(native, remaining)
     native.setObjective(sum(shortfall))
+    if candidate is not None:
+        seed = highspy.HighsSolution()
+        seed.col_value, seed.value_valid = candidate, True
+        if native.setSolution(seed) != highspy.HighsStatus.kOk:
+            native.clearSolver()
     if native.run() == highspy.HighsStatus.kError:
         return None, "reserve_recovery_native_error", (None, None)
     status = native.getModelStatus()
@@ -192,6 +197,17 @@ def _incumbent_recovers_units(context, units, interval_index, columns):
     return True
 
 
+def _checkpoint_start(context, units, interval_index, columns):
+    """Extend the feasible incumbent with the uncovered amount for each new deficit."""
+    if columns is None:
+        return None
+    deficits = []
+    for key, target in units:
+        energy = context.binding(key).variables["energy"][interval_index]
+        deficits.append(max(0.0, target - columns[int(energy)]))
+    return [*columns, *deficits]
+
+
 def _restore_checkpoints(context, problem, units, deadline, observe):
     """Lock each proved aggregate optimum before progressing to the next original boundary."""
     native = context.native
@@ -219,7 +235,11 @@ def _restore_checkpoints(context, problem, units, deadline, observe):
             reused += int(issue is None)
         else:
             optimum, issue, bounds = _prove_reserve_checkpoint(
-                native, shortfall, deadline, diagnostics=observe is not None
+                native,
+                shortfall,
+                deadline,
+                diagnostics=observe is not None,
+                candidate=_checkpoint_start(context, units, interval_index, reusable),
             )
             if issue is None:
                 lock = max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH

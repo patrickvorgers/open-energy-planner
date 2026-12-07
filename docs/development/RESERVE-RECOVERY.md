@@ -41,6 +41,10 @@ only when it satisfies the preceding lock, already meets every current target
 exactly, and meets all later reserve floors within the existing tolerance.
 The usual constraints are still added and the new deficit columns receive
 zero in the seed. Otherwise the next checkpoint uses the ordinary proof.
+If the preceding solution still satisfies its lock, HiGHS receives it as a
+starting point after the new objective is set. Each new deficit column contains
+the gap between that battery's target and its stored energy in the preceding
+solution. A starting point alone never proves a positive reserve shortfall.
 The retained Planning Performance detail and its MCP calculation lookup expose
 the latest original checkpoint number, counts of native and reused proofs, its
 status and any finite best feasible deficit and dual bound in kWh. Reuse records
