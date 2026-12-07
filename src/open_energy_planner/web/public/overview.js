@@ -2289,13 +2289,19 @@ async function readPlanningReadiness() {
         message = null;
     }
     if (request !== readinessRequest || location.hash === "#savings") return;
+    renderPlanningReadiness(message);
+}
+
+/** Update only changed announcement text to keep periodic polls quiet. */
+function renderPlanningReadiness(message) {
     const notice = $("planning-readiness");
     notice.hidden = !message;
     if (!message) return;
     const title = $("planning-readiness-title"), detail = $("planning-readiness-detail");
     const explanation = [message.detail, message.active_plan ? "" : "No active plan."].filter(Boolean).join(" ");
     if (title.textContent !== message.title) title.textContent = message.title;
-    if (detail.textContent !== (explanation ? " " + explanation : "")) detail.textContent = explanation ? " " + explanation : "";
+    const detailText = explanation ? " " + explanation : "";
+    if (detail.textContent !== detailText) detail.textContent = detailText;
     $("planning-readiness-history").hidden = message.phase !== "retry";
 }
 

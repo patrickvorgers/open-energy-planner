@@ -54,43 +54,42 @@ TIMEOUT_REASONS = {
 }
 
 
+def _failed_planning_message(planner):
+    """Describe the recorded stop without exposing raw solver output."""
+    stage = TIMEOUT_STAGES.get(planner.timeout_phase) or TIMEOUT_REASONS.get(planner.reason)
+    if stage:
+        return "retry", f"Planning timed out during {stage}", "Planning will retry automatically."
+    if planner.reason == "worker_timeout":
+        title = "Planning calculation timed out"
+    elif planner.block_text:
+        title = planner.block_text.title
+    else:
+        title = "The calculation did not return a usable plan"
+    return "retry", title, "Check calculation history for details."
+
+
+def _waiting_planning_message(reason, blocker):
+    """Reuse the existing blocker guidance for the first missing input."""
+    fallback_title = blocker.title if blocker else "Waiting for planning inputs"
+    detail = blocker.message if blocker else "This starts automatically when the inputs are ready."
+    return "waiting", WAITING_TITLES.get(reason, fallback_title), detail
+
+
 def planning_message(planner, plan, acknowledged):
     """Describe the live phase using the current command authority."""
     if planner.status == "failed":
-        stage = TIMEOUT_STAGES.get(planner.timeout_phase) or TIMEOUT_REASONS.get(planner.reason)
-        if stage:
-            return (
-                "retry",
-                f"Planning timed out during {stage}",
-                "Planning will retry automatically.",
-            )
-        title = (
-            "Planning calculation timed out"
-            if planner.reason == "worker_timeout"
-            else planner.block_text.title
-            if planner.block_text
-            else "The calculation did not return a usable plan"
-        )
-        return "retry", title, "Check calculation history for details."
+        return _failed_planning_message(planner)
     if planner.status == "not_ready":
-        title = WAITING_TITLES.get(planner.reason) or (
-            planner.block_text.title if planner.block_text else "Waiting for planning inputs"
-        )
-        detail = (
-            planner.block_text.message
-            if planner.block_text
-            else "This starts automatically when the inputs are ready."
-        )
-        return "waiting", title, detail
-    if plan and plan["plan_id"] == acknowledged:
-        return "confirmed", "Plan confirmed by Home Assistant", ""
+        return _waiting_planning_message(planner.reason, planner.block_text)
     if plan:
+        if plan["plan_id"] == acknowledged:
+            return "confirmed", "Plan confirmed by Home Assistant", ""
         return "confirming", "Waiting for Home Assistant to confirm the plan", ""
     if planner.status == "calculating":
         title = (
-            "Calculating the first plan"
-            if not planner.first_round_finished
-            else "Calculating a new plan"
+            "Calculating a new plan"
+            if planner.first_round_finished
+            else "Calculating the first plan"
         )
         return "calculating", title, "The plan will be checked before Home Assistant can use it."
     return "waiting", "Waiting for planning inputs", ""

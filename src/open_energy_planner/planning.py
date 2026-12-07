@@ -230,6 +230,12 @@ class PlanningOutcome:
     fallback_snapshot: InputSnapshot | None = None
     ev_fallback_attempt: EVFallbackAttempt | None = None
 
+    @property
+    def timeout_phase(self):
+        """Return the worker's last known timeout phase when it reported progress."""
+        progress = self.result.timeout_progress if self.result else None
+        return progress.phase if progress else None
+
 
 class CommandMapper:
     """Project independently checked installation flows into per-device command proposals."""
@@ -843,8 +849,7 @@ class PlanningCoordinator:
         if outcome.document is None:
             if snapshot is not self.latest:
                 return outcome.reason, False
-            progress = outcome.result.timeout_progress if outcome.result is not None else None
-            self.timeout_phase = progress.phase if progress is not None else None
+            self.timeout_phase = outcome.timeout_phase
             self._set_status("failed", outcome.reason or "no_usable_plan")
             return outcome.reason, None
         await self._publish_round(snapshot, outcome, started)
