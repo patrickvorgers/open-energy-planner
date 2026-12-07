@@ -539,9 +539,9 @@ and batches their link and metadata cleanup by namespace before committing.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Signed BigInteger, PK | Private block identity allocated above the greatest live identity while holding the archive writer guard. |
-| `digest` | String(64), unique | SHA-256 of the canonical uncompressed interval array. Exact whole arrays reuse one row. |
-| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. A partial block has no bucket in the slice lookup index. |
-| `payload` | Binary | Ordered original interval rows encoded as UTF-8 JSON or one gzip member when smaller. Energy and duration units come from the owning forecast. |
+| `digest` | String(64), unique | SHA-256 of the canonical uncompressed array. Exact interval arrays and identical model selection records reuse one row. |
+| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks and model selection records have no slice lookup bucket. |
+| `payload` | Binary | Original ordered interval rows or an array containing one model selection record, encoded as UTF-8 JSON or a smaller gzip member. |
 
 ### `oep_forecast_manifests`
 
@@ -583,6 +583,14 @@ paths with references. A whole-block reference is an integer. A slice is
 `[block_id, offset, count]` with zero-based row offsets. Readers reconstruct the
 original JSON before handing it to the typed owner. The document name, issue
 time, metadata and existing historical references keep their original meaning.
+Composite demand forecasts also store exact device and residual model selection
+records in shared blocks. An integer at either model selection path restores
+one dictionary. The existing document and block links keep each record until
+its final forecast owner expires or is deleted. This format needs no new table
+or schema version. Previously archived inline model selection remains readable.
+Existing archives need no conversion to start. A one-time repack, if wanted,
+is an offline maintenance operation on a verified copy. Keep the pre-update
+archive for rollback to a version that only understands interval references.
 
 Solar `training-current-<binding>.json` selects a durable daily training attempt
 and last usable same-binding report. Its fields are `binding`, HA-local `day`,

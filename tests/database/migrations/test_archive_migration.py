@@ -56,22 +56,29 @@ def test_legacy_plan_receipt_survives_transfer_and_new_receipt(route):
 
 
 def test_shared_forecast_blocks_transfer_without_source(route):
-    """Both block owners survive transfer and the new database can allocate fresh numeric IDs."""
+    """Keep shared intervals and model selection readable after transfer."""
     from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast
 
     (source, target), root = route
     repository = SqlPlanRepository(root / "source", engine=source)
     documents = SqlDocuments(source, "demand")
     full, edge, changed = forecast(0, 48), forecast(12, 36), forecast(12, 36, changed=True)
+    composite_key = "consumer-forecast-" + "d" * 64 + ".json"
+    composite = {
+        **edge,
+        "components": {"devices": [{"model_selection": {"selected": "ridge", "windows": []}}]},
+    }
     documents.write(FULL, full)
     documents.write(EDGE, edge)
+    documents.write(composite_key, composite)
     counts = migrate_archive(source, target, overwrite_target=True)
-    assert counts["oep_forecast_blocks"] == 2
+    assert counts["oep_forecast_blocks"] == 3
     repository.close()
     source.dispose()
     copied = SqlDocuments(target, "demand")
     copied.write(CHANGED, changed)
     assert copied.read_many([FULL, EDGE, CHANGED]) == {FULL: full, EDGE: edge, CHANGED: changed}
+    assert copied.read(composite_key) == composite
 
 
 def test_unoptimized_reference_policy_and_service_transfer_without_source(route):
