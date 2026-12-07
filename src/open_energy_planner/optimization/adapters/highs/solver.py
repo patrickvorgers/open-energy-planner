@@ -12,6 +12,9 @@ from open_energy_planner.optimization.adapters.highs.calibration import prioriti
 from open_energy_planner.optimization.adapters.highs.consumption import prioritize_consumption
 from open_energy_planner.optimization.adapters.highs.ere import compare_timing
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
+from open_energy_planner.optimization.adapters.highs.priority_candidate import (
+    proved_plan_at_deadline,
+)
 from open_energy_planner.optimization.adapters.highs.progress import FinancialProgress
 from open_energy_planner.optimization.adapters.highs.recovery import (
     prioritize_reserve,
@@ -309,13 +312,8 @@ class HighsSolver:
                 )
             financial = _prepare_financial_search(native, started, deadline, observer)
             if financial is None:
-                return SolveResult(
-                    Status.NO_CANDIDATE,
-                    None,
-                    "time_limit",
-                    build_seconds,
-                    perf_counter() - solving,
-                    None,
+                return proved_plan_at_deadline(
+                    model, build_seconds, solving, consumption_optimum, observer
                 )
             progress, financial_started = financial
             _report_progress(observer, SolvePhase.FINANCIAL)

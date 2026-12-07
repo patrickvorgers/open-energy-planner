@@ -270,6 +270,14 @@ search after service priorities. This distinguishes a worker still proving
 service from one already searching for costs, building a result, or returning
 it. A report during result assembly and result return also carries a candidate
 observation if the native result or completed plan supplied that evidence.
+
+If all planning priorities are proved but the native budget expires before
+financial search begins, the solver can return its complete retained solution as
+feasible with a time-limit stop. It checks every final model row, column bound and
+integer choice, including the proved priority locks. The ordinary publication
+path still checks physical and financial validity and input freshness. Financial
+optimality and a financial bound are unavailable for this path.
+
 The parent waits under one absolute deadline and treats these reports as
 diagnostics. Only a final plan that passes the independent checks can publish.
 
