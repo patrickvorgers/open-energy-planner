@@ -52,17 +52,19 @@ def test_retained_power_report_cannot_confirm_a_deviation_by_wall_clock(service,
 
 
 @pytest.mark.parametrize(
-    "mode",
+    ("connected", "vehicle_id", "soc", "control", "work"),
     [
-        "disconnected",
-        "unknown_identity",
-        "missing_soc",
-        "at_target",
-        "measurement_only",
-        "scheduled",
+        pytest.param(False, None, 50, "variable", (), id="disconnected"),
+        pytest.param(True, None, 50, "variable", (), id="unknown-identity"),
+        pytest.param(True, CAR, None, "variable", (), id="missing-soc"),
+        pytest.param(True, CAR, 80, "variable", (), id="at-target"),
+        pytest.param(True, CAR, 50, "read_only", (), id="measurement-only"),
+        pytest.param(True, CAR, 50, "variable", (18,), id="scheduled"),
     ],
 )
-def test_charger_history_is_never_a_future_ev_request(service, mode):
+def test_charger_history_is_never_a_future_ev_request(
+    service, connected, vehicle_id, soc, control, work
+):
     """An independent 3-kWh charger expectation disappears for every eligibility state."""
     from open_energy_planner.appliances.cycles.service import ApplianceService
     from open_energy_planner.installation.model import InstallationProblem
@@ -70,22 +72,14 @@ def test_charger_history_is_never_a_future_ev_request(service, mode):
     from open_energy_planner.planning import InputSnapshot
 
     service.appliances = ApplianceService(service.documents, service.consumers)
-    if mode == "measurement_only":
-        configuration = settings()
-        configuration["points"][0]["control"] = "read_only"
-        service.configure(configuration, catalogue())
-    service.receive(
-        observations(
-            service,
-            connected=mode != "disconnected",
-            soc=None if mode == "missing_soc" else 80 if mode == "at_target" else 50,
-        ),
-        NOW,
-    )
-    if mode not in ("unknown_identity", "disconnected"):
-        service.assign(POINT, CAR, SESSION, NOW)
+    configuration = settings()
+    configuration["points"][0]["control"] = control
+    service.configure(configuration, catalogue())
+    service.receive(observations(service, connected=connected, soc=soc), NOW)
+    if vehicle_id is not None:
+        service.assign(POINT, vehicle_id, SESSION, NOW)
     now = NOW
-    if mode == "at_target":
+    if soc == 80:
         now += timedelta(seconds=1)
         service.receive(observations(service, now, soc=80), now, "Europe/Amsterdam")
         assert service.document(now, "Europe/Amsterdam")["points"][0]["session_request_status"] == (
@@ -120,23 +114,9 @@ def test_charger_history_is_never_a_future_ev_request(service, mode):
     assert sum(step.kwh for step in charger.steps) == 0
     assert original.problem.intervals[0].load_kwh == 4
     assert service.issue is None
-    connections = prepared.record()["ev_connections"]
-    if mode == "disconnected":
-        assert connections == []
-    else:
-        assert connections == [
-            {
-                "point_id": POINT,
-                "vehicle_id": None if mode == "unknown_identity" else CAR,
-                "soc": {"unknown_identity": None, "missing_soc": None, "at_target": 80}.get(
-                    mode, 50
-                ),
-            }
-        ]
-    if mode == "scheduled":
-        assert prepared.problem.ev_work[0].required_kwh == 18
-    else:
-        assert not prepared.problem.ev_work
+    connection = {"point_id": POINT, "vehicle_id": vehicle_id, "soc": soc if vehicle_id else None}
+    assert prepared.record()["ev_connections"] == ([connection] if connected else [])
+    assert tuple(item.required_kwh for item in prepared.problem.ev_work) == work
 
 
 @pytest.mark.parametrize("expected_power, actual_power", [(0, 2300), (2300, 0), (2300, 1500)])
