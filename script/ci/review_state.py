@@ -35,14 +35,7 @@ def check(repository, number, head, base, client):
     head, base = sha(head), sha(base)
     require_clear_formal_reviews(repository, number, head, base, client)
     current = client.get(f"repos/{repository}/pulls/{number}")
-    if (
-        current.get("state") != "open"
-        or current.get("head", {}).get("sha") != head
-        or current.get("base", {}).get("sha") != base
-        or current.get("base", {}).get("ref") != "main"
-        or current.get("base", {}).get("repo", {}).get("full_name") != repository
-    ):
-        raise VerificationError("Review-state check requires the frozen open PR against main")
+    _require_open_main_revision(current, repository, head, base)
     comparison = require_included_base(repository, head, base, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
@@ -60,6 +53,18 @@ def check(repository, number, head, base, client):
     require_resolved_threads(repository, number, client)
     require_clear_formal_reviews(repository, number, head, base, client)
     require_unchanged_repowise_scan(repository, head, base, client, accepted_scan)
+
+
+def _require_open_main_revision(current, repository, head, base):
+    """Bind the read-only snapshot to an open upstream PR with exact revisions."""
+    if (
+        current.get("state") != "open"
+        or current.get("head", {}).get("sha") != head
+        or current.get("base", {}).get("sha") != base
+        or current.get("base", {}).get("ref") != "main"
+        or current.get("base", {}).get("repo", {}).get("full_name") != repository
+    ):
+        raise VerificationError("Review-state check requires the frozen open PR against main")
 
 
 def main():

@@ -1342,14 +1342,13 @@ def _advance_active_phase(step, checks, comments):
     return None
 
 
-def advance(repository, number, state, comments, client, now, publisher=None):
+def advance(runtime, number, state, comments):
     """Resume one request using fresh provider metadata, without interpreting findings as failures."""
     if state["phase"] in TERMINAL:
         return None
-    current = client.get(f"repos/{repository}/pulls/{number}")
-    runtime = _ReviewRuntime(repository, client, now, publisher)
+    current = runtime.pull(number)
     step = _ReviewStep(runtime, number, state, current["node_id"])
-    if not _matches_frozen_draft(repository, current, state, client):
+    if not _matches_frozen_draft(runtime.repository, current, state, runtime.client):
         state.update(
             phase="superseded",
             message="The frozen Draft or main changed. Request review of the updated revision explicitly.",
@@ -1360,7 +1359,7 @@ def advance(repository, number, state, comments, client, now, publisher=None):
         raise VerificationError(
             "Review request expired. Inspect provider state before requesting again"
         )
-    checks = current_checks(repository, state["head"], client)
+    checks = current_checks(runtime.repository, state["head"], runtime.client)
     if _complete_substantive_review(step, checks):
         return None
     if not _confirm_pending_publication(step, comments):
@@ -1444,18 +1443,7 @@ def _failure_category(error):
 def _advance_saved_request(runtime, number, state, comments):
     """Persist an actionable failure except while publication is still uncertain."""
     try:
-        return (
-            advance(
-                runtime.repository,
-                number,
-                state,
-                comments,
-                runtime.client,
-                runtime.now,
-                runtime.publisher,
-            )
-            is not False
-        )
+        return advance(runtime, number, state, comments) is not False
     except VerificationError as error:
         if state["phase"] == "sending":
             raise

@@ -232,9 +232,7 @@ def test_ha_completion_requires_each_configured_worker_report(monkeypatch, tmp_p
     monkeypatch.setattr(completion, "HA_WORKERS", 3)
     reports = completion.junit_reports("selected:ci,ha", tmp_path)
     assert [report.name for report in reports["ha"]] == ["ha-0.xml", "ha-1.xml", "ha-2.xml"]
-    for paths in reports.values():
-        for report in paths:
-            if report.name != "ha-2.xml":
-                report.write_text('<testsuite><testcase name="passed" /></testsuite>')
+    for name in ("ci.xml", "ha-contracts.xml", "ha-0.xml", "ha-1.xml"):
+        (tmp_path / name).write_text('<testsuite><testcase name="passed" /></testsuite>')
     with pytest.raises(RuntimeError, match="Missing or unreadable execution evidence for ha$"):
         completion.execution_counts("selected:ci,ha", tmp_path)
