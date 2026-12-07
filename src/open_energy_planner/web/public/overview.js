@@ -1378,17 +1378,9 @@ function needsSourceNameRefresh() {
 /** Reconcile the selected view without discarding its existing result. */
 function refreshVisibleOverview(selected) {
     if (!overviewSessionReady || (!overviewIngress && !token)) return;
-    if (selected === "savings") {
-        savings();
-        return;
-    }
-    const refreshNames = needsSourceNameRefresh();
-    if (!refreshNames && !planRefreshEnabled && !pinnedOriginalPlan) {
-        load();
-        return;
-    }
-    connectedVehicles.refresh();
-    if (refreshNames) showPlan();
+    if (selected === "savings") savings();
+    else if (needsSourceNameRefresh()) showPlan();
+    else if (!planRefreshEnabled && !pinnedOriginalPlan) load();
 }
 
 /** Switch focused functional pages. Keep forms, selected versions and chart data in memory. */
@@ -1398,6 +1390,7 @@ function view() {
     if (selected === "savings") setPublicationFailures(0);
     for (const instance of charts.values()) instance.resize();
     for (const tooltip of document.querySelectorAll(".chart-tooltip")) tooltip.hidden = true;
+    if (selected === "planning" && planRefreshEnabled) connectedVehicles.refresh();
     refreshVisibleOverview(selected);
 }
 window.addEventListener("hashchange", view);

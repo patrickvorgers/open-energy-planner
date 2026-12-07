@@ -124,6 +124,16 @@ def test_planning_shows_current_connected_vehicles_after_charge_target(app_page)
     expect(section.get_by_text("Charge target reached")).to_be_visible()
     page.evaluate("window.__oepProductReadsIdle()")
 
+    reading = document["vehicles"][0]["actual"]
+    reading.update(soc=97, basis="estimated_from_meter")
+    page.clock.fast_forward(15_000)
+    expect(section.get_by_text("Estimated charge 97.0%")).to_be_visible()
+
+    reading.update(soc=100, basis="measured")
+    page.get_by_role("button", name="Refresh overview").click()
+    expect(section.get_by_text("Measured charge 100.0%")).to_be_visible()
+    page.evaluate("window.__oepProductReadsIdle()")
+
     point["actual"]["connected"] = False
     page.clock.fast_forward(15_000)
     expect(section.get_by_text("Example EV")).to_have_count(0)
