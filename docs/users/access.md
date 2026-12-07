@@ -129,6 +129,10 @@ flowchart TD
 List and time-series tools use their own row or time-window limits. Use the
 returned cursor where a tool offers one to read more results.
 
+Calculation details include up to the last 32 recorded progress samples. If
+`progress_truncated` is true, the result omits earlier samples. There is no
+cursor for those samples.
+
 Use an ISO timestamp with a UTC offset for the quarter or period tools. When
 asking about a particular calendar day, use the installation's local date.
 For example, ask “What blocked my plan and what can I check?”, “Will the EV
