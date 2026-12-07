@@ -15,6 +15,7 @@ from aiohttp import ClientResponseError
 from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.solar.fit_worker import SolarCandidateLearning
 from open_energy_planner.solar.storage import SolarStore
+from open_energy_planner.weather import service as weather_service
 from open_energy_planner.weather.provider import (
     MAX_MISSING_RUN_RESPONSE_BYTES,
     OpenMeteoWeatherSource,
@@ -703,7 +704,6 @@ def test_live_response_from_previous_location_is_never_admitted():
 
     from aiohttp import web
 
-    from open_energy_planner.weather.service import register
     from tests.app.solar.support import weather
 
     async def scenario():
@@ -731,29 +731,35 @@ def test_live_response_from_previous_location_is_never_admitted():
             """Provide the synthetic source for one lifecycle."""
             yield SwitchingSource()
 
-        def receive(location, rows, _service, _reference, _until, _received_at):
+        def receive(location, publication):
             """Record usable weather only and signal that the latest site was accepted."""
-            if rows:
+            if publication.rows:
                 received.append(location)
                 published.set()
+
+        async def unexpected_history(_location, _runs):
+            """Reject original-weather publication in this live-only fixture."""
+            pytest.fail("The live-only fixture received original weather runs")
 
         def archive_series(namespace, reference, rows):
             """Record every attempted durable weather publication."""
             archived.append((namespace, reference, len(rows)))
 
         app = web.Application()
-        register(
+        weather_service.register(
             app,
             live,
             lock,
-            factory,
             SimpleNamespace(archive_series=archive_series),
-            lambda: None,
-            lambda: True,
-            receive,
-            lambda: False,
-            None,
-            0.001,
+            weather_service.WeatherPolling(
+                factory=factory, oldest_history=lambda: None, poll_seconds=0.001
+            ),
+            weather_service.LiveWeatherRecipients(
+                needs_live=lambda: True,
+                receive_live=receive,
+                needs_original_runs=lambda: False,
+                receive_original_runs=unexpected_history,
+            ),
         )
         runner = web.AppRunner(app)
         await runner.setup()
@@ -774,8 +780,6 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
     from types import SimpleNamespace
 
     from aiohttp import web
-
-    from open_energy_planner.weather.service import register
 
     old_site_warnings = []
 
@@ -819,18 +823,20 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
             published.set()
 
         app = web.Application()
-        register(
+        weather_service.register(
             app,
             live,
             lock,
-            factory,
             None,
-            lambda: None,
-            lambda: False,
-            lambda *_args: None,
-            lambda: not accepted,
-            receive,
-            0.001,
+            weather_service.WeatherPolling(
+                factory=factory, oldest_history=lambda: None, poll_seconds=0.001
+            ),
+            weather_service.LiveWeatherRecipients(
+                needs_live=lambda: False,
+                receive_live=lambda _location, _publication: None,
+                needs_original_runs=lambda: not accepted,
+                receive_original_runs=receive,
+            ),
         )
         runner = web.AppRunner(app)
         await runner.setup()

@@ -256,9 +256,9 @@ def test_history_receipt_errors_never_disclose_driver_details(
             forecast_quality_api.register(
                 app,
                 repository,
-                demand,
-                solar,
-                catalogue,
+                forecast_quality_api.ForecastQualitySources(
+                    demand=demand, solar=solar, catalogue=catalogue
+                ),
                 lock,
                 weather_documents=SqlDocuments(repository.engine, "weather"),
             )
