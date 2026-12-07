@@ -30,8 +30,10 @@ these mandatory priorities. See [consumption strategy](CONSUMPTION-STRATEGY.md).
 Recovery uses an absolute numerical proof/fixation tolerance of `1e-8 kWh`.
 It must not spend the shared budget proving distinctions below that precision.
 Every checkpoint has a nonnegative shortfall objective. A native objective
-target lets HiGHS stop as soon as it finds a feasible exact zero. A reported
-zero with no valid primal solution cannot satisfy the priority. A positive
+target lets HiGHS stop as soon as it finds a feasible zero. When HiGHS stops at
+the target or time limit, a valid primal-feasible solution with a reported
+shortfall between `-1e-8 kWh` and zero is treated as zero. The negative range
+accounts for floating-point roundoff of a nonnegative objective. Any positive
 shortfall still needs the ordinary native proof before it can be fixed. Earlier
 checkpoint locks and the existing fixation tolerance still apply. The original
 objective target and gap settings are restored before subsequent stages.

@@ -77,12 +77,13 @@ def _checkpoint_result(native, diagnostics):
 
 
 def _feasible_zero_shortfall(native):
-    """Use the nonnegative objective bound only with a real, primal-feasible zero incumbent."""
+    """Accept negative roundoff around zero only for a valid primal incumbent."""
+    shortfall = native.getObjectiveValue()
     return (
         native.getSolution().value_valid
         and native.getInfo().primal_solution_status
         == highspy.SolutionStatus.kSolutionStatusFeasible
-        and native.getObjectiveValue() == 0.0
+        and -RESERVE_PRIORITY_TOLERANCE_KWH <= shortfall <= 0.0
     )
 
 
