@@ -43,9 +43,9 @@ def _ready_timestamp(value):
     return datetime.fromisoformat(value)
 
 
-def _ready_transition(event, repository, number, base, head, client):
+def _ready_transition(webhook_at, repository, number, revision, client):
     """Bind the webhook to the latest distinct readiness transition for this revision."""
-    webhook_at = _ready_timestamp(event["pull_request"].get("updated_at"))
+    head, base = revision
     owner, name = repository.split("/")
     result = client.post(
         "graphql",
@@ -130,6 +130,15 @@ def _add_file_names(rows, names):
         names.add(name)
 
 
+def _read_changed_file_page(client, path, page, names):
+    """Accept one bounded nonempty file page and return the number of rows."""
+    rows = client.get_list(f"{path}/files?per_page=100&page={page}")
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
+        raise VerificationError("Incomplete changed-file evidence")
+    _add_file_names(rows, names)
+    return len(rows)
+
+
 def changed_files(repository, number, current, client):
     """Require a complete inventory of at most 150 changed files, without filtering file kinds."""
     count = current.get("changed_files")
@@ -137,13 +146,12 @@ def changed_files(repository, number, current, client):
         raise VerificationError("PR must contain between 1 and 150 changed files. Split larger PRs")
     names = set()
     for page in range(1, 3):
-        rows = client.get_list(f"repos/{repository}/pulls/{number}/files?per_page=100&page={page}")
-        if not isinstance(rows, list) or not rows or len(rows) > 100:
-            raise VerificationError("Incomplete changed-file evidence")
-        _add_file_names(rows, names)
+        page_size = _read_changed_file_page(
+            client, f"repos/{repository}/pulls/{number}", page, names
+        )
         if len(names) == count:
             return count
-        if len(names) > count or len(rows) < 100:
+        if len(names) > count or page_size < 100:
             raise VerificationError("Changed-file count does not match its inventory")
     raise VerificationError("Changed-file evidence exceeds the page limit")
 
@@ -152,12 +160,11 @@ def _check_page(result, head):
     """Validate one page before accepting any check identities."""
     rows = result.get("check_runs")
     total = result.get("total_count")
-    if (
-        not isinstance(rows, list)
-        or len(rows) > CHECKS_PER_PAGE
-        or type(total) is not int
-        or total < 0
-    ) or not all(isinstance(row, dict) and row.get("head_sha") == head for row in rows):
+    if not isinstance(rows, list) or len(rows) > CHECKS_PER_PAGE:
+        raise VerificationError("Invalid or stale check-run evidence")
+    if type(total) is not int or total < 0:
+        raise VerificationError("Invalid or stale check-run evidence")
+    if any(not isinstance(row, dict) or row.get("head_sha") != head for row in rows):
         raise VerificationError("Invalid or stale check-run evidence")
     return rows, total
 
@@ -351,17 +358,23 @@ def recorded_repowise_disposition(comment, marker, author_ids):
 
 def _repowise_readme_skip(output, state):
     """Recognize the app's recorded no-code scope result and reject setup skips."""
-    counts = state.get("open")
-    return (
-        output.get("title") == "Not reviewed: no changed files in scope"
-        and output.get("summary") == "Every changed file is ignored or not code."
-        and state.get("status") == "skipped"
-        and state.get("setup_state") == "ok"
-        and state.get("threads") == []
-        and isinstance(counts, dict)
-        and set(counts) == {"p0", "p1", "p2", "p3"}
-        and all(type(value) is int and value == 0 for value in counts.values())
-    )
+    visible_scope = (output.get("title"), output.get("summary"))
+    if visible_scope != (
+        "Not reviewed: no changed files in scope",
+        "Every changed file is ignored or not code.",
+    ):
+        return False
+    scan_state = (state.get("status"), state.get("setup_state"), state.get("threads"))
+    if scan_state != ("skipped", "ok", []):
+        return False
+    return _empty_repowise_priorities(state.get("open"))
+
+
+def _empty_repowise_priorities(counts):
+    """Require one actual integer zero for each known finding priority."""
+    if not isinstance(counts, dict) or set(counts) != {"p0", "p1", "p2", "p3"}:
+        return False
+    return all(type(value) is int and value == 0 for value in counts.values())
 
 
 def _repowise_report_evidence(output, state, findings):
@@ -385,23 +398,26 @@ def _bound_repowise_report(scan, head, base):
     return state, findings
 
 
+def _completed_repowise_conclusion(latest, ready_at):
+    """Require a completed usable scan or park a Ready request while a scan runs."""
+    status = latest.get("status") if latest else None
+    if ready_at is not None and status in {
+        "queued",
+        "in_progress",
+        "pending",
+        "requested",
+        "waiting",
+    }:
+        raise ReadyCandidateParked
+    if status != "completed" or latest.get("conclusion") not in {"success", "neutral"}:
+        raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
+    return latest["conclusion"]
+
+
 def _repowise_scan(checks, head, base, *, ready_at=None):
     """Return the latest matching scan, its README scope requirement and report evidence."""
     latest = latest_check(checks, "Repowise review", REPOWISE_APP_ID)
-    status = latest.get("status") if latest else None
-    if status != "completed":
-        if ready_at is not None and status in {
-            "queued",
-            "in_progress",
-            "pending",
-            "requested",
-            "waiting",
-        }:
-            raise ReadyCandidateParked
-        raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
-    conclusion = latest.get("conclusion")
-    if conclusion not in {"success", "neutral"}:
-        raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
+    conclusion = _completed_repowise_conclusion(latest, ready_at)
     state, findings = _bound_repowise_report(latest, head, base)
     output = latest["output"]
     report = _repowise_report_evidence(output, state, findings)
@@ -433,6 +449,11 @@ def _root_readme_blob(repository, revision, client):
         raise VerificationError("Invalid RepoWise README scope commit")
     tree_sha = sha(commit["tree"].get("sha"))
     tree = client.get(f"repos/{repository}/git/trees/{tree_sha}")
+    return _readme_blob_from_tree(tree, tree_sha)
+
+
+def _readme_blob_from_tree(tree, tree_sha):
+    """Require a complete exact tree containing a single regular root README."""
     rows = tree.get("tree")
     if (
         tree.get("sha") != tree_sha
@@ -450,7 +471,9 @@ def _require_readme_scope(current, comparison, repository, client):
     """Accept scope evidence only for a complete one-file README content edit."""
     files = comparison.get("files")
     count = current.get("changed_files")
-    if type(count) is not int or count != 1 or not isinstance(files, list) or len(files) != 1:
+    if type(count) is not int or count != 1:
+        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
+    if not isinstance(files, list) or len(files) != 1:
         raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
     file = files[0]
     if not isinstance(file, dict) or (
@@ -543,17 +566,22 @@ def codex_review_state(comments, head):
         return None
     if len(summaries) != 1:
         raise VerificationError("Ambiguous Codex review summaries")
-    markers = re.findall(r"(?m)^<!-- codex-review-state:v1 (.+) -->$", summaries[0]["body"])
-    if len(markers) != 1 or len(markers[0]) > MAX_CODEX_STATE_CHARACTERS:
-        raise VerificationError("Codex publication has no usable review state")
-    try:
-        state = json.loads(markers[0])["code_review"]
-    except (ValueError, KeyError, TypeError):
-        raise VerificationError("Invalid Codex code-review state") from None
+    state = _codex_code_review(summaries[0]["body"])
     if not isinstance(state, dict) or state.get("commit_sha") != head:
         return None
     _require_codex_completion_fields(state)
     return state
+
+
+def _codex_code_review(body):
+    """Decode the single bounded code-review marker from an authenticated publication."""
+    markers = re.findall(r"(?m)^<!-- codex-review-state:v1 (.+) -->$", body)
+    if len(markers) != 1 or len(markers[0]) > MAX_CODEX_STATE_CHARACTERS:
+        raise VerificationError("Codex publication has no usable review state")
+    try:
+        return json.loads(markers[0])["code_review"]
+    except (ValueError, KeyError, TypeError):
+        raise VerificationError("Invalid Codex code-review state") from None
 
 
 def greptile_completed_check(checks):
@@ -638,6 +666,16 @@ def require_automated_review(checks, repository=None, number=None, head=None, cl
     )
 
 
+def _require_candidate_request(event):
+    """Allow only an ordinary Ready event or a deliberate labeled retry."""
+    action = event.get("action")
+    if action == "ready_for_review":
+        return
+    if action == "labeled" and event.get("label", {}).get("name") == REQUEST_CI_LABEL:
+        return
+    raise VerificationError("Candidate CI requires Ready for review or a ci: run retry")
+
+
 def check(event, repository, client):
     """Reject stale requests, missing evidence and pending/failed current-head checks.
 
@@ -647,10 +685,7 @@ def check(event, repository, client):
     must still inspect threads and the full test result on the same head.
     """
     number, base, head = identity(event, repository)
-    if event.get("action") != "ready_for_review" and (
-        event.get("action") != "labeled" or event.get("label", {}).get("name") != REQUEST_CI_LABEL
-    ):
-        raise VerificationError("Candidate CI requires Ready for review or a ci: run retry")
+    _require_candidate_request(event)
     path = f"repos/{repository}/pulls/{number}"
 
     def current_pr():
@@ -679,12 +714,12 @@ def check(event, repository, client):
         require_automated_review(checks, repository, number, head, client)
     require_resolved_threads(repository, number, client)
     require_clear_formal_reviews(repository, number, head, base, client)
-    admitted = head
-    accepted = ready_at = None
-    if reviewed:
-        try:
+    ready_at = accepted = None
+    try:
+        if reviewed:
             if event["action"] == "ready_for_review":
-                ready_at = _ready_transition(event, repository, number, base, head, client)
+                webhook_at = _ready_timestamp(event["pull_request"].get("updated_at"))
+                ready_at = _ready_transition(webhook_at, repository, number, (head, base), client)
             accepted = require_repowise_disposition(
                 checks,
                 review_comments(repository, number, client),
@@ -694,16 +729,22 @@ def check(event, repository, client):
                 client,
                 ready_at=ready_at,
             )
-        except ReadyCandidateParked:
-            admitted = None
-    final_count = current_pr().get("changed_files")
-    if type(final_count) is not int or final_count != file_count:
-        raise VerificationError("PR file count changed during admission")
+    except ReadyCandidateParked:
+        _require_same_file_count(current_pr(), file_count)
+        return None
+    _require_same_file_count(current_pr(), file_count)
     try:
         require_unchanged_repowise_scan(repository, head, base, client, accepted, ready_at=ready_at)
     except ReadyCandidateParked:
         return None
-    return admitted
+    return head
+
+
+def _require_same_file_count(current, file_count):
+    """Ensure the frozen PR still advertises its proven inventory size."""
+    final_count = current.get("changed_files")
+    if type(final_count) is not int or final_count != file_count:
+        raise VerificationError("PR file count changed during admission")
 
 
 def main():

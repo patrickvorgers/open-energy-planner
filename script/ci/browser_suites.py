@@ -135,11 +135,13 @@ def _worker_execution_report(directory, collected):
     )
 
 
-def execution_reports(directory, *, combined=False, machine=None):
-    """Bind passing cases to their inventories, requiring all machines for canonical evidence."""
+def execution_reports(directory, *, combined=False, machine=None, preflight=None):
+    """Bind passing cases to collected inventories and, when supplied, original preflight."""
     if combined and machine is not None:
         raise ValueError("Canonical browser evidence requires every machine")
     records = collections(directory, machine=machine)
+    if preflight is not None and records != collections(preflight, machine=machine):
+        raise RuntimeError("Browser execution inventory differs from original preflight")
     try:
         documents = [_worker_execution_report(directory, collected) for collected in records]
         if combined:

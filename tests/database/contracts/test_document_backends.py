@@ -696,6 +696,37 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
     assert batch_sizes == [ARCHIVE_BATCH_ROWS, ARCHIVE_BATCH_ROWS, 3]
 
 
+def test_ensure_unchanged_reads_shared_forecast_blocks_once_per_page(archive):
+    """Validate exact stored forecasts with one shared block query."""
+    from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast
+
+    engine, _root = archive
+    documents = SqlDocuments(engine, "solar")
+    expected = {
+        FULL: forecast(0, 24),
+        EDGE: forecast(4, 24),
+        CHANGED: forecast(8, 24),
+    }
+    for name, value in expected.items():
+        documents.write(name, value)
+
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        """Record block reads without retaining query values."""
+        if "FROM oep_forecast_blocks " in " ".join(statement.split()):
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        documents.ensure_unchanged(expected)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    assert len(statements) == 1
+    assert documents.read_many(expected) == expected
+
+
 @pytest.fixture(params=BACKENDS, ids=[name for name, _ in BACKENDS])
 def archive(request, tmp_path):
     """Own one disposable four-backend archive with every table initialized and no archive file writes."""

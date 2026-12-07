@@ -559,8 +559,11 @@ and batches their link and metadata cleanup by namespace before committing.
 | `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
 
 The link table records ownership once per document and block. The document
-payload retains the ordering and slice bounds. Retention and explicit deletion
-reclaim a block only after its last owner is removed.
+payload retains the ordering and slice bounds. When rechecking unchanged archive
+documents, the writer shares block lookups across each bounded verification page.
+It restores one document at a time before comparing its exact content and repairs
+only mismatching content or reference evidence in the same transaction. Retention
+and explicit deletion reclaim a block only after its last owner is removed.
 
 ### `oep_documents`
 
