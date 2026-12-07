@@ -280,6 +280,10 @@ function idleVehiclePoints(soc, intervals) {
     });
 }
 
+/**
+ * Keep a charge point's legend identity across charging and idle plans.
+ * Label an unidentified connection by its charge point without inventing a vehicle name.
+ */
 function vehicleStateSeries({vehicle_id, point_id}, points, labels, index, batteryCount) {
     const title = labels.get(vehicle_id || point_id) || (vehicle_id ? `Vehicle ${index + 1}` : "Charge point");
     const name = vehicle_id ? `${title}: SoC` : `${title}: Vehicle not identified`;
