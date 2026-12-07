@@ -185,7 +185,8 @@ def select_weather_model(configuration, samples, temperatures, now, simpler, fal
         "required_absolute_benefit_kwh": MIN_ABSOLUTE_MAE_BENEFIT_KWH,
         "windows": [],
     }
-    candidate, forecast = _fit_candidate(configuration, samples, temperatures, now, evidence)
+    candidate, forecast, fit_evidence = _fit_candidate(configuration, samples, temperatures, now)
+    evidence.update(fit_evidence)
     if candidate is None:
         return simpler, fallback, evidence
     if documents is None:
@@ -207,7 +208,8 @@ def select_weather_model(configuration, samples, temperatures, now, simpler, fal
     if state["pending"] is None:
         profile = predict(configuration, samples, now, WeekdayProfile.fit(configuration, samples))
         forecasts = {"candidate": forecast, "simpler": fallback, "profile": profile}
-        _save_forward_window(documents, state, candidate, forecasts, now)
+        window, model_document = _forward_window(candidate, forecasts, family, now)
+        _commit_forward_window(documents, state, window, model_document)
     else:
         documents.write(_selection_pointer(family), state)
     status = _accuracy_status(windows)
@@ -224,31 +226,31 @@ def select_weather_model(configuration, samples, temperatures, now, simpler, fal
     return simpler, fallback, evidence
 
 
-def _fit_candidate(configuration, samples, temperatures, now, evidence):
-    """Prepare one nonlinear model and its current forecast before comparing archived evidence."""
+def _fit_candidate(configuration, samples, temperatures, now):
+    """Prepare a nonlinear forecast and report the evidence the training attempt established."""
     try:
         candidate = WeatherDemandModel.fit(
             configuration, samples, temperatures=temperatures, known_at=now
         )
     except (ImportError, OSError):
-        evidence["status"] = WeatherLearningStatus.RUNTIME_UNAVAILABLE
-        return None, None
+        return None, None, {"status": WeatherLearningStatus.RUNTIME_UNAVAILABLE}
     except ValueError:
-        return None, None
-    evidence["training_quality"] = {
-        "source_hours": candidate.source_hours,
-        "used_hours": candidate.training_hours,
-        "excluded_periods": [
-            {"start": start, "end": end, "reason": reason}
-            for start, end, reason in candidate.excluded_periods
-        ],
+        return None, None, {}
+    evidence = {
+        "training_quality": {
+            "source_hours": candidate.source_hours,
+            "used_hours": candidate.training_hours,
+            "excluded_periods": [
+                {"start": start, "end": end, "reason": reason}
+                for start, end, reason in candidate.excluded_periods
+            ],
+        }
     }
     try:
         forecast = predict(configuration, samples, now, candidate, temperatures=temperatures)
     except ValueError:
-        evidence["status"] = WeatherLearningStatus.FORECAST_UNAVAILABLE
-        return None, None
-    return candidate, forecast
+        return None, None, {**evidence, "status": WeatherLearningStatus.FORECAST_UNAVAILABLE}
+    return candidate, forecast, evidence
 
 
 def _accuracy_status(windows):
@@ -265,21 +267,20 @@ def _selection_pointer(family):
     return "consumer-weather-selection-" + family + ".json"
 
 
-def _save_forward_window(documents, state, candidate, forecasts, now):
-    """Commit a new forward comparison with the model used to issue it."""
+def _commit_forward_window(documents, state, window, model_document):
+    """Commit the prepared forward comparison and its issuing model atomically."""
     pointer = _selection_pointer(state["family"])
-    window, model_document = _forward_window(candidate, forecasts, state["family"], now)
     with documents.transaction():
         _immutable(documents, "consumer-weather-model-", model_document)
         state["pending"] = _immutable(documents, "consumer-weather-window-", window)
         documents.write(pointer, state)
 
 
-def _restorable_windows(documents, references, family, samples, now):
-    """Keep only reproducible completed windows within the allowed evidence age."""
+def _restorable_windows(documents, selection, samples, now):
+    """Keep only reproducible completed windows bound to the validated family selection."""
     references_to_keep = []
-    for reference in references:
-        original = _read_pending(documents, reference, family)
+    for reference in selection["windows"]:
+        original = _read_pending(documents, reference, selection["family"])
         assessed = _assess(documents, original, samples, now)
         if (
             assessed is not None
@@ -312,7 +313,7 @@ def _restore_selection(documents, family, samples, now):
     stored = _load_selection(documents, family)
     if stored is not None:
         # A stored promotion flag alone is never authority.
-        state["windows"] = _restorable_windows(documents, stored["windows"], family, samples, now)
+        state["windows"] = _restorable_windows(documents, stored, samples, now)
         state["pending"] = stored["pending"]
         state["excluded_window"] = stored.get("excluded_window")
     _assess_pending(documents, state, samples, now)

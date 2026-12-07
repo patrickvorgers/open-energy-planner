@@ -244,27 +244,28 @@ def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_
     assert documents.read(old_quarantine) == old_fault
     for descriptor in original_chunks:
         assert documents.exists("history-import-chunk-" + descriptor["reference"] + ".json")
-    _assert_restore_and_remove_learning_date(
-        runtime, configuration, original_histories, original_chunks, new_identity, monkeypatch
-    )
+    restored = _restart_replacement_meter(runtime, new_identity)
+    revalidated = _clear_learning_date(restored, configuration, monkeypatch)
+    assert revalidated == [("sensor.pv0", None)] * len(original_chunks)
+    _assert_original_cohort_restored(restored, original_histories)
 
 
-def _assert_restore_and_remove_learning_date(
-    runtime, configuration, original_histories, original_chunks, replacement_identity, monkeypatch
-):
-    """Restart with the replacement, then clear the date and restart the original quarantined cohort."""
-    documents = runtime.store.documents
-    restored = SolarRuntime(SolarStore(documents))
+def _restart_replacement_meter(runtime, replacement_identity):
+    """Reload the replacement meter with its accepted identity and history."""
+    restored = SolarRuntime(SolarStore(runtime.store.documents))
     assert restored.histories == runtime.histories
     assert restored.history_issues == {}
     assert (
         restored.history_import.states["sensor.pv0"]["statistics_identity"] == replacement_identity
     )
-    revalidated = _clear_learning_date(restored, configuration, monkeypatch)
-    assert revalidated == [("sensor.pv0", None)] * len(original_chunks)
-    assert restored.histories == original_histories
-    assert restored.history_issues["sensor.pv0"] == "history_continuity_unavailable"
-    again = SolarRuntime(SolarStore(documents))
+    return restored
+
+
+def _assert_original_cohort_restored(runtime, original_histories):
+    """Keep the original meter quarantine immediately and after another restart."""
+    assert runtime.histories == original_histories
+    assert runtime.history_issues["sensor.pv0"] == "history_continuity_unavailable"
+    again = SolarRuntime(SolarStore(runtime.store.documents))
     assert again.histories == original_histories
     assert again.history_issues["sensor.pv0"] == "history_continuity_unavailable"
 
