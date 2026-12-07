@@ -44,6 +44,13 @@ The candidate must satisfy all original model rows and discrete choices. The
 full native model still proves the reserve checkpoint and retains every EV and
 calibration choice for its later priority stages. An unavailable auxiliary
 candidate leaves the ordinary proof in charge.
+
+The EV departure-group proof can also spend up to two seconds of the same
+budget to look for a seed in a copy without optional holds. It offers only a
+candidate that meets the group's full useful-energy request and satisfies the
+original model with all already proved priority locks. The unmodified model
+still proves EV service and can schedule a flexible hold in the calibration
+stage. A partial EV candidate does not become a warm start.
 After a positive checkpoint, the solver can prove the next zero shortfall
 without another native search. It reuses the full primal-feasible solution
 only when it satisfies the preceding lock, already meets every current target

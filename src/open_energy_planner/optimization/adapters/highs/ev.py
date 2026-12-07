@@ -15,6 +15,7 @@ from open_energy_planner.appliances.ev.model import (
 )
 from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
 
+from .priority_seed import ev_target_seed
 from .recovery import set_time_budget
 
 
@@ -164,7 +165,9 @@ def extract(context, problem, interval_index, values):
     return tuple(flows)
 
 
-def _lock_ev_priority(native, expression, maximum_service, deadline, *, retain=None):
+def _lock_ev_priority(
+    native, expression, maximum_service, deadline, *, retain=None, candidate=None
+):
     """Lock proved useful charge for one departure group and preserve its incumbent."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
@@ -176,6 +179,11 @@ def _lock_ev_priority(native, expression, maximum_service, deadline, *, retain=N
     ):
         raise ValueError("EV service objective target was rejected")
     set_time_budget(native, remaining)
+    if candidate is not None:
+        seed = highspy.HighsSolution()
+        seed.col_value, seed.value_valid = candidate, True
+        if native.setSolution(seed) != highspy.HighsStatus.kOk:
+            native.clearSolver()
     if native.run() == highspy.HighsStatus.kError:
         return "ev_service_error"
     solution = native.getSolution()
@@ -237,7 +245,11 @@ def prioritize_service(model, problem, deadline, *, retain=None):
             maximum_service = sum(
                 work.required_kwh for work in problem.ev_work if work.deadline == departure
             )
-            issue = _lock_ev_priority(native, expression, maximum_service, deadline, retain=retain)
+            candidate = ev_target_seed(model.context, expression, maximum_service, deadline)
+            seed_options = {"candidate": candidate} if candidate is not None else {}
+            issue = _lock_ev_priority(
+                native, expression, maximum_service, deadline, retain=retain, **seed_options
+            )
             if issue is not None:
                 return issue
     finally:
