@@ -1,4 +1,4 @@
-"""Store exact forecast intervals in shared UTC-aligned blocks."""
+"""Store exact forecast intervals and model selection evidence in shared blocks."""
 
 import gzip
 import json
@@ -83,9 +83,9 @@ def _bounds(row):
 
 @dataclass(frozen=True)
 class _Block:
-    """Canonical serialized rows and the fixed UTC bucket they belong to."""
+    """Canonical rows with a UTC bucket only for interval series."""
 
-    bucket: int
+    bucket: int | None
     rows: tuple[str, ...]
     full: bool
     raw: bytes
@@ -172,7 +172,9 @@ class _BlockWriter:
         self.connection = connection
         self.existing = _existing_blocks(connection, blocks)
         buckets = {
-            block.bucket for block in blocks if not block.full and block.digest not in self.existing
+            block.bucket
+            for block in blocks
+            if block.bucket is not None and not block.full and block.digest not in self.existing
         }
         self.candidates = _full_candidates(connection, buckets)
         self.pending = []
@@ -183,7 +185,7 @@ class _BlockWriter:
         existing = self.existing.get(block.digest)
         if existing is not None:
             return existing
-        if not block.full:
+        if block.bucket is not None and not block.full:
             match = _find_slice(self.candidates[block.bucket], block.rows)
             if match is not None:
                 return match
@@ -214,17 +216,37 @@ class _BlockWriter:
             self.connection.execute(FORECAST_BLOCKS.insert(), list(batch))
 
 
-def _extract(value, path, series):
-    """Record list paths explicitly so original metadata cannot collide with block markers."""
+def _selection_path(path):
+    """Recognize the two model selection fields of a composite demand forecast."""
+    return tuple(path) == ("components", "residual_selection") or (
+        len(path) == 4
+        and tuple(path[:2]) == ("components", "devices")
+        and type(path[2]) is int
+        and path[3] == "model_selection"
+    )
+
+
+def _extract(value, path, series, share_selection):
+    """Record block paths explicitly without placing markers in forecast values."""
     if isinstance(value, dict):
-        return {key: _extract(item, (*path, key), series) for key, item in value.items()}
+        if share_selection and _selection_path(path):
+            row = _json(value)
+            raw = ("[" + row + "]").encode()
+            series.append((path, (_Block(None, (row,), False, raw, sha256(raw).hexdigest()),)))
+            return None
+        return {
+            key: _extract(item, (*path, key), series, share_selection)
+            for key, item in value.items()
+        }
     if not isinstance(value, list):
         return value
     intervals = _intervals(value) if path and path[-1] in SERIES_FIELDS else ()
     if intervals:
         series.append((path, tuple(_groups(value, intervals))))
         return None
-    return [_extract(item, (*path, index), series) for index, item in enumerate(value)]
+    return [
+        _extract(item, (*path, index), series, share_selection) for index, item in enumerate(value)
+    ]
 
 
 def _block_id(reference):
@@ -232,16 +254,21 @@ def _block_id(reference):
     return reference if type(reference) is int else reference[0]
 
 
-def pack_forecast(connection, value):
-    """Encode admitted forecast arrays and return the exact set of referenced blocks."""
+def pack_forecast(connection, value, *, share_selection=False):
+    """Encode forecast arrays and optionally share exact model selection records."""
     series = []
-    manifest = _extract(value, (), series)
+    manifest = _extract(value, (), series, share_selection)
     if not series:
         return encode_payload(_json(value)), set()
     writer = _BlockWriter(connection, tuple(block for _, blocks in series for block in blocks))
-    references = [(path, [writer.reference(block) for block in blocks]) for path, blocks in series]
+    references = []
+    links = set()
+    for path, blocks in series:
+        refs = [writer.reference(block) for block in blocks]
+        links.update(map(_block_id, refs))
+        # A single integer restores a model selection dictionary. Lists still restore intervals.
+        references.append((path, refs[0] if blocks[0].bucket is None else refs))
     writer.flush()
-    links = {_block_id(reference) for _, series_refs in references for reference in series_refs}
     payload = FORECAST_PAYLOAD_PREFIX + encode_payload(_json([manifest, references]))
     return payload, links
 
@@ -269,7 +296,15 @@ def _restore_series(manifest, series, blocks):
             parent = parent[part]
         if parent[path[-1]] is not None:
             raise ValueError("Invalid stored forecast path")
-        parent[path[-1]] = [row for reference in refs for row in _linked_rows(blocks, reference)]
+        if type(refs) is int:
+            rows = blocks[refs]
+            if not _selection_path(path) or len(rows) != 1 or not isinstance(rows[0], dict):
+                raise ValueError("Invalid stored forecast selection")
+            parent[path[-1]] = deepcopy(rows[0])
+        else:
+            parent[path[-1]] = [
+                row for reference in refs for row in _linked_rows(blocks, reference)
+            ]
     return manifest
 
 
@@ -291,7 +326,9 @@ def _read_manifest(payload):
     """Validate the block envelope while plain-payload readers retain their original errors."""
     try:
         manifest, series = json.loads(decode_payload(payload.removeprefix(FORECAST_PAYLOAD_PREFIX)))
-        block_ids = {_block_id(reference) for _, refs in series for reference in refs}
+        block_ids = set()
+        for _, refs in series:
+            block_ids.update((refs,) if type(refs) is int else map(_block_id, refs))
         return manifest, series, block_ids
     except (IndexError, KeyError, TypeError, ValueError):
         raise ValueError("Stored forecast blocks are invalid or missing") from None

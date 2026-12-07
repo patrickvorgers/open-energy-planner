@@ -174,7 +174,12 @@ class SqlDocuments:
         with self.transaction():
             connection = self.pending.connection
             if forecast:
-                payload, block_ids = pack_forecast(connection, document)
+                payload, block_ids = pack_forecast(
+                    connection,
+                    document,
+                    share_selection=self.namespace == "demand"
+                    and name.startswith("consumer-forecast-"),
+                )
             else:
                 payload = encode_payload(serialized)
             metadata_key = (DOCUMENT_METADATA.c.namespace == self.namespace) & (
