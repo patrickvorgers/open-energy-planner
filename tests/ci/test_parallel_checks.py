@@ -571,19 +571,20 @@ def test_join_requires_every_original_lane_and_rechecks_actual_reports(
     profile = "selected:ci,supervisor,unit-supervisor"
     prepare_plan(profile)
     lanes = Path(".local/ci-lanes")
-    for lane, suites in {
-        "native": {"ci", "unit-supervisor"},
-        "supervisor": {"supervisor"},
-    }.items():
-        location = lanes / f"ci-reports-{lane}"
-        location.mkdir(parents=True)
-        for suite in suites:
-            name = "supervisor-replay" if suite == "supervisor" else suite
-            (location / f"{name}.xml").write_text(
-                f'<testsuite><testcase name="{suite}" /></testsuite>'
-            )
-        monkeypatch.setattr(completion, "REPORT", location / "suite-completion.json")
-        parallel.write_lane_completion(profile, lane, suites)
+    native = lanes / "ci-reports-native"
+    supervisor = lanes / "ci-reports-supervisor"
+    native.mkdir(parents=True)
+    supervisor.mkdir()
+    for report in (
+        native / "ci.xml",
+        native / "unit-supervisor.xml",
+        supervisor / "supervisor-replay.xml",
+    ):
+        report.write_text(f'<testsuite><testcase name="{report.stem}" /></testsuite>')
+    monkeypatch.setattr(completion, "REPORT", native / "suite-completion.json")
+    parallel.write_lane_completion(profile, "native", {"ci", "unit-supervisor"})
+    monkeypatch.setattr(completion, "REPORT", supervisor / "suite-completion.json")
+    parallel.write_lane_completion(profile, "supervisor", {"supervisor"})
     monkeypatch.setattr(completion, "REPORT", hosted_identity / "results/ci/suite-completion.json")
     location = lanes / "ci-reports-supervisor"
     receipt = location / "lane-completion-supervisor.json"
@@ -664,6 +665,36 @@ def _write_browser_join_lanes(profile, lanes, monkeypatch):
         )
 
 
+def test_join_reads_each_original_and_transferred_browser_inventory_once(
+    hosted_identity, monkeypatch
+):
+    """Join counts the same passing cases whose inventory is checked against preflight."""
+    profile = "selected:browser,ci"
+    prepare_plan(profile)
+    preflight = parallel.PREPARED / "preflight"
+    write_browser_evidence(preflight, collected_only=True)
+    lanes = Path(".local/ci-lanes")
+    _write_browser_join_lanes(profile, lanes, monkeypatch)
+    monkeypatch.setattr(completion, "REPORT", hosted_identity / "results/ci/suite-completion.json")
+    inventories = {
+        parent / f"browser-{worker}" / "browser-collected.json": 0
+        for worker in range(6)
+        for parent in (preflight, lanes / f"ci-reports-browser-{worker // 2}")
+    }
+    read_text = Path.read_text
+
+    def observe(path, *args, **kwargs):
+        """Count real reads of original artifacts separately from assembled suite files."""
+        if path in inventories:
+            inventories[path] += 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", observe)
+    parallel.join_reports(profile, lanes)
+    assert set(inventories.values()) == {1}, inventories
+    assert json.loads(completion.REPORT.read_text())["executed_tests"] == {"ci": 1, "browser": 1}
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -709,14 +740,22 @@ def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_repor
         record["browser_machine"] = 0
         receipt.write_text(json.dumps(record))
     elif fault == "preflight-inventory":
-        original = parallel.PREPARED / "preflight/browser-0/browser-collected.json"
-        record = json.loads(original.read_text())
-        record["all"] = ["tests/frontend/browser/test_other.py::test_other"]
-        original.write_text(json.dumps(record))
+        other_case = "tests/frontend/browser/test_other.py::test_other"
+        for worker in (0, 1):
+            original = preflight / f"browser-{worker}" / "browser-collected.json"
+            record = {
+                "worker": worker,
+                "all": [other_case],
+                "selected": [other_case] if worker == 0 else [],
+            }
+            original.write_text(json.dumps(record))
     elif fault == "preflight-collision":
         (preflight / "browser-0/ui.xml").write_text("conflicting report", encoding="utf-8")
     if fault != "none":
-        with pytest.raises(RuntimeError):
+        mismatch = "Browser execution inventory differs from original preflight"
+        with pytest.raises(
+            RuntimeError, match=mismatch if fault == "preflight-inventory" else None
+        ):
             parallel.join_reports(profile, lanes)
         assert not completion.REPORT.exists()
     else:
