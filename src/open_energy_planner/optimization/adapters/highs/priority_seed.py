@@ -13,12 +13,12 @@ RESERVE_SEED_SECONDS = 3.0
 EV_SEED_SECONDS = 2.0
 RELAXATION_SECONDS = 1.0
 BOUND_TOLERANCE_KWH = 1e-8
+RESERVE_SEED_BOUND_SLACK_KWH = 1e-9
 
 
-def first_checkpoint_seed(context, problem, shortfall, deadline):
-    """Search a short auxiliary model only when EV service and a hold both compete."""
-    remaining = deadline - perf_counter()
-    if not problem.ev_work or remaining <= RESERVE_SEED_SECONDS:
+def reserve_checkpoint_seed(context, shortfall, deadline):
+    """Find a bounded reserve start when flexible calibration choices are present."""
+    if deadline - perf_counter() <= RESERVE_SEED_SECONDS:
         return None
     hold_choices = _optional_holds(context)
     if not hold_choices:
@@ -31,7 +31,7 @@ def first_checkpoint_seed(context, problem, shortfall, deadline):
     if auxiliary is None:
         return None
     bound = auxiliary.getObjectiveValue()
-    solution = _candidate_without_holds(auxiliary, shortfall, hold_choices, bound, seed_deadline)
+    solution = _candidate_without_holds(native, shortfall, hold_choices, bound, seed_deadline)
     if solution is None or not satisfies_locked_model(native, solution):
         return None
     value = sum(solution.col_value[int(deficit)] for deficit in shortfall)
@@ -99,16 +99,25 @@ def _relaxed_model(native, deadline):
     return model
 
 
-def _candidate_without_holds(model, shortfall, hold_choices, bound, deadline):
-    """Try a feasible solution at the relaxed objective, omitting only optional holds in the copy."""
+def _candidate_without_holds(native, shortfall, hold_choices, bound, deadline):
+    """Try a feasible solution at the relaxed objective with optional holds fixed off."""
+    if not isfinite(bound) or deadline <= perf_counter():
+        return None
+    model = _copy_model(native)
+    if model is None:
+        return None
     ok = highspy.HighsStatus.kOk
-    if not isfinite(bound):
+    if model.setOptionValue("mip_feasibility_tolerance", BOUND_TOLERANCE_KWH) != ok:
         return None
-    model.addConstr(sum(hold_choices) <= 0)
-    model.addConstr(sum(shortfall) <= bound)
+    for choice in hold_choices:
+        if model.changeColBounds(int(choice), 0, 0) != ok:
+            return None
+    columns = model.getVariables()
+    model.addConstr(
+        sum(columns[int(deficit)] for deficit in shortfall)
+        <= max(0, bound) + RESERVE_SEED_BOUND_SLACK_KWH
+    )
     model.setObjective(highspy.highs_linear_expression())
-    if model.setOptionValue("solve_relaxation", False) != ok:
-        return None
     if not _run_with_budget(model, deadline - perf_counter()):
         return None
     return model.getSolution()
