@@ -14,7 +14,7 @@ _FEASIBILITY_TOLERANCE = 1e-8
 def proved_plan_at_deadline(model, build_seconds, solving, consumption_optimum, observer):
     """Reuse only a complete candidate satisfying all final priority locks."""
     plan = None
-    if _satisfies_locked_model(model.context.native):
+    if satisfies_locked_model(model.context.native, model.context.native.getSolution()):
         if observer is not None:
             observer(SolveProgress(SolvePhase.RESULT_ASSEMBLY))
         plan = model.extract()
@@ -29,12 +29,9 @@ def proved_plan_at_deadline(model, build_seconds, solving, consumption_optimum, 
     )
 
 
-def _satisfies_locked_model(native):
+def satisfies_locked_model(native, solution):
     """Verify the seed even when a priority stage cleared HiGHS solution status."""
-    solution = native.getSolution()
     if not solution.value_valid:
-        return False
-    if native.ensureColwise() != highspy.HighsStatus.kOk:
         return False
     model = native.getLp()
     values = np.asarray(solution.col_value)
@@ -47,12 +44,21 @@ def _satisfies_locked_model(native):
     if np.any(np.abs(integer - np.rint(integer)) > _FEASIBILITY_TOLERANCE):
         return False
     matrix = model.a_matrix_
-    activity = np.bincount(
-        matrix.index_,
-        weights=np.repeat(values, np.diff(matrix.start_)) * matrix.value_,
-        minlength=model.num_row_,
-    )
+    activity = _row_activity(matrix, values, model.num_row_)
+
     return _within_bounds(activity, model.row_lower_, model.row_upper_)
+
+
+def _row_activity(matrix, values, row_count):
+    """Use the original matrix layout without changing the model or the seed."""
+    repeats = np.diff(matrix.start_)
+    if matrix.format_ == highspy.MatrixFormat.kRowwise:
+        rows = np.repeat(np.arange(row_count), repeats)
+        terms = values[matrix.index_]
+    else:
+        rows = matrix.index_
+        terms = np.repeat(values, repeats)
+    return np.bincount(rows, weights=terms * matrix.value_, minlength=row_count)
 
 
 def _within_bounds(values, lower, upper):

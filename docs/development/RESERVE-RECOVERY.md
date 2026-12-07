@@ -35,6 +35,15 @@ zero with no valid primal solution cannot satisfy the priority. A positive
 shortfall still needs the ordinary native proof before it can be fixed. Earlier
 checkpoint locks and the existing fixation tolerance still apply. The original
 objective target and gap settings are restored before subsequent stages.
+
+When controlled EV work and flexible calibration holds are both available, the
+first checkpoint can search for a complete start in an auxiliary model for at
+most three seconds of the shared planning budget. The auxiliary search omits
+optional hold decisions and seeks a candidate at the relaxed reserve objective.
+The candidate must satisfy all original model rows and discrete choices. The
+full native model still proves the reserve checkpoint and retains every EV and
+calibration choice for its later priority stages. An unavailable auxiliary
+candidate leaves the ordinary proof in charge.
 After a positive checkpoint, the solver can prove the next zero shortfall
 without another native search. It reuses the full primal-feasible solution
 only when it satisfies the preceding lock, already meets every current target

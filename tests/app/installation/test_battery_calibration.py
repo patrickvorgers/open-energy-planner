@@ -1027,8 +1027,25 @@ def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
 
 
 @pytest.mark.planner_scenario
-def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
-    """Recover the reserve in the first quarter and schedule the hold around the EV deadline."""
+@pytest.mark.parametrize("auxiliary_candidate", [True, False])
+def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(
+    monkeypatch, auxiliary_candidate
+):
+    """Prove reserve natively and retain EV and hold choices with or without a seed."""
+    from open_energy_planner.optimization.adapters.highs import recovery, reserve_seed
+
+    seeds = []
+    prove = recovery._prove_reserve_checkpoint
+
+    def track_seed(native, shortfall, deadline, **options):
+        """Keep the original HiGHS proof and record its optional initial solution."""
+        seeds.append(options.get("candidate"))
+        return prove(native, shortfall, deadline, **options)
+
+    monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", track_seed)
+    if not auxiliary_candidate:
+        monkeypatch.setattr(reserve_seed, "_candidate_without_holds", lambda *args: None)
+
     original = problem(mandatory=True, interval_count=12)
     unit = replace(
         original.batteries[0],
@@ -1066,6 +1083,7 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
         2.0
     )
     assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) > deadline
+    assert bool(seeds and seeds[0]) is auxiliary_candidate
 
 
 @pytest.mark.planner_scenario

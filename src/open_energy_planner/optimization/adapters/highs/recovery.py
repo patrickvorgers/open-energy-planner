@@ -8,6 +8,7 @@ import highspy
 
 from ....installation.model import InstallationProblem
 from ...domain import ReserveProof
+from .reserve_seed import first_checkpoint_seed
 
 RESERVE_PRIORITY_TOLERANCE_KWH = 1e-08
 # HiGHS checks its target with a strict comparison. No positive deficit meets this target.
@@ -36,13 +37,18 @@ def _checkpoint_bounds(native):
     return best if feasible and isfinite(best) else None, bound if isfinite(bound) else None
 
 
-def _prove_reserve_checkpoint(native, shortfall, deadline, *, diagnostics=False):
+def _prove_reserve_checkpoint(native, shortfall, deadline, *, diagnostics=False, candidate=None):
     """Prove a finite aggregate shortfall or identify why the priority stopped."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return None, "reserve_recovery_time_limit", (None, None)
     set_time_budget(native, remaining)
     native.setObjective(sum(shortfall))
+    if candidate is not None:
+        seed = highspy.HighsSolution()
+        seed.col_value, seed.value_valid = candidate, True
+        if native.setSolution(seed) != highspy.HighsStatus.kOk:
+            native.clearSolver()
     if native.run() == highspy.HighsStatus.kError:
         return None, "reserve_recovery_native_error", (None, None)
     status = native.getModelStatus()
@@ -218,8 +224,14 @@ def _restore_checkpoints(context, problem, units, deadline, observe):
             bounds = (None, None) if issue else (0.0, 0.0)
             reused += int(issue is None)
         else:
+            candidate = (
+                first_checkpoint_seed(context, problem, shortfall, deadline)
+                if checkpoint == 1
+                else None
+            )
+            proof_options = {"candidate": candidate} if candidate is not None else {}
             optimum, issue, bounds = _prove_reserve_checkpoint(
-                native, shortfall, deadline, diagnostics=observe is not None
+                native, shortfall, deadline, diagnostics=observe is not None, **proof_options
             )
             if issue is None:
                 lock = max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH
