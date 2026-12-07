@@ -12,7 +12,7 @@ from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
 from .schema_versions import (
     SCHEMA_VERSION,
     read_schema_version,
-    require_current_reference_layout,
+    validate_archive_columns,
 )
 from .sqlalchemy import STATE_KEY, SqlPlanRepository
 
@@ -152,14 +152,13 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     if overwrite_target is not True:
         raise ValueError("Migration requires explicit target-overwrite permission")
     try:
-        origin = inspect(source)
-        source_tables = set(origin.get_table_names())
-        require_current_reference_layout(origin, source_tables)
+        source_tables = set(inspect(source).get_table_names())
         if not SCHEMA.tables.keys() <= source_tables:
             raise ValueError("Source archive schema is incomplete")
         with source.connect() as connection:
             if read_schema_version(connection) != SCHEMA_VERSION:
                 raise ValueError("Unsupported source archive schema")
+            validate_archive_columns(connection, source_tables)
             state_payload = connection.scalar(
                 select(STATE.c.payload).where(STATE.c.id == STATE_KEY)
             )
@@ -167,8 +166,8 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
                 raise ValueError("Source archive has no application state")
             if not isinstance(json.loads(decode_payload(state_payload)), dict):
                 raise TypeError("Source archive application state must be an object")
-        destination = inspect(target)
-        require_current_reference_layout(destination, set(destination.get_table_names()))
+        with target.connect() as connection:
+            validate_archive_columns(connection, set(inspect(connection).get_table_names()))
         _distinct_databases(source, target)
         # Check original content before destructive target DDL. Never optimize or repair it.
         _verify_original_plans(source)

@@ -148,12 +148,12 @@ def test_old_development_layout_with_the_same_marker_is_rejected_read_only(tmp_p
             writer.exec_driver_sql(
                 "INSERT INTO oep_documents VALUES (?, ?, ?)", ("weather", "old.json", '{"value":1}')
             )
-        with pytest.raises(ValueError, match="Archive uses the old reference layout"):
+        with pytest.raises(OSError, match="Active archive schema is incomplete"):
             SqlPlanRepository(tmp_path, engine=engine)
         _runtime, _store, _docs, current, _plans = settlement
-        with pytest.raises(ValueError, match="Archive uses the old reference layout"):
+        with pytest.raises(OSError, match="Archive tables do not match the active schema"):
             migrate_archive(current, engine, overwrite_target=True)
-        with pytest.raises(ValueError, match="Archive uses the old reference layout"):
+        with pytest.raises(ValueError, match="Source archive schema is incomplete"):
             migrate_archive(engine, current, overwrite_target=True)
         with engine.connect() as reader:
             assert set(inspect(reader).get_table_names()) == {"oep_archive_meta", "oep_documents"}

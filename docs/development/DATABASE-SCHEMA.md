@@ -364,7 +364,7 @@ across readers, writers or background jobs.
 
 The current development baseline retains schema version 1 and stores numeric
 references. An earlier development archive can also carry marker 1 while
-using the old layout. Startup detects that layout before updating the database.
+using the old layout. Startup validates the current tables and columns before opening an archive for writes.
 Changing the version marker cannot convert the tables.
 
 To use data from the old layout, stop all archive writers and take a
@@ -378,7 +378,7 @@ Activate the validated copy separately. If activation fails, stop its writers
 and point the prior build back to the untouched source. Writes made after the
 switch stay in the copy.
 
-Ordinary same-layout transfer copies private IDs with the archived rows. It rejects the old text-reference layout on either end before writing.
+Ordinary same-layout transfer copies private IDs with the archived rows. It validates the current table layout before writing.
 The next write allocates above the largest live ID. The app never triggers
 SQLite VACUUM. Compare compacted copies when measuring the physical savings
 so free pages are treated consistently.

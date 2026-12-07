@@ -2,10 +2,11 @@
 
 from collections.abc import Callable
 
-from sqlalchemy import inspect, literal, select
+from sqlalchemy import false, inspect, literal, select
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
 
-from .schema import DOCUMENTS, META, SCHEMA
+from .schema import META, SCHEMA
 
 SCHEMA_VERSION = 1
 SCHEMA_META_ID = 1
@@ -48,23 +49,26 @@ def _apply_conversions(connection, version):
         )
 
 
-def require_current_reference_layout(inspector, existing_tables):
-    """Distinguish the old development layout before any archive write."""
-    if DOCUMENTS.name in existing_tables and "id" not in {
-        column["name"] for column in inspector.get_columns(DOCUMENTS.name)
-    }:
-        raise ValueError(
-            "Archive uses the old reference layout. Prepare it with the offline reference copy tool"
-        )
+def validate_archive_columns(connection, existing_tables):
+    """Check that present archive tables resolve every declared column without reading rows."""
+    checks = [
+        select(table).where(false()).exists()
+        for table in SCHEMA.tables.values()
+        if table.name in existing_tables
+    ]
+    if checks:
+        try:
+            connection.execute(select(*checks)).close()
+        except SQLAlchemyError:
+            raise OSError("Archive tables do not match the active schema") from None
 
 
 def prepare_archive_schema(connection, *, required):
     """Validate an existing archive or initialize an empty one in the caller's transaction."""
-    inspector = inspect(connection)
-    existing_tables = set(inspector.get_table_names())
-    require_current_reference_layout(inspector, existing_tables)
+    existing_tables = set(inspect(connection).get_table_names())
     version = read_schema_version(connection) if META.name in existing_tables else None
     if version is None:
+        validate_archive_columns(connection, existing_tables)
         _create_baseline(connection, existing_tables, required)
         return
     if version != SCHEMA_VERSION:
@@ -72,3 +76,4 @@ def prepare_archive_schema(connection, *, required):
         existing_tables = set(inspect(connection).get_table_names())
     if not SCHEMA.tables.keys() <= existing_tables:
         raise OSError("Active archive schema is incomplete. Restore it before starting")
+    validate_archive_columns(connection, existing_tables)
