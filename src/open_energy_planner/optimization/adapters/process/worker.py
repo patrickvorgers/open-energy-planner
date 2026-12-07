@@ -250,9 +250,7 @@ class ProcessSolver:
                 on_progress=remember,
                 **({"cancel": cancel} if cancel is not None else {}),
             )
-            if not isinstance(result, SolveResult):
-                raise ValueError("Invalid worker result")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
-            return replace(result, reserve_proof=reserve_proof) if reserve_proof else result
+            return _checked_child_result(result, reserve_proof)
         except TimeoutError:
             return SolveResult(
                 Status.ERROR,
@@ -270,9 +268,24 @@ class ProcessSolver:
             )
 
 
+def _checked_child_result(result, reserve_proof):
+    """Admit only a solver result and attach independently observed reserve evidence."""
+    if not isinstance(result, SolveResult):
+        raise ValueError("Invalid worker result")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
+    return replace(result, reserve_proof=reserve_proof) if reserve_proof else result
+
+
 def _receive_child_result(receiver, timeout_s, cancel, on_progress):
-    """Wait for one child result within its deadline and optional cancellation polling interval."""
+    """Drain progress without changing the deadline for the eventual child result."""
     deadline = monotonic() + timeout_s
+    while isinstance(message := _await_child_message(receiver, deadline, cancel), SolveProgress):
+        if on_progress is not None:
+            on_progress(message)
+    return message
+
+
+def _await_child_message(receiver, deadline, cancel):
+    """Wait for one message within the existing deadline and optional cancellation interval."""
     while True:
         if cancel is not None and cancel.is_set():
             raise RuntimeError("worker_cancelled")
@@ -284,14 +297,9 @@ def _receive_child_result(receiver, timeout_s, cancel, on_progress):
         ):
             continue
         try:
-            message = receiver.recv()
+            return receiver.recv()
         except EOFError:
             raise RuntimeError("worker_failed") from None
-        if isinstance(message, SolveProgress):
-            if on_progress is not None:
-                on_progress(message)
-            continue
-        return message
 
 
 def _join_or_stop_child(process):
