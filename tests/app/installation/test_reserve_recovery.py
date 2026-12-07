@@ -351,9 +351,11 @@ def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatc
     native_proof = recovery._prove_reserve_checkpoint
     proofs, first_vector = [], []
 
-    def observe_proof(native, shortfall, deadline, *, diagnostics):
+    def observe_proof(native, shortfall, deadline, *, diagnostics, candidate):
         """Record the first native incumbent before adding its aggregate lock."""
-        outcome = native_proof(native, shortfall, deadline, diagnostics=diagnostics)
+        outcome = native_proof(
+            native, shortfall, deadline, diagnostics=diagnostics, candidate=candidate
+        )
         proofs.append(outcome[:2])
         if not first_vector:
             first_vector.extend(native.getSolution().col_value)
@@ -387,6 +389,37 @@ def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatc
         for row in flow.batteries
     )
     validate(value, result.plan)
+
+
+def test_next_nonzero_checkpoint_starts_from_the_proved_multi_battery_plan(monkeypatch):
+    """Reuse the previous feasible vector with one new deficit per battery and prove the new lock."""
+    import highspy
+
+    original = problem(power=1000, count=4)
+    first = original.batteries[0]
+    value = replace(original, batteries=(first, replace(first, device_id="other")))
+    run = highspy.Highs.run
+    checkpoints = []
+
+    def record_start(native):
+        """Check the supplied vector after HiGHS installs the new objective."""
+        target = native.getOptionValue("objective_target")[1]
+        if not 0 < target < 1e-8:
+            return run(native)
+        start = native.getSolution()
+        outcome = run(native)
+        checkpoints.append((start, native.getSolution()))
+        return outcome
+
+    monkeypatch.setattr(highspy.Highs, "run", record_start)
+    plan = solve(value)
+    previous = checkpoints[0][1].col_value
+    second_start = checkpoints[1][0]
+    assert second_start.value_valid
+    assert second_start.col_value[:-2] == previous
+    assert len(second_start.col_value) == len(previous) + 2
+    assert [row.end_kwh for row in plan.flows[1].batteries] == pytest.approx([0.5, 0.5])
+    assert [row.end_kwh for row in plan.flows[-1].batteries] == pytest.approx([1, 1])
 
 
 @pytest.mark.parametrize(
