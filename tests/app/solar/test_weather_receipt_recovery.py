@@ -112,11 +112,19 @@ def register_recovery_lifecycle(provider, archive, offered, monkeypatch):
         """Supply the real normalizer with its deterministic metadata-only transport."""
         yield provider
 
-    def receive(location, rows, provenance, reference, until, received):
+    def receive(location, publication):
         """Capture only usable weather after durable admission."""
-        if rows:
-            assert archive.documents.exists(f"weather-{reference}.json")
-            offered.append((location, rows, provenance, until, received))
+        if publication.rows:
+            assert archive.documents.exists(f"weather-{publication.reference}.json")
+            offered.append(
+                (
+                    location,
+                    publication.rows,
+                    publication.service,
+                    publication.until,
+                    publication.received_at,
+                )
+            )
 
     async def unexpected_history(_location, _runs):
         """Fail if the disabled historical importer publishes evidence."""
@@ -126,13 +134,15 @@ def register_recovery_lifecycle(provider, archive, offered, monkeypatch):
         app,
         live,
         asyncio.Lock(),
-        source,
         archive,
-        oldest_history,
-        lambda: True,
-        receive,
-        lambda: False,
-        unexpected_history,
-        5,
+        weather_service.WeatherPolling(
+            factory=source, oldest_history=oldest_history, poll_seconds=5
+        ),
+        weather_service.LiveWeatherRecipients(
+            needs_live=lambda: True,
+            receive_live=receive,
+            needs_original_runs=lambda: False,
+            receive_original_runs=unexpected_history,
+        ),
     )
     return app.cleanup_ctx[0](app)

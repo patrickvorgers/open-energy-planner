@@ -22,15 +22,13 @@ def test_comparison_worker_waits_for_readable_storage_before_reporting_recovery(
     repository = SqlPlanRepository(tmp_path)
     documents = SqlDocuments(repository.engine, "planning")
     documents.write(SELECTION_INDEX, {"policy": "SECRET_UNSUPPORTED_POLICY", "families": {}})
-    models = []
-    initialize = ModelSelection.__init__
-
-    def remember_model(self, *arguments):
-        """Observe the actual model and store without replacing their processing behavior."""
-        initialize(self, *arguments)
-        models.append(self)
-
-    monkeypatch.setattr(ModelSelection, "__init__", remember_model)
+    runtime = ModelSelection(
+        SelectionStore(documents),
+        repository,
+        None,
+        SimpleNamespace(current=SimpleNamespace(version="contract"), issue=None),
+        SimpleNamespace(current=None, issue=None),
+    )
     monkeypatch.setattr(api, "MODEL_WORKER_POLL_SECONDS", 0.01)
     choice = {
         "family_id": "comparison-family",
@@ -79,14 +77,13 @@ def test_comparison_worker_waits_for_readable_storage_before_reporting_recovery(
         app = web.Application()
         api.register(
             app,
-            repository,
-            None,
-            SimpleNamespace(current=SimpleNamespace(version="contract"), issue=None),
-            SimpleNamespace(current=None, issue=None),
-            installation,
-            demand,
-            solar,
-            SimpleNamespace(current="minimize cost", issue=None),
+            runtime,
+            api.ForecastModelSources(
+                installation=installation,
+                demand=demand,
+                solar=solar,
+                strategy=SimpleNamespace(current="minimize cost", issue=None),
+            ),
             asyncio.Lock(),
             enabled=True,
         )
@@ -94,15 +91,15 @@ def test_comparison_worker_waits_for_readable_storage_before_reporting_recovery(
             async with asyncio.timeout(3):
                 while not any(record.levelno == logging.DEBUG for record in caplog.records):
                     await asyncio.sleep(0.005)
-                assert models[0].store.issue == "model_selection_archive_unreadable"
+                assert runtime.store.issue == "model_selection_archive_unreadable"
                 assert not any(
                     "ready" in message or "recovered" in message for message in caplog.messages
                 )
                 documents.write(SELECTION_INDEX, {"policy": SELECTION_POLICY, "families": {}})
-                models[0].store = SelectionStore(documents)
+                runtime.store = SelectionStore(documents)
                 while not any("recovered" in message for message in caplog.messages):
                     await asyncio.sleep(0.005)
-                assert models[0].issue is None
+                assert runtime.issue is None
 
     try:
         with caplog.at_level(logging.DEBUG, logger=api.__name__):

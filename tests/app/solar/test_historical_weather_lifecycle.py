@@ -95,14 +95,16 @@ def test_new_site_import_accepts_eligible_originals_after_measurement_boundary_c
             app,
             live,
             asyncio.Lock(),
-            provider,
             store,
-            lambda: first[0],
-            lambda: False,
-            lambda *_args: None,
-            lambda: True,
-            receive,
-            5,
+            service.WeatherPolling(
+                factory=provider, oldest_history=lambda: first[0], poll_seconds=5
+            ),
+            service.LiveWeatherRecipients(
+                needs_live=lambda: False,
+                receive_live=lambda _location, _publication: None,
+                needs_original_runs=lambda: True,
+                receive_original_runs=receive,
+            ),
         )
         lifecycle = app.cleanup_ctx[0](app)
         await anext(lifecycle)

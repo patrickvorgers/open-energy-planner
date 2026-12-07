@@ -74,8 +74,14 @@ def solar_app(runtime, *, live=None, weather_factory=None, membership=None):
     def configured():
         return bool(runtime.configuration and runtime.configuration.sources)
 
-    def receive(location, rows, service, _reference, _until, received_at):
-        runtime.set_weather(location, rows, service=service, received_at=received_at)
+    def receive(location, publication):
+        """Install the admitted physical weather and measurement clock in the solar runtime."""
+        runtime.set_weather(
+            location,
+            publication.rows,
+            service=publication.service,
+            received_at=publication.received_at,
+        )
 
     async def receive_runs(location, runs):
         runtime.set_forecast_runs(location, runs, authoritative=False)
@@ -84,14 +90,18 @@ def solar_app(runtime, *, live=None, weather_factory=None, membership=None):
         app,
         live,
         lock,
-        weather_factory,
         runtime.weather_archive,
-        lambda: None,
-        configured,
-        receive,
-        configured,
-        receive_runs,
-        solar_api.SOLAR_WORKER_POLL_SECONDS,
+        weather_service.WeatherPolling(
+            factory=weather_factory,
+            oldest_history=lambda: None,
+            poll_seconds=solar_api.SOLAR_WORKER_POLL_SECONDS,
+        ),
+        weather_service.LiveWeatherRecipients(
+            needs_live=configured,
+            receive_live=receive,
+            needs_original_runs=configured,
+            receive_original_runs=receive_runs,
+        ),
     )
     return app
 

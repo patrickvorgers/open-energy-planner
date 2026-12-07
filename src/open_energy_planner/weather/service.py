@@ -3,21 +3,24 @@
 import asyncio
 import json
 import logging
-from contextlib import suppress
-from dataclasses import asdict, replace
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, suppress
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from typing import NamedTuple
 
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Health, Outcome
 from open_energy_planner.core.units import MINUTES_PER_HOUR, SECONDS_PER_MINUTE
+from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 from open_energy_planner.storage.writes import complete_write
 
 from .history import weather_factory as default_history_factory
-from .model import version
+from .model import TemperatureHour, WeatherHour, version
 from .provider import OpenMeteoWeatherSource, live_weather_factory
-from .run import MAX_LIVE_RUN_AGE_HOURS
+from .run import MAX_LIVE_RUN_AGE_HOURS, ForecastWeatherRun
 
 WEATHER_RETRY_MINUTES = 30
 WEATHER_REFRESH_HOURS = 1
@@ -39,6 +42,43 @@ def _publication_outcome(installed, rows):
     return Outcome.COMPLETED if rows else Outcome.FAILED
 
 
+@dataclass(frozen=True, kw_only=True)
+class WeatherPolling:
+    """Bind the weather provider lifecycle to its history boundary and poll cadence."""
+
+    factory: Callable[..., AbstractAsyncContextManager] | None
+    oldest_history: Callable[[], datetime | None] | None
+    poll_seconds: float
+
+
+class LiveWeatherPublication(NamedTuple):
+    """Carry one admitted run with provenance, validity and the newest receipt clock."""
+
+    rows: tuple[WeatherHour, ...]
+    service: dict
+    reference: str | None
+    until: datetime | None
+    received_at: datetime | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class LiveWeatherRecipients:
+    """Pair demand for current forecasts and original runs with their publication callbacks."""
+
+    needs_live: Callable[[], bool]
+    receive_live: Callable[[SiteLocation | None, LiveWeatherPublication], None]
+    needs_original_runs: Callable[[], bool]
+    receive_original_runs: Callable[[SiteLocation, tuple[ForecastWeatherRun, ...]], Awaitable[None]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class TemperatureHistoryRecipient:
+    """Pair demand for historical temperature evidence with its publication callback."""
+
+    needs_history: Callable[[], bool]
+    receive_history: Callable[[tuple[TemperatureHour, ...]], None]
+
+
 class LiveWeather:
     """Publish durable weather evidence before making one accepted run available to consumers."""
 
@@ -56,7 +96,7 @@ class LiveWeather:
         rows, service = tuple(rows), dict(service or {})
         if not rows:
             self.clear()
-            return (), {}, None, None, None
+            return LiveWeatherPublication((), {}, None, None, None)
         received_at = rows[-1].received_at
         until = (
             datetime.fromisoformat(service["initialized_at"])
@@ -78,7 +118,7 @@ class LiveWeather:
             raise ValueError("Live weather expired before publication")
         if not unchanged:
             self.rows, self.service, self.reference = rows, service, reference
-        return self.rows, self.service, self.reference, until, received_at
+        return LiveWeatherPublication(self.rows, self.service, self.reference, until, received_at)
 
     def _same_evidence(self, rows, service):
         """Compare published values and provenance independently of receipt times."""
@@ -93,22 +133,13 @@ class LiveWeather:
         )
 
 
-def register(
-    app,
-    live,
-    lock,
-    weather_factory,
-    store,
-    oldest_history,
-    needs_live_weather,
-    receive_live_weather,
-    needs_original_runs,
-    receive_original_runs,
-    poll_seconds,
-):
+def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWeatherRecipients):
     """Own provider refreshes while domain consumers receive normalized evidence under the app lock."""
-    if weather_factory is not None and weather_factory is live_weather_factory:
-        weather_factory = partial(weather_factory, store=store, history_start=oldest_history)
+    weather_factory = polling.factory
+    if weather_factory is live_weather_factory:
+        weather_factory = partial(
+            weather_factory, store=store, history_start=polling.oldest_history
+        )
     archive = LiveWeather(store)
     if weather_factory is not None and live is not None:
 
@@ -120,23 +151,22 @@ def register(
 
                 def owns_live_weather(location):
                     """Match the current site and an enabled live weather consumer."""
-                    return _location_matches(live, location) and needs_live_weather()
+                    return _location_matches(live, location) and recipients.needs_live()
 
                 async def install_weather(location, weather):
                     """Archive and publish the response only while its installation still matches."""
                     async with lock:
                         if not owns_live_weather(location):
                             return False
-                        (
-                            rows,
-                            service,
-                            reference,
-                            until,
-                            received_at,
-                        ) = await archive.accept(weather, getattr(source, "service", None))
-                        receive_live_weather(location, rows, service, reference, until, received_at)
-                        if isinstance(source, OpenMeteoWeatherSource) and needs_original_runs():
-                            await receive_original_runs(location, source.forecast_runs)
+                        publication = await archive.accept(
+                            weather, getattr(source, "service", None)
+                        )
+                        recipients.receive_live(location, publication)
+                        if (
+                            isinstance(source, OpenMeteoWeatherSource)
+                            and recipients.needs_original_runs()
+                        ):
+                            await recipients.receive_original_runs(location, source.forecast_runs)
                         if weather:
                             weather_logger.success(
                                 f"Received {len(weather)} weather hours. Next refresh in {WEATHER_REFRESH_HOURS * MINUTES_PER_HOUR:g} minutes."
@@ -257,7 +287,7 @@ def register(
                 def live_weather_target():
                     """Capture the installation site and the enabled provider target together."""
                     location = live.report.location if live.report else None
-                    return location, location if needs_live_weather() else None
+                    return location, location if recipients.needs_live() else None
 
                 async def update_weather():
                     """Capture the active weather target and keep its refresh deadline."""
@@ -269,30 +299,40 @@ def register(
                             location, configured_target = live_weather_target()
                             if location != last_location:
                                 archive.clear()
-                                receive_live_weather(location, (), {}, None, None, None)
+                                recipients.receive_live(
+                                    location, LiveWeatherPublication((), {}, None, None, None)
+                                )
                                 last_location = location
                             if configured_target != target:
                                 target, due = configured_target, None
                                 if events:
                                     events.withdraw("solar-weather")
-                            history_start = oldest_history()
+                            history_start = (
+                                polling.oldest_history() if polling.oldest_history else None
+                            )
                             if history_start != last_history_start:
                                 last_history_start, due = history_start, now
                         due = await refresh_scheduled_weather(target, due, now)
-                        await asyncio.sleep(poll_seconds)
+                        await asyncio.sleep(polling.poll_seconds)
 
                 async def import_original_runs(location, now, history_logger):
                     """Publish a partial original-run cohort only for an unchanged site."""
                     try:
                         runs = await source.import_runs(location, now)
                         async with lock:
-                            if _location_matches(live, location) and needs_original_runs():
-                                await receive_original_runs(location, runs)
+                            if (
+                                _location_matches(live, location)
+                                and recipients.needs_original_runs()
+                            ):
+                                await recipients.receive_original_runs(location, runs)
                     except Exception as error:
                         if asyncio.current_task().cancelling():
                             raise asyncio.CancelledError from error
                         async with lock:
-                            if not (_location_matches(live, location) and needs_original_runs()):
+                            if not (
+                                _location_matches(live, location)
+                                and recipients.needs_original_runs()
+                            ):
                                 return
                             history_logger.exception(
                                 "Current solar forecasts remain available. Missing historical original forecasts are retried after the import backoff.",
@@ -309,10 +349,10 @@ def register(
                         now = datetime.now(UTC)
                         async with lock:
                             location = live.report.location if live.report else None
-                            configured = needs_original_runs()
+                            configured = recipients.needs_original_runs()
                         if configured and location:
                             await import_original_runs(location, now, history_logger)
-                        await asyncio.sleep(poll_seconds)
+                        await asyncio.sleep(polling.poll_seconds)
 
                 task = asyncio.create_task(update_weather())
                 history_task = (
@@ -336,21 +376,14 @@ def register(
 
 
 def register_history(
-    app,
-    live,
-    lock,
-    weather_factory,
-    documents,
-    oldest_history,
-    needs_history,
-    receive_history,
-    poll_seconds,
+    app, live, lock, documents, polling: WeatherPolling, recipient: TemperatureHistoryRecipient
 ):
     """Supply completed historical temperature hours to training independently of live forecasts."""
+    weather_factory = polling.factory
     if weather_factory is None or live is None:
         return
     if weather_factory is default_history_factory:
-        weather_factory = partial(weather_factory, documents, history_start=oldest_history)
+        weather_factory = partial(weather_factory, documents, history_start=polling.oldest_history)
     events = app[EVENTS]
 
     async def weather_lifecycle(_app):
@@ -361,9 +394,9 @@ def register_history(
             async def install_temperatures(location, temperatures):
                 """Publish completed hours only for the current site and demand configuration."""
                 async with lock:
-                    if not (needs_history() and _location_matches(live, location)):
+                    if not (recipient.needs_history() and _location_matches(live, location)):
                         return False
-                    receive_history(temperatures)
+                    recipient.receive_history(temperatures)
                     if temperatures:
                         weather_logger.success(
                             f"Received {len(temperatures)} temperature hours. Next refresh in {WEATHER_REFRESH_SECONDS / SECONDS_PER_MINUTE:g} minutes."
@@ -434,7 +467,9 @@ def register_history(
             async def schedule_temperatures(delay):
                 """Publish the next due time only while temperature evidence is still requested."""
                 async with lock:
-                    active = bool(needs_history() and live.report and live.report.location)
+                    active = bool(
+                        recipient.needs_history() and live.report and live.report.location
+                    )
                 if active:
                     events.scheduled(
                         "temperature-weather",
@@ -452,14 +487,14 @@ def register_history(
                 while True:
                     async with lock:
                         location = live.report.location if live.report else None
-                        configured = needs_history()
+                        configured = recipient.needs_history()
                         if location != last_location:
-                            receive_history(())
+                            recipient.receive_history(())
                             last_location = location
                     delay = (
                         await refresh_temperatures(location)
                         if configured and location is not None
-                        else poll_seconds
+                        else polling.poll_seconds
                     )
                     await schedule_temperatures(delay)
                     await asyncio.sleep(delay)
