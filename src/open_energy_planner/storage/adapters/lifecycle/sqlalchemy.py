@@ -37,7 +37,7 @@ from open_energy_planner.storage.adapters.payloads import decode_payload, encode
 
 from .archive_ids import intern_archive_ids, next_archive_id
 from .schema_versions import prepare_archive_schema
-from .transactions import lifecycle_transaction
+from .transactions import archive_snapshot, lifecycle_transaction
 
 SQLITE_BUSY_TIMEOUT_SECONDS = 5
 SQLITE_BUSY_TIMEOUT_MS = SQLITE_BUSY_TIMEOUT_SECONDS * 1000
@@ -520,6 +520,9 @@ class SqlPlanRepository:
             raise ValueError("Archive record nesting invalid")
         if ref in cache:
             return deepcopy(cache[ref])
+        requested = PARTS.c.owner == RECORDS.c.id
+        if fields is not None:
+            requested &= PARTS.c.field.in_(fields)
         query = (
             select(
                 PARTS,
@@ -528,14 +531,12 @@ class SqlPlanRepository:
                 VALUES.c.digest.label("value_digest"),
             )
             .select_from(
-                RECORDS.outerjoin(PARTS, PARTS.c.owner == RECORDS.c.id).outerjoin(
+                RECORDS.outerjoin(PARTS, requested).outerjoin(
                     VALUES, VALUES.c.id == PARTS.c.value_ref
                 )
             )
             .where(RECORDS.c.id == ref)
         )
-        if fields is not None:
-            query = query.where(PARTS.c.field.in_(fields))
 
         def read_part(row):
             """Verify a leaf or decode its nested record under this read's projection."""
@@ -550,12 +551,10 @@ class SqlPlanRepository:
             return cls._read_input_block(row["payload"], row["value_digest"])
 
         rows = connection.execute(query).mappings().all()
+        if not rows:
+            raise ValueError("Archive record missing")
         value = {row["field"]: read_part(row) for row in rows if row["field"] is not None}
-        if (
-            fields is None
-            and snapshot_fields is None
-            and (not rows or digest(value) != rows[0]["record_digest"])
-        ):
+        if fields is None and snapshot_fields is None and digest(value) != rows[0]["record_digest"]:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
         return value
@@ -608,9 +607,10 @@ class SqlPlanRepository:
         child records. Omitted fields and the complete root hash require full
         reconstruction validation. No content survives between requests, so
         deletion, transfer and changed payloads are observed on every read.
+        One read snapshot keeps private IDs stable across reconstruction.
         """
         try:
-            with self.engine.connect() as connection:
+            with archive_snapshot(self.engine) as connection:
                 return self._read_plan(
                     connection,
                     plan_id,
@@ -688,7 +688,7 @@ class SqlPlanRepository:
                 .select_from(PLAN_CONTEXTS.join(PLAN_IDENTITIES))
                 .where(PLAN_IDENTITIES.c.plan_id == plan_id)
             )
-            with self.engine.connect() as connection:
+            with archive_snapshot(self.engine) as connection:
                 row = connection.execute(query).mappings().first()
                 if row is None:
                     plan = self._read_plan(connection, plan_id)

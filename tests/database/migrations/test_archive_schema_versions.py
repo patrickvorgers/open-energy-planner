@@ -1,13 +1,16 @@
 """Exercise the shared database version through ordinary repository startup on each backend."""
 
 import pytest
-from sqlalchemy import inspect, select
+from sqlalchemy import Column, MetaData, String, Table, Text, inspect, select
 
 from open_energy_planner.storage.adapters.lifecycle import schema_versions
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
 from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, META, SAVINGS_CASH_DAYS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.database.contracts.test_plan_archive_backends import archive_location
+
+__all__ = ["archive_location"]
 
 
 def version(connection):
@@ -133,33 +136,34 @@ def test_failed_step_rolls_back_version_and_earlier_writes(settlement, monkeypat
         )
 
 
-def test_old_development_layout_with_the_same_marker_is_rejected_read_only(tmp_path, settlement):
-    """The old physical schema must stop before creating or altering runtime tables."""
-    from sqlalchemy import create_engine
+def test_old_development_layout_with_the_same_marker_is_rejected_read_only(archive_location):
+    """The selected backend rejects a populated incompatible layout before writing."""
+    _url, engine, root = archive_location
+    documents = Table(
+        DOCUMENTS.name,
+        MetaData(),
+        Column("namespace", String(128), primary_key=True),
+        Column("name", String(128), primary_key=True),
+        Column("payload", Text(), nullable=False),
+    )
+    contents = {"namespace": "weather", "name": "old.json", "payload": '{"value":1}'}
+    with engine.begin() as writer:
+        META.create(writer)
+        documents.create(writer)
+        writer.execute(META.insert().values(id=1, version=1))
+        writer.execute(documents.insert().values(**contents))
 
-    engine = create_engine(f"sqlite:///{(tmp_path / 'old-reference-layout.sqlite').as_posix()}")
+    with pytest.raises(OSError, match="Active archive schema is incomplete"):
+        SqlPlanRepository(root, engine=engine)
+    current = SqlPlanRepository(root / "healthy-transfer")
     try:
-        with engine.begin() as writer:
-            META.create(writer)
-            writer.execute(META.insert().values(id=1, version=1))
-            writer.exec_driver_sql(
-                "CREATE TABLE oep_documents (namespace TEXT, name TEXT, payload TEXT, PRIMARY KEY (namespace, name))"
-            )
-            writer.exec_driver_sql(
-                "INSERT INTO oep_documents VALUES (?, ?, ?)", ("weather", "old.json", '{"value":1}')
-            )
-        with pytest.raises(OSError, match="Active archive schema is incomplete"):
-            SqlPlanRepository(tmp_path, engine=engine)
-        _runtime, _store, _docs, current, _plans = settlement
         with pytest.raises(OSError, match="Archive tables do not match the active schema"):
-            migrate_archive(current, engine, overwrite_target=True)
+            migrate_archive(current.engine, engine, overwrite_target=True)
         with pytest.raises(ValueError, match="Source archive schema is incomplete"):
-            migrate_archive(engine, current, overwrite_target=True)
+            migrate_archive(engine, current.engine, overwrite_target=True)
         with engine.connect() as reader:
-            assert set(inspect(reader).get_table_names()) == {"oep_archive_meta", "oep_documents"}
-            assert reader.exec_driver_sql("SELECT * FROM oep_documents").all() == [
-                ("weather", "old.json", '{"value":1}')
-            ]
+            assert set(inspect(reader).get_table_names()) == {META.name, DOCUMENTS.name}
+            assert dict(reader.execute(select(documents)).mappings().one()) == contents
             assert version(reader) == 1
     finally:
-        engine.dispose()
+        current.close()

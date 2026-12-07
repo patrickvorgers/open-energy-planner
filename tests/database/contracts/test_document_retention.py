@@ -248,12 +248,12 @@ def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cur
         if statement.lstrip().upper().startswith("DELETE") and "oep_documents " in statement:
             raise RuntimeError("Synthetic interrupted family deletion")
 
-    event.listen(engine, "before_cursor_execute", interrupt_metadata_delete)
+    event.listen(engine, "after_cursor_execute", interrupt_metadata_delete)
     try:
         with pytest.raises(RuntimeError, match="Synthetic interrupted family deletion"):
             maintain_documents(maintenance, NOW)
     finally:
-        event.remove(engine, "before_cursor_execute", interrupt_metadata_delete)
+        event.remove(engine, "after_cursor_execute", interrupt_metadata_delete)
     assert solar.read(name) == {"version": identity, "kwh": 0.375}
     assert maintenance.read("archive-retention.json") == before
     with engine.connect() as connection:

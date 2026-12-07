@@ -1,7 +1,7 @@
 """Portable indexed settlement reads and atomic evidence/state commits on the app engine."""
 
 import json
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from itertools import batched
 
@@ -26,7 +26,10 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     SETTLEMENT_FRAMES,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import canonical, digest
-from open_energy_planner.storage.adapters.lifecycle.transactions import lifecycle_transaction
+from open_energy_planner.storage.adapters.lifecycle.transactions import (
+    archive_snapshot,
+    lifecycle_transaction,
+)
 from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
 
 MAX_DETAIL_INTERVALS = 96
@@ -55,19 +58,6 @@ def stamp(instant):
     if isinstance(instant, str):
         instant = datetime.fromisoformat(instant)
     return aware(instant).isoformat(timespec="microseconds")
-
-
-@contextmanager
-def _read_snapshot(engine):
-    """Borrow one repeatable read without taking the app's writer guard."""
-    with engine.connect() as connection:
-        if connection.dialect.name != "sqlite":
-            connection = connection.execution_options(isolation_level="REPEATABLE READ")
-        with connection.begin():
-            if connection.dialect.name == "sqlite":
-                # sqlite3's legacy mode otherwise begins no read transaction for SELECT.
-                connection.exec_driver_sql("BEGIN")
-            yield connection
 
 
 def _daily_report_values(report):
@@ -259,7 +249,7 @@ class SettlementStore:
     def daily_overview(self, start, end):
         """Read mutable provisional details, SQL totals and chart bins from one repeatable database snapshot."""
         try:
-            with _read_snapshot(self.engine) as connection:
+            with archive_snapshot(self.engine) as connection:
                 cash = self.cash_overview(start, end, connection)
                 return cash, self.days(start, end, _connection=connection), cash["days"]
         except SQLAlchemyError:

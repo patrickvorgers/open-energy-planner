@@ -11,8 +11,10 @@ from sqlalchemy.exc import IntegrityError
 
 from open_energy_planner.home_assistant.plan_api import register_acknowledgement
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTIVATION_CONTEXTS,
     DOCUMENT_LINKS,
     META,
+    PLAN_CONTEXTS,
     SCHEMA,
     STATE,
 )
@@ -249,6 +251,54 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     assert links == expected_links
 
 
+@pytest.mark.parametrize("view", ["projection", "context"])
+def test_plan_projection_and_context_use_one_read_snapshot(archive, view):
+    """Ordinary reads pin the original input across all statements in the archive transaction."""
+    repository, engine, _root = archive
+    original = plan()
+    original["input_snapshot"]["contract_version"] = "bound contract"
+    repository.state["plan"] = original
+    repository.save()
+    if engine.dialect.name != "sqlite":
+        engine.update_execution_options(isolation_level="READ COMMITTED")
+        with engine.connect() as connection:
+            assert connection.get_isolation_level() == "READ COMMITTED"
+    if view == "context":
+        # A detached context is optional while the verified original remains available.
+        with engine.begin() as writer:
+            writer.execute(ACTIVATION_CONTEXTS.delete())
+            writer.execute(PLAN_CONTEXTS.delete())
+
+    snapshots = []
+
+    def observe_snapshot(connection, _cursor, statement, _parameters, _context, _many):
+        """Observe the transaction bound to the actual SQL reads on the selected backend."""
+        if statement.lstrip().startswith("SELECT"):
+            if connection.dialect.name == "sqlite":
+                assert connection.connection.driver_connection.in_transaction
+            elif not snapshots:
+                assert connection.get_isolation_level() == "REPEATABLE READ"
+            snapshots.append(connection.get_transaction())
+
+    event.listen(engine, "before_cursor_execute", observe_snapshot)
+    try:
+        if view == "projection":
+            found = repository.get_plan(
+                original["plan_id"],
+                fields=("input_snapshot",),
+                snapshot_fields=("contract_version",),
+            )
+        else:
+            found = repository.get_context(original["plan_id"])
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_snapshot)
+
+    assert len(snapshots) >= 3
+    assert snapshots[0] is not None
+    assert all(snapshot is snapshots[0] for snapshot in snapshots)
+    assert found["input_snapshot"]["contract_version"] == "bound contract"
+
+
 def test_plan_projection_omits_unselected_payloads_and_rechecks_selected_content(archive):
     """Selected leaves stay exact and detached. Fresh corruption fails despite a previous successful read."""
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import digest
@@ -370,7 +420,9 @@ def test_full_plan_read_batches_leaves_and_returns_detached_documents(archive):
     finally:
         event.remove(engine, "before_cursor_execute", executed)
     assert restored == original
-    assert len(statements) == 4
+    assert sum(statement.lstrip().startswith("SELECT") for statement in statements) == 4
+    if engine.dialect.name == "sqlite":
+        assert statements[0] == "BEGIN"
     restored["input_snapshot"]["problem"]["source_0"]["values"].append(999)
     assert repository.get_plan("plan-a") == original
 

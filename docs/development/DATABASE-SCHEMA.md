@@ -236,7 +236,8 @@ the current state in one transaction. Reading a historical plan reconstructs and
 hash-checks its original content. It does not rerun the solver or apply today's rules.
 
 Original-plan reconstruction joins each record's parts to its value payloads in
-one query per record, instead of one query per scalar or array leaf. Every decoded
+one query per record. One read snapshot keeps all numeric references bound to
+the same archived evidence throughout reconstruction. Every decoded
 leaf and reconstructed record retains its original hash check. Returned documents
 are detached, including cache hits for shared nested records.
 
@@ -1581,7 +1582,7 @@ the secondary indexes listed here. No per-JSON-field or speculative index is imp
 | `oep_part_value_reference(value_ref)` | Indexed incoming leaf edges. Referenced values never expire. |
 | `oep_plan_context_chronology(generated_at, plan_id)` | Historical cursor lookup and bounded detailed-context expiry. |
 | `oep_savings_day_finalization(finalized_at, start)` | Provisional/final calendar checkpoint selection. |
-| Value/record PK `digest`. Parts PK `(owner, field)` | Batched block reuse and field reconstruction of one retained plan. |
+| Value/record PK `id`, unique `digest`. Parts PK `(owner, field)` | Batched block reuse and field reconstruction of one retained plan. |
 | Document unique key `(namespace, name)` | Exact configuration/version/current-pointer reads. |
 | Unique activation index on `activated_at` | Last activation at/before an interval, subsequent changes and configuration-boundary scans. |
 | Pair PK `(area, bucket, cohort, target)` | Idempotent forecast-pair insertion. |
@@ -1721,7 +1722,7 @@ include these identities and cannot reuse v1 decision windows for v2 preferences
 
 ### Individual forecast documents in `demand`
 
-Phase-1 consumer forecasting uses the existing `documents` table and its `(namespace, name)` primary key. No new table, index or backend-specific query is added. `consumer-settings.json` contains a bounded list of `{entity_id, weather_sensitive}` choices. Each save also retains `consumer-settings-<sha256>.json`. Energy source membership and upstream hierarchy arrive separately through HA metadata, not user-editable meter definitions. The optimistic settings version includes the current source catalogue.
+Phase-1 consumer forecasting uses the existing `documents` table and its unique `(namespace, name)` key. No new table, index or backend-specific query is added. `consumer-settings.json` contains a bounded list of `{entity_id, weather_sensitive}` choices. Each save also retains `consumer-settings-<sha256>.json`. Energy source membership and upstream hierarchy arrive separately through HA metadata, not user-editable meter definitions. The optimistic settings version includes the current source catalogue.
 
 Individual-consumer ownership now lives in `appliances/forecasting.py`. Cycle,
 EV and thermal services live in `appliances/cycles`, `appliances/ev` and
@@ -1792,7 +1793,7 @@ forecasts independently of an unrelated meter's missing training history.
 No new table or SQL index is needed: active work is bounded to sixteen selected devices.
 Retained records for removed devices do not count against that limit or appear
 in the live device projection. Historical records remain durable. Active work is
-restored once and accessed by the existing `(namespace, name)` primary key. App
+restored once and accessed by the existing unique `(namespace, name)` key. App
 HTTP actions and plan publication serialize mutations with the application lock.
 
 | Document key | Fields / meaning |
@@ -1990,7 +1991,7 @@ historical evidence. The current daily estimate has no bonus counter dependency.
 
 The `documents` table additionally permits the `savings-bonus-counters` namespace.
 `CounterStore` owns immutable `<version>.json` books and the transactional
-`current.json` pointer using the existing `(namespace, name)` primary key.
+`current.json` pointer using the existing unique `(namespace, name)` key.
 Books retain `recorded_at` and `seeds`. Each seed stores `rule_id`, `period_start`,
 `used_kwh`, `meter_kwh`, `entity_id`, `observed_at` and `component_meters`.
 Energy values are kWh. Times are aware UTC instants. The rule/period/source link
