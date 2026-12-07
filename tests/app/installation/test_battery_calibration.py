@@ -1060,7 +1060,7 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkey
     from open_energy_planner.optimization.adapters.highs import recovery
 
     if scenario == "ordinary_proofs":
-        monkeypatch.setattr(recovery, "first_checkpoint_seed", lambda *args: None)
+        monkeypatch.setattr(recovery, "reserve_checkpoint_seed", lambda *args: None)
         monkeypatch.setattr(native_ev, "ev_target_seed", lambda *args: None)
     if scenario == "unreachable_ev_target":
         inputs, unit, deadline = _reserve_ev_calibration_case(deadline_minutes=30)
@@ -1109,7 +1109,7 @@ def test_priority_searches_forward_their_optional_candidates(monkeypatch, candid
         ev_seeds.append(options.pop("candidate", None))
         return prove_ev(native, expression, target, deadline, **options)
 
-    monkeypatch.setattr(recovery, "first_checkpoint_seed", lambda *args: expected)
+    monkeypatch.setattr(recovery, "reserve_checkpoint_seed", lambda *args: expected)
     monkeypatch.setattr(native_ev, "ev_target_seed", lambda *args: expected)
     monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", track_reserve)
     monkeypatch.setattr(native_ev, "_lock_ev_priority", track_ev)
@@ -1120,6 +1120,50 @@ def test_priority_searches_forward_their_optional_candidates(monkeypatch, candid
     validate(inputs, outcome.plan)
     assert len(reserve_seeds) == len(ev_seeds) == 1
     assert reserve_seeds[0] is ev_seeds[0] is expected
+
+
+@pytest.mark.parametrize("auxiliary_available", [True, False])
+def test_reserve_search_checks_first_two_boundaries_without_an_ev(monkeypatch, auxiliary_available):
+    """Keep earlier reserve locks and calibration when seeking a better reserve start."""
+    from open_energy_planner.optimization.adapters.highs import recovery
+
+    base = problem(mandatory=True, interval_count=12)
+    unit = replace(
+        base.batteries[0],
+        battery=replace(base.batteries[0].battery, charge_limit_w=1600),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(hours=3),
+    )
+    inputs = replace(base, batteries=(unit,))
+    calls = []
+    handoffs = []
+    original_seed = recovery.reserve_checkpoint_seed
+    original_proof = recovery._prove_reserve_checkpoint
+
+    def track_seed(context, shortfall, deadline):
+        candidate = original_seed(context, shortfall, deadline) if auxiliary_available else None
+        calls.append(candidate)
+        return candidate
+
+    def track_proof(native, shortfall, deadline, **options):
+        handoffs.append(options.get("candidate"))
+        return original_proof(native, shortfall, deadline, **options)
+
+    monkeypatch.setattr(recovery, "reserve_checkpoint_seed", track_seed)
+    monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", track_proof)
+    result = HighsSolver().solve(inputs)
+
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    validate(inputs, result.plan)
+    assert [row.batteries[0].end_kwh for row in result.plan.flows[:2]] == pytest.approx([0.4, 0.8])
+    assert result.plan.flows[2].batteries[0].end_kwh >= 1.0
+    assert len(result.plan.calibration_starts) == 1
+    assert len(calls) == 2
+    assert handoffs[0] is calls[0]
+    assert handoffs[1] is not None
+    if calls[1] is not None:
+        assert handoffs[1] is calls[1]
 
 
 @pytest.mark.planner_scenario

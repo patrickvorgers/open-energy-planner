@@ -36,14 +36,15 @@ shortfall still needs the ordinary native proof before it can be fixed. Earlier
 checkpoint locks and the existing fixation tolerance still apply. The original
 objective target and gap settings are restored before subsequent stages.
 
-When controlled EV work and flexible calibration holds are both available, the
-first checkpoint can search for a complete start in an auxiliary model for at
-most three seconds of the shared planning budget. The auxiliary search omits
-optional hold decisions and seeks a candidate at the relaxed reserve objective.
-The candidate must satisfy all original model rows and discrete choices. The
-full native model still proves the reserve checkpoint and retains every EV and
-calibration choice for its later priority stages. An unavailable auxiliary
-candidate leaves the ordinary proof in charge.
+When flexible calibration holds are available, the first two reserve
+checkpoints can each spend up to three seconds of the shared planning budget
+looking for a complete starting solution. The helper also runs without an EV
+request. It computes a bound using the full model relaxation and looks for a
+solution at that bound in a separate copy with optional holds fixed off. It
+checks candidates against all original model rows, earlier reserve locks and
+discrete choices. The full model proves each checkpoint and still considers
+every EV and calibration choice at its normal priority stage. A missing
+candidate falls back to the existing native proof and preceding incumbent.
 
 The EV departure-group proof can also spend up to two seconds of the same
 budget to look for a seed in a copy without optional holds. It offers only a
@@ -57,7 +58,8 @@ only when it satisfies the preceding lock, already meets every current target
 exactly, and meets all later reserve floors within the existing tolerance.
 The usual constraints are still added and the new deficit columns receive
 zero in the seed. Otherwise the next checkpoint uses the ordinary proof.
-If the preceding solution still satisfies its lock, HiGHS receives it as a
+If the auxiliary search supplies no candidate and the preceding solution
+still satisfies its lock, HiGHS receives the preceding solution as a
 starting point after the new objective is set. Each new deficit column contains
 the gap between that battery's target and its stored energy in the preceding
 solution. A starting point alone never proves a positive reserve shortfall.

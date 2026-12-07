@@ -9,9 +9,10 @@ import highspy
 
 from ....installation.model import InstallationProblem
 from ...domain import ReserveProof
-from .priority_seed import first_checkpoint_seed
+from .priority_seed import reserve_checkpoint_seed
 
 RESERVE_PRIORITY_TOLERANCE_KWH = 1e-08
+RESERVE_SEED_CHECKPOINT_LIMIT = 2
 # HiGHS checks its target with a strict comparison. No positive deficit meets this target.
 RESERVE_ZERO_OBJECTIVE_TARGET_KWH = nextafter(0.0, 1.0)
 
@@ -229,9 +230,11 @@ def _restore_checkpoints(context, problem, units, deadline, observe):
     native_proved = reused = 0
 
     def candidate_for(checkpoint, interval_index, shortfall, previous):
-        """Use an auxiliary seed only at the first checkpoint."""
-        if checkpoint == 1:
-            return first_checkpoint_seed(context, problem, shortfall, deadline)
+        """Try the bounded seed before falling back to the preceding incumbent."""
+        if checkpoint <= RESERVE_SEED_CHECKPOINT_LIMIT:
+            seed = reserve_checkpoint_seed(context, shortfall, deadline)
+            if seed is not None:
+                return seed
         return _checkpoint_start(context, units, interval_index, previous)
 
     for checkpoint, interval_index in enumerate(_reserve_checkpoint_indices(problem), start=1):
