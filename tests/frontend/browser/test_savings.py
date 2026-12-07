@@ -50,6 +50,7 @@ def test_archived_plan_uses_current_energy_name_without_rewriting_archive(
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#plan-version option:checked")).to_contain_text("Minimize cost")
     expect(page.locator("#plan-chart-legend")).to_contain_text("Garage battery")
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
     selected = page.locator("#plan-version").input_value()
     before = page.evaluate(
         "Chart.getChart(document.getElementById('energy-chart')).data.datasets.map(row => row.data)"
@@ -62,6 +63,7 @@ def test_archived_plan_uses_current_energy_name_without_rewriting_archive(
     page.clock.fast_forward(31000)
     expect(page.locator("#plan-chart-legend")).to_contain_text("Yixiang MB56 32kWh")
     expect(page.locator("#plan-version")).to_have_value(selected)
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
     assert (
         page.evaluate(
             "Chart.getChart(document.getElementById('energy-chart')).data.datasets.map(row => row.data)"
