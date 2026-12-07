@@ -9,6 +9,42 @@ from types import SimpleNamespace
 import pytest
 
 
+def test_reads_each_installed_wheel_metadata_once(tmp_path, monkeypatch):
+    """Read version and licence from the same real installed wheel metadata as the sort key."""
+    metadata_directory = tmp_path / "example_wheel-1.2.3.dist-info"
+    notices_directory = metadata_directory / "licenses"
+    notices_directory.mkdir(parents=True)
+    (metadata_directory / "METADATA").write_text(
+        "Metadata-Version: 2.4\nName: Example Wheel\nVersion: 1.2.3\nLicense-Expression: MIT\n",
+        encoding="utf-8",
+    )
+    (metadata_directory / "RECORD").write_text(
+        "example_wheel-1.2.3.dist-info/licenses/LICENSE,,\n", encoding="utf-8"
+    )
+    (notices_directory / "LICENSE").write_text("Original installed licence.\n", encoding="utf-8")
+    distribution = importlib.metadata.PathDistribution(metadata_directory)
+    read_text = importlib.metadata.PathDistribution.read_text
+    metadata_reads = []
+
+    def observe(instance, name):
+        """Read the real distribution file and count only this fixture's wheel metadata."""
+        if instance is distribution and name == "METADATA":
+            metadata_reads.append(name)
+        return read_text(instance, name)
+
+    monkeypatch.setattr(importlib.metadata.PathDistribution, "read_text", observe)
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda: [distribution])
+    output = tmp_path / "notices.md"
+    monkeypatch.setattr(sys, "argv", ["runtime_notices", str(output)])
+
+    runpy.run_module("script.release.runtime_notices", run_name="__main__")
+
+    text = output.read_text(encoding="utf-8")
+    assert "## Example Wheel 1.2.3\n\nMetadata: MIT" in text
+    assert "Original installed licence.\n" in text
+    assert metadata_reads == ["METADATA"]
+
+
 @pytest.mark.parametrize("bundled_runtime", [False, True])
 def test_wheel_notices_include_bundled_gcc_terms(tmp_path, monkeypatch, bundled_runtime):
     """Only wheels carrying libgomp add its original notice, GPL and runtime exception."""
