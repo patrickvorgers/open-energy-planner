@@ -51,6 +51,9 @@ TIMEOUT_REASONS = {
     "reserve_recovery_time_limit": "battery reserve recovery",
     "battery_calibration_time_limit": "battery calibration",
     "ev_service_time_limit": "EV charging",
+    "consumption_time_limit": "self-consumption optimization",
+    "thermal_service_time_limit": "thermal planning",
+    "appliance_admission_time_limit": "appliance planning",
 }
 
 
@@ -78,7 +81,15 @@ def _waiting_planning_message(reason, blocker):
 def planning_message(planner, plan, acknowledged):
     """Describe the live phase using the current command authority."""
     if planner.status == "failed":
-        return _failed_planning_message(planner)
+        phase, title, detail = _failed_planning_message(planner)
+        if plan:
+            confirmation = (
+                "The current plan remains confirmed by Home Assistant."
+                if plan["plan_id"] == acknowledged
+                else "Home Assistant has yet to confirm the current plan."
+            )
+            detail = f"{detail} {confirmation}"
+        return phase, title, detail
     if planner.status == "not_ready":
         return _waiting_planning_message(planner.reason, planner.block_text)
     if plan:
@@ -139,6 +150,7 @@ class PlanningLifecycle:
                 "title": title,
                 "detail": detail,
                 "active_plan": plan is not None,
+                "plan_id": plan["plan_id"] if plan else None,
             }
         return web.json_response({"message": message}, headers={"Cache-Control": "no-store"})
 

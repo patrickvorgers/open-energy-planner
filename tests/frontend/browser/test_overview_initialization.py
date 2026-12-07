@@ -364,6 +364,12 @@ def test_planning_readiness_updates_above_plan_controls(app_page):
         "detail": "A battery state of charge reading is required.",
         "active_plan": False,
     }
+    published = []
+
+    def read_plans(route):
+        route.fulfill(json={"plans": published, "next_before": None})
+
+    page.route("**/v1/plans?limit=*", read_plans)
     page.route("**/v1/planning-readiness", lambda route: route.fulfill(json={"message": message}))
     page.goto(url + "/overview")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -385,8 +391,21 @@ def test_planning_readiness_updates_above_plan_controls(app_page):
         ("confirming", "Waiting for Home Assistant to confirm the plan"),
         ("confirmed", "Plan confirmed by Home Assistant"),
     ):
+        active = phase in ("confirming", "confirmed")
+        if phase == "confirming":
+            published.append(
+                {
+                    "plan_id": "original",
+                    "generated_at": datetime.now(UTC).isoformat(),
+                    "strategy": "minimize cost",
+                }
+            )
         message.update(
-            phase=phase, title=title, detail="", active_plan=phase in ("confirming", "confirmed")
+            phase=phase,
+            title=title,
+            detail="",
+            active_plan=active,
+            plan_id="original" if active else None,
         )
         page.get_by_role("button", name="Refresh overview", exact=True).click()
         expect(notice).to_contain_text(title)
@@ -399,6 +418,18 @@ def test_planning_readiness_updates_above_plan_controls(app_page):
     expect(notice).to_have_text("Plan confirmed by Home Assistant", use_inner_text=True)
 
     wait_for_product_reads(page)
-    message["title"] = "New plan confirmed by Home Assistant"
+    published.insert(0, {**published[0], "plan_id": "replacement"})
     page.clock.fast_forward(15_100)
-    expect(notice).to_have_text("New plan confirmed by Home Assistant", use_inner_text=True)
+    expect(page.locator("#plan-version")).to_have_value("replacement")
+    wait_for_product_reads(page)
+    expect(notice).to_be_hidden()
+
+    message.update(
+        phase="confirming",
+        title="Waiting for Home Assistant to confirm the plan",
+        plan_id="replacement",
+    )
+    page.clock.fast_forward(15_100)
+    expect(notice).to_have_text(
+        "Waiting for Home Assistant to confirm the plan", use_inner_text=True
+    )

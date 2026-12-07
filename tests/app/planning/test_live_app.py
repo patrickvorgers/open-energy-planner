@@ -769,11 +769,18 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
         release_timeout = asyncio.Event()
 
         class FirstTimeoutSolver(Solver):
-            """Keep the first solve visible while its readiness and forecast policy are checked."""
+            """Fail before first publication and again while an acknowledged plan remains active."""
+
+            attempts = 0
 
             async def solve(self, problem, *, strategy=Strategy.COST):
-                if started.is_set():
+                self.attempts += 1
+                if self.attempts == 2:
                     return await super().solve(problem, strategy=strategy)
+                if self.attempts > 2:
+                    return SolveResult(
+                        Status.NO_CANDIDATE, None, "consumption_time_limit", 0.1, 120, None
+                    )
                 started.set()
                 await release_timeout.wait()
                 return SolveResult(
@@ -834,6 +841,15 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
             confirmed = await readiness()
             assert confirmed["phase"] == "confirmed"
             assert confirmed["active_plan"]
+            assert confirmed["plan_id"] == plan["plan_id"]
+            async with session.post(url + "/v1/replan") as response:
+                assert response.status == 200
+            async with asyncio.timeout(3):
+                while (replacement := await readiness())["phase"] != "retry":
+                    await asyncio.sleep(0.01)
+            assert replacement["title"] == "Planning timed out during self-consumption optimization"
+            assert replacement["plan_id"] == plan["plan_id"]
+            assert "The current plan remains confirmed by Home Assistant." in replacement["detail"]
 
     asyncio.run(scenario())
 
