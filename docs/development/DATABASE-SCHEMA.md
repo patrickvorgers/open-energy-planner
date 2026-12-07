@@ -1155,6 +1155,18 @@ kind, finite nonnegative AC power in watts, vehicle and session identity. `ev_sc
 per-session required/planned useful kWh, departure, predicted SoC and shortfall.
 All are immutable original evidence, transferred with the plan archive.
 
+`input_snapshot.ev_connections` is an optional array in original plan JSON.
+Each entry records a charge point confirmed connected by a current EV report
+when planning inputs are captured. It stores the configured `point_id`, a
+nullable `vehicle_id` for the vehicle recognized in that connection session
+and a nullable accepted starting `soc` in percent (0 to 100). A null value
+means the identity or charge level was unavailable. An empty array records
+no confirmed connected charge points. Older plans can omit the array and
+continue to render EVs using `problem.ev_work`. The array preserves display
+evidence and grants no charging authority. Fallback plans keep the original
+connection records. Their `ev_control_deferred` flag prevents carrying forward
+a constant SoC when charging is modeled as uncontrolled load.
+
 New snapshots include `input_snapshot.ev_power_bounds`. Each entry is an
 `[energy_entity_id, maximum_ac_w]` pair for a configured charge point. The
 maximum is a nonnegative AC power limit in watts. The list is empty when there

@@ -8,7 +8,9 @@ its target is reached and there are no scheduled charging commands. With zero
 planned charging, its accepted starting charge is carried forward as a plan
 projection. The line does not show subsequent measurements. If the vehicle
 cannot be identified, the legend shows its charge point without a charge level.
-Select the latest plan to see changes captured in newer calculations.
+When a fallback plan leaves charging uncontrolled, the legend still shows the
+vehicle and the future charge level is unknown. Select the latest plan to see
+changes captured in newer calculations.
 
 ## Check which plan you are looking at
 

@@ -85,6 +85,7 @@ PLAN_VIEW_FIELDS = (
     "generated_at",
     "strategy",
     "solution_status",
+    "ev_control_deferred",
     "currency",
     "consumption_objective",
     "steps",

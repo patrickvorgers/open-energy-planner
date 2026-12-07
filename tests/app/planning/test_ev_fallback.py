@@ -59,9 +59,13 @@ def snapshot():
         LoadStep(interval.start, 1, energy)
         for interval, energy in zip(intervals, (2, 3), strict=True)
     )
+    charging = work()
     return replace(
         capture(START),
-        problem=replace(inputs, ev_work=(work(),)),
+        problem=replace(inputs, ev_work=(charging,)),
+        ev_connections=(
+            {"point_id": charging.point_id, "vehicle_id": charging.vehicle_id, "soc": 50},
+        ),
         ev_revision="ev-settings",
         ev_power_bounds=(("sensor.charger", 11000),),
         load_components=(
@@ -79,6 +83,7 @@ def test_fallback_restores_load_and_protects_both_directions():
     assert fallback.problem.grid_import_limit_w == 7000
     assert fallback.problem.grid_export_limit_w == 8000
     assert fallback.problem.ev_work == ()
+    assert fallback.ev_connections == original.ev_connections
     assert fallback.load_components[1].steps == original.load_components[1].forecast_steps
     assert original.problem.intervals[0].load_kwh == 1
     assert (
@@ -233,6 +238,11 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
         assert [flow["grid_import"] for flow in document["expected_flows"]] == pytest.approx([3, 4])
         assert document["ev_context"]["work"] == []
         assert document["ev_schedule"] == []
+        from open_energy_planner.savings.api import initial_plan_view
+
+        chart = initial_plan_view(document)
+        assert chart["ev_control_deferred"]
+        assert chart["input_snapshot"]["ev_connections"] == list(snapshot().ev_connections)
         assert all(
             device.kind != "ev"
             for step in Plan.parse(document, "demo-1").steps

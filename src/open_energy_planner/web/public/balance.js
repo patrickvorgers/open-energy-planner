@@ -296,7 +296,8 @@ function vehicleStates(plan, problem, labels, intervals, batteryCount) {
         vehicles.set(work.point_id || work.vehicle_id, {vehicle: work, work});
     }
     return [...vehicles.values()].map(({vehicle, work}, index) => {
-        const points = work ? chargedVehiclePoints(plan, work, intervals) : idleVehiclePoints(vehicle.soc, intervals);
+        const idleSoc = plan.ev_control_deferred ? null : vehicle.soc;
+        const points = work ? chargedVehiclePoints(plan, work, intervals) : idleVehiclePoints(idleSoc, intervals);
         return vehicleStateSeries(vehicle, points, labels, index, batteryCount);
     });
 }

@@ -163,6 +163,19 @@ def test_multiple_vehicle_soc_lines_have_distinct_names_colors_and_physical_prog
     assert {point[1] for point in lines[0]["points"]} == {50}
     assert lines[1]["points"] == soc[1]["points"]
 
+    deferred = deepcopy(plan)
+    deferred["ev_control_deferred"] = True
+    deferred["input_snapshot"]["problem"]["ev_work"] = []
+    for interval in deferred["input_snapshot"]["problem"]["intervals"]:
+        interval["load_kwh"] = 1
+    for row in deferred["expected_flows"]:
+        row["ev"] = []
+    fallback = balances(page, url, deferred)[0]
+    assert fallback["missing"] == 0
+    lines = [series for series in fallback["series"] if series.get("axis") == "soc"]
+    assert [line["name"] for line in lines] == [line["name"] for line in soc]
+    assert all(not line["points"] for line in lines)
+
 
 def test_terminal_balance_losses_soc_and_mixed_duration_are_independent(app_page):
     """4 DC in = 1 load + .8 export + 1.6 charge + .6 loss.
