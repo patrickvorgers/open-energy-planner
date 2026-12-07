@@ -12,6 +12,9 @@ from open_energy_planner.optimization.adapters.highs.calibration import prioriti
 from open_energy_planner.optimization.adapters.highs.consumption import prioritize_consumption
 from open_energy_planner.optimization.adapters.highs.ere import compare_timing
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
+from open_energy_planner.optimization.adapters.highs.priority_candidate import (
+    proved_plan_at_deadline,
+)
 from open_energy_planner.optimization.adapters.highs.progress import FinancialProgress
 from open_energy_planner.optimization.adapters.highs.recovery import (
     prioritize_reserve,
@@ -85,7 +88,7 @@ def _report_progress(observer, phase, financial_candidate_seen=False):
         observer(SolveProgress(phase, financial_candidate_seen))
 
 
-def _prioritize_service(model, problem, deadline, observer):
+def _prioritize_service(model, problem, deadline, observer, *, retain_ev_incumbent=False):
     """Prove reserve and device priorities in order within the shared deadline."""
     _report_progress(observer, SolvePhase.RESERVE)
 
@@ -121,11 +124,19 @@ def _prioritize_service(model, problem, deadline, observer):
     from .ev import prioritize_service as prioritize_ev
 
     _report_progress(observer, SolvePhase.EV)
-    ev_issue = prioritize_ev(model, problem, deadline)
+    incumbent = None
+
+    def retain(columns):
+        nonlocal incumbent
+        incumbent = columns
+
+    ev_issue = prioritize_ev(
+        model, problem, deadline, retain=retain if retain_ev_incumbent else None
+    )
     if ev_issue:
         return Status.NO_CANDIDATE, ev_issue
     _report_progress(observer, SolvePhase.CALIBRATION)
-    if calibration_issue := prioritize_calibration(model, deadline):
+    if calibration_issue := prioritize_calibration(model, deadline, incumbent=incumbent):
         return Status.NO_CANDIDATE, calibration_issue
     return None
 
@@ -157,7 +168,12 @@ def _offer_battery_directions(model, directions):
 
 def _prove_priorities(model, problem, options, deadline, observer):
     """Prove device service and any requested consumption optimum before financial search."""
-    stopped = _prioritize_service(model, problem, deadline, observer)
+    retain_ev_incumbent = options.strategy == Strategy.COST and any(
+        unit.calibration_due_at is not None for unit in problem.batteries
+    )
+    stopped = _prioritize_service(
+        model, problem, deadline, observer, retain_ev_incumbent=retain_ev_incumbent
+    )
     if stopped is not None or options.strategy != Strategy.CONSUMPTION:
         return None, stopped
     _report_progress(observer, SolvePhase.CONSUMPTION)
@@ -309,13 +325,8 @@ class HighsSolver:
                 )
             financial = _prepare_financial_search(native, started, deadline, observer)
             if financial is None:
-                return SolveResult(
-                    Status.NO_CANDIDATE,
-                    None,
-                    "time_limit",
-                    build_seconds,
-                    perf_counter() - solving,
-                    None,
+                return proved_plan_at_deadline(
+                    model, build_seconds, solving, consumption_optimum, observer
                 )
             progress, financial_started = financial
             _report_progress(observer, SolvePhase.FINANCIAL)

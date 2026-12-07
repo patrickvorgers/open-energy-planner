@@ -167,6 +167,11 @@ def _parked_ready_candidate(client, root, run):
         for job in jobs
     ):
         raise VerificationError("Parked candidate job identity mismatch")
+    return _has_parked_admission_step(jobs)
+
+
+def _has_parked_admission_step(jobs):
+    """Recognize the sole successful admission job and its explicit parked marker."""
     active = [job for job in jobs if job.get("conclusion") != "skipped"]
     if len(active) != 1 or (
         active[0].get("name"),

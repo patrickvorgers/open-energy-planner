@@ -67,32 +67,30 @@ def _expiry_seek_ranges(kind, cursor):
     )
 
 
-def _expiry_candidates(connection, page):
-    """Seek at most one bounded page in indexed kind, age, namespace and name order."""
+def _expiry_queries(page):
+    """Build successive scalar seeks in composite expiry index order."""
     cursor = page.after
-    rows = []
     for kind in sorted(EXPIRING_KINDS):
         if cursor is not None and kind < cursor[0]:
             continue
-        query = select(DOCUMENT_METADATA).where(
-            DOCUMENT_METADATA.c.kind == kind, DOCUMENT_METADATA.c.created_at < page.cutoff
+        query = (
+            select(DOCUMENT_METADATA)
+            .where(DOCUMENT_METADATA.c.kind == kind, DOCUMENT_METADATA.c.created_at < page.cutoff)
+            .order_by(
+                DOCUMENT_METADATA.c.created_at,
+                DOCUMENT_METADATA.c.namespace,
+                DOCUMENT_METADATA.c.name,
+            )
         )
         for bounds in _expiry_seek_ranges(kind, cursor):
-            rows.extend(
-                connection.execute(
-                    query.where(*bounds)
-                    .order_by(
-                        DOCUMENT_METADATA.c.created_at,
-                        DOCUMENT_METADATA.c.namespace,
-                        DOCUMENT_METADATA.c.name,
-                    )
-                    .limit(page.limit - len(rows))
-                )
-                .mappings()
-                .all()
-            )
-            if len(rows) == page.limit:
-                break
+            yield query.where(*bounds)
+
+
+def _expiry_candidates(connection, page):
+    """Read at most one bounded page without seeking past its last row."""
+    rows = []
+    for query in _expiry_queries(page):
+        rows.extend(connection.execute(query.limit(page.limit - len(rows))).mappings().all())
         if len(rows) == page.limit:
             break
     return rows
