@@ -13,6 +13,7 @@ from open_energy_planner.storage.adapters.forecast_blocks import (
     archive_has_blocks,
     collect_unused_forecast_blocks,
     forecast_block_ids,
+    iter_unpacked_documents,
     pack_forecast,
     replace_forecast_links,
     unpack_document,
@@ -211,15 +212,22 @@ class SqlDocuments:
                 for name in names:
                     self._key(name)
                 existing = self._indexed_payloads(names)
+                self._restore_indexed_forecasts(existing)
                 for name, value in batch:
                     serialized = _serialize(value)
                     expected = encode_payload(serialized), reference_hashes(json.loads(serialized))
-                    actual = existing.get(name)
-                    if actual and actual[0].startswith(FORECAST_PAYLOAD_PREFIX):
-                        restored = unpack_document(self.pending.connection, actual[0])
-                        actual = encode_payload(_serialize(restored)), actual[1]
-                    if actual != expected:
+                    if existing.get(name) != expected:
                         self.write(name, value)
+
+    def _restore_indexed_forecasts(self, existing):
+        """Compare retained forecasts in the same canonical encoding as other documents."""
+        forecasts = tuple(
+            (name, payload)
+            for name, (payload, _links) in existing.items()
+            if payload.startswith(FORECAST_PAYLOAD_PREFIX)
+        )
+        for name, restored in iter_unpacked_documents(self.pending.connection, forecasts):
+            existing[name] = encode_payload(_serialize(restored)), existing[name][1]
 
     def _indexed_payloads(self, names):
         """Read payload and exact reference index state together in the writer transaction."""
