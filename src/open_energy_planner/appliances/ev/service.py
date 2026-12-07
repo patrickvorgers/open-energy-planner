@@ -549,6 +549,7 @@ class EVService:
             if works
             else (),
             ev_evidence=self._work_evidence(works, now) if works else (),
+            ev_connections=self._connection_evidence(now),
         )
 
     def _planning_evidence_issue(self, missing_evidence):
@@ -556,6 +557,23 @@ class EVService:
         if not missing_evidence or not self.state["points"]:
             return None
         return EV_METER_MISSING if self.missing_energy_meters() else EV_FORECAST_UNAVAILABLE
+
+    def _connection_evidence(self, now):
+        """Freeze physically present vehicles independently of work sent to the solver."""
+        readings = self.vehicle_readings(now)
+        assignments = self.state["assignments"]
+        return tuple(
+            self._connected_vehicle(point, assignments.get(point["id"], {}), readings)
+            for point in self.live(now)
+            if point["connected"] is True
+        )
+
+    @staticmethod
+    def _connected_vehicle(point, assignment, readings):
+        """Keep unrecognized connections without inventing a vehicle or charge level."""
+        vehicle_id = linked_vehicle(point, assignment)
+        reading = readings.get(vehicle_id, {})
+        return {"point_id": point["id"], "vehicle_id": vehicle_id, "soc": reading.get("soc")}
 
     def _work_evidence(self, works, now):
         """Archive source and measurement evidence that supported the submitted work."""

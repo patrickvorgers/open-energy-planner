@@ -354,6 +354,7 @@ def app_site(request, savings_now):
         if getattr(request, "param", None) in (
             "documentation",
             "documentation_with_plan_history",
+            "documentation_connected_vehicle",
             "battery_planning",
             "battery_calibration_planning",
         ):
@@ -362,7 +363,9 @@ def app_site(request, savings_now):
             seed(
                 Path(directory),
                 two_batteries=request.param in ("battery_planning", "battery_calibration_planning"),
-                include_inactive_plan=request.param == "documentation_with_plan_history",
+                include_inactive_plan=request.param
+                in ("documentation_with_plan_history", "documentation_connected_vehicle"),
+                connected_vehicle=request.param == "documentation_connected_vehicle",
                 calibration=request.param == "battery_calibration_planning",
             )
         if getattr(request, "param", None) in ("unoptimized_loads", "ere_planning"):

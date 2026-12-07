@@ -83,14 +83,10 @@ def test_reference_balances_and_original_price_inputs_cover_the_complete_plan(ap
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
-@pytest.mark.parametrize("named", [False, True])
-def test_multiple_vehicle_soc_lines_have_distinct_names_colors_and_physical_progress(
-    app_page, named
-):
-    """Each car receives .4 usable kWh per quarter. Three quarters raise a 10-kWh car 50→62% and a 20-kWh car 25→31%."""
-    page, url = app_page
+def vehicle_soc_plan(named):
+    """Supply two independently sized vehicles and three known delivered-energy intervals."""
     start = datetime(2026, 10, 26, tzinfo=UTC)
-    plan = {
+    return {
         "comparison_names": {"car-a": "City car", "car-b": "Family car"} if named else {},
         "input_snapshot": {
             "problem": {
@@ -108,12 +104,14 @@ def test_multiple_vehicle_soc_lines_have_distinct_names_colors_and_physical_prog
                 "ev_work": [
                     {
                         "vehicle_id": "car-a",
+                        "point_id": "point-a",
                         "session_id": "a",
                         "capacity_kwh": 10,
                         "initial_soc": 50,
                     },
                     {
                         "vehicle_id": "car-b",
+                        "point_id": "point-b",
                         "session_id": "b",
                         "capacity_kwh": 20,
                         "initial_soc": 25,
@@ -133,6 +131,15 @@ def test_multiple_vehicle_soc_lines_have_distinct_names_colors_and_physical_prog
             for _ in range(3)
         ],
     }
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_multiple_vehicle_soc_lines_have_distinct_names_colors_and_physical_progress(
+    app_page, named
+):
+    """Each car receives .4 usable kWh per quarter. Three quarters raise a 10-kWh car 50→62% and a 20-kWh car 25→31%."""
+    page, url = app_page
+    plan = vehicle_soc_plan(named)
     group = balances(page, url, plan)[0]
     assert group["missing"] == 0
     soc = [series for series in group["series"] if series.get("axis") == "soc"]
@@ -142,6 +149,42 @@ def test_multiple_vehicle_soc_lines_have_distinct_names_colors_and_physical_prog
     assert len({series["color"] for series in soc}) == 2
     assert [series["points"][0][1] for series in soc] == [50, 25]
     assert [series["points"][-1][1] for series in soc] == pytest.approx([62, 31])
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_vehicle_legend_stays_when_commands_drop_out(app_page, deferred):
+    """Distinguish zero planned charge from forecast charging outside optimizer control."""
+    page, url = app_page
+    plan = vehicle_soc_plan(named=True)
+    original = [row for row in balances(page, url, plan)[0]["series"] if row.get("axis") == "soc"]
+    plan["input_snapshot"]["ev_connections"] = [
+        {"point_id": "point-a", "vehicle_id": "car-a", "soc": 50},
+        {"point_id": "point-b", "vehicle_id": "car-b", "soc": 25},
+    ]
+    works = plan["input_snapshot"]["problem"]["ev_work"]
+    works.pop(0)
+    for row in plan["expected_flows"]:
+        row["ev"].pop(0)
+        row["grid_import"] -= 0.5
+    if deferred:
+        plan["ev_control_deferred"] = True
+        works.clear()
+        for interval, flow in zip(
+            plan["input_snapshot"]["problem"]["intervals"], plan["expected_flows"], strict=True
+        ):
+            interval["load_kwh"] = 1
+            flow.update(ev=[], grid_import=1)
+
+    group = balances(page, url, plan)[0]
+    assert group["missing"] == 0
+    lines = [row for row in group["series"] if row.get("axis") == "soc"]
+    for field in ("name", "color", "legendId"):
+        assert [line[field] for line in lines] == [line[field] for line in original]
+    if deferred:
+        assert all(not row["points"] for row in lines)
+    else:
+        assert {point[1] for point in lines[0]["points"]} == {50}
+        assert lines[1]["points"] == original[1]["points"]
 
 
 def test_terminal_balance_losses_soc_and_mixed_duration_are_independent(app_page):

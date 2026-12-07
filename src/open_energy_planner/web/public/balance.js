@@ -258,21 +258,52 @@ function thermalBalanceSeries(projection, rows) {
     });
 }
 
-/** Continue each vehicle state until a missing archived interval makes it unknown. */
+/** Continue a vehicle's planned charge until a missing archived interval makes it unknown. */
+function chargedVehiclePoints(plan, work, intervals) {
+    let stored = work.initial_soc * work.capacity_kwh / PERCENT;
+    const points = [];
+    intervals.forEach((step, index) => {
+        const start = Date.parse(step.start), row = plan.expected_flows?.[index]?.ev?.find(item => item.session_id === work.session_id);
+        points.push([start, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
+        stored = stored == null || !energy(row?.stored_kwh) ? null : stored + row.stored_kwh;
+        points.push([start + step.duration_h * MILLISECONDS_PER_HOUR, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
+    });
+    return points;
+}
+
+/** Carry the accepted starting charge through a plan with zero scheduled charging. */
+function idleVehiclePoints(soc, intervals) {
+    if (!Number.isFinite(soc)) return [];
+    return intervals.flatMap(step => {
+        const start = Date.parse(step.start);
+        return [[start, soc], [start + step.duration_h * MILLISECONDS_PER_HOUR, soc]];
+    });
+}
+
+/**
+ * Keep a charge point's legend identity across charging and idle plans.
+ * Label an unidentified connection by its charge point without inventing a vehicle name.
+ */
+function vehicleStateSeries({vehicle_id, point_id}, points, labels, index, batteryCount) {
+    const title = labels.get(vehicle_id || point_id) || (vehicle_id ? `Vehicle ${index + 1}` : "Charge point");
+    const name = vehicle_id ? `${title}: SoC` : `${title}: Vehicle not identified`;
+    const color = SOC_COLORS[(batteryCount + index) % SOC_COLORS.length];
+    return {name, points, color, axis: "soc", unit: "%", tooltipGroup: "Battery state",
+        legendId: `ev-soc-${point_id || vehicle_id}`};
+}
+
+/** Preserve connection order and retain charging work in older plans without connection evidence. */
 function vehicleStates(plan, problem, labels, intervals, batteryCount) {
-    const series = [];
-    for (const [vehicleIndex, work] of (problem.ev_work || []).entries()) {
-        let stored = work.initial_soc * work.capacity_kwh / PERCENT;
-        const points = [];
-        intervals.forEach((step, index) => {
-            const start = Date.parse(step.start), row = plan.expected_flows?.[index]?.ev?.find((item) => item.session_id === work.session_id);
-            points.push([start, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
-            stored = stored == null || !energy(row?.stored_kwh) ? null : stored + row.stored_kwh;
-            points.push([start + step.duration_h * MILLISECONDS_PER_HOUR, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
-        });
-        series.push({name: `${labels.get(work.vehicle_id) || `Vehicle ${vehicleIndex + 1}`}: SoC`, points, color: SOC_COLORS[(batteryCount + vehicleIndex) % SOC_COLORS.length], axis: "soc", unit: "%", tooltipGroup: "Battery state"});
+    const connections = plan.input_snapshot?.ev_connections || [];
+    const vehicles = new Map(connections.map(vehicle => [vehicle.point_id, {vehicle}]));
+    for (const work of problem.ev_work || []) {
+        vehicles.set(work.point_id || work.vehicle_id, {vehicle: work, work});
     }
-    return series;
+    return [...vehicles.values()].map(({vehicle, work}, index) => {
+        const idleSoc = plan.ev_control_deferred ? null : vehicle.soc;
+        const points = work ? chargedVehiclePoints(plan, work, intervals) : idleVehiclePoints(idleSoc, intervals);
+        return vehicleStateSeries(vehicle, points, labels, index, batteryCount);
+    });
 }
 
 /** Describe whether the archived household trace includes all demand or a remaining base after separate devices. */

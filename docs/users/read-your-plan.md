@@ -2,6 +2,16 @@
 
 Open **Energy > Planning** to inspect one original calculation. Use **Plan version** to check its generated time and strategy. Then follow the same energy through the three scenarios. The page explains proposed behavior, not proof that physical equipment followed it.
 
+The **Optimizer** chart includes vehicles that were connected when the selected
+plan was calculated. A vehicle remains in the same state-of-charge series when
+its target is reached and there are no scheduled charging commands. With zero
+planned charging, its accepted starting charge is carried forward as a plan
+projection. The line does not show subsequent measurements. If the vehicle
+cannot be identified, the legend shows its charge point without a charge level.
+When a fallback plan leaves charging uncontrolled, the legend still shows the
+vehicle and the future charge level is unknown. Select the latest plan to see
+changes captured in newer calculations.
+
 ## Check which plan you are looking at
 
 The latest retained plan is the default. **Plan version** lets you inspect history. A historical selection changes the view, not active commands. While the same plan refreshes, the previous complete view can remain visible with an explicit loading status. Choosing a different historical plan clears its predecessor's data until that selection loads.
