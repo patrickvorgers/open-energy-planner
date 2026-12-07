@@ -19,6 +19,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     FORECAST_BLOCK_LINKS,
     FORECAST_BLOCKS,
 )
+from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
 from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.forecast_blocks import (
@@ -114,6 +115,57 @@ def test_composite_forecasts_share_exact_model_selection(archive):  # noqa: F811
     documents.delete(second_name)
     assert _block_count(engine) == 1
     assert documents.read(original_name) == original
+
+
+def test_solar_replay_fits_share_exact_ordered_weather_cohorts(archive):  # noqa: F811
+    """Read inline and shared fits together and retain each cohort through its last owner."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "solar")
+    old, first, second, reordered, empty = (
+        f"historical-fit-{letter * 64}.json" for letter in "abcde"
+    )
+    run_one, run_two = "f" * 64, "0" * 64
+    original = {"run_references": [run_one, run_two, run_one], "summary": {"days": 21}}
+    documents.write(old, original)
+    with engine.begin() as connection:
+        old_id = connection.scalar(
+            select(DOCUMENTS.c.id).where(DOCUMENTS.c.namespace == "solar", DOCUMENTS.c.name == old)
+        )
+        connection.execute(
+            DOCUMENTS.update()
+            .where(DOCUMENTS.c.id == old_id)
+            .values(payload=encode_payload(json.dumps(original)))
+        )
+        replace_forecast_links(connection, old_id, set())
+    assert _block_count(engine) == 0
+
+    updated = {**original, "summary": {"days": 24}}
+    different = {**original, "run_references": [run_one, run_one, run_two]}
+    without_runs = {**original, "run_references": []}
+    documents.write(first, original)
+    documents.write(second, updated)
+    documents.write(reordered, different)
+    documents.write(empty, without_runs)
+    assert _block_count(engine) == 2
+    restored = documents.read_many([old, first, second, reordered, empty])
+    assert restored == {
+        old: original,
+        first: original,
+        second: updated,
+        reordered: different,
+        empty: without_runs,
+    }
+    restored[first]["run_references"].clear()
+    assert restored[second] == updated
+
+    documents.delete(first)
+    assert _block_count(engine) == 2
+    assert documents.read(second) == updated
+    documents.delete(second)
+    assert _block_count(engine) == 1
+    assert documents.read(old) == original
+    documents.delete(reordered)
+    assert _block_count(engine) == 0
 
 
 @pytest.mark.parametrize("compressed", [False, True])
