@@ -13,13 +13,13 @@ sections = [
         "Home Assistant is a separate runtime and is not bundled into the app package.\n"
     ),
 ]
-for distribution in sorted(
-    importlib.metadata.distributions(),
-    key=lambda distribution_item: distribution_item.metadata["Name"],
-):
-    metadata = distribution.metadata
+wheel_metadata = (
+    (distribution.metadata, distribution) for distribution in importlib.metadata.distributions()
+)
+for metadata, distribution in sorted(wheel_metadata, key=lambda wheel: wheel[0]["Name"]):
+    version = metadata.get("Version") or distribution.version
     licence = metadata.get("License-Expression") or metadata.get("License", "See notices")
-    sections.append(f"## {metadata['Name']} {distribution.version}\n\nMetadata: {licence}\n")
+    sections.append(f"## {metadata['Name']} {version}\n\nMetadata: {licence}\n")
     files = distribution.files or []
     for file in files:
         name = file.name.lower()
