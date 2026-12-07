@@ -123,8 +123,15 @@ flowchart TD
 | `get_energy_prices` | Cached tariffs and coverage for the requested period, plus source status and preferences. Requests return up to six hours. Defaults to the upcoming six hours. |
 | `get_contract` | Saved price and bonus rules for the selected time and the currently measured annual bonus budget. |
 | `get_recent_activity` | Current and scheduled work and a page of up to 20 retained activities, including outcomes and explanations. Defaults to today and uses seven-day retention. |
-| `get_planning_performance` | Retained calculation times and outcome for a day, including the slowest run. Supply a calculation ID for its phases and recorded solver progress. |
+| `get_planning_performance` | Up to 30 recent calculation summaries for a day, plus the total and the slowest run for the whole day. Supply a calculation ID for its phases and recorded solver progress. |
 | `get_data_storage` | Active database size and capacity, plus retained growth measurements for a week, month or quarter. |
+
+List and time-series tools use their own row or time-window limits. Use the
+returned cursor where a tool offers one to read more results.
+
+Calculation details include up to the last 32 recorded progress samples. If
+`progress_truncated` is true, the result omits earlier samples. There is no
+cursor for those samples.
 
 Use an ISO timestamp with a UTC offset for the quarter or period tools. When
 asking about a particular calendar day, use the installation's local date.
