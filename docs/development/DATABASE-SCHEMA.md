@@ -378,7 +378,7 @@ Activate the validated copy separately. If activation fails, stop its writers
 and point the prior build back to the untouched source. Writes made after the
 switch stay in the copy.
 
-Ordinary same-layout transfer copies private IDs with the archived rows.
+Ordinary same-layout transfer copies private IDs with the archived rows. It rejects the old text-reference layout on either end before writing.
 The next write allocates above the largest live ID. The app never triggers
 SQLite VACUUM. Compare compacted copies when measuring the physical savings
 so free pages are treated consistently.
@@ -1582,7 +1582,7 @@ the secondary indexes listed here. No per-JSON-field or speculative index is imp
 | `oep_plan_context_chronology(generated_at, plan_id)` | Historical cursor lookup and bounded detailed-context expiry. |
 | `oep_savings_day_finalization(finalized_at, start)` | Provisional/final calendar checkpoint selection. |
 | Value/record PK `digest`. Parts PK `(owner, field)` | Batched block reuse and field reconstruction of one retained plan. |
-| Document PK `(namespace, name)` | Exact configuration/version/current-pointer reads. |
+| Document unique key `(namespace, name)` | Exact configuration/version/current-pointer reads. |
 | Unique activation index on `activated_at` | Last activation at/before an interval, subsequent changes and configuration-boundary scans. |
 | Pair PK `(area, bucket, cohort, target)` | Idempotent forecast-pair insertion. |
 | `oep_price_pair_targets(area, bucket, target)` | Bounded scoring window without scanning every retained receipt cohort. |

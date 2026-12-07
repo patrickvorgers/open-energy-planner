@@ -5,6 +5,7 @@ from sqlalchemy import inspect, select
 
 from open_energy_planner.storage.adapters.lifecycle import schema_versions
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
+from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
 from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, META, SAVINGS_CASH_DAYS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
@@ -132,7 +133,7 @@ def test_failed_step_rolls_back_version_and_earlier_writes(settlement, monkeypat
         )
 
 
-def test_old_development_layout_with_the_same_marker_is_rejected_read_only(tmp_path):
+def test_old_development_layout_with_the_same_marker_is_rejected_read_only(tmp_path, settlement):
     """The old physical schema must stop before creating or altering runtime tables."""
     from sqlalchemy import create_engine
 
@@ -149,6 +150,11 @@ def test_old_development_layout_with_the_same_marker_is_rejected_read_only(tmp_p
             )
         with pytest.raises(ValueError, match="Archive uses the old reference layout"):
             SqlPlanRepository(tmp_path, engine=engine)
+        _runtime, _store, _docs, current, _plans = settlement
+        with pytest.raises(ValueError, match="Archive uses the old reference layout"):
+            migrate_archive(current, engine, overwrite_target=True)
+        with pytest.raises(ValueError, match="Archive uses the old reference layout"):
+            migrate_archive(engine, current, overwrite_target=True)
         with engine.connect() as reader:
             assert set(inspect(reader).get_table_names()) == {"oep_archive_meta", "oep_documents"}
             assert reader.exec_driver_sql("SELECT * FROM oep_documents").all() == [

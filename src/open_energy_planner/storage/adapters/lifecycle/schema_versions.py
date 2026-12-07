@@ -48,15 +48,21 @@ def _apply_conversions(connection, version):
         )
 
 
-def prepare_archive_schema(connection, *, required):
-    """Validate an existing archive or initialize an empty one in the caller's transaction."""
-    existing_tables = set(inspect(connection).get_table_names())
+def require_current_reference_layout(inspector, existing_tables):
+    """Distinguish the old development layout before any archive write."""
     if DOCUMENTS.name in existing_tables and "id" not in {
-        column["name"] for column in inspect(connection).get_columns(DOCUMENTS.name)
+        column["name"] for column in inspector.get_columns(DOCUMENTS.name)
     }:
         raise ValueError(
             "Archive uses the old reference layout. Prepare it with the offline reference copy tool"
         )
+
+
+def prepare_archive_schema(connection, *, required):
+    """Validate an existing archive or initialize an empty one in the caller's transaction."""
+    inspector = inspect(connection)
+    existing_tables = set(inspector.get_table_names())
+    require_current_reference_layout(inspector, existing_tables)
     version = read_schema_version(connection) if META.name in existing_tables else None
     if version is None:
         _create_baseline(connection, existing_tables, required)

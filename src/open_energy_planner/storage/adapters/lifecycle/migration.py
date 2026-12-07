@@ -9,7 +9,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.storage.adapters.payloads import decode_payload
 
 from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
-from .schema_versions import SCHEMA_VERSION, read_schema_version
+from .schema_versions import (
+    SCHEMA_VERSION,
+    read_schema_version,
+    require_current_reference_layout,
+)
 from .sqlalchemy import STATE_KEY, SqlPlanRepository
 
 MIGRATION_BATCH_ROWS = 250
@@ -148,7 +152,10 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     if overwrite_target is not True:
         raise ValueError("Migration requires explicit target-overwrite permission")
     try:
-        if not all(inspect(source).has_table(table.name) for table in SCHEMA.sorted_tables):
+        origin = inspect(source)
+        source_tables = set(origin.get_table_names())
+        require_current_reference_layout(origin, source_tables)
+        if not SCHEMA.tables.keys() <= source_tables:
             raise ValueError("Source archive schema is incomplete")
         with source.connect() as connection:
             if read_schema_version(connection) != SCHEMA_VERSION:
@@ -160,6 +167,8 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
                 raise ValueError("Source archive has no application state")
             if not isinstance(json.loads(decode_payload(state_payload)), dict):
                 raise TypeError("Source archive application state must be an object")
+        destination = inspect(target)
+        require_current_reference_layout(destination, set(destination.get_table_names()))
         _distinct_databases(source, target)
         # Check original content before destructive target DDL. Never optimize or repair it.
         _verify_original_plans(source)
