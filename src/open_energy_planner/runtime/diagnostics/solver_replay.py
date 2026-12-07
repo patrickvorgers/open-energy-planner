@@ -113,8 +113,6 @@ def _restore(value, expected):
         return None if value is None else _restore(value, arguments[0])
     if origin is tuple:
         return _restore_tuple(value, arguments)
-    if expected is datetime:
-        return datetime.fromisoformat(value)
     if is_dataclass(expected):
         hints = get_type_hints(expected) | REPLAY_FIELD_TYPES.get(expected, {})
         return expected(
@@ -123,6 +121,13 @@ def _restore(value, expected):
                 for field in fields(expected)
             }
         )
+    return _restore_scalar(value, expected)
+
+
+def _restore_scalar(value, expected):
+    """Decode primitives and typed timestamps without broadening the replay contract."""
+    if expected is datetime:
+        return datetime.fromisoformat(value)
     if expected is float and type(value) in (float, int):
         return value
     if type(value) is expected:
