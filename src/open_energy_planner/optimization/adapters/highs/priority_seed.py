@@ -1,13 +1,16 @@
-"""Find a first-checkpoint seed without restricting the primary planning model."""
+"""Find priority seeds without restricting the primary planning model."""
 
 from math import isfinite
 from time import perf_counter
 
 import highspy
 
+from open_energy_planner.appliances.ev.model import EV_ENERGY_TOLERANCE_KWH
+
 from .priority_candidate import satisfies_locked_model
 
-SEED_SECONDS = 3.0
+RESERVE_SEED_SECONDS = 3.0
+EV_SEED_SECONDS = 2.0
 RELAXATION_SECONDS = 1.0
 BOUND_TOLERANCE_KWH = 1e-8
 
@@ -15,18 +18,14 @@ BOUND_TOLERANCE_KWH = 1e-8
 def first_checkpoint_seed(context, problem, shortfall, deadline):
     """Search a short auxiliary model only when EV service and a hold both compete."""
     remaining = deadline - perf_counter()
-    if not problem.ev_work or remaining <= SEED_SECONDS:
+    if not problem.ev_work or remaining <= RESERVE_SEED_SECONDS:
         return None
-    hold_choices = [
-        choice
-        for binding in context.bindings.values()
-        for _, choice in binding.ports.get("calibration_starts", ())
-    ]
+    hold_choices = _optional_holds(context)
     if not hold_choices:
         return None
 
     native = context.native
-    seed_deadline = min(deadline, perf_counter() + SEED_SECONDS)
+    seed_deadline = min(deadline, perf_counter() + RESERVE_SEED_SECONDS)
     native.setObjective(sum(shortfall))
     auxiliary = _relaxed_model(native, seed_deadline)
     if auxiliary is None:
@@ -39,14 +38,57 @@ def first_checkpoint_seed(context, problem, shortfall, deadline):
     return list(solution.col_value) if abs(value - bound) <= BOUND_TOLERANCE_KWH else None
 
 
-def _relaxed_model(native, deadline):
-    """Get a nearby objective for the auxiliary search from a quiet model copy."""
+def ev_target_seed(context, expression, target, deadline):
+    """Offer only a complete solution that attains the full departure-group target."""
+    if target <= EV_ENERGY_TOLERANCE_KWH or deadline - perf_counter() <= EV_SEED_SECONDS:
+        return None
+    hold_choices = _optional_holds(context)
+    if not hold_choices:
+        return None
+
+    seed_deadline = min(deadline, perf_counter() + EV_SEED_SECONDS)
+    native = context.native
+    model = _copy_model(native)
+    if model is None:
+        return None
+    model.addConstr(sum(hold_choices) <= 0)
+    model.addConstr(expression >= target)
+    model.setObjective(highspy.highs_linear_expression())
+    if not _run_with_budget(model, seed_deadline - perf_counter()):
+        return None
+    solution = model.getSolution()
+    if not satisfies_locked_model(native, solution):
+        return None
+    value = expression.evaluate(solution.col_value)
+    return list(solution.col_value) if value >= target - EV_ENERGY_TOLERANCE_KWH else None
+
+
+def _optional_holds(context):
+    """Find only future optional selections, leaving measured holds in force."""
+    return [
+        choice
+        for binding in context.bindings.values()
+        for _, choice in binding.ports.get("calibration_starts", ())
+    ]
+
+
+def _copy_model(native):
+    """Copy the existing columns, discrete choices and locks without changing them."""
     model = highspy.Highs()
     ok = highspy.HighsStatus.kOk
-    for name, value in (("output_flag", False), ("threads", 1), ("solve_relaxation", True)):
-        if model.setOptionValue(name, value) != ok:
-            return None
-    if model.passModel(native.getModel()) != ok:
+    if (
+        model.setOptionValue("output_flag", False) != ok
+        or model.setOptionValue("threads", 1) != ok
+        or model.passModel(native.getModel()) != ok
+    ):
+        return None
+    return model
+
+
+def _relaxed_model(native, deadline):
+    """Get a nearby objective for the auxiliary search from a quiet model copy."""
+    model = _copy_model(native)
+    if model is None or model.setOptionValue("solve_relaxation", True) != highspy.HighsStatus.kOk:
         return None
     seconds = min(RELAXATION_SECONDS, deadline - perf_counter())
     if (

@@ -8,7 +8,7 @@ import highspy
 
 from ....installation.model import InstallationProblem
 from ...domain import ReserveProof
-from .reserve_seed import first_checkpoint_seed
+from .priority_seed import first_checkpoint_seed
 
 RESERVE_PRIORITY_TOLERANCE_KWH = 1e-08
 # HiGHS checks its target with a strict comparison. No positive deficit meets this target.
