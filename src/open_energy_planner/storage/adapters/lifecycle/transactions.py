@@ -26,3 +26,16 @@ def lifecycle_transaction(engine):
             _engine_locks[engine] = guard
     with guard, engine.begin() as connection:
         yield connection
+
+
+@contextmanager
+def archive_snapshot(engine):
+    """Read linked archive rows from one snapshot without taking the writer guard."""
+    with engine.connect() as connection:
+        if connection.dialect.name != "sqlite":
+            connection = connection.execution_options(isolation_level="REPEATABLE READ")
+        with connection.begin():
+            if connection.dialect.name == "sqlite":
+                # sqlite3's legacy mode otherwise begins no read transaction for SELECT.
+                connection.exec_driver_sql("BEGIN")
+            yield connection

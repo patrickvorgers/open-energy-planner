@@ -13,6 +13,7 @@ from open_energy_planner.prices.selection import ForecastSelection
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
 from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.storage.adapters.documents import DOCUMENT_NAMESPACES, SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
 from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
@@ -22,6 +23,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from tests.database.contracts.test_plan_archive_backends import plan
 from tests.database.contracts.test_selection_store_backends import NOW, evidence
 from tests.database.support.backends import BACKENDS
+from tests.database.support.plan_identity import plan_key
 
 URLS = dict(BACKENDS)
 ROUTES = [
@@ -504,9 +506,16 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     original.save()
     store, documents = SettlementStore(source), SqlDocuments(source, "savings")
     with source.begin() as connection:
-        activation = {"activated_at": stamp(START), "plan_id": identity}
-        connection.execute(ACTIVATIONS.insert(), activation)
-        connection.execute(ACTIVATION_CONTEXTS.insert(), activation)
+        activation = {
+            "activated_at": stamp(START),
+            "plan_id": connection.scalar(select(plan_key(identity))),
+        }
+        activation_id = next_archive_id(connection, ACTIVATIONS)
+        connection.execute(ACTIVATIONS.insert(), {**activation, "id": activation_id})
+        connection.execute(
+            ACTIVATION_CONTEXTS.insert(),
+            {"activation_id": activation_id, "plan_id": activation["plan_id"]},
+        )
         retain(
             connection,
             (
@@ -545,12 +554,16 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     original.save()
     with source.begin() as connection:
         connection.execute(
-            ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id == identity).values(plan_id=None)
+            ACTIVATIONS.update()
+            .where(ACTIVATIONS.c.plan_id == plan_key(identity))
+            .values(plan_id=None)
         )
         connection.execute(
-            PLAN_CONTEXTS.update().where(PLAN_CONTEXTS.c.plan_id == identity).values(payload=None)
+            PLAN_CONTEXTS.update()
+            .where(PLAN_CONTEXTS.c.plan_id == plan_key(identity))
+            .values(payload=None)
         )
-        connection.execute(PLANS.delete().where(PLANS.c.plan_id == identity))
+        connection.execute(PLANS.delete().where(PLANS.c.plan_id == plan_key(identity)))
         collect_blocks(connection)
     migrate_archive(source, target, overwrite_target=True)
     SCHEMA.drop_all(source)
@@ -1008,7 +1021,11 @@ def test_migration_verification_rejects_altered_or_extra_rows(route, tamper):
             if tamper == "changed":
                 connection.execute(VALUES.update().values(payload='"changed"'))
             else:
-                connection.execute(VALUES.insert().values(digest="f" * 64, payload="null"))
+                connection.execute(
+                    VALUES.insert().values(
+                        id=next_archive_id(connection, VALUES), digest="f" * 64, payload="null"
+                    )
+                )
 
     event.listen(target, "after_cursor_execute", corrupt)
     try:

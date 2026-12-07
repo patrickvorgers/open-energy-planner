@@ -16,9 +16,11 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import END, START, contract, frame, problem
+from tests.database.support.plan_identity import plan_key
 
 
 def settlement_service(repository, location):
@@ -39,7 +41,11 @@ def settlement_service(repository, location):
     repository.save()
     with repository.engine.begin() as connection:
         connection.execute(
-            ACTIVATIONS.insert().values(activated_at=stamp(START), plan_id=document["plan_id"])
+            ACTIVATIONS.insert().values(
+                id=next_archive_id(connection, ACTIVATIONS),
+                activated_at=stamp(START),
+                plan_id=plan_key(document["plan_id"]),
+            )
         )
     app = web.Application()
     capture, runtime = savings_api.register(

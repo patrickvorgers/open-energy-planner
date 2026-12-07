@@ -11,8 +11,10 @@ from sqlalchemy.exc import IntegrityError
 
 from open_energy_planner.home_assistant.plan_api import register_acknowledgement
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTIVATION_CONTEXTS,
     DOCUMENT_LINKS,
     META,
+    PLAN_CONTEXTS,
     SCHEMA,
     STATE,
 )
@@ -24,6 +26,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     archive_engine,
 )
 from tests.database.support.backends import BACKENDS
+from tests.database.support.plan_identity import plan_key
 from tests.database.support.query_evidence import executed_sql
 from tests.database.support.reference_links import LINK_ROWS
 from tests.ha_contract.support.commands import command_plan
@@ -197,10 +200,7 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     archive, reference_count, batches
 ):
     """Publish, supersede and re-save exact plans with bounded writes and isolated ownership."""
-    from open_energy_planner.storage.adapters.lifecycle.document_references import (
-        index_document,
-        index_value,
-    )
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import digest
 
     repository, engine, _root = archive
@@ -210,9 +210,7 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     owner = digest(references["reference_0"])
     stale = "a" * 64
     document_namespace = "savings-bonus-counters"
-    with engine.begin() as connection:
-        index_value(connection, owner, stale)
-        index_document(connection, document_namespace, owner, stale)
+    SqlDocuments(engine, document_namespace).write(owner, stale)
 
     statements = []
 
@@ -233,7 +231,7 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
             counts.append((statements.count("DELETE"), statements.count("INSERT")))
     finally:
         event.remove(engine, "before_cursor_execute", capture)
-    assert counts == [(1, batches), (0, 1), (0, 0)]
+    assert counts == [(0, batches), (0, 1), (0, 0)]
     assert repository.get_plan("plan-a") == first
     assert repository.get_plan("plan-b") == second
     with engine.connect() as connection:
@@ -251,6 +249,54 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     expected_links.add(("value", "", digest("f" * 64), "f" * 64))
     expected_links.add(("document", document_namespace, owner, stale))
     assert links == expected_links
+
+
+@pytest.mark.parametrize("view", ["projection", "context"])
+def test_plan_projection_and_context_use_one_read_snapshot(archive, view):
+    """Ordinary reads pin the original input across all statements in the archive transaction."""
+    repository, engine, _root = archive
+    original = plan()
+    original["input_snapshot"]["contract_version"] = "bound contract"
+    repository.state["plan"] = original
+    repository.save()
+    if engine.dialect.name != "sqlite":
+        engine.update_execution_options(isolation_level="READ COMMITTED")
+        with engine.connect() as connection:
+            assert connection.get_isolation_level() == "READ COMMITTED"
+    if view == "context":
+        # A detached context is optional while the verified original remains available.
+        with engine.begin() as writer:
+            writer.execute(ACTIVATION_CONTEXTS.delete())
+            writer.execute(PLAN_CONTEXTS.delete())
+
+    snapshots = []
+
+    def observe_snapshot(connection, _cursor, statement, _parameters, _context, _many):
+        """Observe the transaction bound to the actual SQL reads on the selected backend."""
+        if statement.lstrip().startswith("SELECT"):
+            if connection.dialect.name == "sqlite":
+                assert connection.connection.driver_connection.in_transaction
+            elif not snapshots:
+                assert connection.get_isolation_level() == "REPEATABLE READ"
+            snapshots.append(connection.get_transaction())
+
+    event.listen(engine, "before_cursor_execute", observe_snapshot)
+    try:
+        if view == "projection":
+            found = repository.get_plan(
+                original["plan_id"],
+                fields=("input_snapshot",),
+                snapshot_fields=("contract_version",),
+            )
+        else:
+            found = repository.get_context(original["plan_id"])
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_snapshot)
+
+    assert len(snapshots) >= 3
+    assert snapshots[0] is not None
+    assert all(snapshot is snapshots[0] for snapshot in snapshots)
+    assert found["input_snapshot"]["contract_version"] == "bound contract"
 
 
 def test_plan_projection_omits_unselected_payloads_and_rechecks_selected_content(archive):
@@ -303,9 +349,11 @@ def test_plan_reads_reject_a_valid_record_bound_to_another_identity(archive):
     assert repository.get_plan("plan-a", fields=("strategy",)) == {"strategy": "minimize cost"}
     assert repository.get_plan("plan-a", fields=()) == {}
     with engine.begin() as connection:
-        reference = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == "plan-b"))
+        reference = connection.scalar(
+            select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_key("plan-b"))
+        )
         connection.execute(
-            PLANS.update().where(PLANS.c.plan_id == "plan-a").values(record_ref=reference)
+            PLANS.update().where(PLANS.c.plan_id == plan_key("plan-a")).values(record_ref=reference)
         )
     for fields in (None, ("plan_id", "strategy"), ("strategy",), ()):
         with pytest.raises(ValueError, match="Archived plan identity mismatch"):
@@ -372,7 +420,9 @@ def test_full_plan_read_batches_leaves_and_returns_detached_documents(archive):
     finally:
         event.remove(engine, "before_cursor_execute", executed)
     assert restored == original
-    assert len(statements) == 4
+    assert sum(statement.lstrip().startswith("SELECT") for statement in statements) == 4
+    if engine.dialect.name == "sqlite":
+        assert statements[0] == "BEGIN"
     restored["input_snapshot"]["problem"]["source_0"]["values"].append(999)
     assert repository.get_plan("plan-a") == original
 
@@ -469,11 +519,11 @@ def test_backend_control_projection_rejects_corrupt_leaf(archive):
             select(PARTS.c.value_ref)
             .join(PLANS, PLANS.c.record_ref == PARTS.c.owner)
             .where(
-                PLANS.c.plan_id == document["plan_id"],
+                PLANS.c.plan_id == plan_key(document["plan_id"]),
                 PARTS.c.field == "forecast_quality_controlled",
             )
         )
-        connection.execute(VALUES.update().where(VALUES.c.digest == reference).values(payload="[]"))
+        connection.execute(VALUES.update().where(VALUES.c.id == reference).values(payload="[]"))
     with pytest.raises(ValueError, match="control hash mismatch"):
         repository.controlled_entities([document["plan_id"]])
 
@@ -545,15 +595,19 @@ def test_control_projection_checks_retained_context_after_full_plan_removal(arch
     repository.save()
     with engine.begin() as connection:
         connection.execute(
-            ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id == "thinned").values(plan_id=None)
+            ACTIVATIONS.update()
+            .where(ACTIVATIONS.c.plan_id == plan_key("thinned"))
+            .values(plan_id=None)
         )
-        connection.execute(PLANS.delete().where(PLANS.c.plan_id == "thinned"))
+        connection.execute(PLANS.delete().where(PLANS.c.plan_id == plan_key("thinned")))
     assert repository.get_plan("thinned") is None
     assert repository.controlled_entities(["thinned", "current"]) == ["sensor.ev", "sensor.heat"]
 
     with engine.begin() as connection:
         connection.execute(
-            PLAN_CONTEXTS.update().where(PLAN_CONTEXTS.c.plan_id == "thinned").values(controls="[]")
+            PLAN_CONTEXTS.update()
+            .where(PLAN_CONTEXTS.c.plan_id == plan_key("thinned"))
+            .values(controls="[]")
         )
     with pytest.raises(ValueError, match="control hash mismatch"):
         repository.controlled_entities(["thinned", "current"])

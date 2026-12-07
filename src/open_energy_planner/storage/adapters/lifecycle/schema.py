@@ -7,7 +7,6 @@ from sqlalchemy import (
     Column,
     Double,
     ForeignKey,
-    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -27,6 +26,7 @@ AREA_LENGTH = 32
 SOURCE_ID_LENGTH = 128
 VERSION_LENGTH = 64
 REASON_LENGTH = 64
+ARCHIVE_ID = BigInteger().with_variant(Integer, "sqlite")
 
 SCHEMA = MetaData()
 
@@ -79,27 +79,35 @@ META = archive_table(
 )
 VALUES = archive_table(
     "oep_archive_values",
-    Column("digest", text_key(HASH_LENGTH), primary_key=True),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
     Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
 )
 RECORDS = archive_table(
-    "oep_archive_records", Column("digest", text_key(HASH_LENGTH), primary_key=True)
+    "oep_archive_records",
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
 )
 PARTS = archive_table(
     "oep_archive_parts",
-    Column("owner", text_key(HASH_LENGTH), ForeignKey(RECORDS.c.digest), primary_key=True),
+    Column("owner", ARCHIVE_ID, ForeignKey(RECORDS.c.id), primary_key=True),
     Column("field", text_key(FIELD_LENGTH), primary_key=True),
-    Column("value_ref", text_key(HASH_LENGTH), ForeignKey(VALUES.c.digest)),
-    Column("record_ref", text_key(HASH_LENGTH), ForeignKey(RECORDS.c.digest)),
+    Column("value_ref", ARCHIVE_ID, ForeignKey(VALUES.c.id)),
+    Column("record_ref", ARCHIVE_ID, ForeignKey(RECORDS.c.id)),
     CheckConstraint(
         "(value_ref IS NULL AND record_ref IS NOT NULL) OR (value_ref IS NOT NULL AND record_ref IS NULL)",
         name="oep_one_part_reference",
     ),
 )
+PLAN_IDENTITIES = archive_table(
+    "oep_plan_identities",
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("plan_id", text_key(IDENTITY_LENGTH), nullable=False, unique=True),
+)
 PLANS = archive_table(
     "oep_archive_plans",
-    Column("plan_id", text_key(IDENTITY_LENGTH), primary_key=True),
-    Column("record_ref", text_key(HASH_LENGTH), ForeignKey(RECORDS.c.digest), nullable=False),
+    Column("plan_id", ARCHIVE_ID, ForeignKey(PLAN_IDENTITIES.c.id), primary_key=True),
+    Column("record_ref", ARCHIVE_ID, ForeignKey(RECORDS.c.id), nullable=False),
     Column("generated_at", String(TIMESTAMP_LENGTH), nullable=False),
     Column("strategy", String(IDENTITY_LENGTH), nullable=False),
     Column("solution_status", String(IDENTITY_LENGTH), nullable=False),
@@ -112,11 +120,11 @@ STATE = archive_table(
     "oep_archive_state",
     Column("id", Integer, primary_key=True),
     Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
-    Column("plan_id", text_key(IDENTITY_LENGTH), ForeignKey(PLANS.c.plan_id)),
+    Column("plan_id", ARCHIVE_ID, ForeignKey(PLANS.c.plan_id)),
 )
 PLAN_CONTEXTS = archive_table(
     "oep_plan_contexts",
-    Column("plan_id", text_key(IDENTITY_LENGTH), primary_key=True),
+    Column("plan_id", ARCHIVE_ID, ForeignKey(PLAN_IDENTITIES.c.id), primary_key=True),
     Column("generated_at", String(TIMESTAMP_LENGTH), nullable=False),
     Column("controls", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
     Column("controls_hash", text_key(HASH_LENGTH), nullable=False),
@@ -202,15 +210,18 @@ SELECTION_TABLES = (PAIRS, ACTUALS, DECISIONS, COMPARISON_PAIRS, COMPARISON_DECI
 
 DOCUMENTS = archive_table(
     "oep_documents",
-    Column("namespace", text_key(IDENTITY_LENGTH), primary_key=True),
-    Column("name", text_key(IDENTITY_LENGTH), primary_key=True),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("namespace", text_key(IDENTITY_LENGTH), nullable=False),
+    Column("name", text_key(IDENTITY_LENGTH), nullable=False),
     Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    UniqueConstraint("namespace", "name"),
 )
 
 DOCUMENT_METADATA = archive_table(
     "oep_document_metadata",
-    Column("namespace", text_key(IDENTITY_LENGTH), primary_key=True),
-    Column("name", text_key(IDENTITY_LENGTH), primary_key=True),
+    Column(
+        "document_id", ARCHIVE_ID, ForeignKey(DOCUMENTS.c.id, ondelete="CASCADE"), primary_key=True
+    ),
     Column("created_at", String(TIMESTAMP_LENGTH), nullable=False),
     Column("identity", text_key(HASH_LENGTH)),
     Column("kind", String(AREA_LENGTH)),
@@ -219,97 +230,83 @@ Index(
     "oep_document_expiry",
     DOCUMENT_METADATA.c.kind,
     DOCUMENT_METADATA.c.created_at,
-    DOCUMENT_METADATA.c.namespace,
-    DOCUMENT_METADATA.c.name,
+    DOCUMENT_METADATA.c.document_id,
 )
-Index("oep_document_family", DOCUMENT_METADATA.c.namespace, DOCUMENT_METADATA.c.identity)
-
-DOCUMENT_LINK_ID = BigInteger().with_variant(Integer, "sqlite")
+Index("oep_document_family", DOCUMENT_METADATA.c.identity)
 
 DOCUMENT_LINK_OWNERS = archive_table(
     "oep_document_link_owners",
-    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
-    Column("owner_kind", text_key(AREA_LENGTH), nullable=False),
-    Column("owner_namespace", text_key(IDENTITY_LENGTH), nullable=False),
-    Column("owner_name", text_key(IDENTITY_LENGTH), nullable=False),
-    UniqueConstraint("owner_kind", "owner_namespace", "owner_name"),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("document_id", ARCHIVE_ID, ForeignKey(DOCUMENTS.c.id), unique=True),
+    Column("value_id", ARCHIVE_ID, ForeignKey(VALUES.c.id), unique=True),
+    CheckConstraint(
+        "(document_id IS NULL AND value_id IS NOT NULL) OR (document_id IS NOT NULL AND value_id IS NULL)",
+        name="oep_one_document_link_owner",
+    ),
 )
 DOCUMENT_LINK_TARGETS = archive_table(
     "oep_document_link_targets",
-    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
     Column("target_hash", text_key(HASH_LENGTH), nullable=False, unique=True),
 )
 DOCUMENT_LINKS = archive_table(
     "oep_document_links",
-    Column("owner_id", DOCUMENT_LINK_ID, ForeignKey(DOCUMENT_LINK_OWNERS.c.id), primary_key=True),
-    Column("target_id", DOCUMENT_LINK_ID, ForeignKey(DOCUMENT_LINK_TARGETS.c.id), primary_key=True),
+    Column("owner_id", ARCHIVE_ID, ForeignKey(DOCUMENT_LINK_OWNERS.c.id), primary_key=True),
+    Column("target_id", ARCHIVE_ID, ForeignKey(DOCUMENT_LINK_TARGETS.c.id), primary_key=True),
 )
 DOCUMENT_LINKS.dialect_options["sqlite"]["with_rowid"] = False
 Index("oep_document_incoming", DOCUMENT_LINKS.c.target_id, DOCUMENT_LINKS.c.owner_id)
 
 FORECAST_BLOCKS = archive_table(
     "oep_forecast_blocks",
-    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
     Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
     Column("full_bucket", BigInteger, index=True),
     Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
 )
 
-FORECAST_MANIFESTS = archive_table(
-    "oep_forecast_manifests",
-    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
-    Column("namespace", text_key(IDENTITY_LENGTH), nullable=False),
-    Column("name", text_key(IDENTITY_LENGTH), nullable=False),
-    UniqueConstraint("namespace", "name"),
-    ForeignKeyConstraint(
-        ("namespace", "name"), (DOCUMENTS.c.namespace, DOCUMENTS.c.name), ondelete="CASCADE"
-    ),
-)
-
 FORECAST_BLOCK_LINKS = archive_table(
     "oep_forecast_block_links",
     Column(
-        "manifest_id",
-        DOCUMENT_LINK_ID,
-        ForeignKey(FORECAST_MANIFESTS.c.id, ondelete="CASCADE"),
+        "document_id",
+        ARCHIVE_ID,
+        ForeignKey(DOCUMENTS.c.id, ondelete="CASCADE"),
         primary_key=True,
     ),
-    Column("block_id", DOCUMENT_LINK_ID, ForeignKey(FORECAST_BLOCKS.c.id), primary_key=True),
+    Column("block_id", ARCHIVE_ID, ForeignKey(FORECAST_BLOCKS.c.id), primary_key=True),
 )
 FORECAST_BLOCK_LINKS.dialect_options["sqlite"]["with_rowid"] = False
 Index("oep_forecast_block_owners", FORECAST_BLOCK_LINKS.c.block_id)
 
 ACTIVATIONS = archive_table(
     "oep_plan_activations",
-    Column("activated_at", String(TIMESTAMP_LENGTH), primary_key=True),
-    Column("plan_id", text_key(IDENTITY_LENGTH), ForeignKey(PLANS.c.plan_id)),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("activated_at", String(TIMESTAMP_LENGTH), nullable=False, unique=True),
+    Column("plan_id", ARCHIVE_ID, ForeignKey(PLANS.c.plan_id)),
     Column("enabled", Integer, nullable=False, server_default="1"),
     Column("context_hash", text_key(HASH_LENGTH), nullable=False, server_default=""),
 )
 ACTIVATION_CONTEXTS = archive_table(
     "oep_activation_contexts",
     Column(
-        "activated_at",
-        String(TIMESTAMP_LENGTH),
-        ForeignKey(ACTIVATIONS.c.activated_at),
+        "activation_id",
+        ARCHIVE_ID,
+        ForeignKey(ACTIVATIONS.c.id),
         primary_key=True,
     ),
-    Column(
-        "plan_id", text_key(IDENTITY_LENGTH), ForeignKey(PLAN_CONTEXTS.c.plan_id), nullable=False
-    ),
+    Column("plan_id", ARCHIVE_ID, ForeignKey(PLAN_CONTEXTS.c.plan_id), nullable=False),
 )
 SETTLEMENT_FRAMES = archive_table(
     "oep_settlement_frames",
-    Column("start", String(TIMESTAMP_LENGTH), primary_key=True),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("start", String(TIMESTAMP_LENGTH), nullable=False, unique=True),
     Column("end", String(TIMESTAMP_LENGTH), nullable=False),
     Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
 )
 SETTLEMENT_EVALUATIONS = archive_table(
     "oep_settlement_evaluations",
     Column("revision", text_key(HASH_LENGTH), primary_key=True),
-    Column(
-        "start", String(TIMESTAMP_LENGTH), ForeignKey(SETTLEMENT_FRAMES.c.start), primary_key=True
-    ),
+    Column("frame_id", ARCHIVE_ID, ForeignKey(SETTLEMENT_FRAMES.c.id), primary_key=True),
     Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
     *(
         Column(f"{scenario}_{key}", Double, nullable=False)
@@ -331,6 +328,7 @@ SETTLEMENT_EVALUATIONS = archive_table(
     Column("estimated", Integer, nullable=False),
     Column("duration_h", Double, nullable=False),
 )
+Index("oep_settlement_evaluation_frame", SETTLEMENT_EVALUATIONS.c.frame_id)
 SETTLEMENT_STATE = archive_table(
     "oep_settlement_state",
     Column("revision", text_key(HASH_LENGTH), primary_key=True),
@@ -338,7 +336,8 @@ SETTLEMENT_STATE = archive_table(
 )
 SAVINGS_DAYS = archive_table(
     "oep_savings_days",
-    Column("start", String(TIMESTAMP_LENGTH), primary_key=True),
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("start", String(TIMESTAMP_LENGTH), nullable=False, unique=True),
     Column("end", String(TIMESTAMP_LENGTH), nullable=False),
     Column("day", String(TIMESTAMP_LENGTH), nullable=False),
     Column("timezone", String(IDENTITY_LENGTH), nullable=False),
@@ -374,9 +373,7 @@ SAVINGS_DAYS = archive_table(
 Index("oep_savings_day_finalization", SAVINGS_DAYS.c.finalized_at, SAVINGS_DAYS.c.start)
 SAVINGS_CASH_DAYS = archive_table(
     "oep_savings_cash_days",
-    Column(
-        "start", String(TIMESTAMP_LENGTH), ForeignKey("oep_savings_days.start"), primary_key=True
-    ),
+    Column("day_id", ARCHIVE_ID, ForeignKey(SAVINGS_DAYS.c.id), primary_key=True),
     Column("end", String(TIMESTAMP_LENGTH), nullable=False),
     Column("day", String(TIMESTAMP_LENGTH), nullable=False),
     Column("currency", String(AREA_LENGTH), nullable=False),
@@ -390,9 +387,9 @@ SAVINGS_CASH_DAYS = archive_table(
 SAVINGS_UNCAPPED_DAYS = archive_table(
     "oep_savings_uncapped_days",
     Column(
-        "start",
-        String(TIMESTAMP_LENGTH),
-        ForeignKey(SAVINGS_DAYS.c.start, ondelete="CASCADE"),
+        "day_id",
+        ARCHIVE_ID,
+        ForeignKey(SAVINGS_DAYS.c.id, ondelete="CASCADE"),
         primary_key=True,
     ),
     Column("end", String(TIMESTAMP_LENGTH), nullable=False),

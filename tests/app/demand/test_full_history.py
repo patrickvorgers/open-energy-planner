@@ -31,7 +31,13 @@ def test_annual_import_validates_each_immutable_chunk_once(tmp_path, monkeypatch
             for hour in (0, 1)
         ),
     )
-    counts = {"chunk_reads": 0, "chunk_queries": 0, "normalizations": 0}
+    counts = {
+        "chunk_reads": 0,
+        "chunk_queries": 0,
+        "chunk_metadata_joins": 0,
+        "standalone_metadata_queries": 0,
+        "normalizations": 0,
+    }
     original_read, original_normalize = store.documents.read, importer._normalized_hours
 
     def read(name):
@@ -46,12 +52,19 @@ def test_annual_import_validates_each_immutable_chunk_once(tmp_path, monkeypatch
         return original_normalize(rows)
 
     def query(_connection, _cursor, statement, parameters, _context, _many):
-        """Count real SELECTs bound to a chunk, including its immutable existence check."""
+        """Count chunk lookups and separately detect metadata reads by numeric ID."""
+        sql = statement.lstrip().lower()
+        if not sql.startswith("select"):
+            return
+        if "from oep_document_metadata" in sql:
+            counts["standalone_metadata_queries"] += 1
         values = parameters.values() if isinstance(parameters, dict) else parameters
-        if statement.lstrip().upper().startswith("SELECT") and any(
+        if any(
             isinstance(value, str) and value.startswith("history-import-chunk-") for value in values
         ):
             counts["chunk_queries"] += 1
+            if "join oep_document_metadata" in sql:
+                counts["chunk_metadata_joins"] += 1
 
     monkeypatch.setattr(store.documents, "read", read)
     monkeypatch.setattr(importer, "_normalized_hours", normalize)
@@ -62,8 +75,13 @@ def test_annual_import_validates_each_immutable_chunk_once(tmp_path, monkeypatch
         event.remove(store.documents.engine, "before_cursor_execute", query)
     request.node.user_properties.append(("observed_import_counts", json.dumps(counts)))
     assert runtime.histories == {"sensor.house": history}
-    # Each immutable chunk also checks its indexed first-storage metadata once.
-    assert counts == {"chunk_reads": 3, "chunk_queries": 12, "normalizations": 6}
+    assert counts == {
+        "chunk_reads": 3,
+        "chunk_queries": 9,
+        "chunk_metadata_joins": 3,
+        "standalone_metadata_queries": 0,
+        "normalizations": 6,
+    }
 
 
 def test_consumer_import_resumes_without_activating_partial_years(tmp_path):

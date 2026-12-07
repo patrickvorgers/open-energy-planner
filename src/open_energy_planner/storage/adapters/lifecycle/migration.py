@@ -8,8 +8,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.storage.adapters.payloads import decode_payload
 
-from .schema import META, PLANS, SCHEMA, STATE
-from .schema_versions import SCHEMA_VERSION, read_schema_version
+from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
+from .schema_versions import (
+    SCHEMA_VERSION,
+    read_schema_version,
+    validate_archive_columns,
+)
 from .sqlalchemy import STATE_KEY, SqlPlanRepository
 
 MIGRATION_BATCH_ROWS = 250
@@ -35,12 +39,11 @@ def _distinct_databases(source, target):
         raise ValueError("Source and target archive resolve to the same database")
 
 
-def _batches(connection, table):
+def _batches(connection, table, *, statement=None):
     """Read stable primary-key ordered batches without holding an entire archive in memory."""
+    query = select(table) if statement is None else statement
     result = connection.execute(
-        select(table)
-        .order_by(*table.primary_key.columns)
-        .execution_options(yield_per=MIGRATION_BATCH_ROWS)
+        query.order_by(*table.primary_key.columns).execution_options(yield_per=MIGRATION_BATCH_ROWS)
     ).mappings()
     try:
         while rows := result.fetchmany(MIGRATION_BATCH_ROWS):
@@ -114,10 +117,15 @@ def _copy_and_verify(original, destination, tables, progress=None):
 
 def _verify_original_plans(source):
     """Verify each original record from its catalogue reference without initializing the source."""
+    statement = select(PLAN_IDENTITIES.c.plan_id, PLANS.c.record_ref).select_from(
+        PLANS.outerjoin(PLAN_IDENTITIES)
+    )
     # The MySQL and MariaDB streaming catalogue cursor owns its connection until exhausted.
     with source.connect() as catalogue, source.connect() as records:
-        for batch in _batches(catalogue, PLANS):
+        for batch in _batches(catalogue, PLANS, statement=statement):
             for row in batch:
+                if row["plan_id"] is None:
+                    raise ValueError("Archived plan identity missing")
                 try:
                     SqlPlanRepository._read_referenced_plan(
                         records, row["plan_id"], row["record_ref"]
@@ -145,11 +153,13 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     if overwrite_target is not True:
         raise ValueError("Migration requires explicit target-overwrite permission")
     try:
-        if not all(inspect(source).has_table(table.name) for table in SCHEMA.sorted_tables):
+        source_tables = set(inspect(source).get_table_names())
+        if not SCHEMA.tables.keys() <= source_tables:
             raise ValueError("Source archive schema is incomplete")
         with source.connect() as connection:
             if read_schema_version(connection) != SCHEMA_VERSION:
                 raise ValueError("Unsupported source archive schema")
+            validate_archive_columns(connection, source_tables)
             state_payload = connection.scalar(
                 select(STATE.c.payload).where(STATE.c.id == STATE_KEY)
             )
@@ -157,6 +167,8 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
                 raise ValueError("Source archive has no application state")
             if not isinstance(json.loads(decode_payload(state_payload)), dict):
                 raise TypeError("Source archive application state must be an object")
+        with target.connect() as connection:
+            validate_archive_columns(connection, set(inspect(connection).get_table_names()))
         _distinct_databases(source, target)
         # Check original content before destructive target DDL. Never optimize or repair it.
         _verify_original_plans(source)

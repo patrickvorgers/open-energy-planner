@@ -10,7 +10,11 @@ import pytest
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
-from tests.database.support.history_datasets import retained_evaluation, settlement_batches
+from tests.database.support.history_datasets import (
+    retained_evaluation,
+    seed_settlement_rows,
+    settlement_batches,
+)
 from tests.database.support.query_evidence import executed_sql, query_count
 
 
@@ -311,11 +315,6 @@ def test_sparse_multi_year_query_preserves_year_bounds_and_bounded_details(settl
     """Ninety-seven quarters inside 2023 exclude both neighbors and retain the detail and calendar limits."""
     from datetime import UTC, datetime
 
-    from open_energy_planner.savings.storage.adapters.sqlalchemy import (
-        SETTLEMENT_EVALUATIONS,
-        SETTLEMENT_FRAMES,
-    )
-
     runtime, _store, docs, engine, _plans = settlement
     head, sample = retained_evaluation(docs)
     windows = [
@@ -331,8 +330,7 @@ def test_sparse_multi_year_query_preserves_year_bounds_and_bounded_details(settl
             frames.extend(frame_rows)
             evaluations.extend(evaluation_rows)
     with engine.begin() as connection:
-        connection.execute(SETTLEMENT_FRAMES.insert(), frames)
-        connection.execute(SETTLEMENT_EVALUATIONS.insert(), evaluations)
+        seed_settlement_rows(connection, frames, evaluations)
 
     with executed_sql(engine) as annual_sql:
         result = runtime.overview(

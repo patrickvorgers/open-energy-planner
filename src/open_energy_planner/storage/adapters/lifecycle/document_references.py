@@ -3,20 +3,20 @@
 import json
 import re
 from datetime import UTC, datetime
-from itertools import batched, filterfalse
+from itertools import batched
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
+from .archive_ids import intern_archive_ids, next_archive_id
 from .schema import (
     DOCUMENT_LINK_OWNERS,
     DOCUMENT_LINK_TARGETS,
     DOCUMENT_LINKS,
     DOCUMENT_METADATA,
+    DOCUMENTS,
 )
 
 REFERENCE_PATTERN = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
-DOCUMENT_OWNER = "document"
-VALUE_OWNER = "value"
 VALUE_REFERENCE_BATCH_ROWS = 128
 EXPIRING_KINDS = (
     "forecast",
@@ -87,59 +87,22 @@ def inline_native_weights(value):
     return False
 
 
-def next_archive_id(connection, table):
-    """Allocate above the greatest live ID under the shared writer guard.
-
-    IDs are private and can be copied to any backend without resetting a sequence.
-    """
-    return (connection.scalar(select(func.max(table.c.id))) or 0) + 1
-
-
-def _owner_index(connection, kind, namespace, names):
-    """Resolve bounded owner keys and their current edges in one indexed lookup."""
+def _owner_index(connection, reference, ids):
+    """Read the present outgoing links for a bounded set of numeric owner keys."""
     owners = DOCUMENT_LINK_OWNERS.c
     targets = DOCUMENT_LINK_TARGETS.c
     source = DOCUMENT_LINK_OWNERS.outerjoin(DOCUMENT_LINKS).outerjoin(DOCUMENT_LINK_TARGETS)
     rows = connection.execute(
-        select(owners.owner_name, owners.id, targets.id, targets.target_hash)
+        select(reference, owners.id, targets.id, targets.target_hash)
         .select_from(source)
-        .where(
-            owners.owner_kind == kind,
-            owners.owner_namespace == namespace,
-            owners.owner_name.in_(names),
-        )
+        .where(reference.in_(ids))
     )
     existing = {}
-    for name, owner_id, target_id, target_hash in rows:
-        _, hashes = existing.setdefault(name, (owner_id, {}))
+    for reference_id, owner_id, target_id, target_hash in rows:
+        _, hashes = existing.setdefault(reference_id, (owner_id, {}))
         if target_id is not None:
             hashes[target_hash] = target_id
     return existing
-
-
-def _target_ids(connection, hashes):
-    """Intern distinct target hashes in bounded statements."""
-    targets = DOCUMENT_LINK_TARGETS.c
-    ids = {}
-    ordered_hashes = sorted(hashes)
-    for batch in batched(ordered_hashes, VALUE_REFERENCE_BATCH_ROWS):
-        ids.update(
-            connection.execute(
-                select(targets.target_hash, targets.id).where(targets.target_hash.in_(batch))
-            ).all()
-        )
-    missing = list(filterfalse(ids.__contains__, ordered_hashes))
-    if not missing:
-        return ids
-    first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
-    additions = zip(missing, range(first, first + len(missing)), strict=True)
-    for batch in batched(additions, VALUE_REFERENCE_BATCH_ROWS):
-        connection.execute(
-            DOCUMENT_LINK_TARGETS.insert(),
-            [{"id": target_id, "target_hash": target} for target, target_id in batch],
-        )
-        ids.update(batch)
-    return ids
 
 
 def _forget_unused_targets(connection, target_ids):
@@ -156,9 +119,9 @@ def _forget_unused_targets(connection, target_ids):
         )
 
 
-def _replace_links(connection, kind, namespace, references):
+def _replace_links(connection, reference, references):
     """Replace a bounded set of owners and retain only dictionaries used by live edges."""
-    existing = _owner_index(connection, kind, namespace, tuple(references))
+    existing = _owner_index(connection, reference, tuple(references))
     changed = {}
     owners = {}
     old_targets = set()
@@ -179,11 +142,11 @@ def _replace_links(connection, kind, namespace, references):
         connection.execute(
             DOCUMENT_LINKS.delete().where(DOCUMENT_LINKS.c.owner_id.in_(owners.values()))
         )
-    used_targets = _write_links(connection, kind, namespace, changed, owners)
+    used_targets = _write_links(connection, reference, changed, owners)
     _forget_unused_targets(connection, old_targets.difference(used_targets))
 
 
-def _write_links(connection, kind, namespace, references, owners):
+def _write_links(connection, reference, references, owners):
     """Persist changed links and return the target IDs they still reference."""
     missing = [name for name, hashes in references.items() if hashes and name not in owners]
     if missing:
@@ -194,9 +157,7 @@ def _write_links(connection, kind, namespace, references, owners):
             [
                 {
                     "id": owner_id,
-                    "owner_kind": kind,
-                    "owner_namespace": namespace,
-                    "owner_name": name,
+                    reference.name: name,
                 }
                 for name, owner_id in additions.items()
             ],
@@ -207,7 +168,12 @@ def _write_links(connection, kind, namespace, references, owners):
         connection.execute(
             DOCUMENT_LINK_OWNERS.delete().where(DOCUMENT_LINK_OWNERS.c.id.in_(empty))
         )
-    targets = _target_ids(connection, set().union(*references.values()))
+    targets, _ = intern_archive_ids(
+        connection,
+        DOCUMENT_LINK_TARGETS,
+        DOCUMENT_LINK_TARGETS.c.target_hash,
+        sorted(set().union(*references.values())),
+    )
     rows = (
         {"owner_id": owners[name], "target_id": targets[target]}
         for name, hashes in references.items()
@@ -218,40 +184,49 @@ def _write_links(connection, kind, namespace, references, owners):
     return targets.values()
 
 
-def _document_metadata(namespace, name, value, now):
+def _document_metadata(document_id, namespace, name, value, now):
     """Describe the age and family assigned to a document on its first index write."""
     kind, identity = archive_family(namespace, name)
     if namespace == "demand" and inline_native_weights(value):
         kind, identity = None, None
     return {
-        "namespace": namespace,
-        "name": name,
+        "document_id": document_id,
         "created_at": utc_stamp(datetime.now(UTC) if now is None else now),
         "identity": identity,
         "kind": kind,
     }
 
 
-def index_document(connection, namespace, name, value, now=None, *, metadata_exists=None):
-    """Keep first-storage age and current outgoing links atomic with a document write.
+def document_ids(connection, namespace, names):
+    """Resolve validated logical names once for numeric joins, writes and deletes."""
+    return dict(
+        connection.execute(
+            select(DOCUMENTS.c.name, DOCUMENTS.c.id).where(
+                DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
+            )
+        ).all()
+    )
 
-    Embedded model timestamps cannot establish when the archive was saved.
-    Mutable pointers retain their first-storage age but are never expiry candidates.
-    A caller may supply a presence check from the same serialized writer transaction.
-    """
+
+def index_document(
+    connection, namespace, name, value, now=None, *, document_id=None, metadata_exists=None
+):
+    """Keep first-storage age and current outgoing links atomic with a document write."""
+    if document_id is None:
+        document_id = document_ids(connection, namespace, (name,))[name]
     if metadata_exists is None:
-        key = (DOCUMENT_METADATA.c.namespace == namespace) & (DOCUMENT_METADATA.c.name == name)
-        metadata_exists = connection.scalar(select(DOCUMENT_METADATA.c.name).where(key)) is not None
+        key = DOCUMENT_METADATA.c.document_id == document_id
+        metadata_exists = (
+            connection.scalar(select(DOCUMENT_METADATA.c.document_id).where(key)) is not None
+        )
     if not metadata_exists:
         connection.execute(
-            DOCUMENT_METADATA.insert(), _document_metadata(namespace, name, value, now)
+            DOCUMENT_METADATA.insert(),
+            _document_metadata(document_id, namespace, name, value, now),
         )
-    _replace_links(connection, DOCUMENT_OWNER, namespace, {name: reference_hashes(value)})
-
-
-def index_value(connection, digest, value):
-    """Protect document references held by one shared original-plan JSON leaf."""
-    _replace_links(connection, VALUE_OWNER, "", {digest: reference_hashes(value)})
+    _replace_links(
+        connection, DOCUMENT_LINK_OWNERS.c.document_id, {document_id: reference_hashes(value)}
+    )
 
 
 def index_plan_values(connection, values):
@@ -259,23 +234,19 @@ def index_plan_values(connection, values):
     for owners in batched(values, VALUE_REFERENCE_BATCH_ROWS):
         _replace_links(
             connection,
-            VALUE_OWNER,
-            "",
-            {digest: reference_hashes(json.loads(payload)) for digest, payload in owners},
+            DOCUMENT_LINK_OWNERS.c.value_id,
+            {value_id: reference_hashes(json.loads(payload)) for value_id, payload in owners},
         )
 
 
-def forget_documents(connection, namespace, names):
-    """Remove a bounded set of deleted document owners and their first-storage metadata."""
-    for batch in batched(names, VALUE_REFERENCE_BATCH_ROWS):
-        _replace_links(connection, DOCUMENT_OWNER, namespace, {name: set() for name in batch})
-        connection.execute(
-            DOCUMENT_METADATA.delete().where(
-                DOCUMENT_METADATA.c.namespace == namespace, DOCUMENT_METADATA.c.name.in_(batch)
-            )
+def forget_documents(connection, ids):
+    """Release outgoing links and unused target IDs before deleting their documents."""
+    for batch in batched(ids, VALUE_REFERENCE_BATCH_ROWS):
+        _replace_links(
+            connection, DOCUMENT_LINK_OWNERS.c.document_id, dict.fromkeys(batch, frozenset())
         )
 
 
-def forget_plan_value_page(connection, identities):
+def forget_plan_value_page(connection, ids):
     """Release the references of one bounded page of unreachable plan leaves."""
-    _replace_links(connection, VALUE_OWNER, "", {identity: set() for identity in identities})
+    _replace_links(connection, DOCUMENT_LINK_OWNERS.c.value_id, dict.fromkeys(ids, frozenset()))

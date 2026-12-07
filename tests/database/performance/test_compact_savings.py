@@ -10,9 +10,14 @@ from sqlalchemy import func, select
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.model import CASH_COMPONENTS, CASH_POLICY_VERSION
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
+    intern_archive_ids,
+    next_archive_id,
+)
 from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     PARTS,
+    PLAN_IDENTITIES,
     PLANS,
     RECORDS,
     SAVINGS_DAYS,
@@ -79,8 +84,17 @@ def _seed_daily_reports(engine, first, end):
     with engine.begin() as connection:
         for reports in batched(_daily_reports(first, end), 128):
             details, summaries = zip(*(_daily_rows(report) for report in reports), strict=True)
-            connection.execute(SAVINGS_DAYS.insert(), list(details))
-            connection.execute(SAVINGS_UNCAPPED_DAYS.insert(), list(summaries))
+            first = next_archive_id(connection, SAVINGS_DAYS)
+            connection.execute(
+                SAVINGS_DAYS.insert(),
+                [{"id": key, **row} for key, row in enumerate(details, first)],
+            )
+            for row in summaries:
+                row.pop("start")
+            connection.execute(
+                SAVINGS_UNCAPPED_DAYS.insert(),
+                [{"day_id": key, **row} for key, row in enumerate(summaries, first)],
+            )
 
 
 def _daily_rows(report):
@@ -182,25 +196,27 @@ def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement)
         for index in range(128)
     }
     with engine.begin() as connection:
-        known = set(connection.scalars(select(VALUES.c.digest)))
-        rows = [
-            {"digest": identity, "payload": payload}
-            for identity, payload in {**values, **orphans}.items()
-            if identity not in known
-        ]
-        for offset in range(0, len(rows), 256):
-            connection.execute(VALUES.insert(), rows[offset : offset + 256])
-        connection.execute(RECORDS.insert().values(digest=root))
+        ids, _ = intern_archive_ids(
+            connection,
+            VALUES,
+            VALUES.c.digest,
+            {**values, **orphans},
+            new_fields=lambda key: {"payload": values[key] if key in values else orphans[key]},
+        )
+        root_id = next_archive_id(connection, RECORDS)
+        connection.execute(RECORDS.insert().values(id=root_id, digest=root))
+        plan_id = next_archive_id(connection, PLAN_IDENTITIES)
+        connection.execute(PLAN_IDENTITIES.insert().values(id=plan_id, plan_id=document["plan_id"]))
         parts = [
-            {"owner": root, "field": field, "value_ref": digest(value), "record_ref": None}
+            {"owner": root_id, "field": field, "value_ref": ids[digest(value)], "record_ref": None}
             for field, value in document.items()
         ]
         for offset in range(0, len(parts), 256):
             connection.execute(PARTS.insert(), parts[offset : offset + 256])
         connection.execute(
             PLANS.insert().values(
-                plan_id=document["plan_id"],
-                record_ref=root,
+                plan_id=plan_id,
+                record_ref=root_id,
                 generated_at="2026-10-01T00:00:00.000000+00:00",
                 strategy="minimize cost",
                 solution_status="optimal",
@@ -210,7 +226,9 @@ def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement)
     with engine.begin() as connection:
         assert collect_blocks(connection) == 128
         assert (
-            connection.scalar(select(func.count()).select_from(PARTS).where(PARTS.c.owner == root))
+            connection.scalar(
+                select(func.count()).select_from(PARTS).where(PARTS.c.owner == root_id)
+            )
             == 50004
         )
         assert (

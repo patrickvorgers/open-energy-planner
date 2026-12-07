@@ -29,10 +29,12 @@ from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.runtime import SETTLEMENT_RECORDER_DELAY
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import END, START, contract, problem
 from tests.custom_component.support.chain import TOKEN, running_chain, setup_energy
+from tests.database.support.plan_identity import plan_key
 
 IMPORT = "sensor.settlement_import"
 DISCHARGE = "sensor.settlement_discharge"
@@ -96,7 +98,11 @@ def _seed_archive(repository):
     repository.save()
     with repository.engine.begin() as connection:
         connection.execute(
-            ACTIVATIONS.insert().values(activated_at=stamp(START), plan_id=document["plan_id"])
+            ACTIVATIONS.insert().values(
+                id=next_archive_id(connection, ACTIVATIONS),
+                activated_at=stamp(START),
+                plan_id=plan_key(document["plan_id"]),
+            )
         )
         retain(
             connection,

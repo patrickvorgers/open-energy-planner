@@ -12,14 +12,11 @@ from itertools import batched, groupby, pairwise
 
 from sqlalchemy import select
 
-from open_energy_planner.storage.adapters.lifecycle.document_references import (
-    archive_family,
-    next_archive_id,
-)
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
+from open_energy_planner.storage.adapters.lifecycle.document_references import archive_family
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     FORECAST_BLOCK_LINKS,
     FORECAST_BLOCKS,
-    FORECAST_MANIFESTS,
 )
 from open_energy_planner.storage.adapters.payloads import (
     MAX_COMPRESSED_JSON_BYTES,
@@ -386,57 +383,38 @@ def _owner_links(connection, owner_id):
     return set(
         connection.scalars(
             select(FORECAST_BLOCK_LINKS.c.block_id).where(
-                FORECAST_BLOCK_LINKS.c.manifest_id == owner_id
+                FORECAST_BLOCK_LINKS.c.document_id == owner_id
             )
         )
     )
 
 
-def replace_forecast_links(connection, namespace, name, block_ids):
+def replace_forecast_links(connection, document_id, block_ids):
     """Keep ownership synchronized with the document and reclaim replaced blocks."""
-    table = FORECAST_MANIFESTS
-    key = (table.c.namespace == namespace) & (table.c.name == name)
-    owner_id = connection.scalar(select(table.c.id).where(key))
-    if owner_id is None and not block_ids:
-        return
-    if owner_id is None:
-        owner_id = next_archive_id(connection, table)
-        connection.execute(table.insert().values(id=owner_id, namespace=namespace, name=name))
-        previous = set()
-    else:
-        previous = _owner_links(connection, owner_id)
+    previous = _owner_links(connection, document_id)
     removed = previous - block_ids
     added = block_ids - previous
     if added:
         connection.execute(
             FORECAST_BLOCK_LINKS.insert(),
-            [{"manifest_id": owner_id, "block_id": block_id} for block_id in sorted(added)],
+            [{"document_id": document_id, "block_id": block_id} for block_id in sorted(added)],
         )
-    if not block_ids:
-        # Deleting the manifest cascades to its own links before orphan collection.
-        connection.execute(table.delete().where(table.c.id == owner_id))
-    else:
+    links = FORECAST_BLOCK_LINKS
+    key = links.c.document_id == document_id
+    if not block_ids and removed:
+        connection.execute(links.delete().where(key))
+    elif removed:
         for batch in batched(sorted(removed), BATCH_IDS):
-            connection.execute(
-                FORECAST_BLOCK_LINKS.delete().where(
-                    FORECAST_BLOCK_LINKS.c.manifest_id == owner_id,
-                    FORECAST_BLOCK_LINKS.c.block_id.in_(batch),
-                )
-            )
+            connection.execute(links.delete().where(key, links.c.block_id.in_(batch)))
     collect_unused_forecast_blocks(connection, removed)
 
 
-def forecast_block_ids(connection, namespace, names):
+def forecast_block_ids(connection, document_ids):
     """Capture affected block IDs before deleting a bounded family of documents."""
-    eligible = [name for name in names if archive_has_blocks(namespace, name)]
-    if not eligible:
-        return set()
-    manifests = FORECAST_MANIFESTS
-    links = FORECAST_BLOCK_LINKS
     return set(
         connection.scalars(
-            select(links.c.block_id)
-            .select_from(manifests.join(links))
-            .where(manifests.c.namespace == namespace, manifests.c.name.in_(eligible))
+            select(FORECAST_BLOCK_LINKS.c.block_id).where(
+                FORECAST_BLOCK_LINKS.c.document_id.in_(document_ids)
+            )
         )
     )

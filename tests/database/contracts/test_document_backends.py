@@ -22,6 +22,7 @@ from open_energy_planner.storage.adapters.documents import (
     SqlDocuments,
 )
 from open_energy_planner.storage.adapters.lifecycle import sqlalchemy as archive_adapter
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_references import index_document
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
@@ -41,6 +42,7 @@ from tests.app.contract.test_contract_prices import NOW, contract, price_series
 from tests.app.demand.test_demand import config
 from tests.app.solar.support import plant
 from tests.database.support.backends import BACKENDS
+from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.reference_links import LINK_ROWS
 
 
@@ -613,7 +615,10 @@ def test_compressed_and_original_documents_share_all_read_paths(archive):
         assert len(encoded) < len(json.dumps(original)) / 4
         connection.execute(
             DOCUMENTS.insert().values(
-                namespace="planning", name="compression-old", payload=json.dumps(original)
+                id=next_archive_id(connection, DOCUMENTS),
+                namespace="planning",
+                name="compression-old",
+                payload=json.dumps(original),
             )
         )
     reopened = SqlDocuments(engine, "planning")
@@ -641,9 +646,7 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
     missing, bad_payload = names[0], names[ARCHIVE_BATCH_ROWS]
     missing_metadata, wrong_links = names[-2:]
     damages = {missing, bad_payload, missing_metadata, wrong_links}
-    metadata_key = (DOCUMENT_METADATA.c.namespace == documents.namespace) & (
-        DOCUMENT_METADATA.c.name == missing_metadata
-    )
+    metadata_key = document_metadata_key(missing_metadata, documents.namespace)
     link_key = (
         (LINK_ROWS.c.owner_kind == "document")
         & (LINK_ROWS.c.owner_namespace == documents.namespace)
@@ -662,7 +665,11 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
     def index_state():
         with engine.connect() as connection:
             return (
-                connection.scalar(select(DOCUMENT_METADATA.c.name).where(metadata_key)),
+                connection.scalar(
+                    select(DOCUMENTS.c.name)
+                    .select_from(DOCUMENT_METADATA.join(DOCUMENTS))
+                    .where(metadata_key)
+                ),
                 set(connection.scalars(select(LINK_ROWS.c.target_hash).where(link_key))),
             )
 

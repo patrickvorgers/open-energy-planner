@@ -8,6 +8,7 @@ from threading import Event, current_thread
 from sqlalchemy import event, select
 
 from open_energy_planner.storage.adapters.lifecycle import transactions
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.retention import thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
@@ -20,6 +21,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     digest,
 )
 from tests.app.savings.support.scenarios import START
+from tests.database.support.plan_identity import plan_key
 from tests.database.support.writer_guard import observe_guard
 
 
@@ -56,7 +58,11 @@ def test_publication_cannot_lose_a_known_leaf_to_concurrent_collection(settlemen
         "extra": leaf,
     }
     with engine.begin() as connection:
-        connection.execute(VALUES.insert().values(digest=digest(leaf), payload=canonical(leaf)))
+        connection.execute(
+            VALUES.insert().values(
+                id=next_archive_id(connection, VALUES), digest=digest(leaf), payload=canonical(leaf)
+            )
+        )
     documents.write("retention.json", {"garbage_pending": True})
     probe = observe_guard(engine, monkeypatch, "collector")
     read_known, release_publication, collector_started, collector_finished = (
@@ -120,7 +126,9 @@ def test_publication_cannot_lose_a_known_leaf_to_concurrent_collection(settlemen
     assert plans.get_plan("concurrent-publication") == document
     assert plans.get_plan("original-plan") == original
     with engine.connect() as connection:
-        assert connection.scalar(select(STATE.c.plan_id)) == "concurrent-publication"
+        assert connection.scalar(select(STATE.c.plan_id)) == connection.scalar(
+            select(plan_key("concurrent-publication"))
+        )
         assert connection.scalar(
             select(VALUES.c.payload).where(VALUES.c.digest == digest(leaf))
         ) == canonical(leaf)

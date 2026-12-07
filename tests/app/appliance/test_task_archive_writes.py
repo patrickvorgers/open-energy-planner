@@ -12,6 +12,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENTS,
 )
 from tests.app.appliance.support import ENTITY, NOW, POWER, readings
+from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.reference_links import LINK_ROWS
 
 REFERENCE = "a" * 64
@@ -120,7 +121,7 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
     documents = service.documents
     archived = documents.read(key)
     document_key = (DOCUMENTS.c.namespace == "planning") & (DOCUMENTS.c.name == key)
-    metadata_key = (DOCUMENT_METADATA.c.namespace == "planning") & (DOCUMENT_METADATA.c.name == key)
+    metadata_key = document_metadata_key(key, "planning")
     link_key = (
         (LINK_ROWS.c.owner_kind == "document")
         & (LINK_ROWS.c.owner_namespace == "planning")
@@ -147,7 +148,11 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
         with documents.engine.connect() as connection:
             return (
                 connection.scalar(select(DOCUMENTS.c.payload).where(document_key)),
-                connection.scalar(select(DOCUMENT_METADATA.c.name).where(metadata_key)),
+                connection.scalar(
+                    select(DOCUMENTS.c.name)
+                    .select_from(DOCUMENT_METADATA.join(DOCUMENTS))
+                    .where(metadata_key)
+                ),
                 list(connection.scalars(select(LINK_ROWS.c.target_hash).where(link_key))),
             )
 
