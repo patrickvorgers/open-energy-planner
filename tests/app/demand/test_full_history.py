@@ -59,7 +59,9 @@ def test_annual_import_validates_each_immutable_chunk_once(tmp_path, monkeypatch
         if "from oep_document_metadata" in sql:
             counts["standalone_metadata_queries"] += 1
         values = parameters.values() if isinstance(parameters, dict) else parameters
-        if any(isinstance(value, str) and value.startswith("history-import-chunk-") for value in values):
+        if any(
+            isinstance(value, str) and value.startswith("history-import-chunk-") for value in values
+        ):
             counts["chunk_queries"] += 1
             if "join oep_document_metadata" in sql:
                 counts["chunk_metadata_joins"] += 1
