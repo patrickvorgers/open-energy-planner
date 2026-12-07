@@ -23,7 +23,6 @@ from .schedules import SCHEDULE_TOOLS, ScheduleTools
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL = "2025-03-26"
 INPUT_LIMIT_BYTES = 16 * BYTES_PER_KIB
-_OUTPUT_LIMIT_BYTES = 32 * BYTES_PER_KIB
 _EMPTY_SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
 _PLANNING_TOOLS = (
     {
@@ -142,10 +141,7 @@ def _tool_result(content=None, *, error=None):
     if error is not None:
         return {"content": [{"type": "text", "text": error}], "isError": True}
     body = json.dumps(content, ensure_ascii=True, allow_nan=False)
-    result = {"content": [{"type": "text", "text": body}], "structuredContent": content}
-    if len(json.dumps(result, ensure_ascii=True)) > _OUTPUT_LIMIT_BYTES:
-        return _tool_result(error="OEP evidence exceeds the response limit.")
-    return result
+    return {"content": [{"type": "text", "text": body}], "structuredContent": content}
 
 
 def _public_read_error(error):
