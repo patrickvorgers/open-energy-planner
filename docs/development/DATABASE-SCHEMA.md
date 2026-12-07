@@ -568,15 +568,15 @@ and batches its numeric link and metadata cleanup before committing.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Signed BigInteger, PK | Private block identity allocated above the greatest live identity while holding the archive writer guard. |
-| `digest` | String(64), unique | SHA-256 of the canonical uncompressed array. Exact interval arrays and identical model selection records reuse one row. |
-| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks and model selection records have no slice lookup bucket. |
-| `payload` | Binary | Original ordered interval rows or an array containing one model selection record, encoded as UTF-8 JSON or a smaller gzip member. |
+| `digest` | String(64), unique | SHA-256 of the canonical uncompressed array. Identical interval arrays, model selection records and solar replay weather cohorts reuse one row. |
+| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks, model selections and solar replay weather cohorts have no slice lookup bucket. |
+| `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references. Encoded as UTF-8 JSON or a smaller gzip member. |
 
 ### `oep_forecast_block_links`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast document. Document deletion cascades to its block links. |
+| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast or solar replay fit document. Document deletion cascades to its block links. |
 | `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
 
 The link table records ownership once per document and block. The document
@@ -611,6 +611,14 @@ one dictionary. The existing document and block links keep each record until
 its final forecast owner expires or is deleted. This format needs no new table
 or schema version. Previously archived inline model selection remains readable.
 Existing inline forecast payloads remain readable after transferring the SQL archive.
+
+Solar `historical-fit-<hash>.json` documents share identical nonempty
+`run_references` lists in this envelope. Each fit retains its original ordered
+list, including repeated entries, and all original document and weather
+dependencies. Repacking historical fits and inline solar forecasts is an offline
+maintenance operation on a separate archive. It verifies decoded documents against
+their originals and preserves document IDs, metadata and evidence links. Compare
+SQLite sizes after `VACUUM` on both copies so free pages do not inflate the result.
 
 Solar `training-current-<binding>.json` selects a durable daily training attempt
 and last usable same-binding report. Its fields are `binding`, HA-local `day`,

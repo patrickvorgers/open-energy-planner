@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.storage.adapters.forecast_blocks import (
     FORECAST_PAYLOAD_PREFIX,
     archive_has_blocks,
+    archive_shares_weather_runs,
     collect_unused_forecast_blocks,
     forecast_block_ids,
     iter_unpacked_documents,
@@ -179,6 +180,7 @@ class SqlDocuments:
                     document,
                     share_selection=self.namespace == "demand"
                     and name.startswith("consumer-forecast-"),
+                    share_weather_runs=archive_shares_weather_runs(self.namespace, name),
                 )
             else:
                 payload = encode_payload(serialized)

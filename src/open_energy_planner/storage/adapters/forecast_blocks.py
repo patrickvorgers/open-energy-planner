@@ -1,4 +1,4 @@
-"""Store exact forecast intervals and model selection evidence in shared blocks."""
+"""Store exact forecast intervals and model evidence in shared blocks."""
 
 import gzip
 import json
@@ -30,13 +30,25 @@ BLOCK_SECONDS = 6 * 3600
 BLOCK_COMPRESSION_LEVEL = 6
 BATCH_IDS = 128
 SERIES_FIELDS = {"steps", "energies"}
-ARCHIVE_KINDS = {("solar", "forecast"), ("demand", "forecast"), ("demand", "consumer-forecast")}
+SOLAR_FIT_KIND = "historical-fit"
+ARCHIVE_KINDS = {
+    ("solar", "forecast"),
+    ("solar", SOLAR_FIT_KIND),
+    ("demand", "forecast"),
+    ("demand", "consumer-forecast"),
+}
 
 
 def archive_has_blocks(namespace, name):
     """Match only the immutable forecast types that own block storage."""
     kind, _ = archive_family(namespace, name)
     return (namespace, kind) in ARCHIVE_KINDS
+
+
+def archive_shares_weather_runs(namespace, name):
+    """Recognize the immutable solar replay fits that share exact weather cohorts."""
+    kind, _ = archive_family(namespace, name)
+    return namespace == "solar" and kind == SOLAR_FIT_KIND
 
 
 def _json(value):
@@ -227,9 +239,7 @@ def _extract(value, path, series, share_selection):
     """Record block paths explicitly without placing markers in forecast values."""
     if isinstance(value, dict):
         if share_selection and _selection_path(path):
-            row = _json(value)
-            raw = ("[" + row + "]").encode()
-            series.append((path, (_Block(None, (row,), False, raw, sha256(raw).hexdigest()),)))
+            series.append((path, (_shared_rows([value]),)))
             return None
         return {
             key: _extract(item, (*path, key), series, share_selection)
@@ -246,15 +256,35 @@ def _extract(value, path, series, share_selection):
     ]
 
 
+def _shared_rows(value):
+    """Encode an ordered array without an interval bucket or slice lookup."""
+    rows = tuple(map(_json, value))
+    raw = ("[" + ",".join(rows) + "]").encode()
+    return _Block(None, rows, False, raw, sha256(raw).hexdigest())
+
+
+def _extract_weather_runs(value, series):
+    """Share only a nonempty original run list, keeping its order and duplicates."""
+    runs = value.get("run_references") if isinstance(value, dict) else None
+    if not isinstance(runs, list) or not runs or not all(isinstance(run, str) for run in runs):
+        return value
+    series.append((("run_references",), (_shared_rows(runs),)))
+    return {**value, "run_references": None}
+
+
 def _block_id(reference):
     """Read the numeric address from a full-block reference or slice."""
     return reference if type(reference) is int else reference[0]
 
 
-def pack_forecast(connection, value, *, share_selection=False):
-    """Encode forecast arrays and optionally share exact model selection records."""
+def pack_forecast(connection, value, *, share_selection=False, share_weather_runs=False):
+    """Encode intervals, demand selections or the ordered weather cohort of a solar fit."""
     series = []
-    manifest = _extract(value, (), series, share_selection)
+    manifest = (
+        _extract_weather_runs(value, series)
+        if share_weather_runs
+        else _extract(value, (), series, share_selection)
+    )
     if not series:
         return encode_payload(_json(value)), set()
     writer = _BlockWriter(connection, tuple(block for _, blocks in series for block in blocks))
@@ -263,8 +293,8 @@ def pack_forecast(connection, value, *, share_selection=False):
     for path, blocks in series:
         refs = [writer.reference(block) for block in blocks]
         links.update(map(_block_id, refs))
-        # A single integer restores a model selection dictionary. Lists still restore intervals.
-        references.append((path, refs[0] if blocks[0].bucket is None else refs))
+        # A bare integer restores a selection dictionary. Reference lists restore arrays.
+        references.append((path, refs[0] if _selection_path(path) else refs))
     writer.flush()
     payload = FORECAST_PAYLOAD_PREFIX + encode_payload(_json([manifest, references]))
     return payload, links
