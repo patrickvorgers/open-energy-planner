@@ -386,7 +386,11 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
             try:
                 await _restore_solar_evidence(runtime, lock)
                 async with lock:
-                    job = runtime.job(datetime.now(UTC))
+                    current = datetime.now(UTC)
+                    usable, _ = _forecast_flags(runtime, current)
+                    if live and live.prioritize_first_plan(usable):
+                        return
+                    job = runtime.job(current)
                     context = activity_context(job[1]) if job else None
                 if job:
                     activity = (

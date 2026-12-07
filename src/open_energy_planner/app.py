@@ -256,7 +256,13 @@ def _register_demand_worker(app, inputs, build):
                     if cancellation is not None:
                         raise cancellation
                 inputs.refresh_preferences()
-                return demand.job(datetime.now(UTC))
+                current = datetime.now(UTC)
+                if inputs.live and inputs.live.prioritize_first_plan(
+                    not demand.store.issue
+                    and forecast_usable(demand.configuration, demand.forecast, current)
+                ):
+                    return None
+                return demand.job(current)
 
         async def forecast_retry_seconds(job):
             """Record and report backoff only for a failure on the current generation."""
@@ -617,6 +623,7 @@ def _create_http_application(token, repository, lock, save_state):
             in {
                 "/setup/session",
                 "/v1/readiness",
+                "/v1/planning-readiness",
                 "/v1/ha/plan-status",
                 "/v1/ha/measurement-config",
                 WATCH_PATH,
@@ -870,6 +877,7 @@ def _register_planning_endpoints(
     )
     app.on_startup.append(lifecycle.startup)
     app.cleanup_ctx.append(lifecycle.cleanup)
+    app.router.add_get("/v1/planning-readiness", lifecycle.display_readiness)
     app.router.add_post("/v1/replan", replan)
 
     if live:

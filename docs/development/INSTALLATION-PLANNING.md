@@ -253,6 +253,25 @@ conversion, battery energy transition, rating, reserve, control group, clipping
 condition and whole-watt target. It independently settles chronological bonus
 quota/counters and all financial totals before publication.
 
+## First live calculation after startup
+
+Live input admission uses the current installation revision and freshly received
+required measurements. The planning basis needs usable consumption and price
+coverage and solar coverage where applicable. Device preparation must succeed.
+OEP rechecks the measurement and basis expiry after that preparation before
+submitting the snapshot. The normal scheduling rules apply. OEP validates the
+result before publishing it, and Home Assistant separately acknowledges the exact
+current plan ID. The Planning status reads the current command authority and
+shows a timeout stage when the worker or stop reason supplies one.
+
+While the first submitted calculation is queued or running, the demand and solar
+workers defer new refreshes of forecasts that remain usable. A missing or
+unusable forecast can still be built. Work already admitted can finish. Refreshes
+resume on their normal cadence as soon as the first round exits, including on
+failure or cancellation. There is no fixed start delay or dependency on training
+completion. This reduces avoidable competition with the solver during startup.
+Its effect on runtime depends on the inputs and host load.
+
 ## Solver worker timeout evidence
 
 Live replanning can offer a sparse HiGHS start from the last published plan while

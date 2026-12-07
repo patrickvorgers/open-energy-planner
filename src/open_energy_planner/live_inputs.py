@@ -106,6 +106,10 @@ class LiveInputs:
         self.prepare_snapshot = lambda snapshot, now: snapshot
         self.command_authority_changed = lambda: None
 
+    def prioritize_first_plan(self, forecast_usable):
+        """Defer usable forecast refreshes only while the first solve owns the planner."""
+        return forecast_usable and self.planner.busy and not self.planner.first_round_finished
+
     def invalidate(self, reason):
         """Revoke the current planning generation and persisted publication with a readiness reason."""
         self.current_snapshot = None

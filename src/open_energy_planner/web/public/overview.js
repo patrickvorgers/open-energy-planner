@@ -2189,6 +2189,7 @@ async function finishPublicationPoll(poll) {
 /** Follow completed publications while preserving a deliberately selected historical plan. */
 async function refreshLatestPlan() {
     if (!canPollPlans()) return;
+    void readPlanningReadiness();
     planRefreshBusy = true;
     const selector = $("plan-version");
     const poll = {selection: selectionRequest, load: overviewLoadRequest, latest: selector.options[0]?.value || "", priceRead: null};
@@ -2276,8 +2277,31 @@ async function currentPrices(signal) {
         return false;
     }
 }
+let readinessRequest = 0;
+
+/** Show live planning progress independently of archived plans and chart errors. */
+async function readPlanningReadiness() {
+    const request = ++readinessRequest;
+    let message;
+    try {
+        ({message} = await api("v1/planning-readiness"));
+    } catch {
+        message = null;
+    }
+    if (request !== readinessRequest || location.hash === "#savings") return;
+    const notice = $("planning-readiness");
+    notice.hidden = !message;
+    if (!message) return;
+    const title = $("planning-readiness-title"), detail = $("planning-readiness-detail");
+    const explanation = [message.detail, message.active_plan ? "" : "No active plan."].filter(Boolean).join(" ");
+    if (title.textContent !== message.title) title.textContent = message.title;
+    if (detail.textContent !== (explanation ? " " + explanation : "")) detail.textContent = explanation ? " " + explanation : "";
+    $("planning-readiness-history").hidden = message.phase !== "retry";
+}
+
 /** Always attempt the price preview after the original listing settles, with its own deadline. */
 function overviewPlanningReads(signal) {
+    void readPlanningReadiness();
     const planRead = plans(false, signal);
     const previewRead = planRead.catch(() => {}).then(
         () => currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS))

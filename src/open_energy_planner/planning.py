@@ -673,6 +673,8 @@ class PlanningCoordinator:
         self.active = None
         self.published = None
         self.task = None
+        self.first_round_finished = False
+        self.timeout_phase = None
         self.closed = False
         self.status, self.reason = "not_ready", None
         self.blocked_since = None
@@ -789,6 +791,7 @@ class PlanningCoordinator:
     async def _run_round(self, snapshot):
         """Complete and audit one attempt. Return whether the coordinator should stop draining."""
         self.active = snapshot
+        self.timeout_phase = None
         self._set_status("calculating")
         started = monotonic()
         calculation_started = self.clock()
@@ -824,6 +827,7 @@ class PlanningCoordinator:
             if not self.closed and snapshot is self.latest:
                 self._set_status("failed", "planning_error")
         finally:
+            self.first_round_finished = True
             await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest
@@ -839,6 +843,8 @@ class PlanningCoordinator:
         if outcome.document is None:
             if snapshot is not self.latest:
                 return outcome.reason, False
+            progress = outcome.result.timeout_progress if outcome.result is not None else None
+            self.timeout_phase = progress.phase if progress is not None else None
             self._set_status("failed", outcome.reason or "no_usable_plan")
             return outcome.reason, None
         await self._publish_round(snapshot, outcome, started)
