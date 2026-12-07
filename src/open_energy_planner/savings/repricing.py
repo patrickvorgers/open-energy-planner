@@ -470,14 +470,7 @@ class PlanValuations:
                 return "reused"
             name = "valuation-" + key([plan_id, contract.version, METHOD, counters]) + ".json"
             result = None
-            if self.documents.exists(name):
-                cached = self.documents.read(name)
-                if (
-                    not self._matches_inputs(cached, contract.version, counters)
-                    or cached["plan_id"] != plan_id
-                ):
-                    raise ValueError("Archived valuation does not match the plan inputs")
-            else:
+            if not self._has_matching_valuation(name, plan_id, contract.version, counters):
                 result = reprice(plan, contract, book, now, prepared=prepared)
                 result = json.loads(
                     json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
@@ -497,6 +490,18 @@ class PlanValuations:
             return "failed"
         self._publish_valuation(plan_id, contract.version, name, result)
         return "valued" if result is not None else "reused"
+
+    def _has_matching_valuation(self, name, plan_id, contract_version, counters):
+        """Validate an archived result before reusing its immutable valuation identity."""
+        if not self.documents.exists(name):
+            return False
+        cached = self.documents.read(name)
+        if (
+            not self._matches_inputs(cached, contract_version, counters)
+            or cached["plan_id"] != plan_id
+        ):
+            raise ValueError("Archived valuation does not match the plan inputs")
+        return True
 
     def _reuse_latest(self, plan_id, contract_version, counters):
         """Keep a matching valuation, including results saved before effective keys."""
