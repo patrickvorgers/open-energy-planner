@@ -1026,34 +1026,8 @@ def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
     assert native.getObjectiveValue() == pytest.approx(1.375)
 
 
-@pytest.mark.planner_scenario
-@pytest.mark.parametrize("scenario", ["full_seed", "ordinary_proofs", "unreachable_ev_target"])
-def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkeypatch, scenario):
-    """Prove reserve natively and retain EV and hold choices with or without a seed."""
-    from open_energy_planner.optimization.adapters.highs import ev as native_ev
-    from open_energy_planner.optimization.adapters.highs import priority_seed, recovery
-
-    seeds = []
-    ev_seeds = []
-    original_lock = native_ev._lock_ev_priority
-    prove = recovery._prove_reserve_checkpoint
-
-    def track_seed(native, shortfall, deadline, **options):
-        """Keep the original HiGHS proof and record its optional initial solution."""
-        seeds.append(options.get("candidate"))
-        return prove(native, shortfall, deadline, **options)
-
-    def track_ev(native, expression, target, deadline, **options):
-        """Keep the original EV priority proof and record its optional initial solution."""
-        ev_seeds.append(options.get("candidate"))
-        return original_lock(native, expression, target, deadline, **options)
-
-    monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", track_seed)
-    monkeypatch.setattr(native_ev, "_lock_ev_priority", track_ev)
-    if scenario == "ordinary_proofs":
-        monkeypatch.setattr(priority_seed, "_candidate_without_holds", lambda *args: None)
-        monkeypatch.setattr(native_ev, "ev_target_seed", lambda *args: None)
-
+def _reserve_ev_calibration_case(deadline_minutes=60):
+    """Build the same installation with enough reserve, EV and flexible hold work."""
     original = problem(mandatory=True, interval_count=12)
     unit = replace(
         original.batteries[0],
@@ -1061,7 +1035,7 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkey
         calibration_hold_hours=0.75,
         calibration_due_at=NOW + timedelta(hours=24),
     )
-    deadline = NOW + timedelta(minutes=30 if scenario == "unreachable_ev_target" else 60)
+    deadline = NOW + timedelta(minutes=deadline_minutes)
     request = EVWork(
         "session",
         "point",
@@ -1075,8 +1049,23 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkey
         4000,
         "on_off",
     )
-    inputs = refine(replace(original, batteries=(unit,)), (request,))
+    return refine(replace(original, batteries=(unit,)), (request,)), unit, deadline
 
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize("scenario", ["usual_search", "ordinary_proofs", "unreachable_ev_target"])
+def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkeypatch, scenario):
+    """Verify the plan under the real proofs regardless of optional search timing."""
+    from open_energy_planner.optimization.adapters.highs import ev as native_ev
+    from open_energy_planner.optimization.adapters.highs import recovery
+
+    if scenario == "ordinary_proofs":
+        monkeypatch.setattr(recovery, "first_checkpoint_seed", lambda *args: None)
+        monkeypatch.setattr(native_ev, "ev_target_seed", lambda *args: None)
+    if scenario == "unreachable_ev_target":
+        inputs, unit, deadline = _reserve_ev_calibration_case(deadline_minutes=30)
+    else:
+        inputs, unit, deadline = _reserve_ev_calibration_case()
     result = HighsSolver().solve(inputs)
     assert result.status == Status.OPTIMAL, result.stop_reason
     validate(inputs, result.plan)
@@ -1095,8 +1084,42 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkey
     else:
         assert stored_kwh == pytest.approx(2.0)
     assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) > deadline
-    assert bool(seeds and seeds[0]) is (scenario != "ordinary_proofs")
-    assert bool(ev_seeds and ev_seeds[0]) is (scenario == "full_seed")
+
+
+@pytest.mark.parametrize("candidate_available", [True, False])
+def test_priority_searches_forward_their_optional_candidates(monkeypatch, candidate_available):
+    """Prove the handoff contract independently of wall-clock search results."""
+    from open_energy_planner.optimization.adapters.highs import ev as native_ev
+    from open_energy_planner.optimization.adapters.highs import recovery
+
+    expected = [0.0] if candidate_available else None
+    reserve_seeds = []
+    ev_seeds = []
+    prove_reserve = recovery._prove_reserve_checkpoint
+    prove_ev = native_ev._lock_ev_priority
+
+    def track_reserve(native, shortfall, deadline, **options):
+        """Keep the real reserve proof while intercepting the synthetic first seed."""
+        if not reserve_seeds:
+            reserve_seeds.append(options.pop("candidate", None))
+        return prove_reserve(native, shortfall, deadline, **options)
+
+    def track_ev(native, expression, target, deadline, **options):
+        """Keep the real EV proof while intercepting the synthetic EV seed."""
+        ev_seeds.append(options.pop("candidate", None))
+        return prove_ev(native, expression, target, deadline, **options)
+
+    monkeypatch.setattr(recovery, "first_checkpoint_seed", lambda *args: expected)
+    monkeypatch.setattr(native_ev, "ev_target_seed", lambda *args: expected)
+    monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", track_reserve)
+    monkeypatch.setattr(native_ev, "_lock_ev_priority", track_ev)
+    inputs, _, _ = _reserve_ev_calibration_case()
+
+    outcome = HighsSolver().solve(inputs)
+    assert outcome.status == Status.OPTIMAL, outcome.stop_reason
+    validate(inputs, outcome.plan)
+    assert len(reserve_seeds) == len(ev_seeds) == 1
+    assert reserve_seeds[0] is ev_seeds[0] is expected
 
 
 @pytest.mark.planner_scenario
