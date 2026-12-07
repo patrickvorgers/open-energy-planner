@@ -283,7 +283,7 @@ class HighsSolver:
     def _solve(
         self,
         problem: InstallationProblem,
-        options: SolveOptions | None = None,
+        options: SolveOptions,
     ) -> SolveResult:
         """Return a candidate, termination reason, timings and bound without publishing commands.
 
@@ -303,15 +303,11 @@ class HighsSolver:
         Only the final financial stage allows a 0.5 percent relative MIP gap.
         Retain the native dual bound even when that tolerance reports optimal.
         """
-        options = options or SolveOptions()
         started, build_seconds, solve_seconds = perf_counter(), 0.0, 0.0
         observer = self.observe_progress
         try:
-            _report_progress(observer, SolvePhase.MODEL_BUILD)
-            model = self.factory.build(problem)
+            model = self._build_native_model(problem, options, observer)
             native = model.context.native
-            _configure_native(native, options.time_limit_s)
-            _offer_battery_directions(model, options.battery_directions)
             build_seconds = perf_counter() - started
             solving = perf_counter()
             deadline = started + options.time_limit_s
@@ -359,3 +355,11 @@ class HighsSolver:
                 solve_seconds,
                 None,
             )
+
+    def _build_native_model(self, problem, options, observer):
+        """Build the installation and apply native options and optional directions."""
+        _report_progress(observer, SolvePhase.MODEL_BUILD)
+        model = self.factory.build(problem)
+        _configure_native(model.context.native, options.time_limit_s)
+        _offer_battery_directions(model, options.battery_directions)
+        return model

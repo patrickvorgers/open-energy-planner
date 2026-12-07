@@ -37,20 +37,26 @@ def _setup_points(points):
     return {start: first_kwh, end: last_kwh}
 
 
+def _setup_channel(item):
+    """Read the exact compact history envelope before admitting its requested meter."""
+    if not isinstance(item, dict) or set(item) != {"entity_id", "points"}:
+        raise ValueError("Invalid setup history channel")
+    return item["entity_id"], item["points"]
+
+
 def _setup_channels(terms, history):
     """Require one channel for each requested meter before estimating total household use."""
     if not isinstance(history, list):
         raise TypeError("Invalid setup history")
-    expected = {term["entity_id"] for term in (terms or ())}
+    remaining = {term["entity_id"] for term in (terms or ())}
     series = {}
     for item in history:
-        if not isinstance(item, dict) or set(item) != {"entity_id", "points"}:
-            raise ValueError("Invalid setup history channel")
-        entity_id = item["entity_id"]
-        if entity_id not in expected or entity_id in series:
+        entity_id, points = _setup_channel(item)
+        if entity_id not in remaining:
             raise ValueError("Unexpected setup history channel")
-        series[entity_id] = _setup_points(item["points"])
-    return series if series.keys() == expected else {}
+        series[entity_id] = _setup_points(points)
+        remaining.remove(entity_id)
+    return {} if remaining else series
 
 
 def _shared_period(series, now):

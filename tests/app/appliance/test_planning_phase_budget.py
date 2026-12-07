@@ -42,6 +42,15 @@ def _submit_partial_cycles(service, *, distinct, fixed):
     other = "sensor.ordinary_energy"
     entities = (*partials, other)
     _select_cycle_inputs(service, entities)
+    _install_partial_profiles(service, partials, other, fixed=fixed)
+    _request_fixture_cycles(service, partials, other, fixed=fixed)
+    if fixed:
+        _record_started_cycles(service, partials)
+    return partials, other
+
+
+def _install_partial_profiles(service, partials, other, *, fixed):
+    """Store the distinct profile lengths and the unaffected ordinary cycle."""
     phase_count, duration_seconds = (144, 42900) if fixed else (4, 900)
     data = deepcopy(service.state)
     for entity, remainder in partials.items():
@@ -57,7 +66,11 @@ def _submit_partial_cycles(service, *, distinct, fixed):
         }
     data["devices"][other] = {"shiftable": True, "profile": asdict(CycleProfile((1000,)))}
     service.commit(data)
-    for entity in entities:
+
+
+def _request_fixture_cycles(service, partials, other, *, fixed):
+    """Accept readiness for the same fixed and flexible tasks and their independent deadlines."""
+    for entity in (*partials, other):
         ready = NOW - timedelta(hours=1) if fixed and entity != other else NOW
         service.submit(
             entity,
@@ -66,9 +79,6 @@ def _submit_partial_cycles(service, *, distinct, fixed):
             NOW + timedelta(hours=1 if entity == other else 48),
             ready,
         )
-    if fixed:
-        _record_started_cycles(service, partials)
-    return partials, other
 
 
 def _record_started_cycles(service, partials):

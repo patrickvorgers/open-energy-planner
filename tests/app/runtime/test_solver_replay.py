@@ -121,3 +121,31 @@ def test_replay_rejects_mismatched_build_and_oversized_input(tmp_path):
     path.write_bytes(b" " * (4 * 1024 * 1024 + 1))
     with pytest.raises(ValueError, match="too large"):
         read_capture(path)
+
+
+@pytest.mark.parametrize(
+    ("field_path", "value"),
+    [
+        pytest.param(("timeout_s",), True, id="boolean-timeout"),
+        pytest.param(("options", "strategy"), 1, id="numeric-strategy"),
+    ],
+)
+def test_replay_rejects_an_invalid_scalar_in_a_same_build_capture(tmp_path, field_path, value):
+    """Reject wrong JSON types after a matching build admits the input to typed replay."""
+    problem = snapshot().problem
+    inputs = ReplayInput(problem, SolveOptions(10, Strategy.COST), 15)
+    failure = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None)
+    (tmp_path / CAPTURE_ARM).touch()
+    FailedSolveCapture(tmp_path).store((problem, inputs.options, inputs.timeout_s), failure)
+    path = tmp_path / CAPTURE_FILE
+    assert read_capture(path) == (inputs, None)
+
+    record = json.loads(path.read_text(encoding="utf-8"))
+    owner = record["primary"]
+    for field in field_path[:-1]:
+        owner = owner[field]
+    owner[field_path[-1]] = value
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="^Invalid local solver input value$"):
+        read_capture(path)

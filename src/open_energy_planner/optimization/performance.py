@@ -59,15 +59,7 @@ class CalculationHistory:
             if outcome
             else (None, None, None)
         )
-        attempt_evidence = asdict(attempt) if attempt is not None else {}
-        for key in (
-            "primary_timeout_progress",
-            "fallback_timeout_progress",
-            "primary_reserve_proof",
-            "fallback_reserve_proof",
-        ):
-            if attempt_evidence.get(key) is None:
-                attempt_evidence.pop(key, None)
+        fallback_measurements = _fallback_measurements(attempt)
         return {
             "id": uuid4().hex,
             "started_at": timing.started.isoformat(),
@@ -80,7 +72,7 @@ class CalculationHistory:
             "plan_id": document["plan_id"] if document and timing.reason == "published" else None,
             "currency": document.get("currency") if document else None,
             **_solver_measurements(result, timing.started),
-            **({"ev_fallback_attempt": attempt_evidence} if attempt_evidence else {}),
+            **fallback_measurements,
         }
 
     def write(self, observation):
@@ -162,20 +154,41 @@ class CalculationHistory:
         return sorted(rows, key=lambda row: datetime.fromisoformat(row["started_at"]))
 
 
+def _fallback_measurements(attempt):
+    """Detach one real fallback attempt, omitting unavailable optional proof fields."""
+    if attempt is None:
+        return {}
+    evidence = asdict(attempt)
+    for key in (
+        "primary_timeout_progress",
+        "fallback_timeout_progress",
+        "primary_reserve_proof",
+        "fallback_reserve_proof",
+    ):
+        if evidence.get(key) is None:
+            evidence.pop(key, None)
+    return {"ev_fallback_attempt": evidence} if evidence else {}
+
+
+_NATIVE_SOLVER_FIELDS = (
+    "time_limit_seconds",
+    "stop_reason",
+    "build_seconds",
+    "solve_seconds",
+    "financial_started_seconds",
+)
+
+
 def _solver_measurements(result, started):
     """Detach native solver metrics and express progress on the whole-round clock."""
-    timeout_progress = result.timeout_progress if result else None
-    reserve_proof = result.reserve_proof if result else None
-    return {
-        "time_limit_seconds": result.time_limit_seconds if result else None,
-        "stop_reason": result.stop_reason if result else None,
-        "build_seconds": result.build_seconds if result else None,
-        "solve_seconds": result.solve_seconds if result else None,
-        "financial_started_seconds": result.financial_started_seconds if result else None,
-        **({"timeout_progress": asdict(timeout_progress)} if timeout_progress is not None else {}),
-        **({"reserve_proof": asdict(reserve_proof)} if reserve_proof is not None else {}),
-        **_worker_timing(result, started),
-    }
+    measurements = dict.fromkeys(_NATIVE_SOLVER_FIELDS)
+    if result:
+        measurements.update({field: getattr(result, field) for field in _NATIVE_SOLVER_FIELDS})
+        for field in ("timeout_progress", "reserve_proof"):
+            evidence = getattr(result, field)
+            if evidence is not None:
+                measurements[field] = asdict(evidence)
+    return {**measurements, **_worker_timing(result, started)}
 
 
 def _worker_timing(result, started):
