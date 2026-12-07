@@ -145,6 +145,15 @@ def extract_starts(context, batteries, values):
     )
 
 
+def _configured_penalties(context):
+    """Collect the penalties for batteries with a scheduled calibration choice."""
+    return [
+        binding.ports["calibration"]
+        for binding in context.bindings.values()
+        if "calibration" in binding.ports
+    ]
+
+
 def prioritize_calibration(model, deadline, *, incumbent=None):
     """Prove calibration priority before the monetary solve.
 
@@ -166,34 +175,30 @@ def prioritize_calibration(model, deadline, *, incumbent=None):
         ValueError: HiGHS rejected the feasible calibration seed.
     """
     native = model.context.native
-    penalties = [
-        binding.ports["calibration"]
-        for binding in model.context.bindings.values()
-        if "calibration" in binding.ports
-    ]
+    penalties = _configured_penalties(model.context)
     if not penalties:
         return None
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return "battery_calibration_time_limit"
     penalty = sum(missed * (len(penalties) + 1) + timing for missed, timing in penalties)
-    if incumbent is not None:
+
+    def reuse_zero_penalty():
+        """Reuse a checked zero-penalty EV incumbent before the deadline."""
         columns = zero_calibration_seed(native, penalties, penalty, incumbent)
-        if (
+        return (
             columns is not None
             and perf_counter() < deadline
             and _lock_reused_calibration(native, penalty, columns, incumbent)
-        ):
+        )
+
+    if incumbent is not None:
+        if reuse_zero_penalty():
             return None
         remaining = deadline - perf_counter()
         if remaining <= 0:
             return "battery_calibration_time_limit"
-    columns, failure = _prove_calibration_penalty(native, penalty, remaining)
-    if failure is not None:
-        return failure
-    if _set_seed(native, columns) != highspy.HighsStatus.kOk:
-        raise ValueError("Rejected feasible calibration seed")
-    return None
+    return _prove_calibration_penalty(native, penalty, remaining)
 
 
 def _set_seed(native, columns):
@@ -217,25 +222,27 @@ def _lock_reused_calibration(native, penalty, columns, original):
 
 
 def _prove_calibration_penalty(native, penalty, remaining):
-    """Freeze the proven native penalty and restore the monetary objective even on failure."""
+    """Lock the proved penalty and seed only after restoring the monetary objective."""
     objective, sense = native.getObjective()
     try:
         set_time_budget(native, remaining)
         native.setObjective(penalty)
         if native.run() == highspy.HighsStatus.kError:
-            return None, "battery_calibration_native_error"
+            return "battery_calibration_native_error"
         status = native.getModelStatus()
         if status != highspy.HighsModelStatus.kOptimal:
-            return None, (
+            return (
                 "battery_calibration_time_limit"
                 if status == highspy.HighsModelStatus.kTimeLimit
                 else "battery_calibration_unproven"
             )
         optimum = native.getObjectiveValue()
         if not isfinite(optimum):
-            return None, "battery_calibration_native_error"
+            return "battery_calibration_native_error"
         columns = list(native.getSolution().col_value)
         native.addConstr(penalty <= optimum + CALIBRATION_PRIORITY_TOLERANCE)
     finally:
         native.setObjective(objective, sense)
-    return columns, None
+    if _set_seed(native, columns) != highspy.HighsStatus.kOk:
+        raise ValueError("Rejected feasible calibration seed")
+    return None

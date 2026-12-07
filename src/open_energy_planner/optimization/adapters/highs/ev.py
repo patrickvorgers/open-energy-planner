@@ -179,44 +179,71 @@ def _lock_ev_priority(
     ):
         raise ValueError("EV service objective target was rejected")
     set_time_budget(native, remaining)
-    if candidate is not None:
-        seed = highspy.HighsSolution()
-        seed.col_value, seed.value_valid = candidate, True
-        if native.setSolution(seed) != highspy.HighsStatus.kOk:
-            native.clearSolver()
+    _offer_ev_candidate(native, candidate)
     if native.run() == highspy.HighsStatus.kError:
         return "ev_service_error"
     solution = native.getSolution()
     complete = _useful_charge_maximum_proven(native, solution, maximum_service)
     status = native.getModelStatus()
     if status != highspy.HighsModelStatus.kOptimal and not complete:
-        if status == highspy.HighsModelStatus.kTimeLimit:
-            return "ev_service_time_limit"
-        return "ev_service_unproven"
+        return (
+            "ev_service_time_limit"
+            if status == highspy.HighsModelStatus.kTimeLimit
+            else "ev_service_unproven"
+        )
+    _lock_proved_ev_priority(native, expression, solution, retain)
+    return None
+
+
+def _lock_proved_ev_priority(native, expression, solution, retain):
+    """Constrain the proved charge and reseed the incumbent after adding the lock."""
     columns = list(solution.col_value)
     if retain is not None:
-        feasible = (
-            solution.value_valid
-            and native.getInfo().primal_solution_status
-            == highspy.SolutionStatus.kSolutionStatusFeasible
-        )
-        retain(columns if feasible else None)
+        retain(columns if _feasible_ev_solution(native, solution) else None)
     native.addConstr(expression >= -native.getObjectiveValue() - EV_ENERGY_TOLERANCE_KWH)
+    if _set_ev_seed(native, columns) != highspy.HighsStatus.kOk:
+        raise ValueError("EV priority incumbent was rejected")
+
+
+def _set_ev_seed(native, columns):
+    """Submit the complete native column vector as a starting point."""
     seed = highspy.HighsSolution()
     seed.col_value, seed.value_valid = columns, True
-    if native.setSolution(seed) != highspy.HighsStatus.kOk:
-        raise ValueError("EV priority incumbent was rejected")
-    return None
+    return native.setSolution(seed)
+
+
+def _offer_ev_candidate(native, candidate):
+    """Discard a rejected start before attempting the ordinary EV proof."""
+    if candidate is not None and _set_ev_seed(native, candidate) != highspy.HighsStatus.kOk:
+        native.clearSolver()
 
 
 def _useful_charge_maximum_proven(native, solution, maximum_service):
     """Recognize a feasible incumbent that reaches the independent departure target."""
     return (
+        _feasible_ev_solution(native, solution)
+        and -native.getObjectiveValue() >= maximum_service - EV_ENERGY_TOLERANCE_KWH
+    )
+
+
+def _feasible_ev_solution(native, solution):
+    """Require native primal feasibility before treating the stored values as a witness."""
+    return (
         solution.value_valid
         and native.getInfo().primal_solution_status
         == highspy.SolutionStatus.kSolutionStatusFeasible
-        and -native.getObjectiveValue() >= maximum_service - EV_ENERGY_TOLERANCE_KWH
     )
+
+
+def _departure_priorities(context, ev_work):
+    """Yield the useful energy objective and target for each active departure group."""
+    for departure in sorted({work.deadline for work in ev_work}):
+        matching = tuple(work for work in ev_work if work.deadline == departure)
+        expression = sum(
+            sum(context.binding("ev:" + work.session_id).ports["stored"]) for work in matching
+        )
+        if not isinstance(expression, (int, float)):
+            yield expression, sum(work.required_kwh for work in matching)
 
 
 def prioritize_service(model, problem, deadline, *, retain=None):
@@ -234,17 +261,7 @@ def prioritize_service(model, problem, deadline, *, retain=None):
     if option_status != highspy.HighsStatus.kOk:
         raise ValueError("EV service objective target is unavailable")
     try:
-        for departure in sorted({work.deadline for work in problem.ev_work}):
-            expression = sum(
-                sum(model.context.binding("ev:" + work.session_id).ports["stored"])
-                for work in problem.ev_work
-                if work.deadline == departure
-            )
-            if isinstance(expression, (int, float)):
-                continue
-            maximum_service = sum(
-                work.required_kwh for work in problem.ev_work if work.deadline == departure
-            )
+        for expression, maximum_service in _departure_priorities(model.context, problem.ev_work):
             candidate = ev_target_seed(model.context, expression, maximum_service, deadline)
             seed_options = {"candidate": candidate} if candidate is not None else {}
             issue = _lock_ev_priority(
