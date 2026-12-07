@@ -27,6 +27,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     IDENTITY_LENGTH,
     PARTS,
     PLAN_CONTEXTS,
+    PLAN_IDENTITIES,
     PLANS,
     RECORDS,
     STATE,
@@ -34,6 +35,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 )
 from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
 
+from .archive_ids import intern_archive_ids
 from .schema_versions import prepare_archive_schema
 from .transactions import lifecycle_transaction
 
@@ -263,7 +265,14 @@ class SqlPlanRepository:
                 raise OSError("Active archive state is missing. Restore it before starting")
             return
         self.state = json.loads(decode_payload(row["payload"]))
-        self.state["plan"] = self._read_plan(connection, row["plan_id"]) if row["plan_id"] else None
+        plan_id = (
+            connection.scalar(
+                select(PLAN_IDENTITIES.c.plan_id).where(PLAN_IDENTITIES.c.id == row["plan_id"])
+            )
+            if row["plan_id"] is not None
+            else None
+        )
+        self.state["plan"] = self._read_plan(connection, plan_id) if plan_id else None
 
     def close(self):
         """Dispose only an owned engine, after all background writers have drained."""
@@ -307,69 +316,79 @@ class SqlPlanRepository:
         stamp = datetime.fromisoformat(plan["generated_at"])
         if stamp.utcoffset() is None:
             raise ValueError("Archived plan time requires a timezone")
-        existing = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id))
+        identities, _ = intern_archive_ids(
+            connection, PLAN_IDENTITIES, PLAN_IDENTITIES.c.plan_id, (plan_id,)
+        )
+        plan_key = identities[plan_id]
+        existing = connection.scalar(
+            select(RECORDS.c.digest)
+            .select_from(PLANS.join(RECORDS))
+            .where(PLANS.c.plan_id == plan_key)
+        )
         if existing:
             if existing != digest(plan):
                 raise ValueError("Archived plan identity is immutable")
-            self._write_context(connection, plan)
-            return
+            self._write_context(connection, plan, plan_key)
+            return plan_key
         ref = self._store_plan_record(connection, plan)
         connection.execute(
             PLANS.insert().values(
-                plan_id=plan_id,
+                plan_id=plan_key,
                 record_ref=ref,
                 generated_at=stamp.astimezone(UTC).isoformat(timespec="microseconds"),
                 strategy=plan.get("strategy", "unspecified"),
                 solution_status=plan.get("solution_status", "unspecified"),
             )
         )
-        self._write_context(connection, plan)
+        self._write_context(connection, plan, plan_key)
+        return plan_key
 
     @classmethod
     def _store_plan_record(cls, connection, plan):
-        """Store the content-addressed record and missing input blocks, then return its hash."""
+        """Store exact content once and use its numeric row IDs for relationship edges."""
         values, records, parts = {}, set(), []
         ref = cls._pack(plan, values, records, parts, nested_field="input_snapshot")
-        known_values = set(
-            connection.scalars(select(VALUES.c.digest).where(VALUES.c.digest.in_(values)))
+        value_ids, missing_values = intern_archive_ids(
+            connection,
+            VALUES,
+            VALUES.c.digest,
+            values,
+            new_fields=lambda key: {"payload": encode_payload(values[key])},
         )
-        missing_values = [
-            {"digest": key, "payload": encode_payload(value)}
-            for key, value in values.items()
-            if key not in known_values
+        index_plan_values(connection, ((value_ids[key], values[key]) for key in missing_values))
+        record_ids, inserted_records = intern_archive_ids(
+            connection, RECORDS, RECORDS.c.digest, sorted(records)
+        )
+        missing_records = set(inserted_records)
+        rows = [
+            {
+                "owner": record_ids[row["owner"]],
+                "field": row["field"],
+                "value_ref": value_ids.get(row["value_ref"]),
+                "record_ref": record_ids.get(row["record_ref"]),
+            }
+            for row in parts
+            if row["owner"] in missing_records
         ]
-        if missing_values:
-            connection.execute(VALUES.insert(), missing_values)
-            index_plan_values(
-                connection, ((row["digest"], values[row["digest"]]) for row in missing_values)
-            )
-        known_records = set(
-            connection.scalars(select(RECORDS.c.digest).where(RECORDS.c.digest.in_(records)))
-        )
-        missing_records = records - known_records
-        if missing_records:
-            connection.execute(RECORDS.insert(), [{"digest": key} for key in missing_records])
-            rows = [row for row in parts if row["owner"] in missing_records]
-            if rows:
-                connection.execute(PARTS.insert(), rows)
-        return ref
+        if rows:
+            connection.execute(PARTS.insert(), rows)
+        return record_ids[ref]
 
-    def _write_context(self, connection, plan):
+    def _write_context(self, connection, plan, plan_key):
         """Preserve detached calculation context and permanent controls in the plan's transaction."""
-        identity = plan["plan_id"]
         if connection.scalar(
-            select(PLAN_CONTEXTS.c.plan_id).where(PLAN_CONTEXTS.c.plan_id == identity)
+            select(PLAN_CONTEXTS.c.plan_id).where(PLAN_CONTEXTS.c.plan_id == plan_key)
         ):
             return
-        connection.execute(PLAN_CONTEXTS.insert(), self._context_row(plan))
+        connection.execute(PLAN_CONTEXTS.insert(), self._context_row(plan, plan_key))
 
     @staticmethod
-    def _context_row(plan):
+    def _context_row(plan, plan_key):
         """Pack an independently verifiable immutable calculation context at publication."""
         controls = plan.get("forecast_quality_controlled", [])
         context = historical_context(plan)
         return {
-            "plan_id": plan["plan_id"],
+            "plan_id": plan_key,
             "generated_at": datetime.fromisoformat(plan["generated_at"])
             .astimezone(UTC)
             .isoformat(timespec="microseconds"),
@@ -386,9 +405,7 @@ class SqlPlanRepository:
             state = {key: value for key, value in self.state.items() if key != "plan"}
             payload = encode_payload(canonical(state))
             with lifecycle_transaction(self.engine) as connection:
-                if plan is not None:
-                    self._write_plan(connection, plan)
-                plan_id = plan["plan_id"] if plan else None
+                plan_id = self._write_plan(connection, plan) if plan is not None else None
                 self._record_activation(connection, plan, plan_id)
                 self._write_state(connection, payload, plan_id)
             self._committed = deepcopy(self.state)
@@ -411,7 +428,13 @@ class SqlPlanRepository:
             with lifecycle_transaction(self.engine) as connection:
                 result = connection.execute(
                     STATE.update()
-                    .where(STATE.c.id == STATE_KEY, STATE.c.plan_id == plan_id)
+                    .where(
+                        STATE.c.id == STATE_KEY,
+                        STATE.c.plan_id
+                        == select(PLAN_IDENTITIES.c.id)
+                        .where(PLAN_IDENTITIES.c.plan_id == plan_id)
+                        .scalar_subquery(),
+                    )
                     .values(payload=payload)
                 )
                 if result.rowcount != 1:
@@ -496,9 +519,18 @@ class SqlPlanRepository:
         if ref in cache:
             return deepcopy(cache[ref])
         query = (
-            select(PARTS, VALUES.c.payload)
-            .outerjoin(VALUES, VALUES.c.digest == PARTS.c.value_ref)
-            .where(PARTS.c.owner == ref)
+            select(
+                PARTS,
+                RECORDS.c.digest.label("record_digest"),
+                VALUES.c.payload,
+                VALUES.c.digest.label("value_digest"),
+            )
+            .select_from(
+                RECORDS.outerjoin(PARTS, PARTS.c.owner == RECORDS.c.id).outerjoin(
+                    VALUES, VALUES.c.id == PARTS.c.value_ref
+                )
+            )
+            .where(RECORDS.c.id == ref)
         )
         if fields is not None:
             query = query.where(PARTS.c.field.in_(fields))
@@ -513,11 +545,15 @@ class SqlPlanRepository:
                     depth + 1,
                     fields=snapshot_fields if row["field"] == "input_snapshot" else None,
                 )
-            return cls._read_input_block(row["payload"], row["value_ref"])
+            return cls._read_input_block(row["payload"], row["value_digest"])
 
         rows = connection.execute(query).mappings().all()
-        value = {row["field"]: read_part(row) for row in rows}
-        if fields is None and snapshot_fields is None and digest(value) != ref:
+        value = {row["field"]: read_part(row) for row in rows if row["field"] is not None}
+        if (
+            fields is None
+            and snapshot_fields is None
+            and (not rows or digest(value) != rows[0]["record_digest"])
+        ):
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
         return value
@@ -534,7 +570,11 @@ class SqlPlanRepository:
 
     def _read_plan(self, connection, plan_id, *, fields=None, snapshot_fields=None):
         """Read the selected record and verify it belongs to this publication."""
-        ref = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id))
+        ref = connection.scalar(
+            select(PLANS.c.record_ref)
+            .select_from(PLANS.join(PLAN_IDENTITIES))
+            .where(PLAN_IDENTITIES.c.plan_id == plan_id)
+        )
         if not ref:
             return None
         return self._read_referenced_plan(
@@ -590,9 +630,15 @@ class SqlPlanRepository:
             return {}
         snapshots, contracts = PARTS.alias("snapshots"), PARTS.alias("contracts")
         query = (
-            select(PLANS.c.plan_id, contracts.c.field, contracts.c.value_ref, VALUES.c.payload)
+            select(
+                PLAN_IDENTITIES.c.plan_id,
+                contracts.c.field,
+                VALUES.c.digest.label("value_ref"),
+                VALUES.c.payload,
+            )
             .select_from(
-                PLANS.outerjoin(
+                PLANS.join(PLAN_IDENTITIES)
+                .outerjoin(
                     snapshots,
                     (snapshots.c.owner == PLANS.c.record_ref)
                     & (snapshots.c.field == "input_snapshot"),
@@ -602,9 +648,9 @@ class SqlPlanRepository:
                     (contracts.c.owner == snapshots.c.record_ref)
                     & (contracts.c.field == "contract_version"),
                 )
-                .outerjoin(VALUES, VALUES.c.digest == contracts.c.value_ref)
+                .outerjoin(VALUES, VALUES.c.id == contracts.c.value_ref)
             )
-            .where(PLANS.c.plan_id.in_(identities))
+            .where(PLAN_IDENTITIES.c.plan_id.in_(identities))
         )
         try:
             with self.engine.connect() as connection:
@@ -635,7 +681,11 @@ class SqlPlanRepository:
     def get_context(self, plan_id):
         """Read a hash-verified historical calculation projection without presenting it as an original plan."""
         try:
-            query = select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == plan_id)
+            query = (
+                select(PLAN_CONTEXTS)
+                .select_from(PLAN_CONTEXTS.join(PLAN_IDENTITIES))
+                .where(PLAN_IDENTITIES.c.plan_id == plan_id)
+            )
             with self.engine.connect() as connection:
                 row = connection.execute(query).mappings().first()
                 if row is None:
@@ -661,23 +711,36 @@ class SqlPlanRepository:
         if not identities:
             return []
         query = (
-            select(PLANS.c.plan_id, PARTS.c.field, PARTS.c.value_ref, VALUES.c.payload)
+            select(
+                PLAN_IDENTITIES.c.plan_id,
+                PARTS.c.field,
+                VALUES.c.digest.label("value_ref"),
+                VALUES.c.payload,
+            )
             .select_from(
-                PLANS.outerjoin(
+                PLANS.join(PLAN_IDENTITIES)
+                .outerjoin(
                     PARTS,
                     (PARTS.c.owner == PLANS.c.record_ref)
                     & (PARTS.c.field == "forecast_quality_controlled"),
-                ).outerjoin(VALUES, VALUES.c.digest == PARTS.c.value_ref)
+                )
+                .outerjoin(VALUES, VALUES.c.id == PARTS.c.value_ref)
             )
-            .where(PLANS.c.plan_id.in_(identities))
+            .where(PLAN_IDENTITIES.c.plan_id.in_(identities))
         )
         try:
             with self.engine.connect() as connection:
                 controlled, found = self._project_original_controls(connection.execute(query))
             if found != identities:
                 with self.engine.connect() as connection:
-                    retained = select(PLAN_CONTEXTS).where(
-                        PLAN_CONTEXTS.c.plan_id.in_(identities - found)
+                    retained = (
+                        select(
+                            PLAN_IDENTITIES.c.plan_id,
+                            PLAN_CONTEXTS.c.controls,
+                            PLAN_CONTEXTS.c.controls_hash,
+                        )
+                        .select_from(PLAN_CONTEXTS.join(PLAN_IDENTITIES))
+                        .where(PLAN_IDENTITIES.c.plan_id.in_(identities - found))
                     )
                     for row in connection.execute(retained).mappings():
                         controlled.update(
@@ -722,14 +785,15 @@ class SqlPlanRepository:
         try:
             with self.engine.connect() as connection:
                 return connection.scalar(
-                    select(PLANS.c.plan_id)
+                    select(PLAN_IDENTITIES.c.plan_id)
+                    .select_from(PLANS.join(PLAN_IDENTITIES))
                     .where(
                         PLANS.c.generated_at
                         >= start.astimezone(UTC).isoformat(timespec="microseconds"),
                         PLANS.c.generated_at
                         < end.astimezone(UTC).isoformat(timespec="microseconds"),
                     )
-                    .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
+                    .order_by(PLANS.c.generated_at, PLAN_IDENTITIES.c.plan_id)
                     .limit(1)
                 )
         except SQLAlchemyError:
@@ -742,18 +806,27 @@ class SqlPlanRepository:
         try:
             with self.engine.connect() as connection:
                 query = select(
-                    PLANS.c.plan_id, PLANS.c.generated_at, PLANS.c.strategy, PLANS.c.solution_status
-                )
+                    PLAN_IDENTITIES.c.plan_id,
+                    PLANS.c.generated_at,
+                    PLANS.c.strategy,
+                    PLANS.c.solution_status,
+                ).select_from(PLANS.join(PLAN_IDENTITIES))
                 if before is not None:
                     cursor = (
-                        connection.execute(select(PLANS).where(PLANS.c.plan_id == before))
+                        connection.execute(
+                            select(PLANS.c.generated_at)
+                            .select_from(PLANS.join(PLAN_IDENTITIES))
+                            .where(PLAN_IDENTITIES.c.plan_id == before)
+                        )
                         .mappings()
                         .first()
                     )
                     if cursor is None:
                         cursor = (
                             connection.execute(
-                                select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == before)
+                                select(PLAN_CONTEXTS.c.generated_at)
+                                .select_from(PLAN_CONTEXTS.join(PLAN_IDENTITIES))
+                                .where(PLAN_IDENTITIES.c.plan_id == before)
                             )
                             .mappings()
                             .first()
@@ -764,11 +837,13 @@ class SqlPlanRepository:
                         (PLANS.c.generated_at < cursor["generated_at"])
                         | (
                             (PLANS.c.generated_at == cursor["generated_at"])
-                            & (PLANS.c.plan_id < cursor["plan_id"])
+                            & (PLAN_IDENTITIES.c.plan_id < before)
                         )
                     )
                 rows = connection.execute(
-                    query.order_by(PLANS.c.generated_at.desc(), PLANS.c.plan_id.desc()).limit(limit)
+                    query.order_by(
+                        PLANS.c.generated_at.desc(), PLAN_IDENTITIES.c.plan_id.desc()
+                    ).limit(limit)
                 ).mappings()
                 return [dict(row) for row in rows]
         except SQLAlchemyError:

@@ -3,8 +3,15 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
+
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import intern_archive_ids
 from open_energy_planner.storage.adapters.lifecycle.document_references import index_plan_values
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_METADATA, VALUES
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_METADATA,
+    DOCUMENTS,
+    VALUES,
+)
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=UTC)
 
@@ -17,8 +24,7 @@ def archived(documents, kind, identity, value, *, age_days=31):
         connection.execute(
             DOCUMENT_METADATA.update()
             .where(
-                DOCUMENT_METADATA.c.namespace == documents.namespace,
-                DOCUMENT_METADATA.c.name == name,
+                metadata_key(name, documents.namespace),
             )
             .values(created_at=(NOW - timedelta(days=age_days)).isoformat(timespec="microseconds"))
         )
@@ -30,9 +36,22 @@ def seed_orphan_plan_values(engine, count, references):
     identities = [f"{index:064x}" for index in range(count)]
     payload = json.dumps(references)
     with engine.begin() as connection:
-        connection.execute(
-            VALUES.insert(),
-            [{"digest": identity, "payload": payload} for identity in identities],
+        ids, _ = intern_archive_ids(
+            connection,
+            VALUES,
+            VALUES.c.digest,
+            identities,
+            new_fields=lambda _: {"payload": payload},
         )
-        index_plan_values(connection, [(identity, payload) for identity in identities])
+        index_plan_values(connection, [(uid, payload) for uid in ids.values()])
     return identities
+
+
+def metadata_key(name=None, namespace=None):
+    """Resolve fixture document names as production does, through the catalogue."""
+    ids = select(DOCUMENTS.c.id)
+    if namespace is not None:
+        ids = ids.where(DOCUMENTS.c.namespace == namespace)
+    if name is not None:
+        ids = ids.where(DOCUMENTS.c.name == name)
+    return DOCUMENT_METADATA.c.document_id.in_(ids)

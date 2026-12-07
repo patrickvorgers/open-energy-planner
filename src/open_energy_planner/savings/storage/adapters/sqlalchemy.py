@@ -225,11 +225,13 @@ class SettlementStore:
     def activations(self, start, end):
         """Read the last advice state and subsequent changes for one metering interval."""
         history = activation_history()
+        query = select(
+            history.c.activated_at, history.c.plan_id, history.c.enabled, history.c.context_hash
+        )
         with self.engine.connect() as connection:
             initial = (
                 connection.execute(
-                    select(history)
-                    .where(history.c.activated_at <= stamp(start))
+                    query.where(history.c.activated_at <= stamp(start))
                     .order_by(history.c.activated_at.desc())
                     .limit(1)
                 )
@@ -238,12 +240,10 @@ class SettlementStore:
             )
             later = (
                 connection.execute(
-                    select(history)
-                    .where(
+                    query.where(
                         history.c.activated_at > stamp(start),
                         history.c.activated_at < stamp(end),
-                    )
-                    .order_by(history.c.activated_at)
+                    ).order_by(history.c.activated_at)
                 )
                 .mappings()
                 .all()

@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
@@ -19,6 +20,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
+from tests.database.support.plan_identity import plan_key
 
 
 def test_gap_does_not_block_later_cash_or_require_soc_or_a_simulated_battery(
@@ -501,11 +503,15 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
             )
             connection.execute(
                 ACTIVATIONS.insert().values(
-                    activated_at=stamp(moment), plan_id=identity, context_hash=digest(bindings())
+                    activated_at=stamp(moment),
+                    plan_id=plan_key(identity),
+                    context_hash=digest(bindings()),
                 )
             )
             connection.execute(
-                ACTIVATION_CONTEXTS.insert().values(activated_at=stamp(moment), plan_id=identity)
+                ACTIVATION_CONTEXTS.insert().values(
+                    activated_at=stamp(moment), plan_id=plan_key(identity)
+                )
             )
     request = runtime.request(
         START + timedelta(hours=2),
@@ -544,9 +550,15 @@ def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlem
         connection.execute(
             ACTIVATIONS.insert(),
             [
-                {"activated_at": stamp(midnight - timedelta(hours=1)), "plan_id": "original-plan"},
+                {
+                    "activated_at": stamp(midnight - timedelta(hours=1)),
+                    "plan_id": connection.scalar(select(plan_key("original-plan"))),
+                },
                 {"activated_at": stamp(midnight - timedelta(minutes=30)), "plan_id": None},
-                {"activated_at": stamp(END), "plan_id": "changed-market"},
+                {
+                    "activated_at": stamp(END),
+                    "plan_id": connection.scalar(select(plan_key("changed-market"))),
+                },
             ],
         )
         retain(

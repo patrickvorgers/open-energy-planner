@@ -21,6 +21,8 @@ from tests.database.support.document_retention import (
     archived,
     seed_orphan_plan_values,
 )
+from tests.database.support.document_retention import metadata_key as document_metadata_key
+from tests.database.support.plan_identity import plan_key
 from tests.database.support.reference_links import LINK_ROWS
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=UTC)
@@ -43,8 +45,7 @@ def test_rewriting_a_pointer_preserves_first_storage_age_and_replaces_its_links(
     with engine.connect() as connection:
         original_age = connection.scalar(
             select(DOCUMENT_METADATA.c.created_at).where(
-                DOCUMENT_METADATA.c.namespace == "demand",
-                DOCUMENT_METADATA.c.name == "current-model.json",
+                document_metadata_key("current-model.json", "demand")
             )
         )
     demand.write("current-model.json", {"reference": second})
@@ -52,8 +53,7 @@ def test_rewriting_a_pointer_preserves_first_storage_age_and_replaces_its_links(
         assert (
             connection.scalar(
                 select(DOCUMENT_METADATA.c.created_at).where(
-                    DOCUMENT_METADATA.c.namespace == "demand",
-                    DOCUMENT_METADATA.c.name == "current-model.json",
+                    document_metadata_key("current-model.json", "demand")
                 )
             )
             == original_age
@@ -136,10 +136,10 @@ def test_daily_model_quality_and_original_plan_roots_protect_their_recursive_evi
     with engine.begin() as connection:
         connection.execute(
             ACTIVATIONS.update()
-            .where(ACTIVATIONS.c.plan_id == plan["plan_id"])
+            .where(ACTIVATIONS.c.plan_id == plan_key(plan["plan_id"]))
             .values(plan_id=None)
         )
-        connection.execute(PLANS.delete().where(PLANS.c.plan_id == plan["plan_id"]))
+        connection.execute(PLANS.delete().where(PLANS.c.plan_id == plan_key(plan["plan_id"])))
         for _round in range(4):
             collect_blocks(connection)
     finish_collection(maintenance)
@@ -245,7 +245,7 @@ def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cur
 
     def interrupt_metadata_delete(_connection, _cursor, statement, _parameters, _context, _many):
         """Interrupt the actual family transaction after body/link deletion but before metadata commits."""
-        if statement.lstrip().upper().startswith("DELETE") and "oep_document_metadata" in statement:
+        if statement.lstrip().upper().startswith("DELETE") and "oep_documents " in statement:
             raise RuntimeError("Synthetic interrupted family deletion")
 
     event.listen(engine, "before_cursor_execute", interrupt_metadata_delete)
@@ -259,9 +259,9 @@ def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cur
     with engine.connect() as connection:
         assert (
             connection.scalar(
-                select(DOCUMENT_METADATA.c.name).where(
-                    DOCUMENT_METADATA.c.namespace == "solar", DOCUMENT_METADATA.c.name == name
-                )
+                select(DOCUMENTS.c.name)
+                .select_from(DOCUMENT_METADATA.join(DOCUMENTS))
+                .where(document_metadata_key(name, "solar"))
             )
             == name
         )
@@ -296,7 +296,7 @@ def test_expiry_cursor_resumes_across_kinds_ages_and_namespaces(settlement):
     young = archived(demand, "forecast", "e" * 64, {"kwh": 0.5}, age_days=29)
     assert maintain_documents(maintenance, NOW) == 0
     cursor = maintenance.read("archive-retention.json")["after"]
-    assert cursor[0] == "forecast" and len(cursor) == 4
+    assert cursor[0] == "forecast" and len(cursor) == 3
     reopened = SqlDocuments(engine, "savings")
     assert maintain_documents(reopened, NOW) == 4
     assert not demand.exists(next_name) and not solar.exists(next_namespace)
@@ -320,7 +320,7 @@ def test_exact_thirty_elapsed_days_survives_both_dst_transitions(settlement, loc
         for name, age in ((boundary, cutoff), (older, cutoff - timedelta(microseconds=1))):
             connection.execute(
                 DOCUMENT_METADATA.update()
-                .where(DOCUMENT_METADATA.c.namespace == "solar", DOCUMENT_METADATA.c.name == name)
+                .where(document_metadata_key(name, "solar"))
                 .values(created_at=age.isoformat(timespec="microseconds"))
             )
     assert maintain_documents(maintenance, now) == 1

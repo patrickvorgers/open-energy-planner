@@ -22,6 +22,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     SETTLEMENT_FRAMES,
 )
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
+from tests.database.support.plan_identity import plan_key
 
 
 def test_daily_cash_advances_through_bounded_frame_pages(settlement, monkeypatch):
@@ -478,7 +479,7 @@ def test_prerequisite_recovery_does_not_clear_an_unrelated_issue_before_a_day_ca
         connection.execute(ACTIVATION_CONTEXTS.delete())
         connection.execute(ACTIVATIONS.delete())
         connection.execute(
-            ACTIVATIONS.insert().values(activated_at=stamp(now), plan_id="original-plan")
+            ACTIVATIONS.insert().values(activated_at=stamp(now), plan_id=plan_key("original-plan"))
         )
     runtime.issue, runtime.attention = "An unrelated retained warning", True
     assert DailySavings(runtime).process(contract(), now, SiteLocation(52, 6, "UTC")) is None
@@ -669,7 +670,9 @@ def test_complete_days_use_every_quarter_and_independent_cost_oracles(
     start, end = day_window(day, timezone)
     with engine.begin() as connection:
         connection.execute(
-            ACTIVATIONS.insert().values(activated_at=stamp(start), plan_id="original-plan")
+            ACTIVATIONS.insert().values(
+                activated_at=stamp(start), plan_id=plan_key("original-plan")
+            )
         )
         retain(
             connection,
@@ -767,7 +770,7 @@ def test_unpriced_export_cannot_reduce_the_next_quarters_bonus(settlement):
         connection.execute(
             ACTIVATIONS.update()
             .where(ACTIVATIONS.c.activated_at == stamp(START))
-            .values(plan_id="bonus-solar-context")
+            .values(plan_id=plan_key("bonus-solar-context"))
         )
         connection.execute(
             PUBLISHED_PRICES.delete().where(PUBLISHED_PRICES.c.start == stamp(START))
@@ -811,7 +814,9 @@ def test_partial_price_day_continues_after_sealing_and_expiring_raw_quarters(set
     }
     with engine.begin() as connection:
         connection.execute(
-            ACTIVATIONS.insert().values(activated_at=stamp(start), plan_id="original-plan")
+            ACTIVATIONS.insert().values(
+                activated_at=stamp(start), plan_id=plan_key("original-plan")
+            )
         )
         retain(
             connection,

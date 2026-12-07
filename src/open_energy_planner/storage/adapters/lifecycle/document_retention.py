@@ -1,6 +1,5 @@
 """Expire only old, unreferenced forecast families through the current reference index."""
 
-from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -38,12 +37,15 @@ def _progress(documents):
 
 def _valid_cursor(cursor):
     """Check exact expiry index continuation fields and the fixed UTC timestamp."""
-    if not isinstance(cursor, list) or len(cursor) != 4:
+    if not isinstance(cursor, list) or len(cursor) != 3:
         return False
-    kind, created_at, namespace, name = cursor
-    if kind not in EXPIRING_KINDS:
-        return False
-    if not all(isinstance(part, str) and part for part in (created_at, namespace, name)):
+    kind, created_at, document_id = cursor
+    if (
+        kind not in EXPIRING_KINDS
+        or not isinstance(created_at, str)
+        or type(document_id) is not int
+        or document_id <= 0
+    ):
         return False
     try:
         return utc_stamp(datetime.fromisoformat(created_at)) == created_at
@@ -52,17 +54,12 @@ def _valid_cursor(cursor):
 
 
 def _expiry_seek_ranges(kind, cursor):
-    """Resume via scalar index ranges in lexical order within the cursor's kind."""
+    """Resume via scalar index ranges in index order within the cursor's kind."""
     if cursor is None or kind != cursor[0]:
         return ((),)
-    age, namespace, name = cursor[1:]
+    age, document_id = cursor[1:]
     return (
-        (
-            DOCUMENT_METADATA.c.created_at == age,
-            DOCUMENT_METADATA.c.namespace == namespace,
-            DOCUMENT_METADATA.c.name > name,
-        ),
-        (DOCUMENT_METADATA.c.created_at == age, DOCUMENT_METADATA.c.namespace > namespace),
+        (DOCUMENT_METADATA.c.created_at == age, DOCUMENT_METADATA.c.document_id > document_id),
         (DOCUMENT_METADATA.c.created_at > age,),
     )
 
@@ -74,12 +71,12 @@ def _expiry_queries(page):
         if cursor is not None and kind < cursor[0]:
             continue
         query = (
-            select(DOCUMENT_METADATA)
+            select(DOCUMENT_METADATA, DOCUMENTS.c.namespace)
+            .select_from(DOCUMENT_METADATA.join(DOCUMENTS))
             .where(DOCUMENT_METADATA.c.kind == kind, DOCUMENT_METADATA.c.created_at < page.cutoff)
             .order_by(
                 DOCUMENT_METADATA.c.created_at,
-                DOCUMENT_METADATA.c.namespace,
-                DOCUMENT_METADATA.c.name,
+                DOCUMENT_METADATA.c.document_id,
             )
         )
         for bounds in _expiry_seek_ranges(kind, cursor):
@@ -98,18 +95,11 @@ def _expiry_candidates(connection, page):
 
 def _delete_families(connection, members):
     """Remove admitted bodies, then reclaim orphaned blocks and index edges atomically."""
-    expired = defaultdict(list)
-    for namespace, name in sorted(members):
-        expired[namespace].append(name)
-    affected_blocks = set()
-    for namespace, names in expired.items():
-        affected_blocks.update(forecast_block_ids(connection, namespace, names))
-        connection.execute(
-            DOCUMENTS.delete().where(
-                DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
-            )
-        )
-        forget_documents(connection, namespace, names)
+    if not members:
+        return
+    affected_blocks = forecast_block_ids(connection, members)
+    forget_documents(connection, members)
+    connection.execute(DOCUMENTS.delete().where(DOCUMENTS.c.id.in_(members)))
     collect_unused_forecast_blocks(connection, affected_blocks)
 
 

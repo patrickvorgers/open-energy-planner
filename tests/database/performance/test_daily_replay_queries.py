@@ -14,6 +14,7 @@ from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from tests.app.savings.support.scenarios import bindings, contract, frame
+from tests.database.support.plan_identity import plan_key
 from tests.database.support.query_evidence import executed_sql, query_count
 
 
@@ -28,7 +29,9 @@ def test_full_day_replay_query_budget_preserves_independent_amounts(
     start, end = day_window(day, zone)
     with engine.begin() as connection:
         connection.execute(
-            ACTIVATIONS.insert().values(activated_at=stamp(start), plan_id="original-plan")
+            ACTIVATIONS.insert().values(
+                activated_at=stamp(start), plan_id=plan_key("original-plan")
+            )
         )
         retain(
             connection,

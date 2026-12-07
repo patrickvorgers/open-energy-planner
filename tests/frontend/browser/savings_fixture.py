@@ -22,6 +22,7 @@ from open_energy_planner.solar.calculation.model import SolarInverter
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.database.support.plan_identity import plan_key
 
 
 def _problem(start):
@@ -240,7 +241,9 @@ def seed(directory, *, corrected=False, now=None):
         plans.save()
         with plans.engine.begin() as connection:
             connection.execute(
-                ACTIVATIONS.insert().values(activated_at=stamp(start), plan_id=plan["plan_id"])
+                ACTIVATIONS.insert().values(
+                    activated_at=stamp(start), plan_id=plan_key(plan["plan_id"])
+                )
             )
         ContractStore(SqlDocuments(plans.engine, "contracts")).save(schedule)
         _retain_prices(plans.engine, start, problem.intervals)

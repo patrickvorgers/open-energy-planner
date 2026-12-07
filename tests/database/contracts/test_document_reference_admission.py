@@ -10,8 +10,10 @@ from open_energy_planner.storage.adapters.lifecycle.document_retention import ma
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_LINK_TARGETS,
     DOCUMENT_METADATA,
+    DOCUMENTS,
 )
 from tests.database.support.document_retention import NOW, archived
+from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.reference_links import LINK_ROWS, OWNERS, TARGETS
 
 
@@ -44,7 +46,11 @@ def test_reference_index_admits_only_exact_families_without_losing_evidence_link
     with engine.connect() as connection:
         metadata = {
             (row.namespace, row.name): (row.kind, row.identity)
-            for row in connection.execute(select(DOCUMENT_METADATA))
+            for row in connection.execute(
+                select(DOCUMENT_METADATA, DOCUMENTS.c.namespace, DOCUMENTS.c.name).select_from(
+                    DOCUMENT_METADATA.join(DOCUMENTS)
+                )
+            )
             if (row.namespace, row.name) in expected
         }
         links = {
@@ -73,7 +79,9 @@ def test_written_family_tags_drive_expiry_without_deleting_outgoing_roots(settle
         before = {
             row.name: (row.kind, row.identity)
             for row in connection.execute(
-                select(DOCUMENT_METADATA).where(DOCUMENT_METADATA.c.namespace == "solar")
+                select(DOCUMENT_METADATA, DOCUMENTS.c.namespace, DOCUMENTS.c.name)
+                .select_from(DOCUMENT_METADATA.join(DOCUMENTS))
+                .where(document_metadata_key(namespace="solar"))
             )
         }
     assert before == {
@@ -89,7 +97,9 @@ def test_written_family_tags_drive_expiry_without_deleting_outgoing_roots(settle
     with engine.connect() as connection:
         assert set(
             connection.scalars(
-                select(DOCUMENT_METADATA.c.name).where(DOCUMENT_METADATA.c.namespace == "solar")
+                select(DOCUMENTS.c.name)
+                .select_from(DOCUMENT_METADATA.join(DOCUMENTS))
+                .where(document_metadata_key(namespace="solar"))
             )
         ) == {protected, root}
         assert connection.execute(
@@ -109,12 +119,12 @@ def test_reference_dictionaries_reuse_and_release_signed_64_bit_ids(settlement):
     first_id = 2**31
     shared_hash = "e" * 64
     second_hash = "f" * 64
+    documents.write("first", {})
     with engine.begin() as connection:
-        connection.execute(
-            OWNERS.insert().values(
-                id=first_id, owner_kind="document", owner_namespace="solar", owner_name="first"
-            )
+        first_document = connection.scalar(
+            select(DOCUMENTS.c.id).where(DOCUMENTS.c.name == "first")
         )
+        connection.execute(OWNERS.insert().values(id=first_id, document_id=first_document))
         connection.execute(TARGETS.insert().values(id=first_id, target_hash=shared_hash))
 
     documents.write("first", {"hash": shared_hash})

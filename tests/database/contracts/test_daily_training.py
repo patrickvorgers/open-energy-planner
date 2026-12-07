@@ -33,6 +33,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     archive_engine,
 )
 from tests.database.support.backends import BACKENDS
+from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.solar import forecast_evidence
 
 NOW = datetime(2026, 7, 1, 12, tzinfo=UTC)
@@ -342,7 +343,7 @@ def test_legacy_inline_native_forecast_stays_exact_and_nonexpiring(archive):
     original = json.loads(json.dumps(original))
     documents.write(name, original)
     with archive.begin() as connection:
-        key = (DOCUMENT_METADATA.c.namespace == "demand") & (DOCUMENT_METADATA.c.name == name)
+        key = document_metadata_key(name, "demand")
         assert connection.scalar(select(DOCUMENT_METADATA.c.kind).where(key)) is None
         connection.execute(
             DOCUMENT_METADATA.update()

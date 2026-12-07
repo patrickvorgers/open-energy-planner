@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.retention import thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
@@ -17,6 +18,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     SETTLEMENT_FRAMES,
 )
 from tests.app.savings.support.scenarios import END, START, contract
+from tests.database.support.plan_identity import plan_key
 
 
 def test_quarter_thinning_keeps_first_plan_and_active_plan_without_changing_shared_inputs(
@@ -136,7 +138,7 @@ def test_corrupt_context_aborts_thinning_transaction(settlement):
     with engine.begin() as connection:
         connection.execute(
             PLAN_CONTEXTS.update()
-            .where(PLAN_CONTEXTS.c.plan_id == "corrupt-2")
+            .where(PLAN_CONTEXTS.c.plan_id == plan_key("corrupt-2"))
             .values(payload="{}")
         )
     with pytest.raises(ValueError, match="Historical calculation context hash mismatch"):
@@ -163,16 +165,18 @@ def test_thinning_requires_matching_logical_activation_even_for_expired_contexts
     physical_activation = (start + timedelta(seconds=40)).isoformat(timespec="microseconds")
     with engine.begin() as connection:
         connection.execute(
-            ACTIVATIONS.insert().values(activated_at=physical_activation, plan_id="wrong-link")
+            ACTIVATIONS.insert().values(
+                activated_at=physical_activation, plan_id=plan_key("wrong-link")
+            )
         )
         connection.execute(
             ACTIVATION_CONTEXTS.insert().values(
-                activated_at=physical_activation, plan_id="earliest"
+                activated_at=physical_activation, plan_id=plan_key("earliest")
             )
         )
         connection.execute(
             PLAN_CONTEXTS.update()
-            .where(PLAN_CONTEXTS.c.plan_id == "expired-context")
+            .where(PLAN_CONTEXTS.c.plan_id == plan_key("expired-context"))
             .values(payload=None, payload_hash=None)
         )
 
@@ -182,14 +186,9 @@ def test_thinning_requires_matching_logical_activation_even_for_expired_contexts
     assert plans.get_plan("expired-context") is None
     assert plans.get_context("expired-context") is None
     with engine.connect() as connection:
-        assert (
-            connection.scalar(
-                select(ACTIVATIONS.c.plan_id).where(
-                    ACTIVATIONS.c.activated_at == physical_activation
-                )
-            )
-            == "wrong-link"
-        )
+        assert connection.scalar(
+            select(ACTIVATIONS.c.plan_id).where(ACTIVATIONS.c.activated_at == physical_activation)
+        ) == connection.scalar(select(plan_key("wrong-link")))
 
 
 def test_raw_evidence_never_expires_without_an_immutable_day(settlement):
@@ -224,7 +223,12 @@ def test_regular_retention_leaves_existing_plain_json_untouched(settlement):
     payload = '{"history":[' + ",".join('"synthetic-unchanged"' for _index in range(1500)) + "]}"
     with engine.begin() as connection:
         connection.execute(
-            DOCUMENTS.insert().values(namespace="savings", name="old-large.json", payload=payload)
+            DOCUMENTS.insert().values(
+                id=next_archive_id(connection, DOCUMENTS),
+                namespace="savings",
+                name="old-large.json",
+                payload=payload,
+            )
         )
     thin(docs, END + timedelta(days=5), "UTC")
     with engine.connect() as connection:

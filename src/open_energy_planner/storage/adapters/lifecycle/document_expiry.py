@@ -7,10 +7,8 @@ from datetime import datetime
 from sqlalchemy import and_, func, or_, select
 
 from .document_references import (
-    DOCUMENT_OWNER,
     EXPIRING_KINDS,
     REFERENCE_PATTERN,
-    VALUE_OWNER,
     archive_family,
     utc_stamp,
 )
@@ -20,7 +18,6 @@ from .schema import (
     DOCUMENT_LINKS,
     DOCUMENT_METADATA,
     DOCUMENTS,
-    VALUES,
 )
 
 
@@ -30,7 +27,7 @@ class DocumentExpiryPage:
 
     cutoff: str
     limit: int
-    after: list[str] | None
+    after: list[str | int] | None
 
 
 def _family_keys(namespace, identity, candidates):
@@ -46,26 +43,26 @@ def _family_keys(namespace, identity, candidates):
 def _families(connection, candidates):
     """Read extant companion metadata and cap even a malformed family's result."""
     metadata = DOCUMENT_METADATA.c
-    position = (
-        select(
-            DOCUMENT_METADATA,
-            select(DOCUMENTS.c.name)
-            .where(DOCUMENTS.c.namespace == metadata.namespace, DOCUMENTS.c.name == metadata.name)
-            .exists()
-            .label("body_exists"),
-        )
-        .where(_family_keys(metadata.namespace, metadata.identity, candidates))
-        .subquery()
+    namespace = (
+        select(DOCUMENTS.c.namespace)
+        .where(DOCUMENTS.c.id == metadata.document_id)
+        .scalar_subquery()
     )
+    name = select(DOCUMENTS.c.name).where(DOCUMENTS.c.id == metadata.document_id).scalar_subquery()
     members = (
         select(
-            position,
+            DOCUMENT_METADATA,
+            namespace.label("namespace"),
+            name.label("name"),
             # One excess row suffices to reject invalid evidence before reading links.
             func.row_number()
-            .over(partition_by=(position.c.namespace, position.c.identity))
+            .over(partition_by=(namespace, metadata.identity))
             .label("member_position"),
         )
-        .where(position.c.body_exists)
+        .where(
+            metadata.identity.in_(set().union(*candidates.values())),
+            _family_keys(namespace, metadata.identity, candidates),
+        )
         .subquery()
     )
     families = defaultdict(list)
@@ -78,7 +75,7 @@ def _families(connection, candidates):
     return families
 
 
-def _old_names(namespace, identity, family, cutoff):
+def _old_ids(namespace, identity, family, cutoff):
     """Verify every companion first-storage age before admitting the full family."""
     for row in family:
         if row["kind"] not in EXPIRING_KINDS or archive_family(namespace, row["name"]) != (
@@ -89,50 +86,34 @@ def _old_names(namespace, identity, family, cutoff):
         if utc_stamp(datetime.fromisoformat(row["created_at"])) != row["created_at"]:
             raise ValueError("Invalid document retention age")
     return (
-        [row["name"] for row in family] if all(row["created_at"] < cutoff for row in family) else []
+        [row["document_id"] for row in family]
+        if all(row["created_at"] < cutoff for row in family)
+        else []
     )
 
 
 def _incoming_links(candidates):
     """Classify extant document owners by whether their family is in the current page."""
     owners = DOCUMENT_LINK_OWNERS.c
-    targets = DOCUMENT_LINK_TARGETS.c
     document_owner = DOCUMENTS.alias("reference_owner_documents")
     owner_metadata = DOCUMENT_METADATA.alias("reference_owner_metadata")
     in_page = (
-        select(owner_metadata.c.name)
+        select(owner_metadata.c.document_id)
+        .select_from(owner_metadata.join(document_owner))
         .where(
-            owner_metadata.c.namespace == owners.owner_namespace,
-            owner_metadata.c.name == owners.owner_name,
-            _family_keys(owner_metadata.c.namespace, owner_metadata.c.identity, candidates),
+            owner_metadata.c.document_id == owners.document_id,
+            _family_keys(document_owner.c.namespace, owner_metadata.c.identity, candidates),
         )
         .exists()
     )
-    extant_document = and_(
-        owners.owner_kind == DOCUMENT_OWNER,
-        select(document_owner.c.name)
-        .where(
-            document_owner.c.namespace == owners.owner_namespace,
-            document_owner.c.name == owners.owner_name,
-        )
-        .exists(),
-    )
-    extant_value = and_(
-        owners.owner_kind == VALUE_OWNER,
-        select(VALUES.c.digest).where(VALUES.c.digest == owners.owner_name).exists(),
-    )
-    return (
-        DOCUMENT_LINK_TARGETS.join(DOCUMENT_LINKS).join(DOCUMENT_LINK_OWNERS),
-        targets.target_hash,
-        extant_document,
-        extant_value,
-        in_page,
-    )
+    return DOCUMENT_LINK_TARGETS.join(DOCUMENT_LINKS).join(DOCUMENT_LINK_OWNERS), in_page
 
 
 def _protection(connection, candidates):
     """Read bounded internal edges and one existence result per externally protected hash."""
-    source, target_hash, document_owner, value_owner, in_page = _incoming_links(candidates)
+    source, in_page = _incoming_links(candidates)
+    owners = DOCUMENT_LINK_OWNERS.c
+    target_hash = DOCUMENT_LINK_TARGETS.c.target_hash
     hashes = set().union(*candidates.values())
     targets = DOCUMENT_LINK_TARGETS.alias("candidate_targets")
     external_owner = (
@@ -140,7 +121,7 @@ def _protection(connection, candidates):
         .select_from(source)
         .where(
             target_hash == targets.c.target_hash,
-            or_(value_owner, and_(document_owner, ~in_page)),
+            or_(owners.value_id.is_not(None), ~in_page),
         )
         .exists()
     )
@@ -149,14 +130,13 @@ def _protection(connection, candidates):
             select(targets.c.target_hash).where(targets.c.target_hash.in_(hashes), external_owner)
         )
     )
-    owners = DOCUMENT_LINK_OWNERS.c
     internal = defaultdict(set)
-    for identity, namespace, name in connection.execute(
-        select(target_hash, owners.owner_namespace, owners.owner_name)
+    for identity, document_id in connection.execute(
+        select(target_hash, owners.document_id)
         .select_from(source)
-        .where(target_hash.in_(hashes - protected), document_owner, in_page)
+        .where(target_hash.in_(hashes - protected), in_page)
     ):
-        internal[identity].add((namespace, name))
+        internal[identity].add(document_id)
     return protected, internal
 
 
@@ -168,11 +148,10 @@ def _selected_families(rows, families, protection, page):
     for row in rows:
         namespace, identity = row["namespace"], row["identity"]
         family = families.get((namespace, identity), ())
-        names = _old_names(namespace, identity, family, page.cutoff)
-        if len(removed) + len(names) > page.limit:
+        members = set(_old_ids(namespace, identity, family, page.cutoff))
+        if len(removed) + len(members) > page.limit:
             break
-        cursor = [row["kind"], row["created_at"], namespace, row["name"]]
-        members = {(namespace, name) for name in names}
+        cursor = [row["kind"], row["created_at"], row["document_id"]]
         if (
             not members
             or identity in protected

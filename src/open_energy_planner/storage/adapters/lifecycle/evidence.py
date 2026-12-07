@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from sqlalchemy import func, select
 
-from .schema import ACTIVATION_CONTEXTS, ACTIVATIONS
+from .schema import ACTIVATION_CONTEXTS, ACTIVATIONS, PLAN_IDENTITIES
 
 CONTEXT_FIELDS = (
     "plan_id",
@@ -25,10 +25,12 @@ SNAPSHOT_FIELDS = ("problem", "contract_version", "tariff_evidence")
 
 def activation_history():
     """Read detached and original activation IDs through the same chronological view."""
+    reference = func.coalesce(ACTIVATIONS.c.plan_id, ACTIVATION_CONTEXTS.c.plan_id)
     return (
         select(
             ACTIVATIONS.c.activated_at,
-            func.coalesce(ACTIVATIONS.c.plan_id, ACTIVATION_CONTEXTS.c.plan_id).label("plan_id"),
+            PLAN_IDENTITIES.c.plan_id,
+            reference.label("plan_key"),
             ACTIVATIONS.c.enabled,
             ACTIVATIONS.c.context_hash,
         )
@@ -36,7 +38,7 @@ def activation_history():
             ACTIVATIONS.outerjoin(
                 ACTIVATION_CONTEXTS,
                 ACTIVATION_CONTEXTS.c.activated_at == ACTIVATIONS.c.activated_at,
-            )
+            ).outerjoin(PLAN_IDENTITIES, PLAN_IDENTITIES.c.id == reference)
         )
         .subquery()
     )

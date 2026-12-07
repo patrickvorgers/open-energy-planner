@@ -2,12 +2,12 @@
 
 from collections.abc import Callable
 
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, literal, select
 from sqlalchemy.engine import Connection
 
-from .schema import META, SCHEMA
+from .schema import DOCUMENTS, META, SCHEMA
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA_META_ID = 1
 
 # Keys are source versions. A function advances exactly one version.
@@ -22,7 +22,7 @@ def read_schema_version(connection):
 def _create_baseline(connection, existing_tables, required):
     """Permit creating a schema only when no application data requires an explicit conversion."""
     if required or any(
-        connection.execute(select(table).limit(1)).first() is not None
+        connection.execute(select(literal(1)).select_from(table).limit(1)).first() is not None
         for table in SCHEMA.tables.values()
         if table.name in existing_tables
     ):
@@ -58,5 +58,7 @@ def prepare_archive_schema(connection, *, required):
     if version != SCHEMA_VERSION:
         _apply_conversions(connection, version)
         existing_tables = set(inspect(connection).get_table_names())
-    if not SCHEMA.tables.keys() <= existing_tables:
+    if not SCHEMA.tables.keys() <= existing_tables or "id" not in {
+        column["name"] for column in inspect(connection).get_columns(DOCUMENTS.name)
+    }:
         raise OSError("Active archive schema is incomplete. Restore it before starting")

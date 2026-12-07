@@ -17,6 +17,7 @@ from .schema import (
     ACTIVATIONS,
     PARTS,
     PLAN_CONTEXTS,
+    PLAN_IDENTITIES,
     PLANS,
     RECORDS,
     SAVINGS_DAYS,
@@ -61,28 +62,28 @@ def collect_blocks(connection):
     removed = 0
     for _level in range(MAX_RECORD_DEPTH):
         identities = connection.scalars(
-            select(RECORDS.c.digest)
+            select(RECORDS.c.id)
             .where(
-                ~select(PLANS.c.plan_id).where(PLANS.c.record_ref == RECORDS.c.digest).exists(),
-                ~select(PARTS.c.owner).where(PARTS.c.record_ref == RECORDS.c.digest).exists(),
+                ~select(PLANS.c.plan_id).where(PLANS.c.record_ref == RECORDS.c.id).exists(),
+                ~select(PARTS.c.owner).where(PARTS.c.record_ref == RECORDS.c.id).exists(),
             )
-            .order_by(RECORDS.c.digest)
+            .order_by(RECORDS.c.id)
             .limit(GC_BATCH_ROWS)
         ).all()
         if not identities:
             break
         connection.execute(PARTS.delete().where(PARTS.c.owner.in_(identities)))
-        connection.execute(RECORDS.delete().where(RECORDS.c.digest.in_(identities)))
+        connection.execute(RECORDS.delete().where(RECORDS.c.id.in_(identities)))
         removed += len(identities)
     leaves = connection.scalars(
-        select(VALUES.c.digest)
-        .where(~select(PARTS.c.owner).where(PARTS.c.value_ref == VALUES.c.digest).exists())
-        .order_by(VALUES.c.digest)
+        select(VALUES.c.id)
+        .where(~select(PARTS.c.owner).where(PARTS.c.value_ref == VALUES.c.id).exists())
+        .order_by(VALUES.c.id)
         .limit(VALUE_REFERENCE_BATCH_ROWS)
     ).all()
     if leaves:
-        connection.execute(VALUES.delete().where(VALUES.c.digest.in_(leaves)))
         forget_plan_value_page(connection, leaves)
+        connection.execute(VALUES.delete().where(VALUES.c.id.in_(leaves)))
     return removed + len(leaves)
 
 
@@ -109,7 +110,7 @@ def thin(documents, now, timezone):
         documents.write(
             "retention.json",
             {
-                "after": [rows[-1]["generated_at"], rows[-1]["plan_id"]]
+                "after": [rows[-1]["generated_at"], rows[-1]["external_id"]]
                 if len(rows) == RETENTION_BATCH_PLANS
                 else None,
                 "garbage_pending": garbage_pending,
@@ -121,18 +122,26 @@ def thin(documents, now, timezone):
 
 def _thin_candidates(connection, now, cursor):
     """Read one bounded page of plans beyond the durable timestamp and identity cursor."""
-    query = select(PLANS.c.plan_id, PLANS.c.generated_at).where(
-        PLANS.c.generated_at < stamp(now - timedelta(hours=ALL_PLANS_HOURS))
+    query = (
+        select(
+            PLANS.c.plan_id,
+            PLANS.c.generated_at,
+            PLAN_IDENTITIES.c.plan_id.label("external_id"),
+        )
+        .select_from(PLANS.join(PLAN_IDENTITIES))
+        .where(PLANS.c.generated_at < stamp(now - timedelta(hours=ALL_PLANS_HOURS)))
     )
     if cursor:
         generated, identity = cursor
         query = query.where(
             (PLANS.c.generated_at > generated)
-            | ((PLANS.c.generated_at == generated) & (PLANS.c.plan_id > identity))
+            | ((PLANS.c.generated_at == generated) & (PLAN_IDENTITIES.c.plan_id > identity))
         )
     return (
         connection.execute(
-            query.order_by(PLANS.c.generated_at, PLANS.c.plan_id).limit(RETENTION_BATCH_PLANS)
+            query.order_by(PLANS.c.generated_at, PLAN_IDENTITIES.c.plan_id).limit(
+                RETENTION_BATCH_PLANS
+            )
         )
         .mappings()
         .all()
@@ -186,12 +195,16 @@ def _buckets_with_earlier_plans(connection, candidates, identities):
     if not first_candidate:
         return set()
     page = select(PLANS.c.plan_id).where(PLANS.c.plan_id.in_(identities)).cte("retention_page")
-    outside_page = select(PLANS.c.plan_id).where(PLANS.c.plan_id.not_in(select(page.c.plan_id)))
+    outside_page = (
+        select(PLANS.c.plan_id)
+        .select_from(PLANS.join(PLAN_IDENTITIES))
+        .where(PLANS.c.plan_id.not_in(select(page.c.plan_id)))
+    )
     checks = []
     for (left, _right), row in first_candidate.items():
         generated = row["generated_at"]
         earlier = (PLANS.c.generated_at < generated) | (
-            (PLANS.c.generated_at == generated) & (PLANS.c.plan_id < row["plan_id"])
+            (PLANS.c.generated_at == generated) & (PLAN_IDENTITIES.c.plan_id < row["external_id"])
         )
         checks.append(outside_page.where(PLANS.c.generated_at >= left, earlier).exists())
     results = connection.execute(select(*checks)).one()
@@ -276,13 +289,13 @@ def expire_evidence(connection, before):
     # The installation/advice already active at the boundary can cover a later day.
     history = activation_history()
     preceding = connection.scalar(
-        select(history.c.plan_id)
-        .where(history.c.activated_at <= boundary, history.c.plan_id.is_not(None))
+        select(history.c.plan_key)
+        .where(history.c.activated_at <= boundary, history.c.plan_key.is_not(None))
         .order_by(history.c.activated_at.desc())
         .limit(1)
     )
-    protected = select(history.c.plan_id).where(
-        history.c.activated_at >= boundary, history.c.plan_id.is_not(None)
+    protected = select(history.c.plan_key).where(
+        history.c.activated_at >= boundary, history.c.plan_key.is_not(None)
     )
     identities = connection.scalars(
         select(PLAN_CONTEXTS.c.plan_id)
