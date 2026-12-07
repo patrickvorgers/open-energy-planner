@@ -2,6 +2,13 @@
 
 Open **Energy > Planning** to inspect one original calculation. Use **Plan version** to check its generated time and strategy. Then follow the same energy through the three scenarios. The page explains proposed behavior, not proof that physical equipment followed it.
 
+**Currently connected vehicles** shows which cars OEP can confirm are plugged in
+now, with their measured, estimated or last known charge where available. A car
+stays visible after **Charge target reached**, even when there are no charging
+intervals for it in the plan. If OEP cannot identify a connected car, it shows
+the charge point. This section always shows the current connection, including
+when you inspect a historical plan.
+
 ## Check which plan you are looking at
 
 The latest retained plan is the default. **Plan version** lets you inspect history. A historical selection changes the view, not active commands. While the same plan refreshes, the previous complete view can remain visible with an explicit loading status. Choosing a different historical plan clears its predecessor's data until that selection loads.

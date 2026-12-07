@@ -79,6 +79,64 @@ def test_documentation_plan_contains_real_solar_storage_and_daily_variation(app_
 
 
 @pytest.mark.parametrize("app_site", ["documentation_with_plan_history"], indirect=True)
+def test_planning_shows_current_connected_vehicles_after_charge_target(app_page):
+    """Show confirmed live connections independently of an original plan's forecasts."""
+    page, url = app_page
+    page.clock.install(time=START)
+    point = {
+        "name": "Driveway charger",
+        "vehicle_id": "example-ev",
+        "actual": {"connected": True},
+        "session_request_status": "completed",
+    }
+    document = {
+        "points": [
+            point,
+            {"name": "Garage charger", "actual": {"connected": True}},
+            {"name": "Disconnected charger", "actual": {"connected": False}},
+            {"name": "Offline charger", "actual": {"connected": None}},
+        ],
+        "vehicles": [
+            {
+                "id": "example-ev",
+                "name": "Example EV",
+                "actual": {"soc": 100, "basis": "last_known"},
+            }
+        ],
+    }
+    page.route("**/v1/ev", lambda route: route.fulfill(json=document))
+    authenticate(page, url, "/overview")
+    section = page.get_by_role("region", name="Currently connected vehicles")
+    expect(section.get_by_role("listitem")).to_have_count(2)
+    expect(section.get_by_text("Example EV")).to_be_visible()
+    expect(section.get_by_text("Last known charge 100.0%")).to_be_visible()
+    expect(section.get_by_text("Charge target reached")).to_be_visible()
+    expect(section.get_by_text("Garage charger")).to_be_visible()
+    expect(section.get_by_text("Vehicle not identified")).to_be_visible()
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Solar production")
+    expect(page.locator("#plan-chart-legend")).not_to_contain_text("Example EV")
+    capture(page, "planning-connected-vehicles", "#connected-vehicles")
+    capture(page, "planning-connected-vehicles-chart", ".optimizer-scenario")
+
+    picker = page.get_by_label("Plan version")
+    expect(picker.locator("option")).to_have_count(2)
+    picker.select_option(index=1)
+    expect(section.get_by_text("Charge target reached")).to_be_visible()
+    page.evaluate("window.__oepProductReadsIdle()")
+
+    point["actual"]["connected"] = False
+    page.clock.fast_forward(15_000)
+    expect(section.get_by_text("Example EV")).to_have_count(0)
+    expect(section.get_by_text("Garage charger")).to_be_visible()
+
+    page.unroute("**/v1/ev")
+    page.route("**/v1/ev", lambda route: route.fulfill(status=503))
+    page.get_by_role("button", name="Refresh overview").click()
+    expect(section).to_be_hidden()
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Solar production")
+
+
+@pytest.mark.parametrize("app_site", ["documentation_with_plan_history"], indirect=True)
 def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
     """Exercise actual plan reads, aligned clipping, full period labels and responsive inspection."""
     page, url = app_page
