@@ -2087,7 +2087,9 @@ async function plans(older = false, signal) {
     const data = await api(`v1/plans?limit=20${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ""}`, signal);
     if (selectionGeneration !== selectionRequest) return false;
     if (!older) setPublicationFailures(0);
-    installPlanVersions($("plan-version"), data.plans, older);
+    const selector = $("plan-version"), previous = selector.options[0]?.value;
+    installPlanVersions(selector, data.plans, older);
+    refreshReadinessForPublication(previous, selector.options[0]?.value);
     cursor = data.next_before; $("older-plans").hidden = !cursor;
     if (older) return;
     return linkedPlan ? loadLinkedOriginal(linkedPlan) : showPlan();
@@ -2172,6 +2174,7 @@ async function acceptPublication(latest, selector, poll) {
     if (latest.plan_id !== poll.latest) {
         poll.priceRead = currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
         prependPublishedPlan(selector, latest, followingLatest ? latest.plan_id : selected);
+        refreshReadinessForPublication(poll.latest, latest.plan_id);
     }
     if (!followingLatest || !needsPlanRefresh(latest.plan_id)) return;
     const signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS);
@@ -2189,6 +2192,7 @@ async function finishPublicationPoll(poll) {
 /** Follow completed publications while preserving a deliberately selected historical plan. */
 async function refreshLatestPlan() {
     if (!canPollPlans()) return;
+    void readPlanningReadiness();
     planRefreshBusy = true;
     const selector = $("plan-version");
     const poll = {selection: selectionRequest, load: overviewLoadRequest, latest: selector.options[0]?.value || "", priceRead: null};
@@ -2276,8 +2280,45 @@ async function currentPrices(signal) {
         return false;
     }
 }
+let readinessRequest = 0;
+
+/** Show live planning progress independently of archived plans and chart errors. */
+async function readPlanningReadiness() {
+    const request = ++readinessRequest;
+    let message;
+    try {
+        ({message} = await api("v1/planning-readiness"));
+    } catch {
+        message = null;
+    }
+    if (request !== readinessRequest || location.hash === "#savings") return;
+    const latestPlan = $("plan-version").options[0]?.value;
+    renderPlanningReadiness(message?.active_plan && message.plan_id !== latestPlan ? null : message);
+}
+
+/** Discard an older readiness read as soon as the newest archive identity changes. */
+function refreshReadinessForPublication(previous, current) {
+    if (previous === current) return;
+    renderPlanningReadiness(null);
+    void readPlanningReadiness();
+}
+
+/** Update only changed announcement text to keep periodic polls quiet. */
+function renderPlanningReadiness(message) {
+    const notice = $("planning-readiness");
+    notice.hidden = !message;
+    if (!message) return;
+    const title = $("planning-readiness-title"), detail = $("planning-readiness-detail");
+    const explanation = [message.detail, message.active_plan ? "" : "No active plan."].filter(Boolean).join(" ");
+    if (title.textContent !== message.title) title.textContent = message.title;
+    const detailText = explanation ? " " + explanation : "";
+    if (detail.textContent !== detailText) detail.textContent = detailText;
+    $("planning-readiness-history").hidden = message.phase !== "retry";
+}
+
 /** Always attempt the price preview after the original listing settles, with its own deadline. */
 function overviewPlanningReads(signal) {
+    void readPlanningReadiness();
     const planRead = plans(false, signal);
     const previewRead = planRead.catch(() => {}).then(
         () => currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS))

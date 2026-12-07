@@ -1,6 +1,7 @@
 """Overview initialization contains rendering faults and recovers independently from stalled reads."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -351,3 +352,84 @@ def test_manual_plan_selection_has_a_fresh_read_deadline(app_page):
     )
     expect(page.locator("#overview-status")).to_contain_text("Connected")
     assert page.evaluate("window.overviewReads.at(-1).signal!==window.overviewReads.at(-2).signal")
+
+
+def test_planning_readiness_updates_above_plan_controls(app_page):
+    """Show live progress and timeout recovery on both desktop and touch-sized Planning."""
+    page, url = app_page
+    page.clock.install()
+    message = {
+        "phase": "waiting",
+        "title": "Waiting for Home Assistant measurements",
+        "detail": "A battery state of charge reading is required.",
+        "active_plan": False,
+    }
+    published = []
+
+    def read_plans(route):
+        route.fulfill(json={"plans": published, "next_before": None})
+
+    page.route("**/v1/plans?limit=*", read_plans)
+    page.route("**/v1/planning-readiness", lambda route: route.fulfill(json={"message": message}))
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    notice = page.locator("#planning-readiness")
+    expect(notice).to_contain_text("Waiting for Home Assistant measurements")
+    expect(notice).to_contain_text("No active plan.")
+    history = notice.get_by_role("link", name="View calculation history")
+    expect(history).to_be_hidden()
+    assert notice.evaluate("(node) => node.scrollWidth <= node.clientWidth")
+    evidence = Path("results/ci/planning-startup")
+    evidence.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    page.screenshot(path=str(evidence / f"waiting-{width}.png"))
+
+    for phase, title in (
+        ("calculating", "Calculating the first plan"),
+        ("retry", "Planning timed out during battery reserve recovery"),
+        ("confirming", "Waiting for Home Assistant to confirm the plan"),
+        ("confirmed", "Plan confirmed by Home Assistant"),
+    ):
+        active = phase in ("confirming", "confirmed")
+        if phase == "confirming":
+            published.append(
+                {
+                    "plan_id": "original",
+                    "generated_at": datetime.now(UTC).isoformat(),
+                    "strategy": "minimize cost",
+                }
+            )
+        message.update(
+            phase=phase,
+            title=title,
+            detail="",
+            active_plan=active,
+            plan_id="original" if active else None,
+        )
+        page.get_by_role("button", name="Refresh overview", exact=True).click()
+        expect(notice).to_contain_text(title)
+        if phase == "retry":
+            expect(history).to_be_visible()
+            expect(history).to_have_attribute("href", "./planning-performance")
+            page.screenshot(path=str(evidence / f"timeout-{width}.png"))
+        else:
+            expect(history).to_be_hidden()
+    expect(notice).to_have_text("Plan confirmed by Home Assistant", use_inner_text=True)
+
+    wait_for_product_reads(page)
+    published.insert(0, {**published[0], "plan_id": "replacement"})
+    page.clock.fast_forward(15_100)
+    expect(page.locator("#plan-version")).to_have_value("replacement")
+    wait_for_product_reads(page)
+    expect(notice).to_be_hidden()
+
+    message.update(
+        phase="confirming",
+        title="Waiting for Home Assistant to confirm the plan",
+        plan_id="replacement",
+    )
+    page.clock.fast_forward(15_100)
+    expect(notice).to_have_text(
+        "Waiting for Home Assistant to confirm the plan", use_inner_text=True
+    )

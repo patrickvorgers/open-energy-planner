@@ -106,6 +106,11 @@ class LiveInputs:
         self.prepare_snapshot = lambda snapshot, now: snapshot
         self.command_authority_changed = lambda: None
 
+    @property
+    def prioritizing_first_plan(self):
+        """Report whether a submitted first calculation still owns the planner."""
+        return self.planner.busy and not self.planner.first_round_finished
+
     def invalidate(self, reason):
         """Revoke the current planning generation and persisted publication with a readiness reason."""
         self.current_snapshot = None

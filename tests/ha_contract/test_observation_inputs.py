@@ -23,7 +23,7 @@ from open_energy_planner.home_assistant.observations import (
 from open_energy_planner.installation.model import Installation, InstalledBattery
 from open_energy_planner.live_inputs import LiveInputs
 from open_energy_planner.optimization.adapters.highs import HighsSolver
-from open_energy_planner.planning import PlanningCoordinator, PlanningService
+from open_energy_planner.planning import PlanningCoordinator, PlanningOutcome, PlanningService
 from open_energy_planner.solar.calculation.model import SolarConfiguration, SolarInverter
 from open_energy_planner.synthetic import capture
 from tests.app.forecast.support.basis import forecast_basis
@@ -869,7 +869,7 @@ def test_live_clock_runs_quarters_and_keeps_pending_updates_through_busy_boundar
                 started.set()
                 await release.wait()
             reason = retry_reason if clock[0] == NOW + timedelta(minutes=35) else "test_no_plan"
-            return SimpleNamespace(document=None, reason=reason)
+            return PlanningOutcome(document=None, reason=reason)
 
         async def publish(_document):
             raise AssertionError("No plan was produced")

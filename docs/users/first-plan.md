@@ -92,6 +92,14 @@ Open **Energy > Planning** and wait for the original plan. Confirm its generated
 
 *Look for solar production, household demand and battery charging/discharging in the same balance. Your own plan will reflect your meters, forecasts and contract.*
 
+The status above the plan controls shows which input OEP is waiting for, when
+the calculation is running and when Home Assistant confirms the current plan.
+Required inputs include saved installation settings, fresh Home Assistant
+measurements and usable consumption, solar (where configured) and price data.
+A usable startup estimate can supply a forecast while more history is collected.
+If a calculation times out, the status shows the last known phase when available
+and links to **Planning performance**.
+
 **First success:** a current original plan is available with the intended inputs and strategy. Compare **Optimizer**, **Battery self-consumption** and **Without battery: Baseline**, then follow [Read your plan](read-your-plan.md). Predicted benefit is separate from [evaluated savings](savings.md).
 
 If no plan appears, use the [missing-plan checks](troubleshooting.md#no-plan-available) and the named recovery action. Do not hide a missing sensor with zero. Historical measurements can improve forecasts over time, but sufficient history is not required for every startup estimate.

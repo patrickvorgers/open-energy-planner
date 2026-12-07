@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from open_energy_planner.home_assistant.plan_api import command_mode
+
 if TYPE_CHECKING:
     from open_energy_planner.live_inputs import LiveInputs
     from open_energy_planner.planning import InputSnapshot, PlanningCoordinator
@@ -17,6 +19,91 @@ if TYPE_CHECKING:
     from .settings_reads import ApplicationStateLock
 
 MAX_REQUEST_ID_LENGTH = 128
+
+WAITING_TITLES = {
+    "waiting_for_measurements": "Waiting for Home Assistant measurements",
+    "sources_not_configured": "Planning setup is incomplete",
+    "forecasts_not_configured": "Planning setup is incomplete",
+    "required_measurement_unavailable": "Waiting for a required Home Assistant measurement",
+    "required_measurement_expired": "Waiting for a fresh Home Assistant measurement",
+    "demand_forecast_pending": "Waiting for a consumption forecast",
+    "demand_forecast_expired": "Waiting for an updated consumption forecast",
+    "solar_forecast_unavailable": "Waiting for a solar forecast",
+    "market_prices_unavailable": "Waiting for market prices",
+}
+
+TIMEOUT_STAGES = {
+    "worker_startup": "solver startup",
+    "model_build": "model preparation",
+    "reserve": "battery reserve recovery",
+    "thermal": "thermal planning",
+    "appliances": "appliance planning",
+    "ev": "EV charging",
+    "calibration": "battery calibration",
+    "consumption": "self-consumption optimization",
+    "financial": "price optimization",
+    "result_assembly": "plan preparation",
+    "ere_comparison": "EV credit comparison",
+    "result_return": "plan handoff",
+}
+
+TIMEOUT_REASONS = {
+    "reserve_recovery_time_limit": "battery reserve recovery",
+    "battery_calibration_time_limit": "battery calibration",
+    "ev_service_time_limit": "EV charging",
+    "consumption_time_limit": "self-consumption optimization",
+    "thermal_service_time_limit": "thermal planning",
+    "appliance_admission_time_limit": "appliance planning",
+}
+
+
+def _failed_planning_message(planner):
+    """Describe the recorded stop without exposing raw solver output."""
+    stage = TIMEOUT_STAGES.get(planner.timeout_phase) or TIMEOUT_REASONS.get(planner.reason)
+    if stage:
+        return "retry", f"Planning timed out during {stage}", "Planning will retry automatically."
+    if planner.reason == "worker_timeout":
+        title = "Planning calculation timed out"
+    elif planner.block_text:
+        title = planner.block_text.title
+    else:
+        title = "The calculation did not return a usable plan"
+    return "retry", title, "Check calculation history for details."
+
+
+def _waiting_planning_message(reason, blocker):
+    """Reuse the existing blocker guidance for the first missing input."""
+    fallback_title = blocker.title if blocker else "Waiting for planning inputs"
+    detail = blocker.message if blocker else "This starts automatically when the inputs are ready."
+    return "waiting", WAITING_TITLES.get(reason, fallback_title), detail
+
+
+def planning_message(planner, plan, acknowledged):
+    """Describe the live phase using the current command authority."""
+    if planner.status == "failed":
+        phase, title, detail = _failed_planning_message(planner)
+        if plan:
+            confirmation = (
+                "The current plan remains confirmed by Home Assistant."
+                if plan["plan_id"] == acknowledged
+                else "Home Assistant has yet to confirm the current plan."
+            )
+            detail = f"{detail} {confirmation}"
+        return phase, title, detail
+    if planner.status == "not_ready":
+        return _waiting_planning_message(planner.reason, planner.block_text)
+    if plan:
+        if plan["plan_id"] == acknowledged:
+            return "confirmed", "Plan confirmed by Home Assistant", ""
+        return "confirming", "Waiting for Home Assistant to confirm the plan", ""
+    if planner.status == "calculating":
+        title = (
+            "Calculating a new plan"
+            if planner.first_round_finished
+            else "Calculating the first plan"
+        )
+        return "calculating", title, "The plan will be checked before Home Assistant can use it."
+    return "waiting", "Waiting for planning inputs", ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -51,6 +138,21 @@ class PlanningLifecycle:
                 await asyncio.gather(*tasks, return_exceptions=True)
             finally:
                 await self.planner.close()
+
+    async def display_readiness(self, _request):
+        """Expose current planning progress separately from the retained plan list."""
+        state, _, plan = command_mode(self.repository, self.live)
+        message = None
+        if self.live is not None and state["enabled"]:
+            phase, title, detail = planning_message(self.planner, plan, state["acknowledged_plan"])
+            message = {
+                "phase": phase,
+                "title": title,
+                "detail": detail,
+                "active_plan": plan is not None,
+                "plan_id": plan["plan_id"] if plan else None,
+            }
+        return web.json_response({"message": message}, headers={"Cache-Control": "no-store"})
 
     async def enabled(self, request):
         """Persist explicit enable intent and replan once per new resume request."""
