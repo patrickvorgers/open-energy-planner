@@ -379,7 +379,8 @@ Activate the validated copy separately. If activation fails, stop its writers
 and point the prior build back to the untouched source. Writes made after the
 switch stay in the copy.
 
-Ordinary same-layout transfer copies private IDs with the archived rows. It validates the current table layout before writing.
+Ordinary same-layout transfer copies private IDs with the archived rows.
+It checks that the current tables and columns are present before writing.
 The next write allocates above the largest live ID. The app never triggers
 SQLite VACUUM. Compare compacted copies when measuring the physical savings
 so free pages are treated consistently.
@@ -1576,7 +1577,7 @@ the secondary indexes listed here. No per-JSON-field or speculative index is imp
 | Key / index | Query it supports |
 | --- | --- |
 | Plan PK `plan_id` | Exact original plan lookup and activation/state references. |
-| `oep_plan_chronology(generated_at, plan_id)` | Newest-first plan summaries and stable keyset pagination, including equal timestamps. |
+| `oep_plan_chronology(generated_at, plan_id)` | Chronological plan scans. For equal timestamps, listing and pagination order by the public plan ID from the catalogue. |
 | `oep_plan_record_reference(record_ref)` | Indexed incoming plan edges for shared-block garbage collection. Added explicitly to existing archives at startup if missing. |
 | `oep_part_record_reference(record_ref)` | Indexed incoming nested-record edges. Prevents quadratic graph collection. |
 | `oep_part_value_reference(value_ref)` | Indexed incoming leaf edges. Referenced values never expire. |
