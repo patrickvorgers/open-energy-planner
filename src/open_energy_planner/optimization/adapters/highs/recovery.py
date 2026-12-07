@@ -8,6 +8,7 @@ import highspy
 
 from ....installation.model import InstallationProblem
 from ...domain import ReserveProof
+from .priority_seed import first_checkpoint_seed
 
 RESERVE_PRIORITY_TOLERANCE_KWH = 1e-08
 # HiGHS checks its target with a strict comparison. No positive deficit meets this target.
@@ -234,12 +235,17 @@ def _restore_checkpoints(context, problem, units, deadline, observe):
             bounds = (None, None) if issue else (0.0, 0.0)
             reused += int(issue is None)
         else:
+            candidate = (
+                first_checkpoint_seed(context, problem, shortfall, deadline)
+                if checkpoint == 1
+                else _checkpoint_start(context, units, interval_index, reusable)
+            )
             optimum, issue, bounds = _prove_reserve_checkpoint(
                 native,
                 shortfall,
                 deadline,
                 diagnostics=observe is not None,
-                candidate=_checkpoint_start(context, units, interval_index, reusable),
+                candidate=candidate,
             )
             if issue is None:
                 lock = max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH
