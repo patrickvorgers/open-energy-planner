@@ -15,7 +15,14 @@ from open_energy_planner import synthetic
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.optimization.adapters.highs import HighsSolver
-from open_energy_planner.optimization.domain import SolveOptions, Strategy
+from open_energy_planner.optimization.domain import (
+    SolveOptions,
+    SolvePhase,
+    SolveProgress,
+    SolveResult,
+    Status,
+    Strategy,
+)
 from open_energy_planner.planning import CommandMapper
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.database.support.archive import list_plans, read_plan, read_state
@@ -742,6 +749,181 @@ def test_missing_forecasts_never_use_demo_inputs_and_restart_needs_fresh_reports
     asyncio.run(scenario())
 
 
+def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_path, monkeypatch):
+    """Report the first live round through genuine input admission, recovery and command authority."""
+    from open_energy_planner.live_inputs import LiveInputs
+
+    instances = []
+    original_init = LiveInputs.__init__
+
+    def observe_init(live, *args, **kwargs):
+        original_init(live, *args, **kwargs)
+        instances.append(live)
+
+    monkeypatch.setattr(LiveInputs, "__init__", observe_init)
+
+    async def scenario():
+        future = FutureSource()
+        future.available = False
+        started = asyncio.Event()
+        release_timeout = asyncio.Event()
+
+        class FirstTimeoutSolver(Solver):
+            """Fail before first publication and again while an acknowledged plan remains active."""
+
+            attempts = 0
+
+            async def solve(self, problem, *, strategy=Strategy.COST):
+                self.attempts += 1
+                if self.attempts == 2:
+                    return await super().solve(problem, strategy=strategy)
+                if self.attempts > 2:
+                    return SolveResult(
+                        Status.NO_CANDIDATE, None, "consumption_time_limit", 0.1, 120, None
+                    )
+                started.set()
+                await release_timeout.wait()
+                return SolveResult(
+                    Status.NO_CANDIDATE,
+                    None,
+                    "worker_timeout",
+                    0.1,
+                    120,
+                    None,
+                    timeout_progress=SolveProgress(SolvePhase.RESERVE),
+                )
+
+        async with running_app(tmp_path, future, FirstTimeoutSolver()) as (session, url):
+
+            async def readiness():
+                async with session.get(url + "/v1/planning-readiness") as response:
+                    assert response.status == 200
+                    assert response.headers["Cache-Control"] == "no-store"
+                    return (await response.json())["message"]
+
+            config = (await configure(session, url))["measurement_config"]
+            live = instances[0]
+            assert (await readiness())["title"] == "Waiting for Home Assistant measurements"
+            assert not live.prioritizing_first_plan
+            await send(session, url, config)
+            assert (await readiness())["phase"] == "waiting"
+            assert not started.is_set()
+
+            future.available = True
+            try:
+                async with session.post(url + "/v1/replan") as response:
+                    assert response.status == 200
+                await asyncio.wait_for(started.wait(), 2)
+                calculating = await readiness()
+                assert calculating["title"] == "Calculating the first plan"
+                assert not calculating["active_plan"]
+                assert live.prioritizing_first_plan
+            finally:
+                release_timeout.set()
+
+            async with asyncio.timeout(3):
+                while (retry := await readiness())["phase"] != "retry" or live.planner.busy:
+                    await asyncio.sleep(0.01)
+            assert retry["title"] == "Planning timed out during battery reserve recovery"
+            assert not retry["active_plan"]
+            assert not live.prioritizing_first_plan
+
+            async with session.post(url + "/v1/replan") as response:
+                assert response.status == 200
+            plan = (await wait_ready(session, url))["plan"]
+            assert (await readiness())["phase"] == "confirming"
+            async with session.post(url + "/v1/ack", json={"plan_id": "older-plan"}) as response:
+                assert response.status == 409
+            assert (await readiness())["phase"] == "confirming"
+            async with session.post(url + "/v1/ack", json={"plan_id": plan["plan_id"]}) as response:
+                assert response.status == 200
+            confirmed = await readiness()
+            assert confirmed["phase"] == "confirmed"
+            assert confirmed["active_plan"]
+            assert confirmed["plan_id"] == plan["plan_id"]
+            async with session.post(url + "/v1/replan") as response:
+                assert response.status == 200
+            async with asyncio.timeout(3):
+                while (replacement := await readiness())["phase"] != "retry":
+                    await asyncio.sleep(0.01)
+            assert replacement["title"] == "Planning timed out during self-consumption optimization"
+            assert replacement["plan_id"] == plan["plan_id"]
+            assert "The current plan remains confirmed by Home Assistant." in replacement["detail"]
+
+    asyncio.run(scenario())
+
+
+def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists(
+    tmp_path, monkeypatch
+):
+    """Drive both actual poll loops and keep only their forecast availability under test control."""
+    from open_energy_planner import app
+    from open_energy_planner.demand import basis as demand_basis
+    from open_energy_planner.solar import api as solar_api
+
+    poll_checks = {"demand": 0, "solar": 0}
+    admitted = {"demand": 0, "solar": 0}
+    usable = True
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    def demand_usable(_configuration, _forecast, _now):
+        poll_checks["demand"] += 1
+        return usable
+
+    def solar_flags(_runtime, _now):
+        poll_checks["solar"] += 1
+        return usable, False
+
+    def demand_job(_runtime, _now):
+        admitted["demand"] += 1
+
+    def solar_job(_runtime, _now):
+        admitted["solar"] += 1
+
+    async def wait_for_workers(counters, previous, increments=1):
+        async with asyncio.timeout(5):
+            while any(counters[name] < previous[name] + increments for name in previous):
+                await asyncio.sleep(0.01)
+
+    class HeldSolver(Solver):
+        """Hold the real coordinator round open while the two clocks attempt refreshes."""
+
+        async def solve(self, problem, *, strategy=Strategy.COST):
+            entered.set()
+            await release.wait()
+            return await super().solve(problem, strategy=strategy)
+
+    monkeypatch.setattr(app, "FORECAST_WORKER_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(solar_api, "SOLAR_WORKER_POLL_SECONDS", 0.02)
+    monkeypatch.setattr(demand_basis, "forecast_usable", demand_usable)
+    monkeypatch.setattr(solar_api, "_forecast_flags", solar_flags)
+    monkeypatch.setattr(app.DemandRuntime, "job", demand_job)
+    monkeypatch.setattr(app.SolarRuntime, "job", solar_job)
+
+    async def scenario():
+        nonlocal usable
+        async with running_app(tmp_path, FutureSource(), HeldSolver()) as (session, url):
+            await wait_for_workers(admitted, admitted.copy())
+            config = (await configure(session, url))["measurement_config"]
+            try:
+                await send(session, url, config)
+                await asyncio.wait_for(entered.wait(), 2)
+                before = admitted.copy()
+                await wait_for_workers(poll_checks, poll_checks.copy(), increments=4)
+                assert admitted == before
+
+                usable = False
+                await wait_for_workers(admitted, before)
+            finally:
+                usable = True
+                release.set()
+            await wait_ready(session, url)
+            await wait_for_workers(admitted, admitted.copy())
+
+    asyncio.run(scenario())
+
+
 def test_changed_sources_revoke_commands_and_stale_config_writes_are_rejected(tmp_path):
     """Replace source selection. Revoke old commands and reject writes from an editor holding the previous revision."""
 
@@ -911,7 +1093,11 @@ def test_new_endpoints_require_existing_installation_authentication(tmp_path):
 
     async def scenario():
         async with running_app(tmp_path) as (_session, url), ClientSession() as anonymous:
-            for method, path in (("PUT", "/v1/sources"), ("POST", "/v1/observations")):
+            for method, path in (
+                ("PUT", "/v1/sources"),
+                ("POST", "/v1/observations"),
+                ("GET", "/v1/planning-readiness"),
+            ):
                 async with anonymous.request(method, url + path, json={}) as response:
                     assert response.status == 401
         assert read_state(tmp_path)["plan"] is None

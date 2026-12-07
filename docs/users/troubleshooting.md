@@ -64,6 +64,14 @@ own notifications.
 
 ## No plan available
 
+Check the status above the controls on **Energy > Planning**. If it names a
+missing input, check that source. If it shows a calculation timeout, open
+**View calculation history** for the last known solver phase. A plan waiting for
+Home Assistant confirmation has already passed OEP's validation. Older plans
+may still be visible in the history while there is no active plan. If a
+replacement times out while the current plan remains valid, Planning also shows
+whether Home Assistant has confirmed that current plan.
+
 If Home Assistant reports a restart, Notifications shows **Home Assistant is
 restarting**. A normal stop without a confirmed restart shows **Home Assistant
 is stopping**. The message clears when the integration reports that Home
