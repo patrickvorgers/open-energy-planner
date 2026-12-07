@@ -257,8 +257,10 @@ def _register_demand_worker(app, inputs, build):
                         raise cancellation
                 inputs.refresh_preferences()
                 current = datetime.now(UTC)
-                if inputs.live and inputs.live.prioritize_first_plan(
-                    not demand.store.issue
+                if (
+                    inputs.live
+                    and inputs.live.prioritizing_first_plan
+                    and not demand.store.issue
                     and forecast_usable(demand.configuration, demand.forecast, current)
                 ):
                     return None

@@ -804,7 +804,7 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
             config = (await configure(session, url))["measurement_config"]
             live = instances[0]
             assert (await readiness())["title"] == "Waiting for Home Assistant measurements"
-            assert not live.prioritize_first_plan(True)
+            assert not live.prioritizing_first_plan
             await send(session, url, config)
             assert (await readiness())["phase"] == "waiting"
             assert not started.is_set()
@@ -817,8 +817,7 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
                 calculating = await readiness()
                 assert calculating["title"] == "Calculating the first plan"
                 assert not calculating["active_plan"]
-                assert live.prioritize_first_plan(True)
-                assert not live.prioritize_first_plan(False)
+                assert live.prioritizing_first_plan
             finally:
                 release_timeout.set()
 
@@ -827,7 +826,7 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
                     await asyncio.sleep(0.01)
             assert retry["title"] == "Planning timed out during battery reserve recovery"
             assert not retry["active_plan"]
-            assert not live.prioritize_first_plan(True)
+            assert not live.prioritizing_first_plan
 
             async with session.post(url + "/v1/replan") as response:
                 assert response.status == 200
