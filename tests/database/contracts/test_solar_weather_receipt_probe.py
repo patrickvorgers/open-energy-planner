@@ -73,9 +73,18 @@ async def _publish_second_run(runtime, session, clock, monkeypatch):
         else:
             await asyncio.Event().wait()
 
-    def receive(location, rows, evidence, _reference, _until, received_at):
+    def receive(location, publication):
         """Accept the weather worker callback and preserve the admitted provider evidence."""
-        runtime.set_weather(location, rows, service=evidence, received_at=received_at)
+        runtime.set_weather(
+            location,
+            publication.rows,
+            service=publication.service,
+            received_at=publication.received_at,
+        )
+
+    async def receive_original_runs(_location, _runs):
+        """Reject original-run publication while the fixture requests live data only."""
+        pytest.fail("The live weather fixture did not request original runs")
 
     async def step(offset):
         """Advance the fixture clock and wait for the next live poll boundary."""
@@ -89,14 +98,14 @@ async def _publish_second_run(runtime, session, clock, monkeypatch):
         app,
         live,
         asyncio.Lock(),
-        factory,
         runtime.weather_archive,
-        lambda: None,
-        lambda: enabled[0],
-        receive,
-        lambda: False,
-        None,
-        5,
+        service.WeatherPolling(factory=factory, oldest_history=lambda: None, poll_seconds=5),
+        service.LiveWeatherRecipients(
+            needs_live=lambda: enabled[0],
+            receive_live=receive,
+            needs_original_runs=lambda: False,
+            receive_original_runs=receive_original_runs,
+        ),
     )
     lifecycle = app.cleanup_ctx[0](app)
     with monkeypatch.context() as patch:
