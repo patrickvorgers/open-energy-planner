@@ -721,12 +721,12 @@ def test_recovered_provider_history_reaches_the_daily_fit(
             app,
             live,
             asyncio.Lock(),
-            factory,
             demand_store.documents,
-            None,
-            lambda: runtime.configuration is not None,
-            runtime.weather,
-            1,
+            weather_service.WeatherPolling(factory=factory, oldest_history=None, poll_seconds=1),
+            weather_service.TemperatureHistoryRecipient(
+                needs_history=lambda: runtime.configuration is not None,
+                receive_history=runtime.weather,
+            ),
         )
         lifecycle = app.cleanup_ctx[0](app)
         await anext(lifecycle)

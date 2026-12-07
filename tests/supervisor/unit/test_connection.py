@@ -68,11 +68,70 @@ def test_supervisor_proof_reconnects_same_owner_without_consent(tmp_path):
     asyncio.run(scenario())
 
 
+async def _assert_ingress_page_and_assets(client, url, headers, prefix):
+    """Check page trust, prefix-aware links and real asset responses."""
+    from open_energy_planner.frontend.assets import PUBLIC
+
+    async with client.get(url + "/setup", headers=headers) as response:
+        assert response.status == 200
+        assert response.content_type == "text/html"
+        assert response.headers["Cache-Control"] == "no-store"
+        html = await response.text()
+        assert TOKEN not in html
+        stylesheets = StylesheetLinks(html).links
+        expected_names = {
+            "style.css",
+            "workspace.css",
+            "settings-layout.css",
+            "installation-layout.css",
+        }
+        assert len(stylesheets) == len(expected_names)
+        assert {link.rsplit("/", 1)[-1] for link in stylesheets} == expected_names
+        for link in stylesheets:
+            assert link.startswith(prefix + "/setup/static/")
+            # Home Assistant strips its ingress prefix before proxying the request.
+            asset_path = link.removeprefix(prefix)
+            assert re.fullmatch(r"/setup/static/[0-9a-f]{64}/[^/]+\.css", asset_path)
+            async with client.get(url + asset_path, headers=headers) as asset:
+                assert asset.status == 200
+                assert asset.content_type == "text/css"
+                assert asset.headers["X-Content-Type-Options"] == "nosniff"
+                assert asset.headers["Referrer-Policy"] == "no-referrer"
+                assert asset.headers["Cache-Control"] == "public, max-age=31536000, immutable"
+                policy = asset.headers["Content-Security-Policy"]
+                assert "script-src 'self'" in policy and "base-uri 'none'" in policy
+                assert "object-src 'none'" in policy and "frame-ancestors 'self'" in policy
+                expected = PUBLIC / link.rsplit("/", 1)[-1]
+                assert await asset.read() == expected.read_bytes()
+
+
+async def _assert_invalid_ingress_is_denied(client, url):
+    """Require the same rejection across invalid prefixes and bearer encodings."""
+    for value in ("https://evil.example", "/api/hassio_ingress/test/../../evil", ""):
+        async with client.get(url + "/v1/snapshot", headers={"X-Ingress-Path": value}) as response:
+            assert response.status == 401
+    async with client.get(
+        url + "/v1/snapshot", headers={"Authorization": "Bearer \u00e9"}
+    ) as response:
+        assert response.status == 401
+    from urllib.parse import urlsplit
+
+    reader, writer = await asyncio.open_connection("127.0.0.1", urlsplit(url).port)
+    try:
+        writer.write(
+            b"GET /v1/snapshot HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer \xff\r\nConnection: close\r\n\r\n"
+        )
+        await writer.drain()
+        assert (await reader.readline()).startswith(b"HTTP/1.1 401")
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
 @pytest.mark.parametrize("trusted", [False, True])
 def test_ingress_trust_requires_socket_peer_and_valid_prefix(tmp_path, trusted, monkeypatch):
     """HA ingress authenticates from its actual proxy address. A forged forwarded address never grants access."""
     from open_energy_planner.build_info import BUILD_INFO
-    from open_energy_planner.frontend.assets import PUBLIC
 
     monkeypatch.setitem(BUILD_INFO, "revision", "a" * 40)
     monkeypatch.setitem(BUILD_INFO, "release_tag", "v1.2.3")
@@ -103,61 +162,9 @@ def test_ingress_trust_requires_socket_peer_and_valid_prefix(tmp_path, trusted, 
                 assert TOKEN not in str(session)
             async with client.get(url + "/v1/snapshot", headers=headers) as response:
                 assert response.status == (200 if trusted else 401)
-            async with client.get(url + "/setup", headers=headers) as response:
-                assert response.status == 200
-                assert response.content_type == "text/html"
-                assert response.headers["Cache-Control"] == "no-store"
-                html = await response.text()
-                assert TOKEN not in html
-                stylesheets = StylesheetLinks(html).links
-                expected_names = {
-                    "style.css",
-                    "workspace.css",
-                    "settings-layout.css",
-                    "installation-layout.css",
-                }
-                assert len(stylesheets) == len(expected_names)
-                assert {link.rsplit("/", 1)[-1] for link in stylesheets} == expected_names
-                prefix = "/api/hassio_ingress/test_123" if trusted else ""
-                for link in stylesheets:
-                    assert link.startswith(prefix + "/setup/static/")
-                    # Home Assistant strips its ingress prefix before proxying the request.
-                    asset_path = link.removeprefix(prefix)
-                    assert re.fullmatch(r"/setup/static/[0-9a-f]{64}/[^/]+\.css", asset_path)
-                    async with client.get(url + asset_path, headers=headers) as asset:
-                        assert asset.status == 200
-                        assert asset.content_type == "text/css"
-                        assert asset.headers["X-Content-Type-Options"] == "nosniff"
-                        assert asset.headers["Referrer-Policy"] == "no-referrer"
-                        assert (
-                            asset.headers["Cache-Control"] == "public, max-age=31536000, immutable"
-                        )
-                        policy = asset.headers["Content-Security-Policy"]
-                        assert "script-src 'self'" in policy and "base-uri 'none'" in policy
-                        assert "object-src 'none'" in policy and "frame-ancestors 'self'" in policy
-                        expected = PUBLIC / link.rsplit("/", 1)[-1]
-                        assert await asset.read() == expected.read_bytes()
-            for value in ("https://evil.example", "/api/hassio_ingress/test/../../evil", ""):
-                async with client.get(
-                    url + "/v1/snapshot", headers={"X-Ingress-Path": value}
-                ) as response:
-                    assert response.status == 401
-            async with client.get(
-                url + "/v1/snapshot", headers={"Authorization": "Bearer \u00e9"}
-            ) as response:
-                assert response.status == 401
-            from urllib.parse import urlsplit
-
-            reader, writer = await asyncio.open_connection("127.0.0.1", urlsplit(url).port)
-            try:
-                writer.write(
-                    b"GET /v1/snapshot HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer \xff\r\nConnection: close\r\n\r\n"
-                )
-                await writer.drain()
-                assert (await reader.readline()).startswith(b"HTTP/1.1 401")
-            finally:
-                writer.close()
-                await writer.wait_closed()
+            prefix = "/api/hassio_ingress/test_123" if trusted else ""
+            await _assert_ingress_page_and_assets(client, url, headers, prefix)
+            await _assert_invalid_ingress_is_denied(client, url)
 
     asyncio.run(scenario())
 

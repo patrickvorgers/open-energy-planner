@@ -118,6 +118,30 @@ def test_mixed_publication_batches_keep_event_order_and_roll_back_late_failure(
     assert not documents.exists(f"{failing.version}.json")
 
 
+def publication_batch_counts(engine, store, batches):
+    """Measure projection and replay statements independently for each submitted batch."""
+    observed = Counter()
+
+    def capture(_connection, _cursor, statement, _parameters, _context, many):
+        """Record executed SQL while requiring one call for each whole statement."""
+        verb = statement.split()[0].upper()
+        for table in (PUBLISHED_PRICES.name, PUBLISHED_EVENTS.name):
+            if table in statement:
+                assert not many
+                observed[verb, table] += 1
+
+    results = []
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        for batch in batches:
+            store.save(batch)
+            results.append(observed.copy())
+            observed.clear()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    return results
+
+
 def assert_overlap_statement_counts(initial, combined, repeated):
     """Initial ingestion, ordered correction and replay each have a fixed query budget."""
     assert initial == {
@@ -165,28 +189,15 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
     later_repeat = replace(provenance, received_at=start + 3 * quarter)
     delayed = replace(provenance, received_at=start + 2 * quarter, points=(point,))
     fresh = replace(delayed, received_at=start + 4 * quarter)
-    observed = Counter()
-
-    def capture(_connection, _cursor, statement, _parameters, _context, many):
-        """Count executed index reads, projection writes and ordered event inserts."""
-        verb = statement.split()[0].upper()
-        for table in (PUBLISHED_PRICES.name, PUBLISHED_EVENTS.name):
-            if table in statement:
-                assert not many
-                observed[verb, table] += 1
-
-    event.listen(engine, "before_cursor_execute", capture)
-    try:
-        store.save((first, next_source))
-        initial = observed.copy()
-        observed.clear()
-        store.save((equal_receipt, older, provenance, later_repeat, delayed, other_currency))
-        combined = observed.copy()
-        observed.clear()
-        store.save((later_repeat, delayed, other_currency))
-        repeated = observed.copy()
-    finally:
-        event.remove(engine, "before_cursor_execute", capture)
+    initial, combined, repeated = publication_batch_counts(
+        engine,
+        store,
+        (
+            (first, next_source),
+            (equal_receipt, older, provenance, later_repeat, delayed, other_currency),
+            (later_repeat, delayed, other_currency),
+        ),
+    )
 
     prices, replay = snapshot(engine, area)
     start_key, next_key = (value.isoformat(timespec="microseconds") for value in (start, point.end))
@@ -221,8 +232,15 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
     assert PriceStore(documents).load() == (provenance, delayed, other_currency)
     assert snapshot(engine, area) == (prices, replay)
 
+    assert_fresh_correction(store, fresh, delayed, replay)
+
+
+def assert_fresh_correction(store, fresh, delayed, replay):
+    """Apply the late correction and verify exactly one new replay event after reopen."""
     store.save((fresh,))
+    engine, area = store.documents.engine, fresh.market_area
     corrected, recorded = snapshot(engine, area)
+    start_key = fresh.points[0].start.isoformat(timespec="microseconds")
     fresh_row = next(row for row in corrected if row.currency == "EUR" and row.start == start_key)
     assert (fresh_row.price, fresh_row.version, fresh_row.received_at) == (
         -0.05,
@@ -231,5 +249,5 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
     )
     assert recorded[:-1] == replay
     assert (recorded[-1].version, recorded[-1].sequence) == (fresh.version, replay[-1].sequence + 1)
-    assert PriceStore(documents).load() == (delayed,)
+    assert PriceStore(store.documents).load() == (delayed,)
     assert snapshot(engine, area) == (corrected, recorded)

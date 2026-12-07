@@ -1,10 +1,14 @@
 """Read-only accuracy views and authenticated existing-HA Recorder transport."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
@@ -26,6 +30,11 @@ from .daily import (
 )
 from .evidence import ForecastEvidenceArchives, evidence
 from .radiation import RadiationArchive, radiation_view
+
+if TYPE_CHECKING:
+    from ..demand.runtime import DemandRuntime
+    from ..home_assistant.catalogue import HACatalogue
+    from ..solar.runtime import SolarRuntime
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -58,10 +67,23 @@ MAX_HISTORY_BODY_BYTES = 1024 * 1024
 DAILY_FORECAST_EVIDENCE = web.AppKey("daily_forecast_evidence", Callable)
 
 
-def capture_sources(plan, demand, solar, catalogue, ev, thermal=None):
+@dataclass(frozen=True, kw_only=True)
+class ForecastQualitySources:
+    """Identify the recorded and current demand and solar forecasts with their HA names."""
+
+    demand: DemandRuntime
+    solar: SolarRuntime
+    catalogue: HACatalogue
+
+
+def capture_sources(plan, forecasts: ForecastQualitySources, ev, thermal=None):
     """Freeze source identities outside the solver snapshot without altering its hash or old plans."""
+    demand, solar = forecasts.demand, forecasts.solar
     sources, names = bindings_and_names(
-        demand.configuration, solar.configuration, demand.consumers.selected, catalogue
+        demand.configuration,
+        solar.configuration,
+        demand.consumers.selected,
+        forecasts.catalogue.value,
     )
     plan["forecast_quality_sources"] = sources
     plan["forecast_quality_names"] = names
@@ -123,9 +145,16 @@ async def _attach_satellite_radiation(series, read_satellite, window, now):
 
 
 def register(
-    app, plans, demand, solar, catalogue, lock, satellite_factory=None, *, weather_documents
+    app,
+    plans,
+    forecasts: ForecastQualitySources,
+    lock,
+    satellite_factory=None,
+    *,
+    weather_documents,
 ):
     """Reuse the active engine and paired integration, without opening another HA connection."""
+    demand, solar, catalogue = forecasts.demand, forecasts.solar, forecasts.catalogue
     archive = HistoryArchive(SqlDocuments(plans.engine, "demand"))
     daily = DailyForecastArchive(archive.documents)
     radiation = RadiationArchive(weather_documents)

@@ -9,6 +9,8 @@ import pytest
 from open_energy_planner.demand.calculation.model import DemandForecast, ForecastStep
 from open_energy_planner.forecast_selection.calculation.decision import learned_is_better
 from open_energy_planner.forecast_selection.evaluation import ReplayEvidence, realized_inputs, score
+from open_energy_planner.forecast_selection.runtime import ModelSelection
+from open_energy_planner.forecast_selection.storage import SelectionStore
 from open_energy_planner.forecast_selection.worker import capture_pair
 from open_energy_planner.installation.commands import plan_document
 from open_energy_planner.installation.validation import validate
@@ -17,6 +19,7 @@ from open_energy_planner.optimization.adapters.highs.replay import dispatch
 from open_energy_planner.optimization.domain import Interval, Strategy
 from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.savings.model import Frame, PendingSettlement
+from open_energy_planner.storage.adapters.documents import SqlDocuments
 from tests.app.savings.support.scenarios import START, contract, problem
 
 
@@ -56,8 +59,17 @@ def test_worker_does_not_copy_an_original_plan_after_daily_selection(monkeypatch
 
             demand = SimpleNamespace(daily_selection={}, select_learned=select_learned)
             plans = SimpleNamespace(engine=engine, state={"plan": original})
+            runtime = ModelSelection(
+                SelectionStore(SqlDocuments(engine, "planning")), plans, None, None, None
+            )
             selection_api.register(
-                app, plans, None, None, None, None, demand, None, None, asyncio.Lock(), enabled=True
+                app,
+                runtime,
+                selection_api.ForecastModelSources(
+                    installation=None, demand=demand, solar=None, strategy=None
+                ),
+                asyncio.Lock(),
+                enabled=True,
             )
             runner = web.AppRunner(app)
             await runner.setup()
@@ -132,16 +144,22 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, sta
         solar = SimpleNamespace(configuration=configuration, store=store)
         try:
             SCHEMA.create_all(engine)
-            selection_api.register(
-                app,
+            runtime = ModelSelection(
+                SelectionStore(SqlDocuments(engine, "planning")),
                 SimpleNamespace(engine=engine, state={"plan": original}),
                 None,
                 SimpleNamespace(current=terms, issue=None),
                 SimpleNamespace(current=None, issue=None),
-                SimpleNamespace(current=current, issue=None),
-                demand,
-                solar,
-                SimpleNamespace(current=original["strategy"], issue=None),
+            )
+            selection_api.register(
+                app,
+                runtime,
+                selection_api.ForecastModelSources(
+                    installation=SimpleNamespace(current=current, issue=None),
+                    demand=demand,
+                    solar=solar,
+                    strategy=SimpleNamespace(current=original["strategy"], issue=None),
+                ),
                 asyncio.Lock(),
                 enabled=True,
             )

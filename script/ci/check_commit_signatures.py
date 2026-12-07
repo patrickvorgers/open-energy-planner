@@ -125,12 +125,9 @@ def _require_verified_commit(client, repository, commit_sha):
     commit_sha = sha(commit_sha)
     result = client.get(f"repos/{repository}/git/commits/{commit_sha}")
     verification = result.get("verification")
-    if (
-        result.get("sha") != commit_sha
-        or not isinstance(verification, dict)
-        or verification.get("verified") is not True
-        or verification.get("reason") != "valid"
-    ):
+    if result.get("sha") != commit_sha or not isinstance(verification, dict):
+        raise VerificationError(f"Commit {commit_sha} is not GitHub Verified")
+    if verification.get("verified") is not True or verification.get("reason") != "valid":
         raise VerificationError(f"Commit {commit_sha} is not GitHub Verified")
 
 

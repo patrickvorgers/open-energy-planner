@@ -309,17 +309,21 @@ def _load_blocks(connection, block_ids):
     return blocks
 
 
-def unpack_documents(connection, payloads):
-    """Read ordinary or block-encoded documents, sharing lookups across a batch."""
+def iter_unpacked_documents(connection, payloads):
+    """Restore one document at a time after loading shared blocks for the bounded page."""
     parsed, block_ids = _manifests(payloads)
     try:
         blocks = _load_blocks(connection, block_ids)
-        return {
-            name: _restore_series(manifest, series, blocks)
-            for name, (manifest, series) in parsed.items()
-        }
+        for name in tuple(parsed):
+            manifest, series = parsed.pop(name)
+            yield name, _restore_series(manifest, series, blocks)
     except (IndexError, KeyError, TypeError, ValueError, zlib.error):
         raise ValueError("Stored forecast blocks are invalid or missing") from None
+
+
+def unpack_documents(connection, payloads):
+    """Read ordinary or block-encoded documents, sharing lookups across a batch."""
+    return dict(iter_unpacked_documents(connection, payloads))
 
 
 def unpack_document(connection, payload):

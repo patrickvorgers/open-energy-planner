@@ -60,9 +60,11 @@ def run(*arguments):
 
 def require_private_engine():
     """Reject a host shell, remote Docker context or mounted host engine before any mutation."""
+    in_developer_container = (
+        os.environ.get("OEP_DEVELOPER_ENVIRONMENT") == "1" and os.environ.get("DEVCONTAINER") == "1"
+    )
     if (
-        os.environ.get("OEP_DEVELOPER_ENVIRONMENT") != "1"
-        or os.environ.get("DEVCONTAINER") != "1"
+        not in_developer_container
         or not Path("/.dockerenv").exists()
         or not SUPERVISOR_ROOT.is_mount()
     ):

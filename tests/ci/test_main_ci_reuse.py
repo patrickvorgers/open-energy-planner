@@ -310,7 +310,7 @@ def test_focused_product_reuse_rejects_missing_or_wider_evidence(
 
 
 @pytest.fixture
-def test_only_evidence(evidence, monkeypatch):
+def focused_evidence(evidence, monkeypatch):
     """Describe focused browser evidence with reports and no deployable installation bundle."""
     evidence.quality["steps"][0]["name"] = "Selected native and integration suites"
     evidence.quality["steps"][1]["name"] = "Selected CI suite completion"
@@ -328,9 +328,9 @@ def test_only_evidence(evidence, monkeypatch):
     return evidence
 
 
-def test_exact_test_only_candidate_reuses_reports_without_a_build(test_only_evidence):
+def test_exact_test_only_candidate_reuses_reports_without_a_build(focused_evidence):
     """A complete focused proof returns report identities and cannot invent a deployable build."""
-    evidence = test_only_evidence
+    evidence = focused_evidence
     assert check(evidence.event, REPOSITORY, MERGE, TREE, evidence, NOW) == {
         "reuse": "true",
         "tested_run_id": "80",
@@ -345,10 +345,10 @@ def test_exact_test_only_candidate_reuses_reports_without_a_build(test_only_evid
     ["policy", "profile", "tree", "completion", "expired", "artifact", "newer_run", "unsigned"],
 )
 def test_test_only_reuse_rejects_incomplete_or_differently_scoped_proof(
-    test_only_evidence, monkeypatch, fault
+    focused_evidence, monkeypatch, fault
 ):
     """Focused proof never permits stale reports, missing completion, other trees or widened policy."""
-    evidence = test_only_evidence
+    evidence = focused_evidence
     if fault == "policy":
         monkeypatch.setattr(
             "script.ci.check_main_ci_reuse.base_test_only_profile", lambda *args: None
@@ -625,9 +625,7 @@ def test_cli_links_original_bundle_and_does_not_invent_main_build(cli, monkeypat
     assert "No new installation build was created" in (cli / "summary").read_text()
 
 
-def test_cli_test_only_summary_links_reports_without_authorizing_deployment(
-    cli, test_only_evidence
-):
+def test_cli_test_only_summary_links_reports_without_authorizing_deployment(cli, focused_evidence):
     """The main summary identifies focused evidence and never supplies a deployable build identity."""
     assert main() == 0
     outputs = dict(line.split("=", 1) for line in (cli / "output").read_text().splitlines())
