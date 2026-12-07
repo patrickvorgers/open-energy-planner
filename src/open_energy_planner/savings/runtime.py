@@ -252,16 +252,15 @@ class SavingsRuntime:
     def _capture_context(self, start, bindings):
         """Borrow the exact historical bindings and market from one cached plan context."""
         plan_id = self.store.context_plan(start)
-        market_identity = None
-        if plan_id:
-            cached_plan, historical_bindings, market_identity = self._request_bindings
-            if cached_plan != plan_id:
-                original = self.plans.get_context(plan_id)
-                historical_bindings = original.get("comparison_bindings") if original else None
-                market_identity = _market_identity(original)
-                self._request_bindings = plan_id, historical_bindings, market_identity
-            bindings = historical_bindings or bindings
-        return bindings, market_identity
+        if not plan_id:
+            return bindings, None
+        cached_plan, historical_bindings, market_identity = self._request_bindings
+        if cached_plan != plan_id:
+            original = self.plans.get_context(plan_id)
+            historical_bindings = original.get("comparison_bindings") if original else None
+            market_identity = _market_identity(original)
+            self._request_bindings = plan_id, historical_bindings, market_identity
+        return historical_bindings or bindings, market_identity
 
     def _capture_end(self, start, end, bindings, market_identity):
         """Cut off a request before any change of physical bindings or billing market."""

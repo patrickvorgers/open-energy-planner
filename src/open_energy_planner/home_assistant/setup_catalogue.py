@@ -256,40 +256,37 @@ class SetupDiscovery:
 
     async def _reconcile_solar(self, hints):
         """Retain Energy-owned production sources and record panel changes after commit."""
-        if self.solar.store.current:
-            current = self.solar.store.current
-            retained = tuple(
-                follow_panels(
+        current = self.solar.store.current
+        if not current:
+            return
+        retained = tuple(
+            follow_panels(
+                source_item,
+                panel_settings(
+                    self.catalogue.current(datetime.now(UTC)),
+                    source_item.entity_id,
                     source_item,
-                    panel_settings(
-                        self.catalogue.current(datetime.now(UTC)),
-                        source_item.entity_id,
-                        source_item,
-                    ),
-                )
-                for source_item in current.sources
-                if source_item.entity_id in hints["solar_sources"]
-            )
-            candidate = replace(
-                current,
-                sources=retained,
-                inverters=tuple(
-                    inverter
-                    for inverter in current.inverters
-                    if any(
-                        source_item.inverter_id == inverter.inverter_id for source_item in retained
-                    )
                 ),
             )
-            if candidate != current:
-                try:
-                    await self.persist(
-                        self.solar.save_configuration, candidate, contract_input=False
-                    )
-                finally:
-                    # A drained write can become authoritative before cancellation propagates.
-                    if self.solar.configuration == candidate:
-                        self.record_panel_changes(current, candidate)
+            for source_item in current.sources
+            if source_item.entity_id in hints["solar_sources"]
+        )
+        inverter_ids = {source_item.inverter_id for source_item in retained}
+        candidate = replace(
+            current,
+            sources=retained,
+            inverters=tuple(
+                inverter for inverter in current.inverters if inverter.inverter_id in inverter_ids
+            ),
+        )
+        if candidate == current:
+            return
+        try:
+            await self.persist(self.solar.save_configuration, candidate, contract_input=False)
+        finally:
+            # A drained write can become authoritative before cancellation propagates.
+            if self.solar.configuration == candidate:
+                self.record_panel_changes(current, candidate)
 
     async def _reconcile_installation(self, hints):
         """Retain current grid and battery bindings, then install their acknowledged revision."""
