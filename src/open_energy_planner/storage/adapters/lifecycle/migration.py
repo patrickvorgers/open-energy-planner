@@ -39,12 +39,11 @@ def _distinct_databases(source, target):
         raise ValueError("Source and target archive resolve to the same database")
 
 
-def _batches(connection, table):
+def _batches(connection, table, *, statement=None):
     """Read stable primary-key ordered batches without holding an entire archive in memory."""
+    query = select(table) if statement is None else statement
     result = connection.execute(
-        select(table)
-        .order_by(*table.primary_key.columns)
-        .execution_options(yield_per=MIGRATION_BATCH_ROWS)
+        query.order_by(*table.primary_key.columns).execution_options(yield_per=MIGRATION_BATCH_ROWS)
     ).mappings()
     try:
         while rows := result.fetchmany(MIGRATION_BATCH_ROWS):
@@ -118,17 +117,19 @@ def _copy_and_verify(original, destination, tables, progress=None):
 
 def _verify_original_plans(source):
     """Verify each original record from its catalogue reference without initializing the source."""
+    statement = select(PLAN_IDENTITIES.c.plan_id, PLANS.c.record_ref).select_from(
+        PLANS.outerjoin(PLAN_IDENTITIES)
+    )
     # The MySQL and MariaDB streaming catalogue cursor owns its connection until exhausted.
     with source.connect() as catalogue, source.connect() as records:
-        for batch in _batches(catalogue, PLANS):
+        for batch in _batches(catalogue, PLANS, statement=statement):
             for row in batch:
+                if row["plan_id"] is None:
+                    raise ValueError("Archived plan identity missing")
                 try:
-                    plan_id = records.scalar(
-                        select(PLAN_IDENTITIES.c.plan_id).where(
-                            PLAN_IDENTITIES.c.id == row["plan_id"]
-                        )
+                    SqlPlanRepository._read_referenced_plan(
+                        records, row["plan_id"], row["record_ref"]
                     )
-                    SqlPlanRepository._read_referenced_plan(records, plan_id, row["record_ref"])
                 except SQLAlchemyError:
                     raise OSError("Archive read failed") from None
 
