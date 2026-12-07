@@ -100,6 +100,7 @@ PLAN_SNAPSHOT_FIELDS = (
     "load_components",
     "tariff_evidence",
     "ev_evidence",
+    "ev_connections",
     "thermal_evidence",
 )
 PLAN_DISPLAY_FIELDS = ("display_sources", "comparison_bindings", "forecast_quality_names")

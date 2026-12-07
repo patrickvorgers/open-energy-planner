@@ -2,12 +2,13 @@
 
 Open **Energy > Planning** to inspect one original calculation. Use **Plan version** to check its generated time and strategy. Then follow the same energy through the three scenarios. The page explains proposed behavior, not proof that physical equipment followed it.
 
-**Currently connected vehicles** shows which cars OEP can confirm are plugged in
-now, with their measured, estimated or last known charge where available. A car
-stays visible after **Charge target reached**, even when there are no charging
-intervals for it in the plan. If OEP cannot identify a connected car, it shows
-the charge point. This section always shows the current connection, including
-when you inspect a historical plan.
+The **Optimizer** chart includes vehicles that were connected when the selected
+plan was calculated. A vehicle remains in the same state-of-charge series when
+its target is reached and there are no scheduled charging commands. With zero
+planned charging, its accepted starting charge is carried forward as a plan
+projection. The line does not show subsequent measurements. If the vehicle
+cannot be identified, the legend shows its charge point without a charge level.
+Select the latest plan to see changes captured in newer calculations.
 
 ## Check which plan you are looking at
 

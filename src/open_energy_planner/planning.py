@@ -149,6 +149,7 @@ class InputSnapshot:
     load_components: tuple = ()
     ev_revision: str | None = None
     ev_evidence: tuple = ()
+    ev_connections: tuple = ()
     ev_power_bounds: tuple[tuple[str, float], ...] = ()
     thermal_revision: str | None = None
     thermal_evidence: tuple = ()

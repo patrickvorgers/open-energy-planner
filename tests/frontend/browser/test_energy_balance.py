@@ -143,6 +143,26 @@ def test_multiple_vehicle_soc_lines_have_distinct_names_colors_and_physical_prog
     assert [series["points"][0][1] for series in soc] == [50, 25]
     assert [series["points"][-1][1] for series in soc] == pytest.approx([62, 31])
 
+    plan["input_snapshot"]["ev_connections"] = [
+        {"point_id": "point-a", "vehicle_id": "car-a", "soc": 50},
+        {"point_id": "point-b", "vehicle_id": "car-b", "soc": 25},
+    ]
+    works = plan["input_snapshot"]["problem"]["ev_work"]
+    works[0]["point_id"] = "point-a"
+    works[1]["point_id"] = "point-b"
+    mixed = deepcopy(plan)
+    mixed["input_snapshot"]["problem"]["ev_work"].pop(0)
+    for row in mixed["expected_flows"]:
+        row["ev"].pop(0)
+        row["grid_import"] -= 0.5
+    lines = [
+        series for series in balances(page, url, mixed)[0]["series"] if series.get("axis") == "soc"
+    ]
+    assert [line["name"] for line in lines] == [line["name"] for line in soc]
+    assert [line["color"] for line in lines] == [line["color"] for line in soc]
+    assert {point[1] for point in lines[0]["points"]} == {50}
+    assert lines[1]["points"] == soc[1]["points"]
+
 
 def test_terminal_balance_losses_soc_and_mixed_duration_are_independent(app_page):
     """4 DC in = 1 load + .8 export + 1.6 charge + .6 loss.

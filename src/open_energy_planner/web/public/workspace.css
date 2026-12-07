@@ -59,10 +59,6 @@
 .workspace select,.workspace input:not([type="checkbox"]):not([type="range"]) { border:1px solid #d6dfe7; border-radius:8px; padding:11px; font-size:13px; margin-top:6px; background:white; color:#1e3444; }
 .muted,#plan-description { color:#64748b; font-size:12px; }
 .insight { background:#fff; border:1px solid #dde6ec; border-radius:10px; padding:20px; line-height:1.8; font-size:14px; }
-.connected-vehicles { margin-block:0 12px; padding:10px 12px; border:1px solid var(--oep-line); border-radius:8px; }
-.connected-vehicles h2 { margin:0 0 4px; font-size:14px; }
-.connected-vehicles ul { display:flex; flex-wrap:wrap; gap:4px 24px; padding:0; margin:0; list-style:none; }
-.connected-vehicles li { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 10px; font-size:13px; overflow-wrap:anywhere; }
 .planning-toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:end; gap:10px 24px; margin-bottom:12px; }
 .planning-version-controls { display:flex; flex-wrap:wrap; align-items:end; gap:8px; max-width:100%; min-width:0; }
 .workspace .planning-version { display:flex; align-items:center; gap:10px; max-width:100%; min-width:0; margin:0; }

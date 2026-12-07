@@ -112,8 +112,10 @@ def _teaching_installation_problem(intervals, two_batteries, grid_follow):
     return problem
 
 
-@lru_cache(maxsize=4)
-def _validated_example(two_batteries=False, *, grid_follow=True, calibration=False):
+@lru_cache(maxsize=5)
+def _validated_example(
+    two_batteries=False, *, grid_follow=True, calibration=False, connected_vehicle=False
+):
     """Solve and independently validate the fixed teaching example once per process.
 
     A 4-kW midday solar curve, morning/evening household peaks and higher evening
@@ -155,12 +157,20 @@ def _validated_example(two_batteries=False, *, grid_follow=True, calibration=Fal
         problem,
         contract_version=schedule.version,
         tariff_evidence=tariffs,
+        ev_connections=(
+            {"point_id": "driveway", "vehicle_id": "example-ev", "soc": 100},
+            {"point_id": "garage", "vehicle_id": None, "soc": None},
+        )
+        if connected_vehicle
+        else (),
     )
     result = HighsSolver().solve(problem, SolveOptions(30))
     assert result.plan is not None, result.status
     costs = validate(problem, result.plan)
     document = plan_document(snapshot, result, costs, START)
     names = {"battery": "Example home battery", "roof": "Example south roof"}
+    if connected_vehicle:
+        names.update({"example-ev": "Example EV", "garage": "Garage charger"})
     if two_batteries:
         names["battery-2"] = "Example garage battery"
         names["shed"] = "Example shed roof"
@@ -172,9 +182,18 @@ def _validated_example(two_batteries=False, *, grid_follow=True, calibration=Fal
     return document, schedule
 
 
-def seed(directory, *, two_batteries=False, include_inactive_plan=False, calibration=False):
+def seed(
+    directory,
+    *,
+    two_batteries=False,
+    include_inactive_plan=False,
+    calibration=False,
+    connected_vehicle=False,
+):
     """Copy the validated example into a fresh store, optionally with an inactive historical plan."""
-    document, schedule = _validated_example(two_batteries, calibration=calibration)
+    document, schedule = _validated_example(
+        two_batteries, calibration=calibration, connected_vehicle=connected_vehicle
+    )
     repository = SqlPlanRepository(directory)
     try:
         if include_inactive_plan:

@@ -1,4 +1,3 @@
-import {createConnectedVehicles} from "./connected-vehicles.js";
 import {createSavingsView} from "./savings-view.js";
 // Read-only views never activate an archived plan or reset the reference scenario.
 import {updateCharts} from "./chart_theme.js";
@@ -11,7 +10,6 @@ import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {gridModeStrip, GRID_MODE_STRIP_HEIGHT_PX, ZERO_GRID_LABEL} from "./grid-mode-strip.js";
 bindSettingsActions();
 const $ = (id) => document.getElementById(id);
-const connectedVehicles = createConnectedVehicles($("connected-vehicles"), api);
 const savingsPage = createSavingsView($("savings-view"), api);
 const CONNECTED_MESSAGE = "Connected";
 const PLAN_REFRESH_MILLISECONDS = 15000;
@@ -1390,7 +1388,6 @@ function view() {
     if (selected === "savings") setPublicationFailures(0);
     for (const instance of charts.values()) instance.resize();
     for (const tooltip of document.querySelectorAll(".chart-tooltip")) tooltip.hidden = true;
-    if (selected === "planning" && planRefreshEnabled) connectedVehicles.refresh();
     refreshVisibleOverview(selected);
 }
 window.addEventListener("hashchange", view);
@@ -2192,7 +2189,6 @@ async function finishPublicationPoll(poll) {
 /** Follow completed publications while preserving a deliberately selected historical plan. */
 async function refreshLatestPlan() {
     if (!canPollPlans()) return;
-    connectedVehicles.refresh();
     planRefreshBusy = true;
     const selector = $("plan-version");
     const poll = {selection: selectionRequest, load: overviewLoadRequest, latest: selector.options[0]?.value || "", priceRead: null};
@@ -2304,7 +2300,6 @@ async function loadSavingsStatus(signal, request, selection) {
 
 /** Own a manual planning refresh until both independent original and price reads settle. */
 async function loadPlanningStatus(signal) {
-    connectedVehicles.refresh(signal);
     const results = await overviewPlanningReads(signal);
     const failure = results.find(result => result.status === "rejected");
     if (failure) throw failure.reason;

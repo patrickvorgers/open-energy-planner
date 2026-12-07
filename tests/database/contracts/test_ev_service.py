@@ -84,6 +84,13 @@ def test_charger_history_is_never_a_future_ev_request(service, mode):
     )
     if mode not in ("unknown_identity", "disconnected"):
         service.assign(POINT, CAR, SESSION, NOW)
+    now = NOW
+    if mode == "at_target":
+        now += timedelta(seconds=1)
+        service.receive(observations(service, now, soc=80), now, "Europe/Amsterdam")
+        assert service.document(now, "Europe/Amsterdam")["points"][0]["session_request_status"] == (
+            "completed"
+        )
 
     def forecast(kwh):
         """Use independent residual and historical charger energy over a two-hour horizon."""
@@ -104,7 +111,7 @@ def test_charger_history_is_never_a_future_ev_request(service, mode):
     }
     inputs = InstallationProblem((Interval(NOW, 2, 0.3, 0, load_kwh=4),), (), (), (), 20000, 20000)
     original = InputSnapshot("snapshot", "config", NOW, "measurement", "forecast", "prices", inputs)
-    prepared = service.prepare(original, None, NOW, "Europe/Amsterdam")
+    prepared = service.prepare(original, None, now, "Europe/Amsterdam")
     assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(1)
     charger = next(
         row for row in prepared.load_components if row.entity_id == "sensor.charger_energy"
@@ -113,10 +120,23 @@ def test_charger_history_is_never_a_future_ev_request(service, mode):
     assert sum(step.kwh for step in charger.steps) == 0
     assert original.problem.intervals[0].load_kwh == 4
     assert service.issue is None
+    connections = prepared.record()["ev_connections"]
+    if mode == "disconnected":
+        assert connections == []
+    else:
+        assert connections == [
+            {
+                "point_id": POINT,
+                "vehicle_id": None if mode == "unknown_identity" else CAR,
+                "soc": {"unknown_identity": None, "missing_soc": None, "at_target": 80}.get(
+                    mode, 50
+                ),
+            }
+        ]
     if mode == "scheduled":
         assert prepared.problem.ev_work[0].required_kwh == 18
     else:
-        assert sum(work.required_kwh for work in prepared.problem.ev_work) == 0
+        assert not prepared.problem.ev_work
 
 
 @pytest.mark.parametrize("expected_power, actual_power", [(0, 2300), (2300, 0), (2300, 1500)])
