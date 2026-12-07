@@ -1,6 +1,7 @@
 """Check expanded question coverage through the actual scoped MCP listener."""
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -13,6 +14,7 @@ from open_energy_planner.appliances.cycles.api import CYCLE_STATUS
 from open_energy_planner.appliances.ev.api import EV_SETTINGS
 from open_energy_planner.appliances.thermal.api import THERMAL_STATUS
 from open_energy_planner.mcp.planning import PlanningToolError
+from open_energy_planner.mcp.protocol import TOOLS, _dispatch
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.notifications.model import NoticeText, Notification
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
@@ -120,6 +122,85 @@ def test_diagnostics_and_operating_tools_avoid_private_configuration(tmp_path):
             assert storage["capacity"]["backend"] == "sqlite"
             assert storage["capacity"]["database_bytes"] > 0
             assert str(tmp_path) not in repr(storage)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("tool", TOOLS, ids=lambda tool: tool["name"])
+def test_mcp_dispatcher_keeps_large_results_for_every_registered_tool(tool):
+    """Both transports share this dispatcher. Every tool can return its selected evidence."""
+    name = tool["name"]
+    arguments = {field: "synthetic" for field in tool["inputSchema"].get("required", ())}
+    evidence = {"description": "x" * (550 * 1024)}
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }
+    response = asyncio.run(_dispatch(message, {name: lambda **_arguments: evidence}))
+    assert response.status == 200
+    assert len(response.body) > 1024**2
+    result = json.loads(response.body)["result"]
+    assert not result.get("isError")
+    assert result["structuredContent"] == evidence
+    assert json.loads(result["content"][0]["text"]) == evidence
+
+
+def test_planning_performance_returns_a_bounded_page_on_a_busy_day(tmp_path):
+    """Return all 30 permitted summaries even when each has complete solver timing."""
+    from open_energy_planner.optimization.performance import CALCULATION_DAY
+
+    async def scenario():
+        """Exercise the real serialized MCP response with a full synthetic day."""
+        day = "2026-01-15"
+        start = datetime(2026, 1, 15, tzinfo=UTC)
+        rows = []
+        for quarter in range(96):
+            timestamp = start + timedelta(minutes=15 * quarter)
+            duration = 200.987654321 if quarter == 0 else 137.987654321
+            rows.append(
+                {
+                    "id": f"{quarter:032x}",
+                    "started_at": timestamp.isoformat(),
+                    "finished_at": (timestamp + timedelta(seconds=duration)).isoformat(),
+                    "duration_seconds": duration,
+                    "strategy": "minimize cost",
+                    "intervals": 192,
+                    "reason": "published",
+                    "plan_id": f"ba012345-6789-4abc-8def-{quarter:012x}",
+                    "currency": "EUR",
+                    "solve_seconds": 131.987654321,
+                    "build_seconds": 1.23456789012345,
+                    "first_candidate_seconds": 123.987654321,
+                    "worker_start_seconds": 1.23456789012345,
+                    "financial_started_seconds": 116.123456789,
+                    "stop_reason": "time_limit",
+                    "time_limit_seconds": 120,
+                }
+            )
+
+        async def read_day(selected):
+            """Return the same summary fields used by the production daily reader."""
+            assert selected == day
+            return {
+                "day": day,
+                "timezone": "Europe/Amsterdam",
+                "retention": {"days": 7, "min_day": "2026-01-09", "max_day": day},
+                "calculations": rows,
+            }
+
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], solver=ImmediateSolver())
+        app[CALCULATION_DAY] = read_day
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            result = await _call(client, token, "get_planning_performance", day=day)
+            assert not result.get("isError"), result["content"]
+            output = result["structuredContent"]
+            assert output["count"] == 96
+            assert output["calculations"] == rows[-30:]
+            assert output["slowest"] == rows[0]
+            assert output["truncated"] is True
 
     asyncio.run(scenario())
 
