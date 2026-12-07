@@ -221,8 +221,9 @@ def test_unproven_priority_cannot_publish_a_financial_candidate(monkeypatch, ter
     [(4000, 2, ()), (2000, 3, (0.5,))],
 )
 @pytest.mark.parametrize("termination", ["kObjectiveTarget", "kTimeLimit"])
+@pytest.mark.parametrize("reported_zero", [0.0, -2.220446049250313e-16])
 def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
-    monkeypatch, power, count, positive_checkpoints, termination
+    monkeypatch, power, count, positive_checkpoints, termination, reported_zero
 ):
     """Use real HiGHS incumbents and verify that a zero proof preserves earlier power-limited recovery."""
     import highspy
@@ -230,7 +231,14 @@ def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
     from open_energy_planner.optimization.adapters.highs import recovery
 
     real_status = highspy.Highs.getModelStatus
+    real_objective = highspy.Highs.getObjectiveValue
     checkpoints = []
+
+    def objective_with_roundoff(native):
+        """Reproduce signed roundoff only for a real zero in the reserve phase."""
+        objective = real_objective(native)
+        target = native.getOptionValue("objective_target")[1]
+        return reported_zero if objective == 0 and 0 < target < 1e-8 else objective
 
     def interrupted_zero(native):
         """For the true zero reserve incumbent only, exercise both accepted native stop statuses."""
@@ -242,11 +250,12 @@ def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
         ):
             return actual
         assert target < 1e-8
-        objective = native.getObjectiveValue()
+        objective = real_objective(native)
         checkpoints.append(objective)
         return getattr(highspy.HighsModelStatus, termination) if objective == 0 else actual
 
     monkeypatch.setattr(highspy.Highs, "getModelStatus", interrupted_zero)
+    monkeypatch.setattr(highspy.Highs, "getObjectiveValue", objective_with_roundoff)
     # Exercise native stop statuses even when the previous incumbent could prove zero.
     monkeypatch.setattr(recovery, "_incumbent_recovers_units", lambda *_args: False)
     value = problem(power=power, count=count)
@@ -257,14 +266,16 @@ def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
 
 
 @pytest.mark.parametrize(
-    ("incumbent", "expected"),
+    ("incumbent", "reported", "expected"),
     [
-        (None, (None, "reserve_recovery_time_limit")),
-        (0.25, (None, "reserve_recovery_time_limit")),
-        (0.0, (0.0, None)),
+        (None, -2.220446049250313e-16, (None, "reserve_recovery_time_limit")),
+        (0.25, None, (None, "reserve_recovery_time_limit")),
+        (0.0, 5e-9, (None, "reserve_recovery_time_limit")),
+        (0.0, -2e-8, (None, "reserve_recovery_time_limit")),
+        (0.0, None, (0.0, None)),
     ],
 )
-def test_native_timeout_requires_a_feasible_exact_zero(monkeypatch, incumbent, expected):
+def test_native_timeout_requires_a_feasible_zero(monkeypatch, incumbent, reported, expected):
     """Stop real HiGHS before search and distinguish a feasible zero seed from other outcomes."""
     from time import perf_counter
 
@@ -297,6 +308,8 @@ def test_native_timeout_requires_a_feasible_exact_zero(monkeypatch, incumbent, e
         assert model.setOptionValue("time_limit", 0) == highspy.HighsStatus.kOk
 
     monkeypatch.setattr(recovery, "set_time_budget", exhaust_time)
+    if reported is not None:
+        monkeypatch.setattr(native, "getObjectiveValue", lambda: reported)
     optimum, issue, bounds = recovery._prove_reserve_checkpoint(
         native, [shortfall], perf_counter() + 10, diagnostics=True
     )
