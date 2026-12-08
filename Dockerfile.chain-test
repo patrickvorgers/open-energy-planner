@@ -1,4 +1,5 @@
-FROM ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
+ARG OEP_HA_IMAGE=ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
+FROM ${OEP_HA_IMAGE}
 RUN uv pip install --system pytest==9.1.1 ruff==0.17.1 iniconfig==2.3.0 pluggy==1.6.0
 WORKDIR /workspace
 COPY pyproject.toml ./

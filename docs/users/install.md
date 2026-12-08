@@ -6,7 +6,9 @@ Install both from the same release before configuring your installation.
 
 ## Requirements and availability
 
-- Home Assistant **2026.11.0 or newer**. Install the integration through the built-in Home Assistant Marketplace.
+- Home Assistant **2026.11.0 or newer**. Install the integration through the built-in
+  Home Assistant Marketplace. Marketplace and the app store both check the
+  supported minimum. OEP also tests a current stable Home Assistant version in CI.
 - Administrator access to Home Assistant.
 - For the app-store route below, **Home Assistant OS on AMD64 hardware**.
   ARM systems, including Raspberry Pi and Home Assistant Green, are not supported

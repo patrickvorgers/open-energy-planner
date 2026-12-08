@@ -33,7 +33,9 @@ def test_ha_framework_and_provisioning_share_the_exact_base_image():
     framework_recipe = (ROOT / "Dockerfile.chain-test").read_text(encoding="utf-8")
     provisioning_recipe = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     framework_image = re.findall(
-        r"^FROM (ghcr\.io/home-assistant/home-assistant:\S+)$", framework_recipe, re.MULTILINE
+        r"^ARG OEP_HA_IMAGE=(ghcr\.io/home-assistant/home-assistant:\S+)$",
+        framework_recipe,
+        re.MULTILINE,
     )
     provisioning_image = re.findall(
         r"^    image: (ghcr\.io/home-assistant/home-assistant:\S+)$",
@@ -41,7 +43,22 @@ def test_ha_framework_and_provisioning_share_the_exact_base_image():
         re.MULTILINE,
     )
     assert len(framework_image) == 1
+    assert "FROM ${OEP_HA_IMAGE}" in framework_recipe.splitlines()
     assert provisioning_image == framework_image
+
+
+def test_ha_minimum_image_matches_installer_metadata():
+    """Check the advertised minimum against the separately pinned real Core image."""
+    workflow = (ROOT / ".github/workflows/checks.yaml").read_text(encoding="utf-8")
+    marketplace = json.loads((ROOT / "hacs.json").read_bytes())
+    app = json.loads((ROOT / "ha_app/config.yaml").read_bytes())
+    tested_version = re.findall(
+        r"^ +OEP_HA_MINIMUM_IMAGE: ghcr\.io/home-assistant/home-assistant:([\d.]+)"
+        r"@sha256:[0-9a-f]{64}$",
+        workflow,
+        re.MULTILINE,
+    )
+    assert tested_version == [marketplace["homeassistant"]] == [app["homeassistant"]]
 
 
 def test_browser_image_client_and_developer_runtime_share_playwright_version():
