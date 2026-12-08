@@ -1,6 +1,6 @@
 """Preserve Solar's existing wire names and durable history cohorts using the shared importer."""
 
-from datetime import timedelta
+from datetime import time, timedelta
 
 from open_energy_planner.history.importer import (
     ALIGNMENT_POLICY,
@@ -57,17 +57,9 @@ def remember_hour_signatures(documents, entity, learning_start, history, cutoff,
     """Fingerprint completed UTC days without retaining their Recorder hours."""
     name = "meter-fit-evidence-" + history_version([entity, learning_start]) + ".json"
     previous = documents.read(name) if documents.exists(name) else {}
-    first_day = cutoff.date() if cutoff else None
-    if cutoff and (cutoff.hour or cutoff.minute or cutoff.second or cutoff.microsecond):
-        first_day += timedelta(days=1)
-    first = first_day.isoformat() if first_day else ""
+    first = _first_complete_day(cutoff)
     last = end.date().isoformat()
-    days = {}
-    for hour in history.hours if history else ():
-        day = hour.start.date().isoformat()
-        if first <= day < last:
-            days.setdefault(day, []).append((hour.start.hour, hour.total_kwh))
-    observed = {day: history_version(rows) for day, rows in days.items()}
+    observed = _day_signatures(history, first, last)
     changed = any(
         observed.get(day) != signature for day, signature in previous.items() if first <= day < last
     )
@@ -76,6 +68,23 @@ def remember_hour_signatures(documents, entity, learning_start, history, cutoff,
     if combined != previous:
         documents.write(name, combined)
     return changed
+
+
+def _first_complete_day(cutoff):
+    """Exclude the first partial UTC day from correction comparisons."""
+    if cutoff is None:
+        return ""
+    return (cutoff.date() + timedelta(days=cutoff.time() != time.min)).isoformat()
+
+
+def _day_signatures(history, first, last):
+    """Hash each ordered sequence of completed metering hours independently."""
+    days = {}
+    for hour in history.hours if history else ():
+        day = hour.start.date().isoformat()
+        if first <= day < last:
+            days.setdefault(day, []).append((hour.start.hour, hour.total_kwh))
+    return {day: history_version(rows) for day, rows in days.items()}
 
 
 class SolarHistoryImport(HistoryImport):

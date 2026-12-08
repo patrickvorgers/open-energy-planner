@@ -276,9 +276,7 @@ def daily_models(
     if reuse_accepted:
         return previous or {"baseline": _baseline_fit(configuration, samples, previous)}
     if state.get("day") == day and complete:
-        if on_complete is not None:
-            on_complete(learner)
-        return previous
+        return _notify_complete(previous, complete, on_complete, learner)
 
     training, weather = _available_training_rows(
         samples,
@@ -295,9 +293,7 @@ def daily_models(
         ]
     )
     if state.get("input_version") == input_version:
-        if complete and on_complete is not None:
-            on_complete(learner)
-        return previous
+        return _notify_complete(previous, complete, on_complete, learner)
     baseline = _baseline_fit(configuration, training, previous)
     models, complete, failed = _fit_models(
         partial(_training_log, documents, binding),
@@ -312,8 +308,14 @@ def daily_models(
         return {**previous, **models}
     if documents is not None:
         _store_daily_fit(documents, target, binding, day, input_version, models, complete)
-        if complete and on_complete is not None:
-            on_complete(learner)
+        return _notify_complete(models, complete, on_complete, learner)
+    return models
+
+
+def _notify_complete(models, complete, on_complete, learner):
+    """Report when the worker can release the raw inputs used by an admitted fit."""
+    if complete and on_complete is not None:
+        on_complete(learner)
     return models
 
 
