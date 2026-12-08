@@ -222,10 +222,7 @@ flowchart LR
         UI["Web UI: plans, savings, configuration"]
         API --> CF
         CF --> CO
-        CF -->|"Installation and admitted HA sources"| ML
-        API -->|"Requested Recorder training batches"| HISTORY["Volatile multi-year learning inputs"]
-        HISTORY --> ML
-        HISTORY -->|"Compact Recorder source binding"| ST
+        CF -->|"HA history and installation"| ML
         WEATHER -->|"Live weather and shared training observations"| ML
         WEATHER <-->|"Weather runs and daily training cache"| ST
         ML <-->|"Current demand fits and issued forecasts"| ST

@@ -92,15 +92,18 @@ flowchart TD
     HA -->|Catalogue| CATALOGUE["home_assistant/setup_catalogue.py<br/>Admit and expose available sources"]
     PUSH -->|Current timestamped observations| INGRESS["runtime/observation_ingress.py<br/>Admit the report against the active source revision"]
     INGRESS --> OBS["home_assistant/observations.py and live_inputs.py<br/>Validate readiness and assemble live inputs"]
-    HA -->|Requested learning history| WORKING["history/<br/>Validate meter identity and hold annual batches in memory"]
-    HA -->|Other requested history batches| HIST["Domain importers<br/>Normalize evidence for cycles and historical evaluation"]
+    HA -->|Requested history batches| HIST["Domain importers<br/>Normalize and store measured series by source"]
     HA -->|Core lifecycle hint| NOTICE["Home Assistant lifecycle diagnostics<br/>Planning notifications"]
     CATALOGUE --> CONFIG["installation/<br/>Bind meters and configure topology and limits"]
     CONFIG --> INGRESS
     OBS --> LIVE["Live planning inputs"]
-    WORKING --> LEARNING["Solar, household and consumer forecast learning"]
-    HIST --> DOWNSTREAM["Appliance cycles and historical evaluation"]
+    HIST --> DOWNSTREAM["Forecast learning, appliance cycles<br/>and historical evaluation"]
 ```
+
+Live forecast learning uses bounded Recorder windows held in memory. The app
+stores the source identity, model and issued forecast evidence. Appliance cycle
+detection and historical evaluation retain the measurements their original
+results need.
 
 Home Assistant owns source membership. The app owns the planning role of each
 source and its electrical constraints. The integration reads Recorder through
@@ -122,7 +125,7 @@ flowchart TD
     HAFC["HA solar forecast adapters"] --> PV
     LIVE_RUN -->|Forecast temperature| LOAD["demand/ and appliances/<br/>Build household and consumer forecasts"]
     HISTORY -->|Historical weather and runs| TRAIN["Solar and demand training<br/>Fit models against measured energy"]
-    METERS["Recorder learning history<br/>Fetched in annual batches and held in memory"] --> TRAIN
+    METERS["Measured energy history"] --> TRAIN
     TRAIN -->|PV candidates| PV
     TRAIN -->|Current demand fit per learner| LOAD
     PV -->|Selected PV forecast| LIVE["Live planning inputs"]
