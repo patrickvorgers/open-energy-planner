@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from threading import get_ident
 
 import pytest
@@ -10,31 +10,64 @@ import pytest
 from open_energy_planner.solar.wire import configuration_document
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from tests.app.forecast.support.http import configure_forecasts, running_forecasts
+from tests.app.solar.history_support import (
+    HISTORY_IDENTITY,
+    capture_original_weather,
+    chunk_report,
+    discover,
+    finish,
+    runtime_case,
+)
 from tests.app.solar.history_support import HISTORY_NOW as NOW
-from tests.app.solar.history_support import chunk_report, discover, finish, runtime_case
-from tests.app.solar.support import SITE, fixture_weather, weather
+from tests.app.solar.support import SITE, fixture_weather, plant, weather
+
+
+async def _load_recorder_years(session, url, state, first_year):
+    """Answer discovery and annual requests from the live application's Recorder fixture."""
+    while pending := state["request"]:
+        body = {
+            "request_version": pending["version"],
+            "basis": pending["basis"],
+            "entity_id": pending["entity_id"],
+            "statistics_identity": HISTORY_IDENTITY,
+        }
+        if pending["basis"] == "solar_history_range":
+            body["available_start"] = f"{first_year}-01-01T00:00:00+00:00"
+        else:
+            body["unit"] = "kWh"
+            body["hours"] = [
+                [hour.start.timestamp(), hour.total_kwh, hour.total_kwh]
+                for hour in chunk_report(pending).history.hours
+            ]
+        async with session.post(url + "/v1/solar/history", json=body) as response:
+            assert response.status == 200, await response.text()
+            state = (await response.json())["solar"]
+    return state
 
 
 def test_http_settings_save_reuses_validated_years_without_event_loop_chunk_reads(
     tmp_path, monkeypatch
 ):
     """Geometry, unrestricted-period and preference saves retain years of accepted data without rescanning them on the loop."""
-    seeded = runtime_case(tmp_path)
-    discover(seeded)
-    finish(seeded)
-    expected_hours = len(seeded.histories["sensor.pv0"].hours)
-    assert expected_hours > 26000
+    install_original_weather = capture_original_weather(monkeypatch)
 
     async def scenario():
         """Save through the real app lock/persistence/install path and observe only history-row reads."""
         async with running_forecasts(tmp_path, weather_factory=fixture_weather) as (session, url):
-            initial = configuration_document(seeded.configuration)
-            initial["expected_version"] = initial["version"]
+            initial = configuration_document(plant())
+            initial.pop("version")
             await configure_forecasts(session, url, solar_definition=initial)
             async with session.get(url + "/v1/solar") as response:
-                original = await response.json()
+                before_history = await response.json()
+            current_year = datetime.fromisoformat(before_history["request"]["end"]).year
+            await install_original_weather(current_year - 3)
+            original = await _load_recorder_years(session, url, before_history, current_year - 3)
             current = original["configuration"]
-            assert original["history_import"]["sensor.pv0"]["hours"] == expected_hours
+            original_history = original["history_import"]["sensor.pv0"]
+            expected_hours = original_history["hours"]
+            expected_years = list(range(current_year - 3, current_year + 1))
+            assert expected_hours > 26000
+            assert original_history["loaded_years"] == expected_years
             loop_thread = get_ident()
             reads = []
             read = SqlDocuments.read
@@ -65,12 +98,7 @@ def test_http_settings_save_reuses_validated_years_without_event_loop_chunk_read
                     updated = await response.json()
                 assert reads == [], "Unrelated settings rescanned accepted annual meter rows"
                 assert updated["history_import"]["sensor.pv0"]["hours"] == expected_hours
-                assert updated["history_import"]["sensor.pv0"]["loaded_years"] == [
-                    2023,
-                    2024,
-                    2025,
-                    2026,
-                ]
+                assert updated["history_import"]["sensor.pv0"]["loaded_years"] == expected_years
                 current = updated["configuration"]
                 async with session.put(url + "/v1/solar", json=body) as response:
                     assert response.status == 409

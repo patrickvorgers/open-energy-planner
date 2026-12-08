@@ -247,10 +247,11 @@ async def _seed_demand_evidence(hass, entry, url, start):
 
 def _assert_demand_history_transfer(history_reports, start, target, timezone):
     """Verify each yearly receipt, overlapping boundary and original source measurement."""
+    available_month = start.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     segments = [
         (
             year,
-            datetime(year, 1, 1, tzinfo=timezone) - timedelta(hours=1),
+            max(available_month, datetime(year, 1, 1, tzinfo=timezone)) - timedelta(hours=1),
             min(datetime(year + 1, 1, 1, tzinfo=timezone), target),
         )
         for year in range(start.year, target.year + 1)
@@ -259,10 +260,7 @@ def _assert_demand_history_transfer(history_reports, start, target, timezone):
         "energy_history_range",
         *["energy_history_chunk"] * len(segments),
     ]
-    assert (
-        history_reports[0][1]["available_start"]
-        == start.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
-    )
+    assert history_reports[0][1]["available_start"] == available_month.isoformat()
     assert [
         (request["import_year"], request["start"], request["end"])
         for request, _report in history_reports[1:]
@@ -359,6 +357,10 @@ def test_app_demand_setup_reads_recorder_and_keeps_startup_without_history(monke
             assert demand["configuration"]["timezone"] == hass.config.time_zone
             names = list_documents(root / "app", "demand")
             assert "current.json" in names
+            assert not any(
+                name.startswith(("history-import-", "quality-receipt-")) for name in names
+            )
+            assert any(name.startswith("history-source-binding-") for name in names)
             quality_names = [name for name in names if name.startswith("quality-history-")]
             assert quality_names, "The existing Recorder transport also archives quality evidence"
             with closing(SqlPlanRepository(root / "app")) as archive:

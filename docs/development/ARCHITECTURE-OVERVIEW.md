@@ -100,6 +100,11 @@ flowchart TD
     HIST --> DOWNSTREAM["Forecast learning, appliance cycles<br/>and historical evaluation"]
 ```
 
+Live forecast learning uses bounded Recorder windows held in memory. The app
+stores the source identity, model and issued forecast evidence. Appliance cycle
+detection and historical evaluation retain the measurements their original
+results need.
+
 Home Assistant owns source membership. The app owns the planning role of each
 source and its electrical constraints. The integration reads Recorder through
 HA, then passes normalized data to the app. Missing measurements remain unknown.

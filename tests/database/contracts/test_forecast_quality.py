@@ -523,6 +523,7 @@ def test_original_quarter_predictions_hourly_actuals_gaps_and_independent_error_
 def test_hourly_archive_restart_corrections_and_removed_samples_preserve_old_blocks(archive):
     """A corrected cumulative endpoint changes latest actuals, retains the old block and never fills a deleted hour."""
     receipt(archive, [(-1, 10), (0, 11), (1, 13)])
+    assert not list(archive.documents.iter_prefix("quality-receipt-"))
     name = archive._pointer(SOURCE["version"], START.date().isoformat())
     old = archive.documents.read(name)
     restored = HistoryArchive(SqlDocuments(archive.documents.engine, "demand"))

@@ -3,7 +3,7 @@
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -69,7 +69,7 @@ def parse_selection(value):
 class ConsumerForecasts:
     """Own durable choices and transient evidence. No device control or HA clients."""
 
-    def __init__(self, documents):
+    def __init__(self, documents, *, live_history=False):
         """Restore checked choices without restoring stale forecasts as live predictions."""
         self.documents = documents
         self.selected = ()
@@ -85,7 +85,8 @@ class ConsumerForecasts:
                 self.selected = parse_selection(documents.read(CONSUMER_SETTINGS_POINTER))
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "consumer_configuration_unreadable"
-        self.history_import = HistoryImport(HistoryArchive(documents))
+        self.history_import = HistoryImport(HistoryArchive(documents), live=live_history)
+        self.released_history, self.accepted_versions = {}, {}
         self.history_import.restore(item["entity_id"] for item in self.selected)
         self.histories = self._restore_histories()
         self.failures.update(self.history_import.issues)
@@ -94,12 +95,13 @@ class ConsumerForecasts:
     def _restore_histories(self):
         """Restore complete accepted meters independently of unfinished yearly source checkpoints."""
         histories = {}
+        documents = self.history_import.store.documents
         for item in self.selected:
             entity = item["entity_id"]
             pointer = "consumer-history-cohort-" + digest(entity) + ".json"
             try:
-                if self.documents.exists(pointer):
-                    references = self.documents.read(pointer)
+                if documents.exists(pointer):
+                    references = documents.read(pointer)
                     if set(references) != {entity}:
                         raise ValueError("Invalid consumer history cohort")
                     histories.update(self.history_import.restore_checkpoint(references))
@@ -153,17 +155,43 @@ class ConsumerForecasts:
                 )
                 self.documents.write(CONSUMER_SETTINGS_POINTER, list(selected))
             yield
-        if not changed:
-            return
+        if changed:
+            self._apply_selection(selected)
+
+    def _apply_selection(self, selected):
+        """Install the committed choice while retaining usable recent meter coverage."""
+        old_weather = {item["entity_id"]: item["weather_sensitive"] for item in self.selected}
+        new_weather = {item["entity_id"]: item["weather_sensitive"] for item in selected}
         self.selected, self.issue, self.result = selected, None, None
-        self.history_import.restore(item["entity_id"] for item in selected)
+        entities = tuple(new_weather)
+        if self.history_import.binding_documents is not None:
+            self.history_import.retain_sources(
+                entities,
+                ("consumer-history-cohort-" + digest(entity) + ".json" for entity in entities),
+            )
+        self.history_import.restore(entities)
+        retained = {
+            entity: self.histories[entity]
+            for entity in self.released_history
+            if entity in entities and entity in self.histories
+        }
+        self.released_history = {
+            entity: day if old_weather[entity] == new_weather[entity] else day - timedelta(days=1)
+            for entity, day in self.released_history.items()
+            if entity in retained
+        }
+        self.accepted_versions = {
+            entity: version
+            for entity, version in self.accepted_versions.items()
+            if entity in entities
+        }
         self.failures = {
             item["entity_id"]: self.history_import.issues[item["entity_id"]]
             for item in selected
             if item["entity_id"] in self.history_import.issues
         }
         self.retry_after = {}
-        self.histories = self._restore_histories()
+        self.histories = {**self._restore_histories(), **retained}
 
     def request(self, configuration, now):
         """Resume all selected meter years independently, backing off failed transfers."""
@@ -173,6 +201,8 @@ class ConsumerForecasts:
         for item in self.selected:
             entity = item["entity_id"]
             if entity not in available or now < self.retry_after.get(entity, now):
+                continue
+            if self.released_history.get(entity) == now.astimezone(UTC).date():
                 continue
             pending = self.history_import.request(
                 entity, digest([configuration.version, self.version]), now
@@ -194,19 +224,34 @@ class ConsumerForecasts:
             with self.history_import.transaction():
                 history = self.history_import.receive(pending, report, now)
                 complete = (
-                    history is not None
-                    and self.history_import.request(entity, pending["configuration_version"], now)
-                    is None
-                )
+                    history is not None or self.history_import.binding_documents is not None
+                ) and self.history_import.request(
+                    entity, pending["configuration_version"], now
+                ) is None
                 if complete:
-                    self.documents.write(
-                        "consumer-history-cohort-" + digest(entity) + ".json",
-                        self.history_import.checkpoint((entity,)),
-                    )
+                    self._publish_history_cohort(entity, history)
             if complete:
-                self.histories[entity] = history
+                self.released_history.pop(entity, None)
+                if history is not None:
+                    self.histories[entity] = history
+                    self.accepted_versions[entity] = self.history_import.checkpoint((entity,))[
+                        entity
+                    ]
+                else:
+                    self.histories.pop(entity, None)
+                    self.accepted_versions.pop(entity, None)
+                    self.result = None
             self.failures.pop(entity, None)
             self.retry_after.pop(entity, None)
+
+    def _publish_history_cohort(self, entity, history):
+        """Retain a usable cohort or forget a series removed from Recorder."""
+        documents = self.history_import.store.documents
+        pointer = "consumer-history-cohort-" + digest(entity) + ".json"
+        if history is not None:
+            documents.write(pointer, self.history_import.checkpoint((entity,)))
+        else:
+            documents.delete(pointer)
 
     def inputs(self):
         """Capture immutable worker inputs without sharing mutable runtime dictionaries."""
@@ -215,11 +260,35 @@ class ConsumerForecasts:
             tuple(dict(item) for item in self.selected),
             tuple(self.histories.values()),
             self.options,
+            self.accepted_versions.copy(),
+            frozenset(self.released_history),
         )
+
+    def recorder_version(self):
+        """Fingerprint the accepted working cohorts without traversing hourly measurements."""
+        return tuple(sorted(self.accepted_versions.items()))
+
+    def release_fitted_history(self, configuration_version, now, floor, completed=None):
+        """Release fitted consumer history while keeping recent replay evidence."""
+        version = digest([configuration_version, self.version])
+        completed = self.histories.keys() if completed is None else completed
+        for entity in tuple(completed & self.histories.keys()):
+            if entity in self.released_history or self.history_import.request(entity, version, now):
+                continue
+            pointer = "consumer-history-cohort-" + digest(entity) + ".json"
+            history = self.histories[entity]
+            trimmed = self.history_import.release_before(history, floor, pointer)
+            if trimmed is history:
+                continue
+            self.released_history[entity] = now.astimezone(UTC).date()
+            if trimmed.hours:
+                self.histories[entity] = trimmed
+            else:
+                del self.histories[entity]
 
     def key(self):
         """Compare borrowed immutable histories without serializing a year of readings on every poll."""
-        return self.version, tuple(sorted(self.histories.items()))
+        return self.version, tuple(sorted(self.histories.items())), self.recorder_version()
 
     def mark_checked(self, now, weather_reference, weather_valid_until):
         """Attach current validity to the installed component issue without changing the archive."""
@@ -368,6 +437,9 @@ class ForecastIssue:
     documents: "SqlDocuments | None" = None
     grid: Sequence[tuple[datetime, float]] | None = None
     weather_version: str | None = None
+    recorder_version: str | None = None
+    reuse_accepted: bool = False
+    completed: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -414,6 +486,7 @@ def build_components(
         chain requires coverage for every controlled component.
     """
     settings_version, selected, histories, options = inputs[:4]
+    versions, released = inputs[4:] if len(inputs) > 4 else ({}, frozenset())
     if not selected:
         return None, None
     if admission_issue := _component_admission_issue(configuration, selected, options):
@@ -432,7 +505,11 @@ def build_components(
         return component(
             single,
             samples,
-            issue,
+            replace(
+                issue,
+                recorder_version=versions.get(item["entity_id"]),
+                reuse_accepted=item["entity_id"] in released,
+            ),
             ComponentPolicy(
                 weather_sensitive=weather_sensitive,
                 learner=item["entity_id"],
@@ -463,7 +540,18 @@ def build_components(
         _, remaining, residual_selection, baseline_forecast = component(
             residual_configuration,
             residual,
-            issue,
+            replace(
+                issue,
+                recorder_version=digest(
+                    [
+                        issue.recorder_version,
+                        sorted((entity, versions.get(entity)) for entity in separated),
+                    ]
+                )
+                if issue.recorder_version is not None
+                else None,
+                reuse_accepted=issue.reuse_accepted or bool(released.intersection(separated)),
+            ),
             ComponentPolicy(
                 weather_sensitive=True,
                 boundary=configuration.version,
@@ -748,6 +836,9 @@ def component(
         include_weather=policy.include_weather,
         boundary=policy.boundary,
         learner=policy.learner,
+        recorder_version=issue.recorder_version,
+        reuse_accepted=issue.reuse_accepted,
+        on_complete=issue.completed,
     )
     weather = issue.temperatures if policy.weather_sensitive else ()
     predict_model = prepare_prediction(

@@ -369,7 +369,7 @@ def _register_weather_inputs(app, live, lock, sources):
                 instant
                 for instant in (
                     device_start,
-                    *(item.hours[0].start for item in solar.histories.values() if item.hours),
+                    solar.weather_history_start(),
                 )
                 if instant is not None
             ),
@@ -1200,7 +1200,19 @@ def _planning_notices(planning_status, ha_lifecycle, notification_center):
 
 
 def _oldest_demand_history(demand):
-    """Extend temperature coverage to the oldest loaded household or consumer endpoint."""
+    """Keep observed weather available for full daily fits after releasing old meter rows."""
+    if demand.history_import.binding_documents is not None and demand.configuration is not None:
+        household = (
+            demand.history_import.available_from(entity) for entity in demand.configuration.entities
+        )
+        consumers = (
+            demand.consumers.history_import.available_from(item["entity_id"])
+            for item in demand.consumers.selected
+        )
+        return min(
+            (start for start in (*household, *consumers) if start is not None),
+            default=None,
+        )
     return min(
         (
             history.hours[0].start
@@ -1239,6 +1251,21 @@ def _planning_service(directory, source, repository, solver):
         solver or ProcessSolver(failed_capture=FailedSolveCapture(directory)),
         published_plan=published_plan if solver is None and source == "home_assistant" else None,
     )
+
+
+def _forecast_runtimes(repository, source, demand_scorer):
+    """Build both learning owners with the history mode of the actual input source."""
+    live_history = source == "home_assistant"
+    demand = DemandRuntime(
+        DemandStore(SqlDocuments(repository.engine, "demand")),
+        scorer=demand_scorer,
+        plans=repository,
+        live_history=live_history,
+    )
+    solar = SolarRuntime(
+        SolarStore(SqlDocuments(repository.engine, "solar")), live_history=live_history
+    )
+    return demand, solar
 
 
 def create_app(
@@ -1280,8 +1307,7 @@ def create_app(
     )
     contracts = ContractStore(SqlDocuments(repository.engine, "contracts"))
     bonus_counters = CounterStore(SqlDocuments(repository.engine, "bonus-counters"))
-    demand_store = DemandStore(SqlDocuments(repository.engine, "demand"))
-    demand = DemandRuntime(demand_store, scorer=demand_scorer, plans=repository)
+    demand, solar = _forecast_runtimes(repository, source, demand_scorer)
     from open_energy_planner.appliances.cycles.service import ApplianceService
 
     appliances = ApplianceService(SqlDocuments(repository.engine, "planning"), demand.consumers)
@@ -1294,7 +1320,6 @@ def create_app(
         SqlDocuments(repository.engine, "planning"), demand.consumers, appliances, ev
     )
     weather_store = SeriesArchive(SqlDocuments(repository.engine, "weather"))
-    solar = SolarRuntime(SolarStore(SqlDocuments(repository.engine, "solar")))
     solar.weather_archive = weather_store
     installation = InstallationStore(SqlDocuments(repository.engine, "installation"))
     strategy = StrategyStore(SqlDocuments(repository.engine, "planning"))

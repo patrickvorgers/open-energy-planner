@@ -241,6 +241,9 @@ def daily_models(
     boundary=None,
     learner="household",
     raise_on_transient_failure=False,
+    recorder_version=None,
+    reuse_accepted=False,
+    on_complete=None,
 ):
     """Reuse daily baseline and learned models while new weather still refreshes predictions.
 
@@ -256,20 +259,24 @@ def daily_models(
     local = now.astimezone(ZoneInfo(configuration.timezone))
     day = local.date().isoformat()
     use_weather_model = weather_sensitive and include_weather
-    binding = digest(
-        [
-            DAILY_TRAINING_POLICY,
-            configuration.version,
-            boundary,
-            weather_sensitive,
-            use_weather_model,
-        ]
-    )
+    binding_inputs = [
+        DAILY_TRAINING_POLICY,
+        configuration.version,
+        boundary,
+        weather_sensitive,
+        use_weather_model,
+    ]
+    if recorder_version is not None:
+        binding_inputs.append(recorder_version)
+    binding = digest(binding_inputs)
     target = "active-training-" + digest(learner) + ".json"
     state = _read(documents, target, binding)
     previous = _restore_accepted_models(documents, state, configuration, now)
-    if state.get("day") == day and state["complete"]:
-        return previous
+    complete = state.get("complete", False)
+    if reuse_accepted:
+        return previous or {"baseline": _baseline_fit(configuration, samples, previous)}
+    if state.get("day") == day and complete:
+        return _notify_complete(previous, complete, on_complete, learner)
 
     training, weather = _available_training_rows(
         samples,
@@ -286,7 +293,7 @@ def daily_models(
         ]
     )
     if state.get("input_version") == input_version:
-        return previous
+        return _notify_complete(previous, complete, on_complete, learner)
     baseline = _baseline_fit(configuration, training, previous)
     models, complete, failed = _fit_models(
         partial(_training_log, documents, binding),
@@ -300,16 +307,29 @@ def daily_models(
     if failed:
         return {**previous, **models}
     if documents is not None:
-        body = {
-            "schema": MODEL_DOCUMENT_SCHEMA,
-            "binding": binding,
-            "day": day,
-            "input_version": input_version,
-            "models": {kind: _parameters(model) for kind, model in models.items()},
-            "complete": complete,
-        }
-        documents.write(target, {**body, "checksum": digest(body)})
+        _store_daily_fit(documents, target, binding, day, input_version, models, complete)
+        return _notify_complete(models, complete, on_complete, learner)
     return models
+
+
+def _notify_complete(models, complete, on_complete, learner):
+    """Report when the worker can release the raw inputs used by an admitted fit."""
+    if complete and on_complete is not None:
+        on_complete(learner)
+    return models
+
+
+def _store_daily_fit(documents, target, binding, day, input_version, models, complete):
+    """Publish the fit receipt atomically with the parameters it admits."""
+    body = {
+        "schema": MODEL_DOCUMENT_SCHEMA,
+        "binding": binding,
+        "day": day,
+        "input_version": input_version,
+        "models": {kind: _parameters(model) for kind, model in models.items()},
+        "complete": complete,
+    }
+    documents.write(target, {**body, "checksum": digest(body)})
 
 
 def _learned_fits(configuration, training, weather, *, weather_known_at):
