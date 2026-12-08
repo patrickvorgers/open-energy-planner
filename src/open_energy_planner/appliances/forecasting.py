@@ -288,7 +288,7 @@ class ConsumerForecasts:
 
     def key(self):
         """Compare borrowed immutable histories without serializing a year of readings on every poll."""
-        return self.version, tuple(sorted(self.histories.items()))
+        return self.version, tuple(sorted(self.histories.items())), self.recorder_version()
 
     def mark_checked(self, now, weather_reference, weather_valid_until):
         """Attach current validity to the installed component issue without changing the archive."""

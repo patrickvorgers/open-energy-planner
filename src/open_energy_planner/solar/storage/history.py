@@ -78,13 +78,27 @@ def _first_complete_day(cutoff):
 
 
 def _day_signatures(history, first, last):
-    """Hash each ordered sequence of completed metering hours independently."""
+    """Hash completed metering hours and the contiguous preceding midnight endpoint."""
     days = {}
+    previous = None
     for hour in history.hours if history else ():
         day = hour.start.date().isoformat()
         if first <= day < last:
-            days.setdefault(day, []).append((hour.start.hour, hour.total_kwh))
+            rows = days.setdefault(day, [])
+            if _has_midnight_predecessor(hour, previous):
+                rows.append((-1, previous.total_kwh))
+            rows.append((hour.start.hour, hour.total_kwh))
+        previous = hour
     return {day: history_version(rows) for day, rows in days.items()}
+
+
+def _has_midnight_predecessor(hour, previous):
+    """Include the endpoint that supplies midnight's one-hour cumulative difference."""
+    return (
+        hour.start.hour == 0
+        and previous is not None
+        and hour.start - previous.start == timedelta(hours=1)
+    )
 
 
 class SolarHistoryImport(HistoryImport):

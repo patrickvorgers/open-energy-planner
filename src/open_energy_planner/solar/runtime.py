@@ -996,7 +996,7 @@ class SolarRuntime:
             source.entity_id
             for source in self.configuration.sources
             if (result := self.learning.get(source.source_id)) is not None
-            if (result.attempt_status or result.summary.status) != TrainingStatus.FAILED
+            if (result.attempt_status or result.summary.status) not in RETRYABLE_TRAINING
         }
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         floor = self._comparison_history_start(day) - timedelta(hours=1)

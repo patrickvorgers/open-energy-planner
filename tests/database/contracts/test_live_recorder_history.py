@@ -219,8 +219,9 @@ def test_solar_live_releases_all_available_weather_matched_history_after_fit(arc
         learning = {config.sources[0].source_id: TrainingResult(None, summary)}
         return runtime.install((runtime.key(NOW), None, (), None, None, {}, {}, learning), NOW)
 
-    assert install(TrainingStatus.FAILED)
-    assert len(runtime.histories[entity].hours) > timedelta(days=365 * 4).days * 24
+    for status in (TrainingStatus.FAILED, TrainingStatus.INSUFFICIENT_HISTORY):
+        assert install(status)
+        assert len(runtime.histories[entity].hours) > timedelta(days=365 * 4).days * 24
     assert not runtime._awaiting_fitting_history(NOW)
     assert install(TrainingStatus.BASELINE_PREFERRED)
     assert len(runtime.histories[entity].hours) == routine_hours
@@ -276,6 +277,55 @@ def test_released_consumer_survives_selection_save(archive):
     consumers.save(({**selected, "weather_sensitive": True}, other), consumers.version)
     assert len(consumers.histories[ENTITY].hours) == 3
     assert consumers.request(runtime.configuration, NOW)["entity_id"] == ENTITY
+
+
+def test_consumer_key_changes_when_identical_readings_are_readmitted(archive):
+    """An older worker cannot install against a different checkpoint with identical rows."""
+    runtime, _documents = _live_runtime(archive)
+    selected = {"entity_id": ENTITY, "weather_sensitive": False}
+    consumers = runtime.consumers
+    consumers.sync({"entities": [], "suggestions": {"consumers": [selected]}})
+    consumers.save((selected,), consumers.version)
+    keys = []
+    histories = []
+    for now in (NOW, NOW + timedelta(days=1)):
+        while pending := consumers.request(runtime.configuration, now):
+            response = history_report(pending, _history(40.0))
+            consumers.receive(pending, parse_report(response), now=now)
+        keys.append(consumers.key())
+        histories.append(consumers.histories[ENTITY])
+    assert histories[0] == histories[1]
+    assert keys[0] != keys[1]
+
+
+def test_solar_signature_includes_only_contiguous_midnight_predecessor(archive):
+    """A first-hour production correction is detected even if only its predecessor changes."""
+    from open_energy_planner.solar.storage.history import remember_hour_signatures
+
+    engine, _ = archive
+    documents = SqlDocuments(engine, "solar")
+    first = datetime(2023, 5, 6, tzinfo=UTC)
+    predecessor = first - timedelta(hours=1)
+    day_before = first - timedelta(hours=2)
+    end = first + timedelta(days=1)
+
+    def store_signature(previous_kwh, earlier_kwh):
+        history = CumulativeHistory(
+            ENTITY,
+            (
+                EnergyEndpoint(day_before, earlier_kwh),
+                EnergyEndpoint(predecessor, previous_kwh),
+                EnergyEndpoint(first, 9.0),
+                EnergyEndpoint(first + timedelta(hours=1), 12.0),
+            ),
+        )
+        return remember_hour_signatures(
+            documents, ENTITY, first.isoformat(), history, predecessor, end
+        )
+
+    assert not store_signature(6.0, 3.0)
+    assert not store_signature(6.0, 4.0)
+    assert store_signature(7.0, 4.0)
 
 
 def test_solar_signatures_detect_old_corrections_without_raw_archive(archive):
