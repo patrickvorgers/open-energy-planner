@@ -85,10 +85,11 @@ historical forecast backtest or from predictions saved before later measurements
 Insufficient or unproven learning keeps PVWatts available.
 
 OEP requests solar and consumption measurements from Home Assistant as needed.
-Household and individual-consumer learning use about 13 months. Solar normally
-uses 63 days. It requests a longer window for seasonal trend fitting when both
-Recorder data and original weather forecasts cover that period, then releases
-the older measurements. Corrections enter new model fits after a complete
+Solar can learn from every eligible year that has matching original weather
+forecasts. Household and individual-consumer models also use eligible older
+measurements, including those from previous seasons. Older raw hours leave
+memory after fitting. OEP keeps recent measurements temporarily for comparison
+and replay. Corrections enter new model fits after a complete
 refresh. After restart, OEP requests the current windows. Earlier forecasts,
 Forecast Quality measurements, cycle evidence and finalized Savings keep
 their own records.

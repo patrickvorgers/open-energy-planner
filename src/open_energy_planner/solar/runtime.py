@@ -4,7 +4,6 @@ import logging
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as distribution_version
-from math import ceil
 from threading import Lock
 from zoneinfo import ZoneInfo
 
@@ -23,8 +22,7 @@ from open_energy_planner.weather.run import (
 )
 
 from ..planning_policy import FINE_INTERVAL_MINUTES, PLANNING_HORIZON_HOURS
-from .backtest import scheduled_runs
-from .boosting import VALIDATION_DAYS, TrainingStatus, clear_training_rows, fit_boosted_model
+from .boosting import TrainingStatus, clear_training_rows, fit_boosted_model
 from .calculation.projection import (
     forecast_window,
     learned_forecast,
@@ -45,7 +43,6 @@ from .ha_forecasts import HA_REFRESH_MAX_AGE
 from .source_selection import MIN_ACCURACY_DAYS, SOURCE_POLICY, ha_energies
 from .storage.history import HistoryContinuityError, SolarHistoryImport
 from .training import RETRYABLE_TRAINING, DailySolarTraining
-from .trend import MIN_TREND_TRAINING_DAYS, quarterly_windows
 from .wire import configuration_document, document, forecast_document
 
 __all__ = ["SolarRuntime", "TrainingStatus", "learning_document"]
@@ -55,7 +52,7 @@ HARD_HISTORY_ISSUES = frozenset({"history_continuity_unavailable", "history_cach
 MODEL_RETRY_MINUTES = 5
 MIN_HISTORY_MODEL_UPDATE_SECONDS = 60
 FEEDBACK_RESTORE_RETRY_SECONDS = 300
-SOLAR_SHORT_HISTORY_DAYS = 63
+SOLAR_COMPARISON_HISTORY_DAYS = 63
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -90,6 +87,7 @@ class SolarRuntime:
         self.histories, self.ranges, self.history_issues = {}, {}, {}
         self.history_retry_after = {}
         self.extended_history = set()
+        self.fitting_windows = {}
         self.released_history = {}
         self.feedback = {}
         self.feedback_revision = 0
@@ -204,6 +202,7 @@ class SolarRuntime:
         self.history_issues.update(self.history_import.issues)
         self.history_retry_after = retries
         self.extended_history.clear()
+        self.fitting_windows.clear()
         self.released_history.clear()
 
     def restore_training_revisions(self):
@@ -536,8 +535,8 @@ class SolarRuntime:
         self.forecast_runs_revision += 1
         return True
 
-    def weather_history_start(self, now):
-        """Request only the original weather needed by a configured Solar fitting window."""
+    def weather_history_start(self):
+        """Use oldest eligible meter metadata to schedule original weather imports."""
         if self.history_import.binding_documents is None:
             return min(
                 (history.hours[0].start for history in self.histories.values()), default=None
@@ -548,47 +547,56 @@ class SolarRuntime:
             (
                 start
                 for source in self.configuration.sources
-                if (start := self._source_weather_start(source.entity_id, now)) is not None
+                if (start := self.history_import.available_from(source.entity_id)) is not None
             ),
             default=None,
         )
 
-    def _source_weather_start(self, entity, now):
-        """Use monthly Recorder discovery to bound forecast-weather imports before loading hours."""
-        first = self.history_import.available_from(entity)
-        if first is None:
-            return None
-        short = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        short -= timedelta(days=SOLAR_SHORT_HISTORY_DAYS)
-        full = self._trend_history_start(now)
-        return full if first <= full else max(first, short)
-
     @staticmethod
-    def _trend_history_start(now):
-        """Allow the oldest replay fit two years before its eight complete seasonal folds."""
-        latest_training = scheduled_runs(now)[0] - timedelta(days=VALIDATION_DAYS + 1)
-        first_fold = quarterly_windows(((latest_training,),))[0][0]
-        return first_fold - timedelta(days=ceil(MIN_TREND_TRAINING_DAYS) + 2)
+    def _comparison_history_start(day):
+        """Keep recent matched and replay outcomes for ordinary source comparison after fitting."""
+        return day - timedelta(days=SOLAR_COMPARISON_HISTORY_DAYS)
 
     def _history_request(self, entity, now):
-        """Expand only when original weather covers the trend, and release after fitting."""
+        """Request the weather-matched fitting window once and reuse recent hours after fitting."""
         version = self.configuration.version
         if self.history_import.binding_documents is None:
             return self.history_import.request(entity, version, now)
-        if self.released_history.get(entity) == now.astimezone(UTC).date():
+        day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        if self.released_history.get(entity) == day.date():
             return None
-        days = SOLAR_SHORT_HISTORY_DAYS
-        start = self._source_weather_start(entity, now)
-        if (
-            start is not None
-            and start < now - timedelta(days=days + 1)
-            and self.forecast_runs
-            and self.location
-            and self.weather
-            and self.forecast_runs[0].initialized_at <= start + timedelta(days=1)
-        ):
-            days = ceil((now - start).total_seconds() / timedelta(days=1).total_seconds())
-        return self.history_import.request(entity, version, now, lookback_days=days)
+        start = self._fitting_history_start(entity, day)
+        return self.history_import.request(entity, version, now, lookback_days=(day - start).days)
+
+    def _fitting_history_start(self, entity, day):
+        """Pin the available original weather span for a complete UTC input cycle."""
+        current = self.fitting_windows.get(entity)
+        if current and current[0] == day:
+            return current[1]
+        comparison = self._comparison_history_start(day)
+        available_from = self.history_import.available_from(entity)
+        if not available_from or not self.forecast_runs or not self.location or not self.weather:
+            return comparison
+        first_run = self.forecast_runs[0].initialized_at.replace(hour=0, minute=0, second=0)
+        first_meter_day = available_from.replace(hour=0, minute=0, second=0, microsecond=0)
+        start = min(comparison, max(first_meter_day, first_run))
+        self.fitting_windows[entity] = day, start
+        return start
+
+    def _awaiting_fitting_history(self, now):
+        """Prevent partial or released fitting inputs from replacing a usable archived model."""
+        if self.history_import.binding_documents is None:
+            return frozenset()
+        day = now.astimezone(UTC).date()
+        return frozenset(
+            source.entity_id
+            for source in self.configuration.sources
+            if self.history_issues.get(source.entity_id) not in HARD_HISTORY_ISSUES
+            and (
+                self.released_history.get(source.entity_id) == day
+                or self._history_request(source.entity_id, now) is not None
+            )
+        )
 
     def request(self, now):
         """Discover available months and resume one bounded source transfer at a time."""
@@ -655,8 +663,9 @@ class SolarRuntime:
             revisions = self.training.revisions(
                 source.entity_id for source in self.configuration.sources
             )
-        extended = cutoff is not None and cutoff < now - timedelta(
-            days=SOLAR_SHORT_HISTORY_DAYS + 2
+        day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        extended = cutoff is not None and cutoff < self._comparison_history_start(day) - timedelta(
+            hours=1
         )
         return accepted, destructive, revisions, extended
 
@@ -792,6 +801,7 @@ class SolarRuntime:
             feedback=dict(self.feedback),
             evidence_revisions=dict(self.evidence_revisions),
             run_evidence_revision=self.run_evidence_revision,
+            awaiting_history=self._awaiting_fitting_history(now),
         )
 
     def _job_weather(self, now):
@@ -966,8 +976,10 @@ class SolarRuntime:
             for source in self.configuration.sources
             if source.source_id in self.learning
         }
-        floor = now - timedelta(days=SOLAR_SHORT_HISTORY_DAYS + 1)
-        for entity in fitted & self.extended_history:
+        day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        floor = self._comparison_history_start(day) - timedelta(hours=1)
+        complete = fitted & self.extended_history - self._awaiting_fitting_history(now)
+        for entity in complete:
             history = self.histories[entity]
             self.history_import.discard_hours(entity)
             hours = tuple(hour for hour in history.hours if hour.start >= floor)

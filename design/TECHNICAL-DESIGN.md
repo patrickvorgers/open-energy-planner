@@ -267,8 +267,33 @@ and atomically persisting a counter revision. Existing seeds remain authoritativ
 Stale request versions cannot overwrite concurrent manual changes. Missing hours
 produce an actionable manual-fallback condition, never zero-filled export.
 See [the history adapter](../docs/development/HA-HISTORY.md) for interfaces,
-sampling semantics, limits and actual-Recorder tests. This is separate from the
-future settlement archive and consumption-forecast training pipeline.
+sampling semantics, limits and actual-Recorder tests. Bonus-counter seeding
+runs independently of settlement evidence and forecast learning.
+
+#### Recorder retention and learning coverage
+
+| Data use | Previous implementation | Adopted design |
+| --- | --- | --- |
+| Solar learning | Annual raw HA import documents and a second normalized meter series on forecast publication. Available past production was paired with original weather. | Keep that weather-matched training coverage without a fixed year cap. Request the overlap in bounded transfers before fitting, honor the meter's learning start, and release older inputs after the fit. Keep up to 63 days in the working set for recent comparison. Preserve the model, issued forecast, original weather, assessment and measurement digest. |
+| Household and individual consumer learning | Annual raw HA imports and durable accepted-cohort pointers. Model fits used eligible supplied history. | Keep all eligible inputs for a fit, including older seasons. Time-only fits need no weather. Weather-dependent fits use hours with the required weather. Keep 394 days in the working set after the fit for replay. This replaces the proposed 394-day training cap. |
+| Grid and battery | HA supplies current physical measurements and historical values used by configured calculations. Savings persists provisional quarter evidence and compact finalized results. | HA stays authoritative for measurements. When a channel is part of the household boundary, it follows household learning. Otherwise read the channel for the operation that uses it. Keep provisional settlement, financial continuation and finalized outputs under their existing lifetimes. |
+| Appliance cycles | Coarse and fine observations train cycle profiles. Fine states may age out of HA Recorder. | Keep the cycle observations and learned profiles required to preserve timing, power and energy detail after Recorder purges them. Appliance demand learning uses the consumer rule above. |
+| Forecast Quality | Current day pointer, versioned measurement blocks and duplicate receipts per refresh. | Keep the measurement blocks and the receipt in its day pointer. This preserves historical accuracy and the original forecast, including through Recorder outages. Remove standalone duplicate receipts. |
+
+The initial bounded prototype proposed 63 days for ordinary solar training and
+394 days for demand training. Those caps were rejected because seasons and
+their variation contribute to fitting. The same numbers now apply only to
+post-fit working retention for comparison and replay. OEP refreshes source
+windows against HA and can admit corrections from the same Recorder identity.
+Issued forecasts and finalized Savings keep their evidence. Source outages can
+leave a new fit pending. The prior admissible model or the existing fallback
+remains available under its original validity policy.
+
+Each import remains bounded to 367 days and 9,000 hourly endpoints, including
+the predecessor for cumulative differences. The working cohort can span
+many transfers during a fit. The SQLite schema stays at version 1. Removing
+previously stored copies and compacting SQLite are an external, one-time
+operation. The application does not convert an existing database on startup.
 
 ### 1.4 EV charging application slice
 

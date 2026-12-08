@@ -28,6 +28,7 @@ class LearningInputs:
     feedback: dict | None
     evidence_revisions: dict | None
     run_evidence_revision: int | None
+    awaiting_history: frozenset[str] = frozenset()
 
 
 class SolarCandidateLearning:
@@ -50,12 +51,16 @@ class SolarCandidateLearning:
         )
         learning, failed = {}, False
         for source in inputs.configuration.sources:
-            if source.entity_id not in inputs.histories:
+            if (
+                source.entity_id not in inputs.histories
+                and source.entity_id not in inputs.awaiting_history
+            ):
                 continue
             result, errored = self._learn_source(
                 inputs, source, inverters[source.inverter_id], forecast_physical
             )
-            learning[source.source_id] = result
+            if result is not None:
+                learning[source.source_id] = result
             failed = failed or errored
         if learning and not failed:
             self.learning_log.success(
@@ -66,18 +71,19 @@ class SolarCandidateLearning:
     def _learn_source(self, inputs, source, inverter, forecast_physical):
         """Keep a failed attempt's admission token for same-binding recovery."""
         token = {}
-        history = inputs.histories[source.entity_id]
+        history = inputs.histories.get(source.entity_id)
         feedback = (inputs.feedback or {}).get(source.curtailment_entity_id)
         try:
+            revisions = EvidenceRevisions(
+                meter=(inputs.evidence_revisions or {}).get(source.entity_id),
+                weather_runs=inputs.run_evidence_revision,
+            )
+            if source.entity_id in inputs.awaiting_history:
+                return self.training.recover(
+                    source, inverter, inputs.location, revisions, inputs.now
+                ), False
             evidence = TrainingEvidence(
-                history,
-                inputs.weather,
-                inputs.forecast_runs,
-                feedback,
-                EvidenceRevisions(
-                    meter=(inputs.evidence_revisions or {}).get(source.entity_id),
-                    weather_runs=inputs.run_evidence_revision,
-                ),
+                history, inputs.weather, inputs.forecast_runs, feedback, revisions
             )
             cached, token = self.training.prepare(
                 source, inverter, inputs.location, evidence, inputs.now
@@ -155,7 +161,7 @@ class SolarCandidateLearning:
             None,
             TrainingSummary(
                 TrainingStatus.FAILED,
-                len(history.hours) - 1,
+                len(history.hours) - 1 if history else 0,
                 0,
                 0,
                 {},

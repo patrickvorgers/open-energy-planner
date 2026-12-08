@@ -3,7 +3,7 @@
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -27,7 +27,6 @@ from open_energy_planner.demand.calculation.model import (
 from open_energy_planner.demand.reconstruction import DemandReconstructor
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.demand.wire import forecast_document, forecast_window
-from open_energy_planner.forecast_selection.device_history import REPLAY_METER_HISTORY_DAYS
 from open_energy_planner.history.importer import HistoryImport
 from open_energy_planner.history.model import EnergyHistory
 from open_energy_planner.history.storage import HistoryArchive
@@ -86,9 +85,8 @@ class ConsumerForecasts:
                 self.selected = parse_selection(documents.read(CONSUMER_SETTINGS_POINTER))
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "consumer_configuration_unreadable"
-        self.history_import = HistoryImport(
-            HistoryArchive(documents), live=live_history, lookback_days=REPLAY_METER_HISTORY_DAYS
-        )
+        self.history_import = HistoryImport(HistoryArchive(documents), live=live_history)
+        self.released_history, self.accepted_versions = {}, {}
         self.history_import.restore(item["entity_id"] for item in self.selected)
         self.histories = self._restore_histories()
         self.failures.update(self.history_import.issues)
@@ -167,6 +165,14 @@ class ConsumerForecasts:
                 ("consumer-history-cohort-" + digest(entity) + ".json" for entity in entities),
             )
         self.history_import.restore(entities)
+        self.released_history = {
+            entity: day for entity, day in self.released_history.items() if entity in entities
+        }
+        self.accepted_versions = {
+            entity: version
+            for entity, version in self.accepted_versions.items()
+            if entity in entities
+        }
         self.failures = {
             item["entity_id"]: self.history_import.issues[item["entity_id"]]
             for item in selected
@@ -183,6 +189,8 @@ class ConsumerForecasts:
         for item in self.selected:
             entity = item["entity_id"]
             if entity not in available or now < self.retry_after.get(entity, now):
+                continue
+            if self.released_history.get(entity) == now.astimezone(UTC).date():
                 continue
             pending = self.history_import.request(
                 entity, digest([configuration.version, self.version]), now
@@ -210,11 +218,17 @@ class ConsumerForecasts:
                 ) is None
                 if complete:
                     self._publish_history_cohort(entity, history)
-            if complete and history is not None:
-                self.histories[entity] = history
-            elif complete and entity in self.histories:
-                del self.histories[entity]
-                self.result = None
+            if complete:
+                self.released_history.pop(entity, None)
+                if history is not None:
+                    self.histories[entity] = history
+                    self.accepted_versions[entity] = self.history_import.checkpoint((entity,))[
+                        entity
+                    ]
+                else:
+                    self.histories.pop(entity, None)
+                    self.accepted_versions.pop(entity, None)
+                    self.result = None
             self.failures.pop(entity, None)
             self.retry_after.pop(entity, None)
 
@@ -238,11 +252,23 @@ class ConsumerForecasts:
 
     def recorder_version(self):
         """Fingerprint the accepted working cohorts without traversing hourly measurements."""
-        documents = self.history_import.store.documents
-        return tuple(
-            (entity, documents.read("consumer-history-cohort-" + digest(entity) + ".json"))
-            for entity in sorted(self.histories)
-        )
+        return tuple(sorted(self.accepted_versions.items()))
+
+    def release_fitted_history(self, configuration_version, now, floor):
+        """Release fitted consumer history while keeping recent replay evidence."""
+        version = digest([configuration_version, self.version])
+        for entity, history in tuple(self.histories.items()):
+            if entity in self.released_history or self.history_import.request(entity, version, now):
+                continue
+            pointer = "consumer-history-cohort-" + digest(entity) + ".json"
+            trimmed = self.history_import.release_before(history, floor, pointer)
+            if trimmed is history:
+                continue
+            self.released_history[entity] = now.astimezone(UTC).date()
+            if trimmed.hours:
+                self.histories[entity] = trimmed
+            else:
+                del self.histories[entity]
 
     def key(self):
         """Compare borrowed immutable histories without serializing a year of readings on every poll."""
@@ -396,6 +422,7 @@ class ForecastIssue:
     grid: Sequence[tuple[datetime, float]] | None = None
     weather_version: str | None = None
     recorder_version: str | None = None
+    reuse_accepted: bool = False
 
 
 @dataclass(frozen=True)
@@ -777,6 +804,7 @@ def component(
         boundary=policy.boundary,
         learner=policy.learner,
         recorder_version=issue.recorder_version,
+        reuse_accepted=issue.reuse_accepted,
     )
     weather = issue.temperatures if policy.weather_sensitive else ()
     predict_model = prepare_prediction(

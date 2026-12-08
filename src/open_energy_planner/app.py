@@ -369,7 +369,7 @@ def _register_weather_inputs(app, live, lock, sources):
                 instant
                 for instant in (
                     device_start,
-                    solar.weather_history_start(datetime.now(UTC)),
+                    solar.weather_history_start(),
                 )
                 if instant is not None
             ),
@@ -1200,7 +1200,19 @@ def _planning_notices(planning_status, ha_lifecycle, notification_center):
 
 
 def _oldest_demand_history(demand):
-    """Extend temperature coverage to the oldest loaded household or consumer endpoint."""
+    """Keep observed weather available for full daily fits after releasing old meter rows."""
+    if demand.history_import.binding_documents is not None and demand.configuration is not None:
+        household = (
+            demand.history_import.available_from(entity) for entity in demand.configuration.entities
+        )
+        consumers = (
+            demand.consumers.history_import.available_from(item["entity_id"])
+            for item in demand.consumers.selected
+        )
+        return min(
+            (start for start in (*household, *consumers) if start is not None),
+            default=None,
+        )
     return min(
         (
             history.hours[0].start

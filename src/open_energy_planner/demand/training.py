@@ -242,6 +242,7 @@ def daily_models(
     learner="household",
     raise_on_transient_failure=False,
     recorder_version=None,
+    reuse_accepted=False,
 ):
     """Reuse daily baseline and learned models while new weather still refreshes predictions.
 
@@ -270,6 +271,8 @@ def daily_models(
     target = "active-training-" + digest(learner) + ".json"
     state = _read(documents, target, binding)
     previous = _restore_accepted_models(documents, state, configuration, now)
+    if reuse_accepted:
+        return previous or {"baseline": _baseline_fit(configuration, samples, previous)}
     if state.get("day") == day and state["complete"]:
         return previous
 

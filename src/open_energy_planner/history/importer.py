@@ -595,6 +595,7 @@ class HistoryImport:
         first = max(first, first_endpoint + HOUR if self.learning_starts.get(entity) else first)
         if floor is not None:
             first = max(first, floor + HOUR)
+        if self.binding_documents is not None:
             first_endpoint = max(first_endpoint, first - HOUR)
         completed = {chunk["year"]: chunk for chunk in state["chunks"]}
         for year in range(first.year, target.year + 1):
@@ -619,8 +620,7 @@ class HistoryImport:
             }
             if self.binding_documents is not None:
                 body["refresh_through"] = target.isoformat()
-                if floor is not None:
-                    body["window_start"] = first_endpoint.isoformat()
+                body["window_start"] = first_endpoint.isoformat()
             return {**body, "version": version(body)}
         return None
 
@@ -674,6 +674,15 @@ class HistoryImport:
                 datetime.fromisoformat(state["available_start"]), self._first_endpoint(entity)
             )
         return None
+
+    def release_before(self, history, floor, cohort_pointer=None):
+        """Trim a fitted history and let its older transient checkpoints expire."""
+        if history.hours[0].start >= floor:
+            return history
+        if cohort_pointer is not None:
+            self.store.documents.delete(cohort_pointer)
+        self.discard_hours(history.entity_id)
+        return replace(history, hours=tuple(hour for hour in history.hours if hour.start >= floor))
 
     def discard_hours(self, entity):
         """Release one transient fitting window while keeping discovery and identity."""
@@ -735,18 +744,21 @@ class HistoryImport:
             "captured_at": aware(now).isoformat(),
         }
         self._archive_incoming("history-import-discovery", discovery, state)
-        available = (state["available_start"] if state else None, discovery["available_start"])
-        return {
+        available = discovery["available_start"]
+        if self.binding_documents is None and state and state["available_start"]:
+            available = min(filter(None, (state["available_start"], available)))
+        proposed = {
             "entity_id": entity,
             **self._cohort_fields(entity),
             "statistics_identity": report.statistics_identity,
-            "available_start": min(
-                (value for value in available if value is not None), default=None
-            ),
+            "available_start": available,
             "discovered_at": discovery["captured_at"],
-            "chunks": list(state["chunks"]) if state else [],
+            "chunks": list(state["chunks"]) if state and available else [],
             "conflicts": state.get("conflicts", []) if state else [],
         }
+        if self.binding_documents is not None and available is None:
+            return self._retain_window(proposed, HISTORY_EPOCH.isoformat())
+        return proposed
 
     def _admit_chunk(self, state, request, report, bounds):
         """Archive one bounded annual batch and prepare its replacement manifest."""

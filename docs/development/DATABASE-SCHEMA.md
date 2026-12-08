@@ -945,10 +945,12 @@ During upgrade the importer can read the legacy manifest for source identity
 without reading any archived hourly values. Legacy rows remain readable for
 historical compatibility and are not rewritten on startup. A new live process
 discovers monthly availability and fills only the current working window.
-Household and individual-consumer replay use 394 days. Solar normally uses
-63 days and releases the extended trend window after fitting when matching
-original weather permits an extended fit. Live Solar issues keep provenance
-digests without writing copies of meter rows under `history-<sha256>.json`.
+Live learners may use all eligible source history for fitting. Solar only uses
+measurements matched to original weather runs. Once fitting completes, the
+working set keeps 394 days for household/device replay and up to 63 days for
+recent solar comparisons; these are not training limits. Live solar issues
+keep provenance digests without writing copies of meter rows under
+`history-<sha256>.json`.
 The schema version stays at 1.
 
 The existing HA request bridge reads only selected annual ranges in bounded

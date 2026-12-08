@@ -36,6 +36,7 @@ class DemandWork(NamedTuple):
     replay_evidence: dict
     replay_binding: tuple
     recorder_version: str | None = None
+    reuse_accepted: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,7 @@ class DemandBuild:
             weather_sensitive=True,
             include_weather=False,
             recorder_version=work.recorder_version,
+            reuse_accepted=work.reuse_accepted,
         )
         return reconstruction, fitted
 
@@ -182,6 +184,7 @@ class DemandBuild:
             self.work.now,
             documents=self.store.documents,
             recorder_version=self.work.recorder_version,
+            reuse_accepted=self.work.reuse_accepted,
             **self.projection,
         )
 

@@ -124,11 +124,14 @@ cache fault. Missing or partial sources do not establish a new cohort.
 
 Demand and selected consumers use the same history-owned importer as Solar.
 Recorder monthly discovery starts at 1970 and identifies the first available
-month. Live Home Assistant mode reads the last 394 days for household and
-individual-consumer learning. The 364-day replay range includes 28 earlier
-training days and two days for local cutoffs. Transfers remain limited to
-367 days and 9,000 endpoints each. The app revisits only this window on each
-UTC input cycle.
+month. Live Home Assistant mode uses all eligible history for household and
+individual-consumer model fitting. Time-only models can use eligible measurements
+that have no matching weather. Weather-sensitive fits use the hours with the
+weather they require. Every transfer remains limited to 367 days and 9,000
+endpoints. OEP releases the older raw hours after fitting and keeps 394 days for
+device replay. Those days cover the 364-day replay range, the 28-day minimum
+fit before the oldest requested replay and local boundary padding. This working
+retention is separate from the training window.
 Empty years, missing hours and source resets never become zero measurements.
 
 A gap-spanning cumulative jump at the first returned endpoint is omitted.
@@ -147,8 +150,8 @@ The live importer retains only the working cohort and the last accepted cohort
 in memory. A complete replacement may accept changed sums from the same
 Recorder identity. A new accepted evidence version permits a new model fit,
 including on the same local calendar day. A changed meter identity cannot
-silently replace the original. After restart the configured learners request
-only their current windows from Home Assistant. Existing archived evidence is still readable through the
+silently replace the original. After restart, the configured learners request data from Home Assistant as
+their current fit or comparison requires it. Existing archived evidence is still readable through the
 legacy archive representation.
 
 Demand history parsing, archive work and configuration history restoration run

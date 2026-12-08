@@ -221,12 +221,16 @@ without technical-detail disclosures. Authenticated API diagnostics remain avail
 ### Historical measurement and weather coverage
 
 The integration discovers the earliest Recorder month as availability metadata.
-For routine learning, OEP requests 63 days of completed hours. This includes
-training, validation and the oldest scheduled replay origin. The seasonal trend
-can extend this window to cover the earliest replay fit, eight completed
-calendar quarters and the two earlier years required for training. OEP requests
-the extended meter window when the available Recorder history and original
-forecast weather can cover it and releases the older hours after the fit.
+For training, OEP uses the full available overlap of production measurements
+and original weather forecasts under the selected learning start. There is no
+fixed calendar-year cap. Irradiance, sun angle, weather and season are direct
+features of the XGBoost model. Multiple years help capture different weather
+within the same season. Training still rejects inadmissible or missing hours
+and holds out later outcomes for validation. The separate yield-trend check
+still requires eight complete validation quarters and earlier training evidence.
+If a full refresh is pending, the forecast can reuse a previously admitted
+model under the same evidence binding. After fitting, OEP releases older raw
+hours and keeps up to 63 days for recent comparison and replay outcomes.
 Each transfer remains limited to 367 days and 9,000 endpoints, including the
 cumulative predecessor needed for the first delta. Missing hours remain gaps.
 

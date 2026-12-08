@@ -34,6 +34,7 @@ class ForecastInputs(NamedTuple):
     feedback: dict
     evidence_revisions: dict
     run_evidence_revision: int | None
+    awaiting_history: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class SolarForecastBuilder:
                 feedback=inputs.feedback,
                 evidence_revisions=inputs.evidence_revisions,
                 run_evidence_revision=inputs.run_evidence_revision,
+                awaiting_history=inputs.awaiting_history,
             )
         )
         candidate, models, learning = self._predict_learned_candidate(inputs, grid, learning)

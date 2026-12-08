@@ -52,9 +52,9 @@ class DemandRuntime:
         self.history_import = HistoryImport(
             HistoryArchive(store.documents),
             live=live_history,
-            lookback_days=REPLAY_METER_HISTORY_DAYS,
         )
         self.history_retry_after = {}
+        self.released_history_day = None
         self.pending_histories = self.history_import.restore(
             self.configuration.entities if self.configuration else ()
         )
@@ -100,6 +100,7 @@ class DemandRuntime:
             entity: digest(asdict(history)) for entity, history in self.histories.items()
         }
         self.history_retry_after = {}
+        self.released_history_day = None
         self.forecast = self.candidate = self.baseline = self.last_key = None
         self.learned_preferred = False
         self.candidate_features = "time"
@@ -152,6 +153,8 @@ class DemandRuntime:
         """Discover all available years and resume one bounded source-bound transfer at a time."""
         if self.configuration is None or self.store.issue:
             return None
+        if self.released_history_day == now.astimezone(UTC).date():
+            return None
         for entity in self.configuration.entities:
             if entity in self.history_retry_after and now < self.history_retry_after[entity]:
                 continue
@@ -172,6 +175,7 @@ class DemandRuntime:
         self.history_issues.pop(entity, None)
         self.history_retry_after.pop(entity, None)
         if complete:
+            self.released_history_day = None
             self.histories = (
                 {entity: pending_histories[entity] for entity in entities}
                 if all(entity in pending_histories for entity in entities)
@@ -317,6 +321,7 @@ class DemandRuntime:
             replay[1] if replay and replay[0] == binding else {},
             binding,
             self._recorder_model_version(),
+            self.released_history_day is not None or bool(self.consumers.released_history),
         )
 
     def _recorder_model_version(self):
@@ -490,7 +495,31 @@ class DemandRuntime:
                 history_quality["rejected_hours"],
                 history_quality["rejected_percentage"],
             )
+        if (
+            self.history_import.binding_documents is not None
+            and self.released_history_day is None
+            and not self.consumers.released_history
+        ):
+            self._release_fitted_history(now)
         return True
+
+    def _release_fitted_history(self, now):
+        """Keep replay inputs and release the older raw rows used by the accepted fit."""
+        floor = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        floor -= timedelta(days=REPLAY_METER_HISTORY_DAYS, hours=1)
+        if _all_checkpoints_current(self.history_import, self.configuration, now):
+            pointer = "household-history-cohort-" + self.configuration.version + ".json"
+            trimmed = {
+                entity: self.history_import.release_before(history, floor, pointer)
+                for entity, history in self.histories.items()
+            }
+            if trimmed != self.histories:
+                self.released_history_day = now.astimezone(UTC).date()
+                self.histories = {
+                    entity: history for entity, history in trimmed.items() if history.hours
+                }
+                self.pending_histories = self.histories.copy()
+        self.consumers.release_fitted_history(self.configuration.version, now, floor)
 
     def select_learned(self, enabled):
         """Apply a validated family preference on the next archived forecast worker result."""
