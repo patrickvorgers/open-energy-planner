@@ -627,8 +627,11 @@ content-addressed block. An unchanged week can be shared by multiple annual
 versions. A changed value creates a new block. Original start/end metadata,
 gaps, duplicates, numeric values and row order are preserved. History blocks
 have a null `full_bucket`. The forecast slice lookup remains reserved for
-forecast intervals. Existing inline annual documents remain readable and are
-never repacked on application startup. Both representations use schema 1.
+forecast intervals. Packing requires a nonempty `hours` list of nonempty
+rows with finite numeric timestamps. An import with empty rows or an unknown
+Recorder timestamp stays inline, including newly received imports. Existing
+inline annual documents remain readable. The app does not repack archives
+during startup. Both representations use schema 1.
 
 For development archives, prepare a separate SQLite copy outside the app.
 A consistent live snapshot is sufficient for measurement. For a cutover,
