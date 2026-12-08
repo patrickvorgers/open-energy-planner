@@ -481,15 +481,14 @@ def _documentation_scope_path(current, comparison):
     """Apply the no-code exception to one modified guide in an explicit path allowlist."""
     files = comparison.get("files")
     count = current.get("changed_files")
-    if type(count) is not int or count != 1 or not isinstance(files, list) or len(files) != 1:
+    if not isinstance(files, list) or (type(count), count, len(files)) != (int, 1, 1):
         raise VerificationError(
             "RepoWise scope skip requires exactly one modified documentation file"
         )
     file = files[0]
-    if (
-        not isinstance(file, dict)
-        or file.get("status") != "modified"
-        or file.get("previous_filename") is not None
+    if not isinstance(file, dict) or (file.get("status"), file.get("previous_filename")) != (
+        "modified",
+        None,
     ):
         raise VerificationError("RepoWise scope skip requires a documentation content edit")
     path = file.get("filename")
