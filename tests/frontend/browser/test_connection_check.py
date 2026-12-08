@@ -1,5 +1,6 @@
 """Exercise the actual Installation and Planning pages with synthetic command evidence."""
 
+from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
 
@@ -128,7 +129,8 @@ def test_planning_displays_current_battery_intent_and_separate_receipt(app_page)
     """The displayed original must match the evidence before current execution badges appear."""
     page, url = app_page
     response = page.request.get(url + "/v1/plans", headers={"Authorization": "Bearer " + TOKEN})
-    identity = response.json()["plans"][0]["plan_id"]
+    original = response.json()["plans"][0]
+    identity = original["plan_id"]
     evidence = _evidence(identity, response="matches", acknowledged=True)
     page.route("**/v1/connection-check", lambda route: route.fulfill(json=evidence))
     page.clock.set_fixed_time(START)
@@ -145,6 +147,39 @@ def test_planning_displays_current_battery_intent_and_separate_receipt(app_page)
     expect(page.get_by_role("heading", name="Optimizer", exact=True)).to_be_visible()
     _capture(page, "planning-chart", page.locator(".optimizer-scenario"))
     _capture(page, "battery-explanation", panel)
-    evidence["connection"]["plan_id"] = "another-plan"
-    page.get_by_role("button", name="Refresh overview").click()
-    expect(panel).to_be_hidden()
+    batteries = evidence["connection"]["batteries"]
+    batteries.append({**deepcopy(batteries[0]), "id": "second-battery"})
+    refresh = page.get_by_role("button", name="Refresh overview")
+    refresh.click()
+    cards = panel.get_by_role("article")
+    expect(cards).to_have_count(2)
+    second_details = cards.nth(1).locator("details")
+    second_details.get_by_text("View plan details", exact=True).click()
+    batteries[0]["readings"]["power"]["value"] = -1750
+    refresh.click()
+    expect(cards.first.locator("details")).to_contain_text("1.75 kW")
+    expect(second_details.locator("p").first).to_be_visible()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+
+    next_id = "next-plan"
+    next_plan = page.request.get(
+        url + f"/v1/plans/{identity}/comparison?view=plan",
+        headers={"Authorization": "Bearer " + TOKEN},
+    ).json()
+    next_plan["plan"]["plan_id"] = next_id
+    page.route(
+        "**/v1/plans?limit=1",
+        lambda route: route.fulfill(json={"plans": [{**original, "plan_id": next_id}]}),
+    )
+    page.route(
+        f"**/v1/plans/{next_id}/comparison?view=plan",
+        lambda route: route.fulfill(json=next_plan),
+    )
+    page.unroute("**/v1/connection-check")
+    pending = []
+    page.route("**/v1/connection-check", lambda route: pending.append(route))
+    page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
+    expect(page.locator("#plan-version")).to_have_value(next_id)
+    expect(page.locator("#overview-status")).to_contain_text("Plan loaded.")
+    assert pending
+    assert panel.is_hidden()

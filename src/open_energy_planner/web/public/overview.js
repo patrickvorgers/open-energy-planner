@@ -2008,6 +2008,7 @@ function installOriginal(plan, id, sourceNamesAtRequest) {
     requirePlanIdentity(plan?.plan_id, id);
     renderSelectedOriginal(plan, id);
     renderedPlanId = id;
+    if (connectionPlan && connectionPlan.plan_id !== id) renderBatteryDecision(null, null, new Map());
     connectionPlan = plan;
     void refreshBatteryDecision();
     planSourceNamesGeneration = sourceNamesAtRequest;

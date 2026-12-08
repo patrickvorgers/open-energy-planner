@@ -180,11 +180,11 @@ export function renderBatteryDecision(plan, connection, names) {
     const cards = plan && connection?.interval && plan.plan_id === connection.plan_id
         ? connection.batteries.filter(battery => battery.command).map((battery, index) => planCard(plan, battery, connection, names.get(battery.id) || `Battery ${index + 1}`))
         : [];
-    const unchanged = cards.length === node.children.length && cards.every((card, index) => {
-        const previous = node.children[index];
+    cards.forEach((card, index) => {
         card.querySelector("details").open = open[index];
-        return card.isEqualNode(previous);
     });
+    const unchanged = cards.length === node.children.length
+        && cards.every((card, index) => card.isEqualNode(node.children[index]));
     if (!unchanged) node.replaceChildren(...cards);
     node.hidden = cards.length === 0;
 }
