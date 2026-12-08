@@ -1,4 +1,4 @@
-"""Store exact forecast intervals and model evidence in shared blocks."""
+"""Store exact forecast and historical evidence in shared archive blocks."""
 
 import gzip
 import json
@@ -9,9 +9,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from itertools import batched, groupby, pairwise
+from math import isfinite
 
 from sqlalchemy import select
 
+from open_energy_planner.core.units import SECONDS_PER_DAY
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_references import archive_family
 from open_energy_planner.storage.adapters.lifecycle.schema import (
@@ -31,6 +33,9 @@ BLOCK_COMPRESSION_LEVEL = 6
 BATCH_IDS = 128
 SERIES_FIELDS = {"steps", "energies"}
 SOLAR_FIT_KIND = "historical-fit"
+HISTORY_CHUNK_PREFIX = "history-import-chunk-"
+DAYS_PER_WEEK = 7
+UNIX_EPOCH_WEEKDAY = 3  # Thursday, with Monday indexed as zero.
 ARCHIVE_KINDS = {
     ("solar", "forecast"),
     ("solar", SOLAR_FIT_KIND),
@@ -40,15 +45,20 @@ ARCHIVE_KINDS = {
 
 
 def archive_has_blocks(namespace, name):
-    """Match only the immutable forecast types that own block storage."""
+    """Match immutable documents whose storage can span multiple rows."""
     kind, _ = archive_family(namespace, name)
-    return (namespace, kind) in ARCHIVE_KINDS
+    return (namespace, kind) in ARCHIVE_KINDS or archive_shares_history_weeks(namespace, name)
 
 
 def archive_shares_weather_runs(namespace, name):
     """Recognize the immutable solar replay fits that share exact weather cohorts."""
     kind, _ = archive_family(namespace, name)
     return namespace == "solar" and kind == SOLAR_FIT_KIND
+
+
+def archive_shares_history_weeks(namespace, name):
+    """Recognize historical solar and demand imports without changing their retention."""
+    return namespace in {"solar", "demand"} and name.startswith(HISTORY_CHUNK_PREFIX)
 
 
 def _json(value):
@@ -272,19 +282,45 @@ def _extract_weather_runs(value, series):
     return {**value, "run_references": None}
 
 
+def _history_week(row):
+    """Return the Monday-based UTC week of the original Unix timestamp in seconds."""
+    return (row[0] // SECONDS_PER_DAY + UNIX_EPOCH_WEEKDAY) // DAYS_PER_WEEK
+
+
+def _has_history_timestamp(row):
+    """Recognize rows whose first field can be assigned a UTC week."""
+    if not isinstance(row, list) or not row:
+        return False
+    timestamp = row[0]
+    return type(timestamp) in (int, float) and isfinite(timestamp)
+
+
+def _extract_history_weeks(value, series):
+    """Share consecutive runs from the same UTC week without sorting or altering readings."""
+    hours = value.get("hours") if isinstance(value, dict) else None
+    if not isinstance(hours, list) or not hours or not all(map(_has_history_timestamp, hours)):
+        return value
+    blocks = tuple(_shared_rows(rows) for _, rows in groupby(hours, key=_history_week))
+    series.append((("hours",), blocks))
+    return {**value, "hours": None}
+
+
 def _block_id(reference):
     """Read the numeric address from a full-block reference or slice."""
     return reference if type(reference) is int else reference[0]
 
 
-def pack_forecast(connection, value, *, share_selection=False, share_weather_runs=False):
-    """Encode intervals, demand selections or the ordered weather cohort of a solar fit."""
+def pack_forecast(
+    connection, value, *, share_selection=False, share_weather_runs=False, share_history_weeks=False
+):
+    """Encode exact series as an ordered manifest of reusable blocks."""
     series = []
-    manifest = (
-        _extract_weather_runs(value, series)
-        if share_weather_runs
-        else _extract(value, (), series, share_selection)
-    )
+    if share_history_weeks:
+        manifest = _extract_history_weeks(value, series)
+    elif share_weather_runs:
+        manifest = _extract_weather_runs(value, series)
+    else:
+        manifest = _extract(value, (), series, share_selection)
     if not series:
         return encode_payload(_json(value)), set()
     writer = _BlockWriter(connection, tuple(block for _, blocks in series for block in blocks))

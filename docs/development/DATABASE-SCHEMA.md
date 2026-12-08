@@ -568,15 +568,15 @@ and batches its numeric link and metadata cleanup before committing.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Signed BigInteger, PK | Private block identity allocated above the greatest live identity while holding the archive writer guard. |
-| `digest` | String(64), unique | SHA-256 of the canonical uncompressed array. Identical interval arrays, model selection records and solar replay weather cohorts reuse one row. |
-| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks, model selections and solar replay weather cohorts have no slice lookup bucket. |
-| `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references. Encoded as UTF-8 JSON or a smaller gzip member. |
+| `digest` | String(64), unique | SHA-256 of the canonical uncompressed array. Identical interval arrays, model selection records, solar replay weather cohorts and historical import weeks reuse one row. |
+| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks, model selections, solar replay weather cohorts and historical import weeks have no slice lookup bucket. |
+| `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references, or original hourly history triples. Encoded as UTF-8 JSON or a smaller gzip member. |
 
 ### `oep_forecast_block_links`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast or solar replay fit document. Document deletion cascades to its block links. |
+| `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Forecast, solar replay fit or historical import document. Document deletion cascades to its block links. |
 | `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
 
 The link table records ownership once per document and block. The document
@@ -619,6 +619,24 @@ dependencies. Repacking historical fits and inline solar forecasts is an offline
 maintenance operation on a separate archive. It verifies decoded documents against
 their originals and preserves document IDs, metadata and evidence links. Compare
 SQLite sizes after `VACUUM` on both copies so free pages do not inflate the result.
+
+Solar and demand `history-import-chunk-<hash>.json` retain the original annual
+document and identity. The physical payload uses the same block envelope for
+its ordered `hours` triples. Each consecutive Monday-based UTC week is one
+content-addressed block. An unchanged week can be shared by multiple annual
+versions. A changed value creates a new block. Original start/end metadata,
+gaps, duplicates, numeric values and row order are preserved. History blocks
+have a null `full_bucket`. The forecast slice lookup remains reserved for
+forecast intervals. Existing inline annual documents remain readable and are
+never repacked on application startup. Both representations use schema 1.
+
+For development archives, prepare a separate SQLite copy outside the app.
+A consistent live snapshot is sufficient for measurement. For a cutover,
+stop the app before taking the final snapshot so later writes are preserved.
+Preserve document IDs, metadata and evidence links. Verify exact reconstruction
+and check SQLite integrity and foreign keys before using the candidate. Compare
+SQLite sizes after `VACUUM` on both copies. Keep the original archive with its
+matching build until the candidate is verified.
 
 Solar `training-current-<binding>.json` selects a durable daily training attempt
 and last usable same-binding report. Its fields are `binding`, HA-local `day`,
