@@ -26,6 +26,8 @@ A sparse test fixture with only a few points may prove a focused regression, but
 it does not provide sufficient visual evidence for the PR. Keep focused tests
 small and use representative synthetic data for visual review.
 
+For tariff screenshots, follow the [representative Planning price examples](docs/development/DOCUMENTATION-SITE.md#use-representative-prices-in-planning-screenshots).
+
 Upload native GitHub attachments instead of committing temporary PR screenshots
 to the repository or creating screenshot branches. GitHub CLI supports this
 through `--attach`. Check that `gh pr edit --help` lists that option. Preserve
