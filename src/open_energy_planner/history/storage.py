@@ -1,9 +1,11 @@
-"""Keep source-bound cumulative training-history chunks in the existing document namespace."""
+"""Own source-bound history checkpoints and transient Recorder evidence."""
 
 import hashlib
 import json
 from contextlib import contextmanager
 from threading import RLock
+
+from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
 
 
 def history_version(document):
@@ -34,3 +36,72 @@ class HistoryArchive:
                     raise ValueError("History evidence archive mismatch")
             else:
                 self.documents.write(target, document)
+
+
+class WorkingHistoryDocuments:
+    """Hold only current and accepted history cohorts in memory for the live Recorder path."""
+
+    def __init__(self):
+        """Start without cached HA measurements after each app restart."""
+        self.values = {}
+
+    @contextmanager
+    def transaction(self):
+        """Roll back document publication on failure, keeping the prior immutable values."""
+        previous = self.values.copy()
+        try:
+            yield
+        except BaseException:
+            self.values = previous
+            raise
+
+    def exists(self, name):
+        """Check whether the current working set contains the named document."""
+        return name in self.values
+
+    def read(self, name):
+        """Return a working document whose owner must treat its content as immutable."""
+        try:
+            value = self.values[name]
+        except KeyError:
+            raise FileNotFoundError("Working history document is missing") from None
+        return (
+            json.loads(decode_payload(value)) if name.startswith("history-import-chunk-") else value
+        )
+
+    def write(self, name, value):
+        """Publish a new working value. The caller owns the source transaction."""
+        if name.startswith("history-import-chunk-"):
+            value = encode_payload(json.dumps(value, separators=(",", ":"), allow_nan=False))
+        self.values[name] = value
+
+    def delete(self, name):
+        """Clear a retained cohort pointer when Recorder provides no usable evidence."""
+        self.values.pop(name, None)
+
+    def retain_current(self, allowed_pointers=None):
+        """Discard superseded raw chunks unless an accepted cohort still references them."""
+        pointers = {}
+        roots = set()
+        for name, value in self.values.items():
+            if allowed_pointers is not None and name not in allowed_pointers:
+                continue
+            if name.startswith(("history-import-current-", "history-import-quarantine-")):
+                pointers[name] = value
+                if isinstance(value, str):
+                    roots.add(value)
+            elif name.startswith(("household-history-cohort-", "consumer-history-cohort-")):
+                pointers[name] = value
+                roots.update(value.values())
+        for reference in roots:
+            manifest = f"history-import-{reference}.json"
+            if manifest in self.values:
+                state = self.values[manifest]
+                pointers[manifest] = state
+                for chunk in state["chunks"]:
+                    name = f"history-import-chunk-{chunk['reference']}.json"
+                    pointers[name] = self.values[name]
+            fault = f"history-import-fault-{reference}.json"
+            if fault in self.values:
+                pointers[fault] = self.values[fault]
+        self.values = pointers

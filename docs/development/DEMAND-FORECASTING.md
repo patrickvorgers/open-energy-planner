@@ -124,30 +124,35 @@ cache fault. Missing or partial sources do not establish a new cohort.
 
 Demand and selected consumers use the same history-owned importer as Solar.
 Recorder monthly discovery starts at 1970 and identifies the first available
-month. All available years are then imported as bounded annual chunks. Every
-hourly response remains limited to 367 days and 9000 endpoints. Closed years
-are reused from the active database. The open year refreshes through the latest
-requested boundary. Empty years, missing hours and source resets never become
-zero measurements. Import checkpoints resume after restart.
+month. Live Home Assistant mode uses all eligible history for household and
+individual-consumer model fitting. Time-only models can use eligible measurements
+that have no matching weather. Weather-sensitive fits use the hours with the
+weather they require. Every transfer remains limited to 367 days and 9,000
+endpoints. OEP releases the older raw hours after fitting and keeps 394 days for
+device replay. Those days cover the 364-day replay range, the 28-day minimum
+fit before the oldest requested replay and local boundary padding. This working
+retention is separate from the training window.
+Empty years, missing hours and source resets never become zero measurements.
 
 A gap-spanning cumulative jump at the first returned endpoint is omitted.
 The next contiguous one-hour difference is usable. A gap does not discard the
-remaining year. Model fitting uses every usable supplied year. Temperature
+remaining range. Model fitting uses every usable sample inside its window. Temperature
 history extends to the oldest loaded household or consumer measurement, using
 bounded annual provider requests. Retrieved weather retains its actual receipt
 as `known_at`. It cannot establish knowledge at an earlier decision time.
 
-Training history and original forward accuracy have separate lifecycles. More
+Recorder input and original forward accuracy have separate lifecycles. More
 historical samples do not replace the required future accuracy evidence before
-a learned model is selected. Solar's existing wire values and archive identities
-remain unchanged. Financial physical-counter history retains its stricter
+a learned model is selected. Financial physical-counter history retains its
 independent contract.
 
-The importer reuses validated immutable annual chunks within the active runtime.
-Each cache entry binds its content reference, source identity, range and learning
-cohort. Only one version per sensor/year is retained. Explicit history restore
-and process restart revalidate durable chunks. Failed transactions restore the
-previous cache state with their source checkpoints.
+The live importer retains only the working cohort and the last accepted cohort
+in memory. A complete replacement may accept changed sums from the same
+Recorder identity. A new accepted evidence version permits a new model fit,
+including on the same local calendar day. A changed meter identity cannot
+silently replace the original. After restart, the configured learners request data from Home Assistant as
+their current fit or comparison requires it. Existing archived evidence is still readable through the
+legacy archive representation.
 
 Demand history parsing, archive work and configuration history restoration run
 off the event loop. The async caller keeps the shared application lock through

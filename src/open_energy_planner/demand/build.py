@@ -35,6 +35,8 @@ class DemandWork(NamedTuple):
     original_weather_runs: tuple
     replay_evidence: dict
     replay_binding: tuple
+    recorder_version: str | None = None
+    reuse_accepted: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,7 @@ class DemandBuild:
         self.work = work
         self.store = store
         self.scorer = scorer
+        self.completed = set()
         grid = live_forecast_grid(work.now, work.temperatures) if work.weather_reference else None
         self.projection = {"grid": grid, "weather_version": work.weather_reference}
 
@@ -115,6 +118,7 @@ class DemandBuild:
             components.result,
             reconstruction.document(),
             daily_selection,
+            frozenset(self.completed),
         )
 
     def _fit_household(self):
@@ -131,6 +135,9 @@ class DemandBuild:
             temperatures=self.known_weather,
             weather_sensitive=True,
             include_weather=False,
+            recorder_version=work.recorder_version,
+            reuse_accepted=work.reuse_accepted,
+            on_complete=self.completed.add,
         )
         return reconstruction, fitted
 
@@ -176,7 +183,13 @@ class DemandBuild:
         from open_energy_planner.appliances.forecasting import ForecastIssue
 
         return ForecastIssue(
-            self.known_weather, self.work.now, documents=self.store.documents, **self.projection
+            self.known_weather,
+            self.work.now,
+            documents=self.store.documents,
+            recorder_version=self.work.recorder_version,
+            reuse_accepted=self.work.reuse_accepted,
+            completed=self.completed.add,
+            **self.projection,
         )
 
     def _household_forecast(self, samples, baseline, ridge, controlled_days):

@@ -407,8 +407,10 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
     from open_energy_planner import app as app_module
     from open_energy_planner.build_info import BUILD_INFO
     from open_energy_planner.solar import api as solar_api
+    from tests.app.solar.history_support import capture_original_weather
 
     frozen = datetime.now(UTC)
+    install_original_weather = capture_original_weather(monkeypatch)
 
     class Clock(datetime):
         """Keep the API and snapshot on one day even if a slow runner crosses UTC midnight."""
@@ -431,6 +433,7 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
                 pending = (await response.json())["request"]
             target_year = datetime.fromisoformat(pending["end"]).year
             first_year = target_year - 1
+            await install_original_weather(first_year)
             identity = {"metadata_id": 33, "source": "recorder", "unit": "kWh"}
             await _assert_solar_history_range_rejects_malformed_and_stale_requests(
                 session, url, pending

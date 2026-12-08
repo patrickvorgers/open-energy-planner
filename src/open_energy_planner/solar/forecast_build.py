@@ -34,6 +34,7 @@ class ForecastInputs(NamedTuple):
     feedback: dict
     evidence_revisions: dict
     run_evidence_revision: int | None
+    awaiting_history: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -75,12 +76,15 @@ class ForecastAdapters(NamedTuple):
 class SolarForecastBuilder:
     """Own the archive side effects of one build without installing runtime state."""
 
-    def __init__(self, store, weather_archive, learning_log, adapters):
+    def __init__(
+        self, store, weather_archive, learning_log, adapters, *, archive_meter_history=True
+    ):
         """Reuse the active archive and its model diagnostics."""
         self.store = store
         self.weather_archive = weather_archive
         self.learning_log = learning_log
         self.adapters = adapters
+        self.archive_meter_history = archive_meter_history
 
     def build(self, inputs, learn):
         """Build the physical baseline, select sources and archive their provenance in order."""
@@ -127,6 +131,7 @@ class SolarForecastBuilder:
                 feedback=inputs.feedback,
                 evidence_revisions=inputs.evidence_revisions,
                 run_evidence_revision=inputs.run_evidence_revision,
+                awaiting_history=inputs.awaiting_history,
             )
         )
         candidate, models, learning = self._predict_learned_candidate(inputs, grid, learning)
@@ -310,10 +315,12 @@ class SolarForecastBuilder:
         }
 
     def _archive_forecast_inputs(self, weather_version, weather, histories):
-        """Retain the exact weather intervals and metered inputs used by the worker."""
+        """Retain issued weather and archive metered input only for stored-history sources."""
         self.weather_archive.archive_series(
             "weather", weather_version, [document(row) for row in weather]
         )
+        if not self.archive_meter_history:
+            return
         for history in histories.values():
             body = document(history)
             self.store.archive_series(

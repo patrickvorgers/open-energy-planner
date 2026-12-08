@@ -877,3 +877,29 @@ def test_restoration_retries_only_weather_and_keeps_checked_receipt(
     assert recovered == first
     assert pointer(reopened) == before
     assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
+
+
+def test_corrected_recorder_cohort_replaces_same_day_fit(demand_store, configuration, fit_counts):
+    """A stable Recorder cohort reuses today's fit, while a corrected cohort refits immediately."""
+    documents = demand_store.documents
+    samples = samples_before(NOW)
+    initial = daily_models(documents, configuration, samples, NOW, recorder_version="original")
+    repeated = daily_models(
+        documents, configuration, samples, NOW + timedelta(minutes=15), recorder_version="original"
+    )
+    assert repeated == initial
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+
+    corrected = tuple(
+        DemandHour(sample.start, sample.total_kwh + 0.1, sample.residual_kwh + 0.1)
+        for sample in samples
+    )
+    latest = daily_models(
+        documents,
+        configuration,
+        corrected,
+        NOW + timedelta(minutes=15),
+        recorder_version="corrected",
+    )
+    assert [learner.call_count for learner in fit_counts] == [2, 2, 0]
+    assert latest["baseline"] != initial["baseline"]

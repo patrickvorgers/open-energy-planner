@@ -1,6 +1,7 @@
 """Drain owned history work before releasing the real app lock after repeated request cancellation."""
 
 import asyncio
+from datetime import UTC, datetime
 from threading import Event
 
 from aiohttp import ClientConnectionError
@@ -71,8 +72,15 @@ def test_cancelled_history_request_keeps_owner_lock_until_commit_and_install(tmp
             await asyncio.gather(handler[0], return_exceptions=True)
             assert isinstance(result[0], ClientConnectionError)
             assert runtime.histories
-            restored = DemandRuntime(DemandStore(runtime.store.documents))
-            assert restored.histories == runtime.histories
+            documents = runtime.store.documents
+            assert list(documents.iter_prefix("history-source-binding-")) == [
+                body["statistics_identity"]
+            ]
+            assert not list(documents.iter_prefix("history-import-"))
+            assert not list(documents.iter_prefix("household-history-cohort-"))
+            restored = DemandRuntime(DemandStore(documents), live_history=True)
+            assert restored.histories == {}
+            assert restored.request(datetime.now(UTC))["basis"] == "energy_history_range"
             response = await session.get(url + "/v1/demand")
             assert response.status == 200
             assert (await response.json())["request"] is None
