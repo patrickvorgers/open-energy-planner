@@ -68,12 +68,19 @@ PROVIDER_BOT_LOGINS = (
     "kody-ai[bot]",
     "chatgpt-codex-connector[bot]",
 )
-CODERABBIT_PLAN_QUOTA_PREFIX = (
+CODERABBIT_QUOTA_HEADER = (
     "<!-- coderabbit-ai-generated:v1 -->\n\n"
     "<!-- This is an auto-generated reply by CodeRabbit -->\n"
-    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
-    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
-    "More reviews will be available in "
+)
+CODERABBIT_PLAN_QUOTA = re.compile(
+    r"(?:@[a-zA-Z0-9][a-zA-Z0-9-]{0,38} I’ll check your CodeRabbit review quota\."
+    r"(?:\n{5}---\n\n> I couldn't check this conversation for new learnings, "
+    r"so no new learning was saved\.)?\n\n)?"
+    + re.escape(
+        "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
+        "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+    )
+    + r"(?:Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\.)"
 )
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
@@ -363,13 +370,18 @@ def _quota_retry_time(wait, created):
 
 def quota_reply(body, created):
     """Recognize observed CodeRabbit availability sentences, never inferring quota from errors."""
-    if not body.startswith(CODERABBIT_PLAN_QUOTA_PREFIX):
+    if not body.startswith(CODERABBIT_QUOTA_HEADER):
         return _legacy_quota_reply(body, created)
-    interval = body.removeprefix(CODERABBIT_PLAN_QUOTA_PREFIX)
-    observed = re.fullmatch(r"([1-9][0-9]{0,4}) (minutes)\.", interval)
-    if observed is None:
+    message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
+    observed = CODERABBIT_PLAN_QUOTA.fullmatch(message)
+    if observed is not None:
+        if observed[1] is None:
+            return "available", None
+        return "limited", _quota_retry_time(observed, created)
+    # A malformed plan reply must not acquire authority through legacy substring matching.
+    if "Your [plan]" in message or "CodeRabbit review quota" in message:
         return "unknown", None
-    return "limited", _quota_retry_time(observed, created)
+    return _legacy_quota_reply(body, created)
 
 
 def _legacy_quota_reply(body, created):
