@@ -85,6 +85,23 @@ def test_live_history_refetches_needed_years_and_uses_corrected_recorder_values(
     assert len(list(documents.iter_prefix("history-source-binding-"))) == 1
 
 
+def test_sliding_household_window_releases_obsolete_chunks_and_unselected_meters(archive):
+    """Old endpoints leave the accepted source and memory once the current range has moved."""
+    runtime, documents = _live_runtime(archive)
+    history = _history(40.0)
+    _transfer(runtime, history, NOW)
+    moved = datetime(2027, 2, 15, tzinfo=UTC)
+    assert _transfer(runtime, history, moved) == [2026, 2027]
+    assert [row.start.year for row in runtime.histories[ENTITY].hours] == [2026]
+    assert (ENTITY, 2025) not in runtime.history_import._chunks
+
+    runtime.configure(
+        DemandConfiguration("Europe/Amsterdam", 4000, (EnergyTerm("sensor.replacement", 1),))
+    )
+    assert runtime.history_import.store.documents.values == {}
+    assert len(list(documents.iter_prefix("history-source-binding-"))) == 1
+
+
 def test_live_history_rejects_replaced_meter_after_restart(archive):
     """Persist only meter identity and reject a different one after memory has been cleared."""
     runtime, documents = _live_runtime(archive)

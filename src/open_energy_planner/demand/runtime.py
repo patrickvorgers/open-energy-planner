@@ -84,6 +84,11 @@ class DemandRuntime:
     def configure(self, configuration):
         """Invalidate incompatible observations/models after a persisted measurement-definition change."""
         self.configuration = configuration
+        if self.history_import.binding_documents is not None:
+            self.history_import.retain_sources(
+                configuration.entities,
+                ("household-history-cohort-" + configuration.version + ".json",),
+            )
         self.pending_histories = self.history_import.restore(configuration.entities)
         self.history_issues = {
             entity: self.history_import.issues[entity]

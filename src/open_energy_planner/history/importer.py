@@ -255,23 +255,27 @@ class HistoryImport:
         original quarantine. Immutable chunks from earlier cohorts stay archived.
         """
         starts = {source.entity_id: source.learning_start for source in sources}
-        self.states = {
-            entity: state
-            for entity, state in self.states.items()
-            if entity in starts and self.learning_starts.get(entity) == starts[entity]
+        retained = {
+            entity for entity, start in starts.items() if self.learning_starts.get(entity) == start
         }
-        self.issues = {
-            entity: issue
-            for entity, issue in self.issues.items()
-            if entity in starts and self.learning_starts.get(entity) == starts[entity]
-        }
-        self.refreshed = {
-            key: value
-            for key, value in self.refreshed.items()
-            if key[0] in starts and self.learning_starts.get(key[0]) == starts[key[0]]
-        }
+        self.retain_sources(retained)
         self.learning_starts = starts
-        self._chunks = {key: value for key, value in self._chunks.items() if key[0] in starts}
+
+    def retain_sources(self, entities, cohort_pointers=()):
+        """Discard transient evidence for unselected sources and superseded regimes."""
+        entities = set(entities)
+        self.states = {entity: state for entity, state in self.states.items() if entity in entities}
+        self.issues = {entity: issue for entity, issue in self.issues.items() if entity in entities}
+        self.refreshed = {key: value for key, value in self.refreshed.items() if key[0] in entities}
+        self._chunks = {key: value for key, value in self._chunks.items() if key[0] in entities}
+        if self.binding_documents is not None:
+            pointers = set(cohort_pointers)
+            for entity in entities:
+                key = self._cohort_key(entity)
+                pointers.update(
+                    (f"history-import-current-{key}.json", f"history-import-quarantine-{key}.json")
+                )
+            self.store.documents.retain_current(pointers)
 
     def _cohort_key(self, entity):
         """Keep default meter pointers stable and bind explicit dates to separate pointer families."""

@@ -970,9 +970,11 @@ class SolarRuntime:
         for entity in fitted & self.extended_history:
             history = self.histories[entity]
             self.history_import.discard_hours(entity)
-            self.histories[entity] = replace(
-                history, hours=tuple(hour for hour in history.hours if hour.start >= floor)
-            )
+            hours = tuple(hour for hour in history.hours if hour.start >= floor)
+            if hours:
+                self.histories[entity] = replace(history, hours=hours)
+            else:
+                del self.histories[entity]
             self.released_history[entity] = now.astimezone(UTC).date()
             self.extended_history.remove(entity)
 

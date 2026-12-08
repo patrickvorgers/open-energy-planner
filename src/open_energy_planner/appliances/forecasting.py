@@ -160,7 +160,13 @@ class ConsumerForecasts:
         if not changed:
             return
         self.selected, self.issue, self.result = selected, None, None
-        self.history_import.restore(item["entity_id"] for item in selected)
+        entities = tuple(item["entity_id"] for item in selected)
+        if self.history_import.binding_documents is not None:
+            self.history_import.retain_sources(
+                entities,
+                ("consumer-history-cohort-" + digest(entity) + ".json" for entity in entities),
+            )
+        self.history_import.restore(entities)
         self.failures = {
             item["entity_id"]: self.history_import.issues[item["entity_id"]]
             for item in selected

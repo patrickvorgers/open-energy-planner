@@ -79,11 +79,13 @@ class WorkingHistoryDocuments:
         """Clear a retained cohort pointer when Recorder provides no usable evidence."""
         self.values.pop(name, None)
 
-    def retain_current(self):
+    def retain_current(self, allowed_pointers=None):
         """Discard superseded raw chunks unless an accepted cohort still references them."""
         pointers = {}
         roots = set()
         for name, value in self.values.items():
+            if allowed_pointers is not None and name not in allowed_pointers:
+                continue
             if name.startswith(("history-import-current-", "history-import-quarantine-")):
                 pointers[name] = value
                 if isinstance(value, str):
