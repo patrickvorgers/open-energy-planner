@@ -1,6 +1,7 @@
 import {money, when, percentage, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
+import {renderConnectionCheck} from "./connection-check.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
@@ -753,6 +754,28 @@ function refreshHybridConnections() {
     }
 }
 
+let connectionCheckRead;
+
+/** Refresh diagnostics independently of discovery and saved/editor state. */
+async function loadConnectionCheck() {
+    connectionCheckRead?.abort();
+    const read = new AbortController();
+    connectionCheckRead = read;
+    const button = $("run-connection-check");
+    button.disabled = true;
+    try {
+        const signal = AbortSignal.any([read.signal, AbortSignal.timeout(PAIRING_STATUS_TIMEOUT_MILLISECONDS)]);
+        const {connection} = await api("/v1/connection-check", "GET", undefined, signal);
+        const names = new Map((config?.installation?.batteries || []).map(battery => [battery.device_id, battery.name]));
+        renderConnectionCheck(connection, names);
+    } catch {
+        if (!read.signal.aborted) renderConnectionCheck(null, new Map());
+    } finally {
+        if (connectionCheckRead === read) button.disabled = false;
+    }
+}
+$("run-connection-check").addEventListener("click", loadConnectionCheck);
+
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
     step = value;
@@ -765,6 +788,9 @@ function showStep(value) {
     $("next").hidden = step === 3;
     saveState.update();
     layout.show(step);
+    const check = $("connection-check");
+    check.hidden = step !== -1 || layout.wizard;
+    if (!check.hidden) void loadConnectionCheck();
     ++wizardAdvanceGeneration;
 }
 /** Validate an installation area before locking controls and reveal its invalid field. */
@@ -1061,7 +1087,8 @@ function loadConfirmedInstallation(catalogue, discard) {
     $("strategy-settings").hidden = false;
     const keepArea = layout.ready && !layout.wizard;
     layout.loaded(config, true, discard);
-    showStep(keepArea || layout.area >= 4 ? layout.area : layout.wizard ? -1 : 0);
+    const linkedCheck = location.hash === "#connection-check";
+    showStep(keepArea || layout.area >= 4 ? layout.area : layout.wizard || linkedCheck ? -1 : 0);
     installationBaseline = JSON.stringify(installationValues());
     if (!saveState.ready) saveState.loaded();
     installationReady = true;
