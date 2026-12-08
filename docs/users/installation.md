@@ -15,6 +15,15 @@ visible. There is no fixed configured-device maximum.
 See [hardware sizing and calculation time](planning-performance.md#size-hardware-for-your-installation)
 for the effect of a larger installation.
 
+## Check the Home Assistant connection
+
+Open **Settings > Installation**, then select **Home Assistant** under **Installation area**. The first card shows the configured Energy sources, their entity IDs, the timezone and the evidence behind the annual consumption estimate. The **Home Assistant connection check** underneath reads the latest accepted measurements. Use **Run connection check** to check again. It sends no device commands.
+
+[![Home Assistant configuration above the connection check, with an accepted plan and unverified battery execution.](../assets/installation-connection-check.png)](../assets/installation-connection-check.png)
+
+**Plan received by Home Assistant** confirms that the integration acknowledged the current plan. **Battery follows target** means a recent reading in the active command interval is within 100 W of the fixed signed battery-terminal target. Use a battery-terminal DC power sensor for that comparison. **Battery differs from target** shows a comparable reading outside that tolerance. **Execution unverified** means the available evidence cannot establish a match. A match describes the observed reading at that point in time. It does not establish which automation caused it or whether the battery followed throughout the interval.
+
+When the plan says **Follow grid target**, the check compares the sum of the configured grid power meters with zero. This confirms only the shared net grid result. It cannot verify the individual contribution of any one battery. Solar rows show recorded energy for a completed hour when available.
 ## Connection and household
 
 Confirm **Maximum grid import (kW)** and **Maximum grid export (kW)** for the complete modeled connection. These are aggregate planning limits, not per-phase protection. Use the permitted limits for your equipment and connection rather than copying the example.

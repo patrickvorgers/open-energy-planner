@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.frontend.browser.documentation_fixture import START
+from tests.frontend.browser.flexible_reference_fixture import zonneplan_spot_prices
 from tests.frontend.browser.helpers import TOKEN, wait_for_product_reads
 
 
@@ -238,3 +239,44 @@ def pick_quarter(chart, *, active):
         active,
     )
     chart.click(position=position)
+
+
+@pytest.mark.parametrize("app_site", ["zonneplan_ere_planning"], indirect=True)
+def test_price_inputs_show_bonus_and_ere_together(app_page):
+    """Document both conditional rates on the same charging quarter and preserve base rates."""
+    page, url = app_page
+    page.clock.set_fixed_time(START)
+    page.route("**/v1/notifications", lambda route: route.fulfill(json={"notifications": []}))
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    page.get_by_role("button", name="Full period", exact=True).click()
+    wait_for_product_reads(page)
+    legend = page.locator("#price-chart-legend")
+    expect(legend).to_contain_text("Import rate incl. ERE")
+    expect(legend).to_contain_text("Export rate incl. bonus")
+    selected = select_price_quarter(page.locator("#price-chart"), active=True)
+    tooltip = page.locator("#price-chart-tooltip")
+    expect(tooltip.locator(".chart-linked-rates").get_by_role("rowheader")).to_have_text(
+        [
+            "Spot market rate",
+            "Import rate",
+            "Import rate incl. ERE",
+            "Export rate",
+            "Export rate incl. bonus",
+        ]
+    )
+    expect(tooltip.get_by_role("row", name="Revenue incl. bonus")).to_be_visible()
+    index = int((selected["time"] / 1000 - START.timestamp()) // (15 * 60))
+    market = zonneplan_spot_prices()[index]
+    buy = market * 1.21 + 0.130765
+    sell = market + 0.019965
+    expect(tooltip.locator(".chart-linked-rates .chart-tooltip-value")).to_have_text(
+        [f"{rate:.2f}" for rate in (market, buy, buy - 0.083, sell, sell * 1.10)]
+    )
+    directory = Path("results/ci/connection-check")
+    directory.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    page.screenshot(path=str(directory / f"price-inputs-{width}.png"))
+    tooltip.screenshot(path=str(directory / f"price-inputs-detail-{width}.png"))

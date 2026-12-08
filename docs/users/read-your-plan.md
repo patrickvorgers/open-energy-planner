@@ -32,6 +32,13 @@ Charts redraw when their data, visibility, scale or dimensions change. Loading s
 
 For duration and solver-progress questions, use [Planning performance](planning-performance.md). A first solver candidate is not yet an independently checked published plan.
 
+## See the current battery decision
+
+Above **Optimizer**, the current active plan shows whether each battery is charging, discharging, holding or following the grid target. The card includes its command interval, relevant import prices and the next planned discharge when available. Choose **View plan details** for the target and observed power. These details explain what the plan schedules. They do not prove which input caused the optimizer to choose it.
+
+[![Planning shows the current battery instruction with separate acknowledgements of plan receipt and measured response.](../assets/planning-battery-decision.png)](../assets/planning-battery-decision.png)
+
+Plan receipt and measured response are reported separately. Use **Check Home Assistant connection** to see the sensor and its measurement time. The card only appears beside the current active plan. Historical plans continue to show their original charts and evidence. See [check the Home Assistant connection](installation.md#check-the-home-assistant-connection).
 ## Start with the three scenarios
 
 | Chart | Read it as |
@@ -169,6 +176,12 @@ Bars show mean kW for their covered quarter. Battery lines use the separate SoC 
 Use **Next 6 hours**, **Next 24 hours** or **Full period** above the charts. The buttons sit to the right of **Plan version** when there is room and below it on narrow screens. Day labels sit above **Optimizer** and **Price inputs**, with the shared time axis below **Price inputs**. The day boundaries line up across both charts in the installation timezone. Hover or tap either chart to highlight the same quarter in both. The Optimizer tooltip shows production, consumption, their totals and the recorded battery state of charge at the start of the covered quarter. Open the interval inspector for device commands and stored energy.
 
 **Price inputs** sums grid energy and cash across the quarter's original tariff segments. Each segment uses its bonus-inclusive export rate when available. The estimate appears as **Revenue incl. bonus** when a bonus rate applies, before the volume cap. When rates differ, the calculation shows the effective rate per imported or exported kWh. The spot and contract rates listed below are time-weighted for the covered quarter. Moving the pointer to a different quarter dismisses a pinned readout for the previous quarter. With a chart focused, use the arrow keys to move by quarter and Escape to dismiss the selection.
+
+The example uses Dutch day-ahead spot prices for 4–5 November 2026, sampled at their original quarter-hour resolution. **Import rate** applies the supplier fee, VAT and the 2026 energy tax to each market price. The export rate uses the separate fee refund under the [November 2026 Zonneplan terms](https://www.zonneplan.nl/energie/zonnebonus), with the additional 10% during eligible daylight. The booking rate in the ERE example belongs to the charge point. The installation and its charging behavior are synthetic. The second market day stands in for a price forecast to illustrate the dotted series.
+
+Market data: [Bundesnetzagentur | SMARD.de](https://www.smard.de/app/chart_data/256/DE-LU/256_DE-LU_quarterhour_1793574000000.json), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The example selects two days, converts EUR/MWh to EUR/kWh and applies the tariff and booking formulas.
+
+[![Price inputs shows the spot rate, ordinary import and export rates, ERE-adjusted import and bonus-inclusive export for the same quarter.](../assets/price-inputs-bonus-ere.png)](../assets/price-inputs-bonus-ere.png)
 
 Open a **Price inputs** day label by hovering, tapping or focusing it with the keyboard. The table shows planned grid import and export in kWh, their volume-weighted average rates, and the resulting expenses and income from the selected plan's original inputs. Export bonus is a separate income line. The final row subtracts income from expenses. If the range shows part of a day, the tooltip gives the covered times. Any forecast prices in the covered period mark the total as an estimate. Without a plan, **Current tariff preview** shows dates and rates.
 

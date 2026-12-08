@@ -124,6 +124,32 @@ environment. MkDocs and Lunr notices accompany the static search assets in
 `docs/assets/SITE-LICENSES.txt`. The bundled OEP fonts retain their original
 license files and source/hash metadata in the generated `assets/fonts` directory.
 
+### Use representative prices in Planning screenshots
+
+For **Price inputs**, use a full installation-local day or the intended planning
+horizon. Use a varied native quarter-hour spot profile for the market shown.
+Avoid repeated hourly prices in screenshots that teach quarter-hour planning.
+Use a redistributable public market extract or a clearly labelled representative
+synthetic profile. Credit real data with the market, dates, source, licence and
+any adaptations. Keep the fixture local and reproducible without a network call.
+Supplier and market examples can use synthetic installations and schedules.
+
+Apply the supplier terms for the period shown. If the example names a supplier,
+use its published base export and bonus formulas with their applicable windows,
+eligibility and volume limits. Show the spot rate and ordinary import and export
+alongside **Export rate incl. bonus** in an eligible quarter. For ERE, select an
+eligible planned charging quarter and show **Import rate incl. ERE** separately.
+Use the charge point's example booking rate and distinguish it from the supplier
+tariff. Where the guide explains both features, show both on the same eligible
+quarter. Check the tooltip, the plotted series and their legend on desktop and
+mobile. Explain any period shown as a forecast stand-in.
+
+The Zonneplan and ERE example in [Read your plan](../users/read-your-plan.md#read-the-energy-balance)
+uses `test_price_inputs_show_bonus_and_ere_together` in
+`tests/frontend/browser/test_ere_planning.py`. It writes desktop and mobile
+captures under `results/ci/connection-check/`. Open the final built guide to
+check the screenshot alongside its source attribution.
+
 ## Static flowcharts
 
 The canonical guides keep fenced Mermaid source so GitHub can render it. The wiki
