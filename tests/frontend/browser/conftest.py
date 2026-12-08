@@ -368,10 +368,18 @@ def app_site(request, savings_now):
                 connected_vehicle=request.param == "documentation_connected_vehicle",
                 calibration=request.param == "battery_calibration_planning",
             )
-        if getattr(request, "param", None) in ("unoptimized_loads", "ere_planning"):
+        if getattr(request, "param", None) in (
+            "unoptimized_loads",
+            "ere_planning",
+            "zonneplan_ere_planning",
+        ):
             from tests.frontend.browser.flexible_reference_fixture import seed as seed_flexible
 
-            seed_flexible(Path(directory), ere=request.param == "ere_planning")
+            seed_flexible(
+                Path(directory),
+                ere=request.param != "unoptimized_loads",
+                zonneplan=request.param == "zonneplan_ere_planning",
+            )
         if getattr(request, "param", None) in (
             "device_planning",
             "device_planning_precision",

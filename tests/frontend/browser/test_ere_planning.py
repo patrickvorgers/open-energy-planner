@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.frontend.browser.documentation_fixture import START
+from tests.frontend.browser.flexible_reference_fixture import zonneplan_spot_prices
 from tests.frontend.browser.helpers import TOKEN, wait_for_product_reads
 
 
@@ -240,39 +241,11 @@ def pick_quarter(chart, *, active):
     chart.click(position=position)
 
 
-def _original_plan_with_export_bonus(route):
-    """Add an eligible example bonus to the archived ERE plan for price presentation."""
-    response = route.fetch()
-    document = response.json()
-    snapshot = document["plan"]["input_snapshot"]
-    problem = snapshot["problem"]
-    rates = [0.06 if interval["sell_price"] > 0 else 0 for interval in problem["intervals"]]
-    problem["export_bonuses"] = [{"rates": rates}]
-    snapshot["tariff_evidence"] = [
-        {
-            "start": interval["start"],
-            "end": (
-                datetime.fromisoformat(interval["start"]) + timedelta(hours=interval["duration_h"])
-            ).isoformat(),
-            "market_price": interval["sell_price"],
-            "buy_price": interval["buy_price"],
-            "sell_price": interval["sell_price"],
-            "price_kind": "published"
-            if datetime.fromisoformat(interval["start"]) < START + timedelta(days=1)
-            else "forecast",
-            "source_resolution_minutes": 15,
-        }
-        for interval in problem["intervals"]
-    ]
-    route.fulfill(response=response, json=document)
-
-
-@pytest.mark.parametrize("app_site", ["ere_planning"], indirect=True)
+@pytest.mark.parametrize("app_site", ["zonneplan_ere_planning"], indirect=True)
 def test_price_inputs_show_bonus_and_ere_together(app_page):
     """Document both conditional rates on the same charging quarter and preserve base rates."""
     page, url = app_page
     page.clock.set_fixed_time(START)
-    page.route("**/v1/plans/*/comparison?view=plan", _original_plan_with_export_bonus)
     page.route("**/v1/notifications", lambda route: route.fulfill(json={"notifications": []}))
     page.goto(url + "/overview")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -283,7 +256,7 @@ def test_price_inputs_show_bonus_and_ere_together(app_page):
     legend = page.locator("#price-chart-legend")
     expect(legend).to_contain_text("Import rate incl. ERE")
     expect(legend).to_contain_text("Export rate incl. bonus")
-    select_price_quarter(page.locator("#price-chart"), active=True)
+    selected = select_price_quarter(page.locator("#price-chart"), active=True)
     tooltip = page.locator("#price-chart-tooltip")
     expect(tooltip.locator(".chart-linked-rates").get_by_role("rowheader")).to_have_text(
         [
@@ -295,7 +268,13 @@ def test_price_inputs_show_bonus_and_ere_together(app_page):
         ]
     )
     expect(tooltip.get_by_role("row", name="Revenue incl. bonus")).to_be_visible()
-    expect(tooltip.get_by_role("row", name="Spot market rate")).not_to_contain_text("Unavailable")
+    index = int((selected["time"] / 1000 - START.timestamp()) // (15 * 60))
+    market = zonneplan_spot_prices()[index]
+    buy = market * 1.21 + 0.130765
+    sell = market + 0.019965
+    expect(tooltip.locator(".chart-linked-rates .chart-tooltip-value")).to_have_text(
+        [f"{rate:.2f}" for rate in (market, buy, buy - 0.083, sell, sell * 1.10)]
+    )
     directory = Path("results/ci/connection-check")
     directory.mkdir(parents=True, exist_ok=True)
     width = page.viewport_size["width"]
