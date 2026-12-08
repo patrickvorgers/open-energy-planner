@@ -356,7 +356,7 @@ def recorded_repowise_disposition(comment, marker, author_ids):
     return first.rstrip("\r") == marker and bool(explanation.strip())
 
 
-def _repowise_readme_skip(output, state):
+def _repowise_documentation_skip(output, state):
     """Recognize the app's recorded no-code scope result and reject setup skips."""
     visible_scope = (output.get("title"), output.get("summary"))
     if visible_scope != (
@@ -415,7 +415,7 @@ def _completed_repowise_conclusion(latest, ready_at):
 
 
 def _repowise_scan(checks, head, base, *, ready_at=None):
-    """Return the latest matching scan, its README scope requirement and report evidence."""
+    """Return the latest matching scan, its documentation scope requirement and report evidence."""
     latest = latest_check(checks, "Repowise review", REPOWISE_APP_ID)
     conclusion = _completed_repowise_conclusion(latest, ready_at)
     state, findings = _bound_repowise_report(latest, head, base)
@@ -423,7 +423,9 @@ def _repowise_scan(checks, head, base, *, ready_at=None):
     report = _repowise_report_evidence(output, state, findings)
     needs_scope = conclusion == "neutral"
     acceptable_scope = (
-        _repowise_readme_skip(output, state) if needs_scope else state.get("status") != "skipped"
+        _repowise_documentation_skip(output, state)
+        if needs_scope
+        else state.get("status") != "skipped"
     )
     if not acceptable_scope:
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
@@ -442,53 +444,70 @@ def _ready_scan_completion(scan, ready_at):
     return completed_at
 
 
-def _root_readme_blob(repository, revision, client):
-    """Resolve the regular README blob through the exact Git commit and root tree."""
-    commit = client.get(f"repos/{repository}/git/commits/{revision}")
-    if commit.get("sha") != revision or not isinstance(commit.get("tree"), dict):
-        raise VerificationError("Invalid RepoWise README scope commit")
-    tree_sha = sha(commit["tree"].get("sha"))
+def _documentation_tree_entry(repository, tree_sha, component, client):
+    """Read one unambiguous entry from a complete, exact Git tree."""
     tree = client.get(f"repos/{repository}/git/trees/{tree_sha}")
-    return _readme_blob_from_tree(tree, tree_sha)
-
-
-def _readme_blob_from_tree(tree, tree_sha):
-    """Require a complete exact tree containing a single regular root README."""
     rows = tree.get("tree")
     if (
         tree.get("sha") != tree_sha
         or tree.get("truncated") is not False
         or not isinstance(rows, list)
     ):
-        raise VerificationError("Invalid RepoWise README scope tree")
-    entries = [row for row in rows if isinstance(row, dict) and row.get("path") == "README.md"]
-    if len(entries) != 1 or (entries[0].get("type"), entries[0].get("mode")) != ("blob", "100644"):
-        raise VerificationError("RepoWise scope skip requires a regular root README.md")
-    return sha(entries[0].get("sha"))
+        raise VerificationError("Invalid RepoWise documentation scope tree")
+    entries = [row for row in rows if isinstance(row, dict) and row.get("path") == component]
+    if len(entries) != 1:
+        raise VerificationError("Missing or ambiguous RepoWise documentation path")
+    return entries[0]
 
 
-def _require_readme_scope(current, comparison, repository, client):
-    """Accept scope evidence only for a complete one-file README content edit."""
+def _documentation_blob(repository, revision, components, client):
+    """Walk the pinned commit's directories to an existing regular Markdown blob."""
+    commit = client.get(f"repos/{repository}/git/commits/{revision}")
+    if commit.get("sha") != revision or not isinstance(commit.get("tree"), dict):
+        raise VerificationError("Invalid RepoWise documentation scope commit")
+    tree_sha = sha(commit["tree"].get("sha"))
+    for directory in components[:-1]:
+        entry = _documentation_tree_entry(repository, tree_sha, directory, client)
+        if (entry.get("type"), entry.get("mode")) != ("tree", "040000"):
+            raise VerificationError("RepoWise documentation path requires regular directories")
+        tree_sha = sha(entry.get("sha"))
+    blob = _documentation_tree_entry(repository, tree_sha, components[-1], client)
+    if (blob.get("type"), blob.get("mode")) != ("blob", "100644"):
+        raise VerificationError("RepoWise scope skip requires a regular Markdown file")
+    return sha(blob.get("sha"))
+
+
+def _documentation_scope_path(current, comparison):
+    """Apply the no-code exception to one modified guide in an explicit path allowlist."""
     files = comparison.get("files")
     count = current.get("changed_files")
-    if type(count) is not int or count != 1:
-        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
-    if not isinstance(files, list) or len(files) != 1:
-        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
+    if not isinstance(files, list) or (type(count), count, len(files)) != (int, 1, 1):
+        raise VerificationError(
+            "RepoWise scope skip requires exactly one modified documentation file"
+        )
     file = files[0]
-    if not isinstance(file, dict) or (
-        file.get("filename"),
-        file.get("status"),
-        file.get("previous_filename"),
-    ) != (
-        "README.md",
+    if not isinstance(file, dict) or (file.get("status"), file.get("previous_filename")) != (
         "modified",
         None,
     ):
-        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
+        raise VerificationError("RepoWise scope skip requires a documentation content edit")
+    path = file.get("filename")
+    if not isinstance(path, str) or not re.fullmatch(
+        r"README\.md|docs/(?:users|development)/[A-Za-z0-9][A-Za-z0-9_-]*\.md",
+        path,
+    ):
+        raise VerificationError("RepoWise scope skip requires an eligible documentation path")
+    return path.split("/")
+
+
+def _require_documentation_scope(current, comparison, repository, client):
+    """Verify that the entry is a regular file with changed content in both exact revisions."""
+    components = _documentation_scope_path(current, comparison)
     head, base = current["head"]["sha"], current["base"]["sha"]
-    if _root_readme_blob(repository, base, client) == _root_readme_blob(repository, head, client):
-        raise VerificationError("RepoWise scope skip requires a README.md content edit")
+    if _documentation_blob(repository, base, components, client) == _documentation_blob(
+        repository, head, components, client
+    ):
+        raise VerificationError("RepoWise scope skip requires a documentation content edit")
 
 
 def repowise_disposition_author_ids(current):
@@ -510,7 +529,7 @@ def require_repowise_disposition(
     accepted_scan = _repowise_scan(checks, head, base, ready_at=ready_at)
     check_id, needs_scope, _, completed_at = accepted_scan
     if needs_scope:
-        _require_readme_scope(current, comparison, repository, client)
+        _require_documentation_scope(current, comparison, repository, client)
     author_ids = repowise_disposition_author_ids(current)
     marker = f"<!-- oep-repowise-disposition:{head}:{base}:{check_id} -->"
     if not any(

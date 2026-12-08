@@ -325,6 +325,79 @@ def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
         assert run_gate() == (HEAD if gate == "candidate" else None)
 
 
+def _guide_scope_evidence(candidate, folder):
+    """Provide exact nested Git trees for a modified Markdown guide."""
+    client, state = _readme_scope_evidence(candidate)
+    root = f"repos/{REPOSITORY}/git/trees"
+    filename = "CONTRACT-EXAMPLES-NL.md"
+    client.comparison_files[0]["filename"] = f"docs/{folder}/{filename}"
+    for root_id, docs_id, guide_id in (("3", "7", "8"), ("4", "9", "a")):
+        root_tree = client.git_objects[f"{root}/{root_id * 40}"]
+        blob = root_tree["tree"][0]
+        root_tree["tree"] = [
+            {"path": "docs", "type": "tree", "mode": "040000", "sha": docs_id * 40}
+        ]
+        client.git_objects[f"{root}/{docs_id * 40}"] = {
+            "sha": docs_id * 40,
+            "truncated": False,
+            "tree": [{"path": folder, "type": "tree", "mode": "040000", "sha": guide_id * 40}],
+        }
+        client.git_objects[f"{root}/{guide_id * 40}"] = {
+            "sha": guide_id * 40,
+            "truncated": False,
+            "tree": [{**blob, "path": filename}],
+        }
+    return client, state
+
+
+@pytest.mark.parametrize("gate", ["candidate", "review-state"])
+@pytest.mark.parametrize(
+    ("folder", "fault"),
+    [
+        ("users", None),
+        ("development", None),
+        ("site", "excluded"),
+        ("development", "executable"),
+        ("development", "symlink-directory"),
+        ("development", "truncated-nested-tree"),
+        ("development", "added"),
+        ("development", "mixed"),
+        ("development", "missing-review"),
+    ],
+)
+def test_guide_scope_skip_verifies_nested_markdown_in_both_gates(candidate, gate, folder, fault):
+    """Authenticate an existing guide edit and reject unsupported paths, modes or review state."""
+    event, current, checks = candidate
+    client, state = _guide_scope_evidence(candidate, folder)
+    checks[-1]["output"]["text"] = "```json\n" + json.dumps(state) + "\n```"
+    tree = f"repos/{REPOSITORY}/git/trees"
+    if fault == "executable":
+        client.git_objects[f"{tree}/{'a' * 40}"]["tree"][0]["mode"] = "100755"
+    elif fault == "symlink-directory":
+        client.git_objects[f"{tree}/{'9' * 40}"]["tree"][0].update(type="blob", mode="120000")
+    elif fault == "truncated-nested-tree":
+        client.git_objects[f"{tree}/{'8' * 40}"]["truncated"] = True
+    elif fault == "added":
+        client.comparison_files[0]["status"] = "added"
+    elif fault == "mixed":
+        current["changed_files"] = 2
+        client.comparison_files.append({"filename": "src/app.py", "status": "modified"})
+    elif fault == "missing-review":
+        checks[:] = [row for row in checks if row["name"] != "CodeRabbit"]
+
+    def run_gate():
+        """Exercise the same entry points used by candidate and formal review checks."""
+        if gate == "candidate":
+            return check(event, REPOSITORY, client)
+        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+
+    if fault:
+        with pytest.raises(VerificationError):
+            run_gate()
+    else:
+        assert run_gate() == (HEAD if gate == "candidate" else None)
+
+
 @pytest.mark.parametrize("gate", ["candidate", "review-state"])
 @pytest.mark.parametrize(
     "replacement", ["new-check", "same-id-success", "same-id-content", "formatting", "pending"]
