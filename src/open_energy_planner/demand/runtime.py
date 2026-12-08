@@ -321,14 +321,14 @@ class DemandRuntime:
             replay[1] if replay and replay[0] == binding else {},
             binding,
             self._recorder_model_version(),
-            self.released_history_day is not None or bool(self.consumers.released_history),
+            self.released_history_day is not None,
         )
 
     def _recorder_model_version(self):
         """Use only accepted Recorder evidence to identify a live fit generation."""
         if self.history_import.binding_documents is None:
             return None
-        return digest([sorted(self.data_versions.items()), self.consumers.recorder_version()])
+        return digest(sorted(self.data_versions.items()))
 
     def replay_binding(self):
         """Bind scores to the current household, device membership and weather site."""
@@ -466,6 +466,7 @@ class DemandRuntime:
             consumer_result,
             history_quality,
             daily_selection,
+            *fit_report,
         ) = result
         current = self.key(now)
         # New replay evidence schedules the next build without rejecting the current forecast.
@@ -495,19 +496,19 @@ class DemandRuntime:
                 history_quality["rejected_hours"],
                 history_quality["rejected_percentage"],
             )
-        if (
-            self.history_import.binding_documents is not None
-            and self.released_history_day is None
-            and not self.consumers.released_history
-        ):
-            self._release_fitted_history(now)
+        if self.history_import.binding_documents is not None and fit_report:
+            self._release_fitted_history(now, fit_report[0])
         return True
 
-    def _release_fitted_history(self, now):
+    def _release_fitted_history(self, now, completed):
         """Keep replay inputs and release the older raw rows used by the accepted fit."""
         floor = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         floor -= timedelta(days=REPLAY_METER_HISTORY_DAYS, hours=1)
-        if _all_checkpoints_current(self.history_import, self.configuration, now):
+        if (
+            "household" in completed
+            and self.released_history_day is None
+            and _all_checkpoints_current(self.history_import, self.configuration, now)
+        ):
             pointer = "household-history-cohort-" + self.configuration.version + ".json"
             trimmed = {
                 entity: self.history_import.release_before(history, floor, pointer)
@@ -519,7 +520,7 @@ class DemandRuntime:
                     entity: history for entity, history in trimmed.items() if history.hours
                 }
                 self.pending_histories = self.histories.copy()
-        self.consumers.release_fitted_history(self.configuration.version, now, floor)
+        self.consumers.release_fitted_history(self.configuration.version, now, floor, completed)
 
     def select_learned(self, enabled):
         """Apply a validated family preference on the next archived forecast worker result."""

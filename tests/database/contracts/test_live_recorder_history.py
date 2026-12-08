@@ -98,7 +98,7 @@ def test_sliding_household_window_releases_obsolete_chunks_and_unselected_meters
         2025,
         2026,
     ]
-    runtime._release_fitted_history(NOW)
+    runtime._release_fitted_history(NOW, {"household"})
     assert [row.start.year for row in runtime.histories[ENTITY].hours] == [2025, 2025, 2026]
     assert (ENTITY, 2015) not in runtime.history_import._chunks
     assert runtime.request(NOW) is None
@@ -110,6 +110,29 @@ def test_sliding_household_window_releases_obsolete_chunks_and_unselected_meters
     )
     assert runtime.history_import.store.documents.values == {}
     assert len(list(documents.iter_prefix("history-source-binding-"))) == 1
+
+
+def test_live_refresh_drops_obsolete_year_but_keeps_predecessor(archive):
+    """The refreshed year supplies the cumulative edge without retaining the entire prior year."""
+    runtime, _documents = _live_runtime(archive)
+    now = datetime(2025, 1, 4, tzinfo=UTC)
+    first = datetime(2025, 1, 1, tzinfo=UTC)
+    predecessor = EnergyEndpoint(first - timedelta(hours=1), 50)
+    current = EnergyEndpoint(first, 52)
+    history = CumulativeHistory(
+        ENTITY, (EnergyEndpoint(datetime(2024, 1, 1, tzinfo=UTC), 1), predecessor, current)
+    )
+    assert _transfer(runtime, history, now) == [2024, 2025]
+    next_day = now + timedelta(days=1)
+    pending = runtime.request(next_day)
+    response = history_report(pending, history)
+    response["available_start"] = first.isoformat()
+    runtime.receive(pending["version"], parse_report(response), next_day)
+    pending = runtime.request(next_day)
+    assert pending["import_year"] == 2025
+    response = history_report(pending, history)
+    runtime.receive(pending["version"], parse_report(response), next_day)
+    assert runtime.histories[ENTITY].hours == (predecessor, current)
 
 
 def test_live_history_rejects_replaced_meter_after_restart(archive):
@@ -162,6 +185,7 @@ def test_solar_live_history_publishes_only_complete_source_refresh(archive):
 
 def test_solar_live_releases_all_available_weather_matched_history_after_fit(archive):
     """Use all weather-matched years, then release the older hours after fitting."""
+    from open_energy_planner.solar.boosting import TrainingResult, TrainingStatus, TrainingSummary
     from open_energy_planner.solar.runtime import SolarRuntime
     from open_energy_planner.solar.storage import SolarStore
     from tests.app.solar.history_support import discover, finish
@@ -190,8 +214,15 @@ def test_solar_live_releases_all_available_weather_matched_history_after_fit(arc
     assert len(runtime.histories[entity].hours) > timedelta(days=365 * 4).days * 24
     runtime.location = None
 
-    result = (runtime.key(NOW), None, (), None, None, {}, {}, {config.sources[0].source_id: True})
-    assert runtime.install(result, NOW)
+    def install(status):
+        summary = TrainingSummary(status, 1, 0, 0, {}, ())
+        learning = {config.sources[0].source_id: TrainingResult(None, summary)}
+        return runtime.install((runtime.key(NOW), None, (), None, None, {}, {}, learning), NOW)
+
+    assert install(TrainingStatus.FAILED)
+    assert len(runtime.histories[entity].hours) > timedelta(days=365 * 4).days * 24
+    assert not runtime._awaiting_fitting_history(NOW)
+    assert install(TrainingStatus.BASELINE_PREFERRED)
     assert len(runtime.histories[entity].hours) == routine_hours
     assert not runtime.history_import.store.documents.values
     assert runtime.request(NOW) is None
@@ -223,6 +254,53 @@ def test_individual_consumer_live_history_is_not_persisted(archive):
     restarted.sync(catalogue)
     assert restarted.histories == {}
     assert restarted.request(runtime.configuration, NOW)["basis"] == "energy_history_range"
+
+
+def test_released_consumer_survives_selection_save(archive):
+    """Keep retained raw tails and their fit generation when another device is selected."""
+    runtime, _documents = _live_runtime(archive)
+    selected = {"entity_id": ENTITY, "weather_sensitive": False}
+    other = {"entity_id": "sensor.pump", "weather_sensitive": True}
+    consumers = runtime.consumers
+    consumers.sync({"entities": [], "suggestions": {"consumers": [selected, other]}})
+    consumers.save((selected,), consumers.version)
+    while pending := consumers.request(runtime.configuration, NOW):
+        consumers.receive(pending, parse_report(history_report(pending, _history(40.0))), now=NOW)
+    runtime.released_history_day = NOW.date()
+    runtime._release_fitted_history(NOW, {ENTITY})
+    assert ENTITY in consumers.released_history
+    assert len(consumers.histories[ENTITY].hours) == 3
+    consumers.save((selected, other), consumers.version)
+    assert len(consumers.histories[ENTITY].hours) == 3
+    assert consumers.request(runtime.configuration, NOW)["entity_id"] == other["entity_id"]
+    consumers.save(({**selected, "weather_sensitive": True}, other), consumers.version)
+    assert len(consumers.histories[ENTITY].hours) == 3
+    assert consumers.request(runtime.configuration, NOW)["entity_id"] == ENTITY
+
+
+def test_solar_signatures_detect_old_corrections_without_raw_archive(archive):
+    """A later process verifies older measured days while ignoring appended recent days."""
+    from open_energy_planner.solar.storage.history import remember_hour_signatures
+
+    engine, _ = archive
+    documents = SqlDocuments(engine, "solar")
+    first = datetime(2023, 5, 6, tzinfo=UTC)
+    rows = (EnergyEndpoint(first, 9.0), EnergyEndpoint(first + timedelta(hours=1), 12.0))
+    history = CumulativeHistory(ENTITY, rows)
+    end = first + timedelta(days=2)
+    assert not remember_hour_signatures(documents, ENTITY, None, history, first, end)
+    extended = CumulativeHistory(ENTITY, (*rows, EnergyEndpoint(end, 30.0)))
+    reopened = SqlDocuments(engine, "solar")
+    assert not remember_hour_signatures(
+        reopened, ENTITY, None, extended, first, end + timedelta(days=1)
+    )
+    corrected = CumulativeHistory(
+        ENTITY, (rows[0], EnergyEndpoint(rows[1].start, 11.0), extended.hours[-1])
+    )
+    assert remember_hour_signatures(
+        reopened, ENTITY, None, corrected, first, end + timedelta(days=1)
+    )
+    assert not list(reopened.iter_prefix("history-"))
 
 
 def test_complete_empty_recorder_refresh_withdraws_previous_history(archive):

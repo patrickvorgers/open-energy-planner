@@ -67,6 +67,7 @@ class DemandBuild:
         self.work = work
         self.store = store
         self.scorer = scorer
+        self.completed = set()
         grid = live_forecast_grid(work.now, work.temperatures) if work.weather_reference else None
         self.projection = {"grid": grid, "weather_version": work.weather_reference}
 
@@ -117,6 +118,7 @@ class DemandBuild:
             components.result,
             reconstruction.document(),
             daily_selection,
+            frozenset(self.completed),
         )
 
     def _fit_household(self):
@@ -135,6 +137,7 @@ class DemandBuild:
             include_weather=False,
             recorder_version=work.recorder_version,
             reuse_accepted=work.reuse_accepted,
+            on_complete=self.completed.add,
         )
         return reconstruction, fitted
 
@@ -185,6 +188,7 @@ class DemandBuild:
             documents=self.store.documents,
             recorder_version=self.work.recorder_version,
             reuse_accepted=self.work.reuse_accepted,
+            completed=self.completed.add,
             **self.projection,
         )
 

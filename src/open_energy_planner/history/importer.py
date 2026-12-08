@@ -654,7 +654,8 @@ class HistoryImport:
     def _retain_window(self, state, start):
         """Drop obsolete chunks and their decoded cache after the first bounded response."""
         entity = state["entity_id"]
-        chunks = [chunk for chunk in state["chunks"] if chunk["end"] > start]
+        first_year = (datetime.fromisoformat(start) + HOUR).year
+        chunks = [chunk for chunk in state["chunks"] if chunk["year"] >= first_year]
         years = {chunk["year"] for chunk in chunks}
         self._chunks = {
             key: value for key, value in self._chunks.items() if key[0] != entity or key[1] in years

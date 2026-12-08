@@ -41,7 +41,7 @@ from .fit_worker import SolarCandidateLearning
 from .forecast_build import ForecastAdapters, ForecastInputs, SolarForecastBuilder
 from .ha_forecasts import HA_REFRESH_MAX_AGE
 from .source_selection import MIN_ACCURACY_DAYS, SOURCE_POLICY, ha_energies
-from .storage.history import HistoryContinuityError, SolarHistoryImport
+from .storage.history import HistoryContinuityError, SolarHistoryImport, remember_hour_signatures
 from .training import RETRYABLE_TRAINING, DailySolarTraining
 from .wire import configuration_document, document, forecast_document
 
@@ -658,6 +658,8 @@ class SolarRuntime:
                 for hour in previous.hours
                 if cutoff is None or hour.start >= cutoff
             )
+            signatures_changed = self._remember_meter_evidence(pending, accepted, cutoff, now)
+            destructive = signatures_changed or destructive
             if destructive:
                 self.training.invalidate((entity,))
             revisions = self.training.revisions(
@@ -668,6 +670,25 @@ class SolarRuntime:
             hours=1
         )
         return accepted, destructive, revisions, extended
+
+    def _remember_meter_evidence(self, pending, history, cutoff, now):
+        """Check older completed measurements after their raw training rows have been released."""
+        if self.history_import.binding_documents is None:
+            return False
+        entity = pending["entity_id"]
+        end = (
+            datetime.fromisoformat(pending["refresh_through"])
+            if "refresh_through" in pending
+            else now
+        )
+        return remember_hour_signatures(
+            self.store.documents,
+            entity,
+            self.history_import.learning_starts.get(entity),
+            history,
+            cutoff,
+            end,
+        )
 
     def _install_history_response(self, entity, accepted, destructive, revisions, extended):
         """Install the committed history and clear only this Recorder source's retry state."""
@@ -974,7 +995,8 @@ class SolarRuntime:
         fitted = {
             source.entity_id
             for source in self.configuration.sources
-            if source.source_id in self.learning
+            if (result := self.learning.get(source.source_id)) is not None
+            if (result.attempt_status or result.summary.status) != TrainingStatus.FAILED
         }
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         floor = self._comparison_history_start(day) - timedelta(hours=1)

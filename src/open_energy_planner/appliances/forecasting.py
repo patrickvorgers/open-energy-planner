@@ -155,18 +155,30 @@ class ConsumerForecasts:
                 )
                 self.documents.write(CONSUMER_SETTINGS_POINTER, list(selected))
             yield
-        if not changed:
-            return
+        if changed:
+            self._apply_selection(selected)
+
+    def _apply_selection(self, selected):
+        """Install the committed choice while retaining usable recent meter coverage."""
+        old_weather = {item["entity_id"]: item["weather_sensitive"] for item in self.selected}
+        new_weather = {item["entity_id"]: item["weather_sensitive"] for item in selected}
         self.selected, self.issue, self.result = selected, None, None
-        entities = tuple(item["entity_id"] for item in selected)
+        entities = tuple(new_weather)
         if self.history_import.binding_documents is not None:
             self.history_import.retain_sources(
                 entities,
                 ("consumer-history-cohort-" + digest(entity) + ".json" for entity in entities),
             )
         self.history_import.restore(entities)
+        retained = {
+            entity: self.histories[entity]
+            for entity in self.released_history
+            if entity in entities and entity in self.histories
+        }
         self.released_history = {
-            entity: day for entity, day in self.released_history.items() if entity in entities
+            entity: day if old_weather[entity] == new_weather[entity] else day - timedelta(days=1)
+            for entity, day in self.released_history.items()
+            if entity in retained
         }
         self.accepted_versions = {
             entity: version
@@ -179,7 +191,7 @@ class ConsumerForecasts:
             if item["entity_id"] in self.history_import.issues
         }
         self.retry_after = {}
-        self.histories = self._restore_histories()
+        self.histories = {**self._restore_histories(), **retained}
 
     def request(self, configuration, now):
         """Resume all selected meter years independently, backing off failed transfers."""
@@ -248,19 +260,23 @@ class ConsumerForecasts:
             tuple(dict(item) for item in self.selected),
             tuple(self.histories.values()),
             self.options,
+            self.accepted_versions.copy(),
+            frozenset(self.released_history),
         )
 
     def recorder_version(self):
         """Fingerprint the accepted working cohorts without traversing hourly measurements."""
         return tuple(sorted(self.accepted_versions.items()))
 
-    def release_fitted_history(self, configuration_version, now, floor):
+    def release_fitted_history(self, configuration_version, now, floor, completed=None):
         """Release fitted consumer history while keeping recent replay evidence."""
         version = digest([configuration_version, self.version])
-        for entity, history in tuple(self.histories.items()):
+        completed = self.histories.keys() if completed is None else completed
+        for entity in tuple(completed & self.histories.keys()):
             if entity in self.released_history or self.history_import.request(entity, version, now):
                 continue
             pointer = "consumer-history-cohort-" + digest(entity) + ".json"
+            history = self.histories[entity]
             trimmed = self.history_import.release_before(history, floor, pointer)
             if trimmed is history:
                 continue
@@ -423,6 +439,7 @@ class ForecastIssue:
     weather_version: str | None = None
     recorder_version: str | None = None
     reuse_accepted: bool = False
+    completed: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -469,6 +486,7 @@ def build_components(
         chain requires coverage for every controlled component.
     """
     settings_version, selected, histories, options = inputs[:4]
+    versions, released = inputs[4:] if len(inputs) > 4 else ({}, frozenset())
     if not selected:
         return None, None
     if admission_issue := _component_admission_issue(configuration, selected, options):
@@ -487,7 +505,11 @@ def build_components(
         return component(
             single,
             samples,
-            issue,
+            replace(
+                issue,
+                recorder_version=versions.get(item["entity_id"]),
+                reuse_accepted=item["entity_id"] in released,
+            ),
             ComponentPolicy(
                 weather_sensitive=weather_sensitive,
                 learner=item["entity_id"],
@@ -518,7 +540,18 @@ def build_components(
         _, remaining, residual_selection, baseline_forecast = component(
             residual_configuration,
             residual,
-            issue,
+            replace(
+                issue,
+                recorder_version=digest(
+                    [
+                        issue.recorder_version,
+                        sorted((entity, versions.get(entity)) for entity in separated),
+                    ]
+                )
+                if issue.recorder_version is not None
+                else None,
+                reuse_accepted=issue.reuse_accepted or bool(released.intersection(separated)),
+            ),
             ComponentPolicy(
                 weather_sensitive=True,
                 boundary=configuration.version,
@@ -805,6 +838,7 @@ def component(
         learner=policy.learner,
         recorder_version=issue.recorder_version,
         reuse_accepted=issue.reuse_accepted,
+        on_complete=issue.completed,
     )
     weather = issue.temperatures if policy.weather_sensitive else ()
     predict_model = prepare_prediction(

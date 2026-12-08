@@ -950,7 +950,11 @@ measurements matched to original weather runs. Once fitting completes, the
 working set keeps 394 days for household/device replay and up to 63 days for
 recent solar comparisons; these are not training limits. Live solar issues
 keep provenance digests without writing copies of meter rows under
-`history-<sha256>.json`.
+`history-<sha256>.json`. Solar also maintains one mutable
+`meter-fit-evidence-<sha256>.json` per entity and configured learning start.
+It maps completed UTC day dates to digests of the hour and cumulative kWh
+identities considered for learning. These compact checks detect corrections
+after the raw fitting rows have left memory.
 The schema version stays at 1.
 
 The existing HA request bridge reads only selected annual ranges in bounded

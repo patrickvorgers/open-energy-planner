@@ -243,6 +243,7 @@ def daily_models(
     raise_on_transient_failure=False,
     recorder_version=None,
     reuse_accepted=False,
+    on_complete=None,
 ):
     """Reuse daily baseline and learned models while new weather still refreshes predictions.
 
@@ -271,9 +272,12 @@ def daily_models(
     target = "active-training-" + digest(learner) + ".json"
     state = _read(documents, target, binding)
     previous = _restore_accepted_models(documents, state, configuration, now)
+    complete = state.get("complete", False)
     if reuse_accepted:
         return previous or {"baseline": _baseline_fit(configuration, samples, previous)}
-    if state.get("day") == day and state["complete"]:
+    if state.get("day") == day and complete:
+        if on_complete is not None:
+            on_complete(learner)
         return previous
 
     training, weather = _available_training_rows(
@@ -291,6 +295,8 @@ def daily_models(
         ]
     )
     if state.get("input_version") == input_version:
+        if complete and on_complete is not None:
+            on_complete(learner)
         return previous
     baseline = _baseline_fit(configuration, training, previous)
     models, complete, failed = _fit_models(
@@ -305,16 +311,23 @@ def daily_models(
     if failed:
         return {**previous, **models}
     if documents is not None:
-        body = {
-            "schema": MODEL_DOCUMENT_SCHEMA,
-            "binding": binding,
-            "day": day,
-            "input_version": input_version,
-            "models": {kind: _parameters(model) for kind, model in models.items()},
-            "complete": complete,
-        }
-        documents.write(target, {**body, "checksum": digest(body)})
+        _store_daily_fit(documents, target, binding, day, input_version, models, complete)
+        if complete and on_complete is not None:
+            on_complete(learner)
     return models
+
+
+def _store_daily_fit(documents, target, binding, day, input_version, models, complete):
+    """Publish the fit receipt atomically with the parameters it admits."""
+    body = {
+        "schema": MODEL_DOCUMENT_SCHEMA,
+        "binding": binding,
+        "day": day,
+        "input_version": input_version,
+        "models": {kind: _parameters(model) for kind, model in models.items()},
+        "complete": complete,
+    }
+    documents.write(target, {**body, "checksum": digest(body)})
 
 
 def _learned_fits(configuration, training, weather, *, weather_known_at):

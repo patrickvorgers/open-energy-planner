@@ -1,5 +1,7 @@
 """Preserve Solar's existing wire names and durable history cohorts using the shared importer."""
 
+from datetime import timedelta
+
 from open_energy_planner.history.importer import (
     ALIGNMENT_POLICY,
     HISTORY_EPOCH,
@@ -20,6 +22,7 @@ from open_energy_planner.history.importer import (
 from open_energy_planner.history.importer import (
     parse_report as parse_history_report,
 )
+from open_energy_planner.history.storage import history_version
 
 DISCOVERY_BASIS = "solar_history_range"
 CHUNK_BASIS = "solar_history_chunk"
@@ -48,6 +51,31 @@ def parse_report(body):
     ):
         raise ValueError("Unsupported solar history unit")
     return parse_history_report(body, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS)
+
+
+def remember_hour_signatures(documents, entity, learning_start, history, cutoff, end):
+    """Fingerprint completed UTC days without retaining their Recorder hours."""
+    name = "meter-fit-evidence-" + history_version([entity, learning_start]) + ".json"
+    previous = documents.read(name) if documents.exists(name) else {}
+    first_day = cutoff.date() if cutoff else None
+    if cutoff and (cutoff.hour or cutoff.minute or cutoff.second or cutoff.microsecond):
+        first_day += timedelta(days=1)
+    first = first_day.isoformat() if first_day else ""
+    last = end.date().isoformat()
+    days = {}
+    for hour in history.hours if history else ():
+        day = hour.start.date().isoformat()
+        if first <= day < last:
+            days.setdefault(day, []).append((hour.start.hour, hour.total_kwh))
+    observed = {day: history_version(rows) for day, rows in days.items()}
+    changed = any(
+        observed.get(day) != signature for day, signature in previous.items() if first <= day < last
+    )
+    retained = {day: signature for day, signature in previous.items() if not first <= day < last}
+    combined = {**retained, **observed}
+    if combined != previous:
+        documents.write(name, combined)
+    return changed
 
 
 class SolarHistoryImport(HistoryImport):
