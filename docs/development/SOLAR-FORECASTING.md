@@ -229,30 +229,25 @@ endpoint needed for the first hourly delta. The aggregate has no fixed year-coun
 cutoff. Empty years retain explicit completed transfer coverage without hiding
 later years or inventing zero production.
 
-Accepted annual chunks are immutable and resume after restart from the active
-database. They bind the meter entity, Recorder metadata identity, source and
-original unit. The hourly production target is the difference between successive
+Live annual chunks are held in memory. The app persists only the Recorder
+meter identity, source and original unit. Restart requests each available
+range again. The open and closed years are refreshed once per UTC input cycle.
+The hourly production target is the difference between successive
 Recorder `statistics.sum` values. Physical `statistics.state` can reset or be
-unavailable without invalidating a usable sum. It remains original source evidence
-and is never substituted for the production target.
+unavailable without invalidating a usable sum.
 
-Solar imports automatically align timestamps within 64 seconds of the nearest
-UTC hour. A one-hour Recorder read margin retains slightly early samples at
-request and year boundaries. Only endpoints inside the original request enter
-the learning view. The immutable transfer preserves finite original timestamps,
-sums and states, with missing or nonfinite cells represented as null. Alignment
-does not change the original evidence. Larger deviations or unusable sums leave
-gaps. Matching duplicate sums count once. Different sums for the same normalized
-hour exclude that endpoint regardless of input order or physical state.
+Solar imports align timestamps within 64 seconds of the nearest UTC hour. A
+one-hour Recorder read margin retains slightly early samples at request and year
+boundaries. Only endpoints inside the original request enter the learning view.
+Larger deviations or unusable sums leave gaps. Matching duplicate sums count
+once. Different sums for the same normalized hour within the same import
+exclude that endpoint regardless of input order or physical state.
 
-Conflicting overlaps and revisions to accepted sums exclude only their affected
-endpoints, retaining the rest of the history and both original transfers. A
-refreshed chunk retains the original sum as a durable conflict anchor until a
-later compatible reading restores it. Repeating the revised value does not
-silently accept it. Retracted evidence withdraws an existing learned forecast
-while the remaining history can train again. Changed statistics identities
-remain a source-level boundary and block mixing meters. Restart restores the
-same normalized endpoints, exclusions and identity safeguards.
+A complete refreshed cohort from the same meter can replace corrected or
+removed earlier readings. A correction invalidates affected learned results
+and the revised cohort can train again. Recorder identities remain a
+source-level boundary. The app does not mix different meters and continues to
+use the physical baseline while it cannot admit learned evidence.
 
 Only consecutive hourly sum endpoints establish hourly production. For example,
 suppose the last endpoint is labelled 09:00, the 10:00 and 11:00 records are
@@ -410,8 +405,8 @@ An explicit UTC cutoff owns a separate meter/history pointer family. It performs
 new source-identity discovery and bounded annual imports, retaining one cumulative
 endpoint before the first complete UTC learning hour. This explicitly selected
 regime can accept a replacement meter identity without silently rebinding the
-original cohort. Clearing the cutoff restores the original cohort and any
-unresolved quarantine. Old manifests, chunks and fault evidence remain stored.
+original cohort. Clearing the cutoff requests the original cohort again and
+checks its retained source identity. Older archive documents remain readable.
 Recorder availability still describes the original coarse monthly observation,
 not an exact first usable hour within the new regime.
 

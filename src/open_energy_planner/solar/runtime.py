@@ -68,7 +68,7 @@ def _run_learned_prediction(*args, **kwargs):
 class SolarRuntime:
     """Cache independent per-source history and physical forecasts without provider access."""
 
-    def __init__(self, store):
+    def __init__(self, store, *, live_history=False):
         """Restore settings while requiring new weather/location before publishing live forecasts."""
         self.store = store
         self.weather_archive = store
@@ -90,7 +90,7 @@ class SolarRuntime:
         self.feedback_logs = {}
         self.feedback_retry_after = {}
         self.restore_feedback()
-        self.history_import = SolarHistoryImport(store)
+        self.history_import = SolarHistoryImport(store, live=live_history)
         self.history_import.configure(self.configuration.sources if self.configuration else ())
         self.histories = (
             self.history_import.restore(source.entity_id for source in self.configuration.sources)
@@ -556,13 +556,12 @@ class SolarRuntime:
         entity = pending["entity_id"]
         if not error:
             try:
-                accepted, destructive, revisions = self._commit_history_response(
-                    pending, report, now
-                )
+                result = self._commit_history_response(pending, report, now)
             except HistoryContinuityError:
                 error = "history_continuity_unavailable"
             else:
-                self._install_history_response(entity, accepted, destructive, revisions)
+                if result is not None:
+                    self._install_history_response(entity, *result)
         if error:
             self._record_history_failure(entity, error, now)
         self.ranges[entity] = pending["start"], pending["end"]
@@ -572,6 +571,11 @@ class SolarRuntime:
         entity = pending["entity_id"]
         with self.history_import.transaction():
             accepted = self.history_import.receive(pending, report, now)
+            if (
+                self.history_import.binding_documents is not None
+                and self.history_import.request(entity, self.configuration.version, now) is not None
+            ):
+                return None
             previous = self.histories.get(entity)
             fresh = {hour.start: hour.total_kwh for hour in accepted.hours} if accepted else {}
             destructive = previous and any(

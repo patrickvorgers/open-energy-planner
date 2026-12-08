@@ -1241,6 +1241,21 @@ def _planning_service(directory, source, repository, solver):
     )
 
 
+def _forecast_runtimes(repository, source, demand_scorer):
+    """Build both learning owners with the history mode of the actual input source."""
+    live_history = source == "home_assistant"
+    demand = DemandRuntime(
+        DemandStore(SqlDocuments(repository.engine, "demand")),
+        scorer=demand_scorer,
+        plans=repository,
+        live_history=live_history,
+    )
+    solar = SolarRuntime(
+        SolarStore(SqlDocuments(repository.engine, "solar")), live_history=live_history
+    )
+    return demand, solar
+
+
 def create_app(
     directory,
     token,
@@ -1280,8 +1295,7 @@ def create_app(
     )
     contracts = ContractStore(SqlDocuments(repository.engine, "contracts"))
     bonus_counters = CounterStore(SqlDocuments(repository.engine, "bonus-counters"))
-    demand_store = DemandStore(SqlDocuments(repository.engine, "demand"))
-    demand = DemandRuntime(demand_store, scorer=demand_scorer, plans=repository)
+    demand, solar = _forecast_runtimes(repository, source, demand_scorer)
     from open_energy_planner.appliances.cycles.service import ApplianceService
 
     appliances = ApplianceService(SqlDocuments(repository.engine, "planning"), demand.consumers)
@@ -1294,7 +1308,6 @@ def create_app(
         SqlDocuments(repository.engine, "planning"), demand.consumers, appliances, ev
     )
     weather_store = SeriesArchive(SqlDocuments(repository.engine, "weather"))
-    solar = SolarRuntime(SolarStore(SqlDocuments(repository.engine, "solar")))
     solar.weather_archive = weather_store
     installation = InstallationStore(SqlDocuments(repository.engine, "installation"))
     strategy = StrategyStore(SqlDocuments(repository.engine, "planning"))

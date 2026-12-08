@@ -53,6 +53,6 @@ def parse_report(body):
 class SolarHistoryImport(HistoryImport):
     """Retain Solar-specific protocol tags while sharing the existing bounded import lifecycle."""
 
-    def __init__(self, store):
+    def __init__(self, store, *, live=False):
         """Borrow the original Solar store and its serialized archive transactions."""
-        super().__init__(store, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS)
+        super().__init__(store, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS, live=live)

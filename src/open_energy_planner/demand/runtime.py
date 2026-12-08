@@ -24,7 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 class DemandRuntime:
     """Own configured demand inputs and cached predictions without fetching HA or weather itself."""
 
-    def __init__(self, store, *, scorer=None, plans=None):
+    def __init__(self, store, *, scorer=None, plans=None, live_history=False):
         """Restore configuration. Never restore stale predictions as live evidence after restart."""
         self.store, self.scorer, self.plans = store, scorer, plans
         self.configuration = store.current
@@ -48,7 +48,7 @@ class DemandRuntime:
         self.daily_selection = None
         from open_energy_planner.appliances.forecasting import ConsumerForecasts
 
-        self.history_import = HistoryImport(HistoryArchive(store.documents))
+        self.history_import = HistoryImport(HistoryArchive(store.documents), live=live_history)
         self.history_retry_after = {}
         self.pending_histories = self.history_import.restore(
             self.configuration.entities if self.configuration else ()
@@ -58,7 +58,7 @@ class DemandRuntime:
         self.data_versions = {
             entity: digest(asdict(history)) for entity, history in self.histories.items()
         }
-        self.consumers = ConsumerForecasts(store.documents)
+        self.consumers = ConsumerForecasts(store.documents, live_history=live_history)
         self.weather_location = None
         self.original_weather_runs = ()
         self.original_weather_revision = 0
@@ -106,7 +106,7 @@ class DemandRuntime:
             return {}
         try:
             return _restore_history(
-                self.store.documents,
+                self.history_import.store.documents,
                 self.history_import,
                 self.configuration,
                 self.pending_histories,
@@ -162,7 +162,13 @@ class DemandRuntime:
         self.history_issues.pop(entity, None)
         self.history_retry_after.pop(entity, None)
         if complete:
-            self.histories = {entity: pending_histories[entity] for entity in entities}
+            self.histories = (
+                {entity: pending_histories[entity] for entity in entities}
+                if all(entity in pending_histories for entity in entities)
+                else {}
+            )
+            if not self.histories:
+                self.forecast = self.candidate = self.baseline = None
             self.data_versions = {
                 entity: digest(asdict(item)) for entity, item in self.histories.items()
             }
@@ -178,17 +184,22 @@ class DemandRuntime:
                 pending_histories[entity] = accepted
             else:
                 pending_histories.pop(entity, None)
-            complete = all(entity in pending_histories for entity in entities) and all(
-                self.history_import.request(entity, self.configuration.version, now) is None
-                and entity not in self.history_import.issues
-                for entity in entities
+            usable = all(entity in pending_histories for entity in entities)
+            complete = (usable or self.history_import.binding_documents is not None) and (
+                _all_checkpoints_current(self.history_import, self.configuration, now)
             )
             if complete:
-                self.store.documents.write(
-                    "household-history-cohort-" + self.configuration.version + ".json",
-                    self.history_import.checkpoint(entities),
-                )
+                self._publish_history_cohort(entities, usable)
         return pending_histories, complete
+
+    def _publish_history_cohort(self, entities, usable):
+        """Replace accepted evidence or withdraw it after a complete empty refresh."""
+        documents = self.history_import.store.documents
+        pointer = "household-history-cohort-" + self.configuration.version + ".json"
+        if usable:
+            documents.write(pointer, self.history_import.checkpoint(entities))
+        else:
+            documents.delete(pointer)
 
     def history_failed(self, pending, error, now):
         """Retain accepted evidence while a failed meter backs off and independent meters proceed."""
@@ -295,7 +306,14 @@ class DemandRuntime:
             self.original_weather_runs,
             replay[1] if replay and replay[0] == binding else {},
             binding,
+            self._recorder_model_version(),
         )
+
+    def _recorder_model_version(self):
+        """Use only accepted Recorder evidence to identify a live fit generation."""
+        if self.history_import.binding_documents is None:
+            return None
+        return digest([sorted(self.data_versions.items()), self.consumers.recorder_version()])
 
     def replay_binding(self):
         """Bind scores to the current household, device membership and weather site."""

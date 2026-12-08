@@ -69,7 +69,7 @@ def parse_selection(value):
 class ConsumerForecasts:
     """Own durable choices and transient evidence. No device control or HA clients."""
 
-    def __init__(self, documents):
+    def __init__(self, documents, *, live_history=False):
         """Restore checked choices without restoring stale forecasts as live predictions."""
         self.documents = documents
         self.selected = ()
@@ -85,7 +85,7 @@ class ConsumerForecasts:
                 self.selected = parse_selection(documents.read(CONSUMER_SETTINGS_POINTER))
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "consumer_configuration_unreadable"
-        self.history_import = HistoryImport(HistoryArchive(documents))
+        self.history_import = HistoryImport(HistoryArchive(documents), live=live_history)
         self.history_import.restore(item["entity_id"] for item in self.selected)
         self.histories = self._restore_histories()
         self.failures.update(self.history_import.issues)
@@ -94,12 +94,13 @@ class ConsumerForecasts:
     def _restore_histories(self):
         """Restore complete accepted meters independently of unfinished yearly source checkpoints."""
         histories = {}
+        documents = self.history_import.store.documents
         for item in self.selected:
             entity = item["entity_id"]
             pointer = "consumer-history-cohort-" + digest(entity) + ".json"
             try:
-                if self.documents.exists(pointer):
-                    references = self.documents.read(pointer)
+                if documents.exists(pointer):
+                    references = documents.read(pointer)
                     if set(references) != {entity}:
                         raise ValueError("Invalid consumer history cohort")
                     histories.update(self.history_import.restore_checkpoint(references))
@@ -194,19 +195,28 @@ class ConsumerForecasts:
             with self.history_import.transaction():
                 history = self.history_import.receive(pending, report, now)
                 complete = (
-                    history is not None
-                    and self.history_import.request(entity, pending["configuration_version"], now)
-                    is None
-                )
+                    history is not None or self.history_import.binding_documents is not None
+                ) and self.history_import.request(
+                    entity, pending["configuration_version"], now
+                ) is None
                 if complete:
-                    self.documents.write(
-                        "consumer-history-cohort-" + digest(entity) + ".json",
-                        self.history_import.checkpoint((entity,)),
-                    )
-            if complete:
+                    self._publish_history_cohort(entity, history)
+            if complete and history is not None:
                 self.histories[entity] = history
+            elif complete and entity in self.histories:
+                del self.histories[entity]
+                self.result = None
             self.failures.pop(entity, None)
             self.retry_after.pop(entity, None)
+
+    def _publish_history_cohort(self, entity, history):
+        """Retain a usable cohort or forget a series removed from Recorder."""
+        documents = self.history_import.store.documents
+        pointer = "consumer-history-cohort-" + digest(entity) + ".json"
+        if history is not None:
+            documents.write(pointer, self.history_import.checkpoint((entity,)))
+        else:
+            documents.delete(pointer)
 
     def inputs(self):
         """Capture immutable worker inputs without sharing mutable runtime dictionaries."""
@@ -215,6 +225,14 @@ class ConsumerForecasts:
             tuple(dict(item) for item in self.selected),
             tuple(self.histories.values()),
             self.options,
+        )
+
+    def recorder_version(self):
+        """Fingerprint the accepted working cohorts without traversing hourly measurements."""
+        documents = self.history_import.store.documents
+        return tuple(
+            (entity, documents.read("consumer-history-cohort-" + digest(entity) + ".json"))
+            for entity in sorted(self.histories)
         )
 
     def key(self):
@@ -368,6 +386,7 @@ class ForecastIssue:
     documents: "SqlDocuments | None" = None
     grid: Sequence[tuple[datetime, float]] | None = None
     weather_version: str | None = None
+    recorder_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -748,6 +767,7 @@ def component(
         include_weather=policy.include_weather,
         boundary=policy.boundary,
         learner=policy.learner,
+        recorder_version=issue.recorder_version,
     )
     weather = issue.temperatures if policy.weather_sensitive else ()
     predict_model = prepare_prediction(

@@ -84,7 +84,15 @@ eligible sources using forecast accuracy. ML can establish eligibility from a
 historical forecast backtest or from predictions saved before later measurements.
 Insufficient or unproven learning keeps PVWatts available.
 
-Solar learning imports the available production years from Home Assistant and
+OEP requests available historical solar and consumption figures from Home
+Assistant in bounded annual ranges. It keeps the working measurements in
+memory and refreshes the available years for the next daily input cycle.
+Corrected Home Assistant statistics feed new model fits after a complete
+refresh. After an OEP restart, history becomes available as Home Assistant
+answers those requests. Earlier issued forecasts and finalized Savings keep
+their original evidence.
+
+Solar learning uses the available production years from Home Assistant and
 pairs usable measurements with archived ECMWF IFS weather forecasts. The live
 PVWatts and ML service also uses ECMWF IFS, choosing the newest available run.
 The individual transfers are bounded,

@@ -674,8 +674,9 @@ bindings, training reports, historical-fit/assessment diagnostics, shared model
 parameters and daily model bundles older than 30 elapsed days may expire.
 Every family member must be old. Retained original plan values, daily quality
 contexts and current pointers protect their complete reference closure.
-Imported measurements, provider weather runs, immutable configuration and native
-weights do not expire under this policy. Daily quality documents remain reference
+Older archived measurement originals, provider weather runs, immutable
+configuration and native weights do not expire under this policy. Live training
+imports are held in memory and do not enter this retention policy. Daily quality documents remain reference
 roots, rather than newly compacted scores. No automatic SQLite VACUUM runs.
 Forecast maintenance runs independently of settlement prerequisites under the
 shared writer guard. Historical settlement uses retained calculation contexts,
@@ -934,6 +935,28 @@ HTTP requests and native fitting run outside the write lock.
 | `historical-assessment-<hash>.json` | Immutable typed assessment for one source/model-policy family and predetermined run schedule. Retains original windows, training/model/run references, actual creation time and issue. Restore validates the checksum and rederives status, matched-pair/unique-hour counts and per-origin scores from the window evidence. A stored eligibility flag cannot independently admit a model. Invalid retained evidence causes learning failure and physical fallback, rather than publishing a fourth assessment status or overwriting the original. |
 | `historical-assessment-current-<input-digest>.json` | Atomic pointer to an assessment, keyed by source/configuration/site/model-policy family, deterministic origins, relevant earlier production history and original run references. Changes after the last test horizon do not alter the assessment's input identity. Restart can reuse matching immutable evidence; changed inputs select another identity. |
 | `source-choice-<forecast-version>.json` | Original source-selection statuses, requested/active source, matched comparison days, common-cohort per-model MAE in kWh per hour, required/completed day counts, measurement history version, policy and HA observation references. New records include `hourly_comparison_required_days`, `comparison_exclusions` (local date and stable reason per rejected day), and `daily_total_comparison` (matched dates, required count, measured kWh, signed and absolute daily kWh errors per model, materially underestimated day counts, and whether Automatic held ML back). Choices do not rewrite earlier forecasts or selections when Recorder history changes. Older records may omit the new diagnostics. |
+
+In live Home Assistant mode, solar, household demand and individual consumer
+learning use a transient working archive for the Recorder import documents
+listed above. The app persists only `history-source-binding-<cohort-hash>.json`
+with `metadata_id`, `source` and the original `unit` for meter continuity.
+The cohort hash still distinguishes an explicitly configured learning start.
+During upgrade the importer can read the legacy manifest for source identity
+without reading any archived hourly values. Legacy rows remain readable for
+historical compatibility and are not rewritten on startup. A new live process
+discovers currently available HA history and fills its working set again.
+
+The existing HA request bridge reads each annual range in bounded transfers,
+including closed years. The next UTC input cycle refreshes those ranges once
+when the learning request path is active. A fresh request carries
+`refresh_through`, the shared UTC cycle boundary used in its request digest.
+Only a complete refreshed source cohort becomes active. Corrections from the
+same Recorder identity supersede the corresponding working values. Conflicting
+duplicate endpoints in one response, incompatible identities and gaps still
+fail their existing admission checks. Revised input changes model fit identity.
+Previously issued forecasts, historical quality records and finalized Savings
+retain their original evidence. No SQL tables or schema version change.
+
 
 Selected forecast documents also retain their source selection and HA observation
 references. HA Energy solar source meters represent pure PV production at their

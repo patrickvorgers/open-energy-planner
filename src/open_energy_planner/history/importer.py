@@ -1,11 +1,12 @@
 """Resume bounded energy-history transfers while retaining all available measurement years."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
 from open_energy_planner.history.model import MAX_CUMULATIVE_ENERGY_KWH, MAX_HISTORY_HOURS
+from open_energy_planner.history.storage import HistoryArchive, WorkingHistoryDocuments
 from open_energy_planner.history.storage import history_version as version
 from open_energy_planner.prices.model import aware
 
@@ -201,9 +202,13 @@ class HistoryImport:
     endpoints. Changed source identity retains the original blocked cohort.
     """
 
-    def __init__(self, store, *, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS):
-        """Borrow the existing energy database namespace without adding tables or weather ownership."""
-        self.store = store
+    def __init__(
+        self, store, *, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS, live=False
+    ):
+        """Use a transient working set and compact durable source bindings in HA mode."""
+        self.binding_documents = store.documents if live else None
+        self.store = HistoryArchive(WorkingHistoryDocuments()) if live else store
+        self.refreshed = {}
         self.discovery_basis = discovery_basis
         self.chunk_basis = chunk_basis
         self.states = {}
@@ -215,15 +220,24 @@ class HistoryImport:
     def transaction(self):
         """Commit source and accepted-cohort pointers together, retaining continuity faults on rejection."""
         states, issues, chunks = self.states.copy(), self.issues.copy(), self._chunks.copy()
+        refreshed = self.refreshed.copy()
+        durable = (
+            self.binding_documents.transaction()
+            if self.binding_documents is not None
+            else nullcontext()
+        )
         continuity_error = None
         try:
-            with self.store.transaction():
+            with self.store.transaction(), durable:
                 try:
                     yield
                 except HistoryContinuityError as error:
                     continuity_error = error
+                if self.binding_documents is not None:
+                    self.store.documents.retain_current()
         except BaseException:
             self.states, self.issues, self._chunks = states, issues, chunks
+            self.refreshed = refreshed
             raise
         if continuity_error is not None:
             raise continuity_error
@@ -244,6 +258,11 @@ class HistoryImport:
             entity: issue
             for entity, issue in self.issues.items()
             if entity in starts and self.learning_starts.get(entity) == starts[entity]
+        }
+        self.refreshed = {
+            key: value
+            for key, value in self.refreshed.items()
+            if key[0] in starts and self.learning_starts.get(key[0]) == starts[key[0]]
         }
         self.learning_starts = starts
         self._chunks = {key: value for key, value in self._chunks.items() if key[0] in starts}
@@ -535,8 +554,17 @@ class HistoryImport:
         now = aware(now).astimezone(UTC)
         target = now.replace(hour=0, minute=0, second=0, microsecond=0) - HOUR
         state = self._state(entity)
-        if state is None or state["available_start"] is None:
-            if state and datetime.fromisoformat(state["discovered_at"]).date() == now.date():
+        discovered_today = (
+            state is not None
+            and datetime.fromisoformat(state["discovered_at"]).date() == now.date()
+        )
+        needs_discovery = (
+            state is None
+            or state["available_start"] is None
+            or (self.binding_documents is not None and not discovered_today)
+        )
+        if needs_discovery:
+            if discovered_today:
                 return None
             body = {
                 "basis": self.discovery_basis,
@@ -563,6 +591,7 @@ class HistoryImport:
                 year in completed
                 and completed[year]["start"] == start.isoformat()
                 and completed[year]["end"] == end.isoformat()
+                and (self.binding_documents is None or self.refreshed.get((entity, year)) == target)
             ):
                 continue
             body = {
@@ -573,6 +602,8 @@ class HistoryImport:
                 "import_year": year,
                 "configuration_version": configuration_version,
             }
+            if self.binding_documents is not None:
+                body["refresh_through"] = target.isoformat()
             return {**body, "version": version(body)}
         return None
 
@@ -594,14 +625,40 @@ class HistoryImport:
             proposed = self._admit_discovery(state, report, bounds, now)
         else:
             proposed = self._admit_chunk(state, request, report, bounds)
-        return self._activate(entity, proposed)
+        history = self._activate(entity, proposed)
+        if "refresh_through" in request:
+            self.refreshed[entity, request["import_year"]] = datetime.fromisoformat(
+                request["refresh_through"]
+            )
+        return history
+
+    def _source_binding(self, entity):
+        """Load only meter identity from a legacy manifest when adopting the new runtime."""
+        documents = self.binding_documents
+        key = self._cohort_key(entity)
+        pointer = f"history-source-binding-{key}.json"
+        if documents.exists(pointer):
+            return pointer, _statistics_identity(documents.read(pointer))
+        legacy = f"history-import-current-{key}.json"
+        if documents.exists(legacy):
+            reference = documents.read(legacy)
+            state = documents.read(f"history-import-{reference}.json")
+            self._validate_state(entity, reference, state)
+            return pointer, _statistics_identity(state["statistics_identity"])
+        return pointer, None
 
     def _archive_incoming(self, kind, body, state):
         """Keep original Recorder evidence before quarantining a changed statistics identity."""
         reference = version(body)
         self.store.archive(kind, reference, body)
-        if state and body["statistics_identity"] != state["statistics_identity"]:
-            self._quarantine(body["entity_id"], kind, reference)
+        entity, incoming = body["entity_id"], body["statistics_identity"]
+        accepted = state["statistics_identity"] if state else None
+        if self.binding_documents is not None and accepted is None:
+            pointer, accepted = self._source_binding(entity)
+            if accepted in (None, incoming) and not self.binding_documents.exists(pointer):
+                self.binding_documents.write(pointer, incoming)
+        if accepted is not None and incoming != accepted:
+            self._quarantine(entity, kind, reference)
             raise HistoryContinuityError("Energy statistics identity changed")
         return reference
 
@@ -649,7 +706,11 @@ class HistoryImport:
             "alignment": ALIGNMENT_POLICY,
         }
         reference = self._archive_incoming("history-import-chunk", body, state)
-        conflicts = self._chunk_conflicts(state, report.history, year, bounds)
+        conflicts = (
+            self._chunk_conflicts(state, report.history, year, bounds)
+            if self.binding_documents is None
+            else {}
+        )
         descriptor = {field: body[field] for field in ("year", "start", "end")}
         descriptor["reference"] = reference
         return {

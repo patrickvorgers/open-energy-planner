@@ -241,6 +241,7 @@ def daily_models(
     boundary=None,
     learner="household",
     raise_on_transient_failure=False,
+    recorder_version=None,
 ):
     """Reuse daily baseline and learned models while new weather still refreshes predictions.
 
@@ -256,15 +257,16 @@ def daily_models(
     local = now.astimezone(ZoneInfo(configuration.timezone))
     day = local.date().isoformat()
     use_weather_model = weather_sensitive and include_weather
-    binding = digest(
-        [
-            DAILY_TRAINING_POLICY,
-            configuration.version,
-            boundary,
-            weather_sensitive,
-            use_weather_model,
-        ]
-    )
+    binding_inputs = [
+        DAILY_TRAINING_POLICY,
+        configuration.version,
+        boundary,
+        weather_sensitive,
+        use_weather_model,
+    ]
+    if recorder_version is not None:
+        binding_inputs.append(recorder_version)
+    binding = digest(binding_inputs)
     target = "active-training-" + digest(learner) + ".json"
     state = _read(documents, target, binding)
     previous = _restore_accepted_models(documents, state, configuration, now)

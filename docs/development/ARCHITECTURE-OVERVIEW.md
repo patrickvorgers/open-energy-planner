@@ -92,12 +92,14 @@ flowchart TD
     HA -->|Catalogue| CATALOGUE["home_assistant/setup_catalogue.py<br/>Admit and expose available sources"]
     PUSH -->|Current timestamped observations| INGRESS["runtime/observation_ingress.py<br/>Admit the report against the active source revision"]
     INGRESS --> OBS["home_assistant/observations.py and live_inputs.py<br/>Validate readiness and assemble live inputs"]
-    HA -->|Requested history batches| HIST["Domain importers<br/>Normalize and store measured series by source"]
+    HA -->|Requested learning history| WORKING["history/<br/>Validate meter identity and hold annual batches in memory"]
+    HA -->|Other requested history batches| HIST["Domain importers<br/>Normalize evidence for cycles and historical evaluation"]
     HA -->|Core lifecycle hint| NOTICE["Home Assistant lifecycle diagnostics<br/>Planning notifications"]
     CATALOGUE --> CONFIG["installation/<br/>Bind meters and configure topology and limits"]
     CONFIG --> INGRESS
     OBS --> LIVE["Live planning inputs"]
-    HIST --> DOWNSTREAM["Forecast learning, appliance cycles<br/>and historical evaluation"]
+    WORKING --> LEARNING["Solar, household and consumer forecast learning"]
+    HIST --> DOWNSTREAM["Appliance cycles and historical evaluation"]
 ```
 
 Home Assistant owns source membership. The app owns the planning role of each
@@ -120,7 +122,7 @@ flowchart TD
     HAFC["HA solar forecast adapters"] --> PV
     LIVE_RUN -->|Forecast temperature| LOAD["demand/ and appliances/<br/>Build household and consumer forecasts"]
     HISTORY -->|Historical weather and runs| TRAIN["Solar and demand training<br/>Fit models against measured energy"]
-    METERS["Measured energy history"] --> TRAIN
+    METERS["Recorder learning history<br/>Fetched in annual batches and held in memory"] --> TRAIN
     TRAIN -->|PV candidates| PV
     TRAIN -->|Current demand fit per learner| LOAD
     PV -->|Selected PV forecast| LIVE["Live planning inputs"]
