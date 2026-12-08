@@ -192,11 +192,15 @@ Every new head, base, or replacement scan requires a matching disposition.
 
 The formal review-state and candidate admission checks require one authentic
 successful RepoWise report and a matching human disposition. A terminal neutral
-RepoWise result can supply scope evidence for a content edit limited to the
-existing root `README.md`. Both gates require the latest authentic RepoWise
-App report for the exact head, base and run, with the no-files-in-scope result,
-no open findings, and the same human disposition. GitHub's exact comparison and
-both immutable root trees must confirm that only the regular README blob changed.
+RepoWise result can supply scope evidence for a single content edit to the
+existing root `README.md` or to an existing Markdown guide directly under
+`docs/users/` or `docs/development/`. Guide filenames must start with an
+ASCII letter or digit and can include hyphens and underscores before `.md`.
+Both gates require the latest authentic RepoWise App report for the exact head,
+base and run, with the no-files-in-scope result, no open findings and the same
+human disposition. GitHub's exact comparison must report a single modification.
+Both immutable commit trees must prove a regular non-executable file with
+different content at the same path.
 This result means RepoWise skipped its scan. Document the scope evidence in the
 disposition. Both gates reject a replacement result or a change to the reviewed
 report content while other checks run.
