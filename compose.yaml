@@ -48,7 +48,7 @@ services:
 
   homeassistant-test:
     profiles: [test]
-    image: ghcr.io/home-assistant/home-assistant:2026.11.3@sha256:24e541ddae5818bf8eb27898b9ba00d0c344a655aa5097e9e9bd4b19356be847
+    image: ghcr.io/home-assistant/home-assistant:2026.12.1@sha256:fabc5f84d03dec802ed41cf744f6b66440d5b02a93ab5760d30e6b18d0abd630
     volumes:
       - ./custom_components:/config/custom_components:ro
       - ./.devcontainer/ha-configuration.yaml:/config/configuration.yaml:ro
