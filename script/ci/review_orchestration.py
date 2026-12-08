@@ -72,7 +72,7 @@ CODERABBIT_QUOTA_HEADER = (
     "<!-- coderabbit-ai-generated:v1 -->\n\n"
     "<!-- This is an auto-generated reply by CodeRabbit -->\n"
 )
-CODERABBIT_PLAN_QUOTA = re.compile(
+CODERABBIT_PLAN_QUOTA = (
     r"(?:@[a-zA-Z0-9][a-zA-Z0-9-]{0,38} I’ll check your CodeRabbit review quota\."
     r"(?:\n{5}---\n\n> I couldn't check this conversation for new learnings, "
     r"so no new learning was saved\.)?\n\n)?"
@@ -373,7 +373,7 @@ def quota_reply(body, created):
     if not body.startswith(CODERABBIT_QUOTA_HEADER):
         return _legacy_quota_reply(body, created)
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
-    observed = CODERABBIT_PLAN_QUOTA.fullmatch(message)
+    observed = re.fullmatch(CODERABBIT_PLAN_QUOTA, message)
     if observed is not None:
         if observed[1] is None:
             return "available", None
