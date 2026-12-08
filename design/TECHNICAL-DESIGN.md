@@ -285,6 +285,8 @@ The initial bounded prototype proposed 63 days for ordinary solar training and
 their variation contribute to fitting. The same numbers now apply only to
 post-fit working retention for comparison and replay. OEP refreshes source
 windows against HA and can admit corrections from the same Recorder identity.
+When selected consumers share inputs with a residual-demand fit, retain both
+measurement windows until that fit completes so it can retry with the full data.
 Issued forecasts and finalized Savings keep their evidence. Source outages can
 leave a new fit pending. The prior admissible model or the existing fallback
 remains available under its original validity policy.

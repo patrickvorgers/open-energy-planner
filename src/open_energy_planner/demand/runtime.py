@@ -502,8 +502,15 @@ class DemandRuntime:
 
     def _release_fitted_history(self, now, completed):
         """Keep replay inputs and release the older raw rows used by the accepted fit."""
-        floor = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        floor -= timedelta(days=REPLAY_METER_HISTORY_DAYS, hours=1)
+        day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        if (
+            self.consumers.selected
+            and "residual" not in completed
+            and self.released_history_day != day.date()
+        ):
+            # A residual retry needs the same household and consumer measurements.
+            return
+        floor = day - timedelta(days=REPLAY_METER_HISTORY_DAYS, hours=1)
         if (
             "household" in completed
             and self.released_history_day is None
@@ -515,7 +522,7 @@ class DemandRuntime:
                 for entity, history in self.histories.items()
             }
             if trimmed != self.histories:
-                self.released_history_day = now.astimezone(UTC).date()
+                self.released_history_day = day.date()
                 self.histories = {
                     entity: history for entity, history in trimmed.items() if history.hours
                 }

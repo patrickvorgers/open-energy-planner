@@ -1,5 +1,6 @@
 """Exercise multi-year live Recorder history and compact source continuity."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -255,6 +256,35 @@ def test_individual_consumer_live_history_is_not_persisted(archive):
     restarted.sync(catalogue)
     assert restarted.histories == {}
     assert restarted.request(runtime.configuration, NOW)["basis"] == "energy_history_range"
+
+
+def test_live_release_waits_for_residual_fit_when_both_meters_are_ready(archive):
+    """Keep both full meter inputs available for a same-day residual fit retry."""
+    runtime, _documents = _live_runtime(archive)
+    household = _history(40.0)
+    _transfer(runtime, household, NOW)
+    device = "sensor.pump"
+    device_history = replace(_history(40.0), entity_id=device)
+    selected = {"entity_id": device, "weather_sensitive": False}
+    consumers = runtime.consumers
+    consumers.sync({"entities": [], "suggestions": {"consumers": [selected]}})
+    consumers.save((selected,), consumers.version)
+    while pending := consumers.request(runtime.configuration, NOW):
+        consumers.receive(pending, parse_report(history_report(pending, device_history)), now=NOW)
+    accepted_household = runtime.histories[ENTITY]
+    accepted_device = consumers.histories[device]
+
+    runtime._release_fitted_history(NOW, {"household", device})
+    assert runtime.released_history_day is None
+    assert not consumers.released_history
+    assert runtime.histories[ENTITY] == accepted_household
+    assert consumers.histories[device] == accepted_device
+
+    runtime._release_fitted_history(NOW, {"household", device, "residual"})
+    assert runtime.released_history_day == NOW.date()
+    assert device in consumers.released_history
+    assert len(runtime.histories[ENTITY].hours) == 3
+    assert len(consumers.histories[device].hours) == 3
 
 
 def test_released_consumer_survives_selection_save(archive):
