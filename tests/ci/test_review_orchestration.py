@@ -37,12 +37,29 @@ NEW_PLAN_QUOTA = (
     "More reviews will be available in {minutes} minutes."
 )
 
+QUOTA_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review quota."
+QUOTA_LEARNING_NOTE = (
+    "\n\n\n\n\n---\n\n"
+    "> I couldn't check this conversation for new learnings, so no new learning was saved."
+)
 GREPTILE_NO_CREDITS = (
     "Your organization has run out of review credits. "
     "[Add credits](https://app.greptile.com/-/switch-tenant?"
     "tenant=fixture-team&next=%2Fsettings%2Fbilling) to resume code reviews.\n\n"
     "<!-- greptile-credit-pause:00000000-0000-4000-8000-000000000001 -->"
 )
+
+
+def acknowledged_plan_quota(sentence, *, learning_note=""):
+    """Produce the observed v1 wrapper with a synthetic GitHub login."""
+    return (
+        "<!-- coderabbit-ai-generated:v1 -->\n\n"
+        "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+        f"{QUOTA_ACKNOWLEDGEMENT}{learning_note}\n\n"
+        "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
+        "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+        f"{sentence}"
+    )
 
 
 class UserPublisher:
@@ -3094,7 +3111,15 @@ def test_known_quota_reply_cannot_absorb_other_partial_feedback(answer, change):
         assert client.provider_commands() == commands
 
 
-@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED, NEW_PLAN_QUOTA.format(minutes=5)])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        AVAILABLE,
+        LIMITED,
+        NEW_PLAN_QUOTA.format(minutes=5),
+        acknowledged_plan_quota("More reviews will be available in 5 minutes."),
+    ],
+)
 @pytest.mark.parametrize("change", ["edit-reply", "delete-reply", "late-partial"])
 def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, answer, change):
     """A validated capacity reply authorizes no modified reply or concurrent partial publication."""
@@ -3126,10 +3151,23 @@ def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, 
     assert client.provider_commands() == commands
 
 
-@pytest.mark.parametrize("minutes", [5, 30])
+@pytest.mark.parametrize(
+    ("answer", "minutes"),
+    [
+        (NEW_PLAN_QUOTA.format(minutes=5), 5),
+        (NEW_PLAN_QUOTA.format(minutes=30), 30),
+        (acknowledged_plan_quota("More reviews will be available in 19 minutes."), 19),
+        (
+            acknowledged_plan_quota(
+                "More reviews will be available in 16 minutes.", learning_note=QUOTA_LEARNING_NOTE
+            ),
+            16,
+        ),
+    ],
+)
 @pytest.mark.parametrize("paused", [False, True])
 def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
-    monkeypatch, minutes, paused
+    monkeypatch, answer, minutes, paused
 ):
     """Use only the configured fallback, once, and retain the reply-relative deadline."""
     if paused:
@@ -3138,7 +3176,7 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
     client.run(explicit=True)
     reply_time = NOW + timedelta(minutes=2)
     client.now = reply_time
-    client.reply(NEW_PLAN_QUOTA.format(minutes=minutes))
+    client.reply(answer)
     client.run(minutes=4)
     state = client.state()
     assert state["resume"] == (reply_time + timedelta(minutes=minutes)).isoformat()
@@ -3152,6 +3190,40 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
     client.run(minutes=5)
     assert client.provider_commands() == expected
     assert client.state()["resume"] == state["resume"]
+
+
+def test_acknowledged_coderabbit_plan_availability_starts_one_review():
+    """A genuine v1 acknowledgement with available capacity selects one CodeRabbit review."""
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(acknowledged_plan_quota("Reviews are available now."))
+    client.run()
+    client.run()
+    assert client.state()["phase"] == "coderabbit"
+    assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        acknowledged_plan_quota("Reviews are available now.").replace(
+            QUOTA_ACKNOWLEDGEMENT, "@review-publisher I’ll start the review and check your quota."
+        ),
+        acknowledged_plan_quota(
+            "Reviews are available now.", learning_note="\n\n> Partial findings"
+        ),
+        acknowledged_plan_quota("Reviews are available now.") + "\n\nReview findings follow.",
+        acknowledged_plan_quota("More reviews will be available in 0 minutes."),
+    ],
+)
+def test_unrecognized_coderabbit_plan_acknowledgement_cannot_select_review(answer):
+    """A v1 quota reply with changed framing or invalid evidence cannot authorize a provider."""
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(answer)
+    client.run()
+    assert client.state()["phase"] == "blocked"
+    assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
 @pytest.mark.parametrize(

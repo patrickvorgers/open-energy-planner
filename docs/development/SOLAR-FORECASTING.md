@@ -220,39 +220,40 @@ without technical-detail disclosures. Authenticated API diagnostics remain avail
 
 ### Historical measurement and weather coverage
 
-The integration discovers each selected source's earliest available Recorder
-month, then imports all available calendar years in bounded annual requests.
-The monthly availability boundary is coarse metadata, not proof of the first
-complete hourly measurement. Each annual request remains bounded to 367 days
-and the shared 9,000-hour wire limit. It includes the preceding cumulative
-endpoint needed for the first hourly delta. The aggregate has no fixed year-count
-cutoff. Empty years retain explicit completed transfer coverage without hiding
-later years or inventing zero production.
+The integration discovers the earliest Recorder month as availability metadata.
+For training, OEP uses the full available overlap of production measurements
+and original weather forecasts under the selected learning start. There is no
+fixed calendar-year cap. Irradiance, sun angle, weather and season are direct
+features of the XGBoost model. Multiple years help capture different weather
+within the same season. Training still rejects inadmissible or missing hours
+and holds out later outcomes for validation. The separate yield-trend check
+still requires eight complete validation quarters and earlier training evidence.
+If a full refresh is pending, the forecast can reuse a previously admitted
+model under the same evidence binding. After fitting, OEP releases older raw
+hours and keeps up to 63 days for recent comparison and replay outcomes.
+Each transfer remains limited to 367 days and 9,000 endpoints, including the
+cumulative predecessor needed for the first delta. Missing hours remain gaps.
 
-Accepted annual chunks are immutable and resume after restart from the active
-database. They bind the meter entity, Recorder metadata identity, source and
-original unit. The hourly production target is the difference between successive
+The app persists the Recorder identity and the issued forecasts, weather,
+trained models and validation results. Live forecast publication also keeps
+the measurement digest for provenance. Raw Recorder learning hours are
+requested again for the next UTC input cycle or after restart.
+The hourly production target is the difference between successive
 Recorder `statistics.sum` values. Physical `statistics.state` can reset or be
-unavailable without invalidating a usable sum. It remains original source evidence
-and is never substituted for the production target.
+unavailable without invalidating a usable sum.
 
-Solar imports automatically align timestamps within 64 seconds of the nearest
-UTC hour. A one-hour Recorder read margin retains slightly early samples at
-request and year boundaries. Only endpoints inside the original request enter
-the learning view. The immutable transfer preserves finite original timestamps,
-sums and states, with missing or nonfinite cells represented as null. Alignment
-does not change the original evidence. Larger deviations or unusable sums leave
-gaps. Matching duplicate sums count once. Different sums for the same normalized
-hour exclude that endpoint regardless of input order or physical state.
+Solar imports align timestamps within 64 seconds of the nearest UTC hour. A
+one-hour Recorder read margin retains slightly early samples at request and year
+boundaries. Only endpoints inside the original request enter the learning view.
+Larger deviations or unusable sums leave gaps. Matching duplicate sums count
+once. Different sums for the same normalized hour within the same import
+exclude that endpoint regardless of input order or physical state.
 
-Conflicting overlaps and revisions to accepted sums exclude only their affected
-endpoints, retaining the rest of the history and both original transfers. A
-refreshed chunk retains the original sum as a durable conflict anchor until a
-later compatible reading restores it. Repeating the revised value does not
-silently accept it. Retracted evidence withdraws an existing learned forecast
-while the remaining history can train again. Changed statistics identities
-remain a source-level boundary and block mixing meters. Restart restores the
-same normalized endpoints, exclusions and identity safeguards.
+A complete refreshed cohort from the same meter can replace corrected or
+removed earlier readings. A correction invalidates affected learned results
+and the revised cohort can train again. Recorder identities remain a
+source-level boundary. The app does not mix different meters and continues to
+use the physical baseline while it cannot admit learned evidence.
 
 Only consecutive hourly sum endpoints establish hourly production. For example,
 suppose the last endpoint is labelled 09:00, the 10:00 and 11:00 records are
@@ -410,8 +411,8 @@ An explicit UTC cutoff owns a separate meter/history pointer family. It performs
 new source-identity discovery and bounded annual imports, retaining one cumulative
 endpoint before the first complete UTC learning hour. This explicitly selected
 regime can accept a replacement meter identity without silently rebinding the
-original cohort. Clearing the cutoff restores the original cohort and any
-unresolved quarantine. Old manifests, chunks and fault evidence remain stored.
+original cohort. Clearing the cutoff requests the original cohort again and
+checks its retained source identity. Older archive documents remain readable.
 Recorder availability still describes the original coarse monthly observation,
 not an exact first usable hour within the new regime.
 

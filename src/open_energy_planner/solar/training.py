@@ -246,9 +246,29 @@ class DailySolarTraining:
         binding. Only completed historical inputs enter the daily input identity.
         Configuration, measurement boundary and model policy changes bind a new fit.
         """
+        previous, token, boundary = self._training_checkpoint(
+            source, inverter, location, evidence.revisions, now
+        )
+        pointer, day = token["previous"], token["day"]
+        if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
+            return self.usable(pointer, previous), token
+        token["inputs"] = self._completed_input_version(evidence, boundary)
+        if self._same_training_inputs(pointer, previous, token):
+            if pointer["day"] != day:
+                self.store.documents.write(token["name"], {**pointer, "day": day})
+            return self.usable(pointer, previous), token
+        return None, token
+
+    def recover(self, source, inverter, location, revisions, now):
+        """Reuse the last same-binding fit while full Recorder inputs are unavailable."""
+        previous, token, _ = self._training_checkpoint(source, inverter, location, revisions, now)
+        return self.usable(token["previous"], previous) if previous is not None else None
+
+    def _training_checkpoint(self, source, inverter, location, revisions, now):
+        """Read and validate the admitted model independently of current meter rows."""
         local = now.astimezone(ZoneInfo(location.timezone))
         boundary = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        binding = self._training_binding(source, inverter, location, evidence.revisions)
+        binding = self._training_binding(source, inverter, location, revisions)
         name = "training-current-" + binding + ".json"
         pointer = self.store.documents.read(name) if self.store.documents.exists(name) else None
         day = local.date().isoformat()
@@ -261,14 +281,7 @@ class DailySolarTraining:
             "previous": pointer,
             "validation_end": boundary.isoformat(),
         }
-        if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
-            return self.usable(pointer, previous), token
-        token["inputs"] = self._completed_input_version(evidence, boundary)
-        if self._same_training_inputs(pointer, previous, token):
-            if pointer["day"] != day:
-                self.store.documents.write(name, {**pointer, "day": day})
-            return self.usable(pointer, previous), token
-        return None, token
+        return previous, token, boundary
 
     @staticmethod
     def _same_training_inputs(pointer, previous, token):

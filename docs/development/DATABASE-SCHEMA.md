@@ -674,8 +674,9 @@ bindings, training reports, historical-fit/assessment diagnostics, shared model
 parameters and daily model bundles older than 30 elapsed days may expire.
 Every family member must be old. Retained original plan values, daily quality
 contexts and current pointers protect their complete reference closure.
-Imported measurements, provider weather runs, immutable configuration and native
-weights do not expire under this policy. Daily quality documents remain reference
+Older archived measurement originals, provider weather runs, immutable
+configuration and native weights do not expire under this policy. Live training
+imports are held in memory and do not enter this retention policy. Daily quality documents remain reference
 roots, rather than newly compacted scores. No automatic SQLite VACUUM runs.
 Forecast maintenance runs independently of settlement prerequisites under the
 shared writer guard. Historical settlement uses retained calculation contexts,
@@ -934,6 +935,40 @@ HTTP requests and native fitting run outside the write lock.
 | `historical-assessment-<hash>.json` | Immutable typed assessment for one source/model-policy family and predetermined run schedule. Retains original windows, training/model/run references, actual creation time and issue. Restore validates the checksum and rederives status, matched-pair/unique-hour counts and per-origin scores from the window evidence. A stored eligibility flag cannot independently admit a model. Invalid retained evidence causes learning failure and physical fallback, rather than publishing a fourth assessment status or overwriting the original. |
 | `historical-assessment-current-<input-digest>.json` | Atomic pointer to an assessment, keyed by source/configuration/site/model-policy family, deterministic origins, relevant earlier production history and original run references. Changes after the last test horizon do not alter the assessment's input identity. Restart can reuse matching immutable evidence; changed inputs select another identity. |
 | `source-choice-<forecast-version>.json` | Original source-selection statuses, requested/active source, matched comparison days, common-cohort per-model MAE in kWh per hour, required/completed day counts, measurement history version, policy and HA observation references. New records include `hourly_comparison_required_days`, `comparison_exclusions` (local date and stable reason per rejected day), and `daily_total_comparison` (matched dates, required count, measured kWh, signed and absolute daily kWh errors per model, materially underestimated day counts, and whether Automatic held ML back). Choices do not rewrite earlier forecasts or selections when Recorder history changes. Older records may omit the new diagnostics. |
+
+In live Home Assistant mode, solar, household demand and individual consumer
+learning use a transient working archive for the Recorder import documents
+listed above. The app persists only `history-source-binding-<cohort-hash>.json`
+with `metadata_id`, `source` and the original `unit` for meter continuity.
+The cohort hash still distinguishes an explicitly configured learning start.
+During upgrade the importer can read the legacy manifest for source identity
+without reading any archived hourly values. Legacy rows remain readable for
+historical compatibility and are not rewritten on startup. A new live process
+discovers monthly availability and fills only the current working window.
+Live learners may use all eligible source history for fitting. Solar only uses
+measurements matched to original weather runs. Once fitting completes, the
+working set keeps 394 days for household/device replay and up to 63 days for
+recent solar comparisons; these are not training limits. Live solar issues
+keep provenance digests without writing copies of meter rows under
+`history-<sha256>.json`. Solar also maintains one mutable
+`meter-fit-evidence-<sha256>.json` per entity and configured learning start.
+It maps completed UTC day dates to digests of the hour and cumulative kWh
+identities considered for learning. These compact checks detect corrections
+after the raw fitting rows have left memory.
+The schema version stays at 1.
+
+The existing HA request bridge reads only selected annual ranges in bounded
+transfers, including the relevant parts of closed years. The next UTC input cycle
+refreshes those ranges once
+when the learning request path is active. A fresh request carries
+`refresh_through`, the shared UTC cycle boundary used in its request digest.
+Only a complete refreshed source cohort becomes active. Corrections from the
+same Recorder identity supersede the corresponding working values. Conflicting
+duplicate endpoints in one response, incompatible identities and gaps still
+fail their existing admission checks. Revised input changes model fit identity.
+Previously issued forecasts, historical quality records and finalized Savings
+retain their original evidence. No SQL tables or schema version change.
+
 
 Selected forecast documents also retain their source selection and HA observation
 references. HA Energy solar source meters represent pure PV production at their
@@ -1977,7 +2012,7 @@ scores are derived read results in kWh or percent, not stored as measurements.
 These documents participate in all four backend persistence/migration contracts
 without new SQL columns, tables, indexes, relationships or external stores.
 
-The existing `demand` document namespace additionally owns `quality-history-<binding-sha256>-YYYY-MM-DD.json` daily pointers. A pointer contains `block`, `received_at` and `request`. The binding hashes `entity_id`, HA registry `device_id` and source `unit`. `quality-block-<sha256>.json` is immutable and contains `entity_id` plus `hours`, tuples of UTC hour start, cumulative normalized kWh and meter kWh. `quality-receipt-<sha256>.json` retains each admitted pointer revision. Requests retain source, UTC start/end, configuration binding and request version. Daily addressing uses the existing unique namespace/name key. Receipt admission reads the affected daily pointers and their original blocks in bounded batches within the same transaction that installs the replacement. No global listing or new SQL index is required.
+The existing `demand` document namespace additionally owns `quality-history-<binding-sha256>-YYYY-MM-DD.json` daily pointers. A pointer contains `block`, `received_at` and `request`. The binding hashes `entity_id`, HA registry `device_id` and source `unit`. `quality-block-<sha256>.json` is immutable and contains `entity_id` plus `hours`, tuples of UTC hour start, cumulative normalized kWh and meter kWh. The day pointer retains the current receipt. Standalone `quality-receipt-<sha256>.json` documents were legacy duplicate receipts and have no runtime reader. Requests retain source, UTC start/end, configuration binding and request version. Daily addressing uses the existing unique namespace/name key. Receipt admission reads the affected daily pointers and their original blocks in bounded batches within the same transaction that installs the replacement. No global listing or new SQL index is required.
 
 The same namespace owns immutable `quality-components-<household-forecast-version>.json` references to the same-issue individual composite forecast archive. This preserves component evidence when a different household model was selected. Existing forecast documents remain the prediction authority.
 

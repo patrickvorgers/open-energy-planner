@@ -836,6 +836,12 @@ def _choose_trend(rows, max_power_kw):
     return _apply_validated_trend(rows, baseline_json, folds, max_power_kw)
 
 
+def clear_training_rows():
+    """Release cached input rows after the live Recorder fitting worker exits."""
+    _train.cache_clear()
+    _choose_trend.cache_clear()
+
+
 def _apply_validated_trend(rows, baseline_json, folds, max_power_kw):
     """Use the final fit only when the seasonal folds support a safe trend."""
     try:

@@ -1,11 +1,12 @@
-"""Resume bounded energy-history transfers while retaining all available measurement years."""
+"""Resume bounded energy-history transfers for the selected Recorder window."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
 from open_energy_planner.history.model import MAX_CUMULATIVE_ENERGY_KWH, MAX_HISTORY_HOURS
+from open_energy_planner.history.storage import HistoryArchive, WorkingHistoryDocuments
 from open_energy_planner.history.storage import history_version as version
 from open_energy_planner.prices.model import aware
 
@@ -195,15 +196,25 @@ def _validate_conflict_endpoint(row):
 class HistoryImport:
     """Keep immutable annual chunks and a resumable source-bound current import pointer.
 
-    Annual Recorder transfers remain bounded. The in-memory aggregate has no
-    functional year limit. Empty years retain explicit completed coverage and
-    cannot truncate later years. Revised sums exclude only their affected
-    endpoints. Changed source identity retains the original blocked cohort.
+    Annual Recorder transfers remain bounded. Live requests use the consumer's
+    lookback window. Empty years cannot truncate later years. Changed source
+    identity retains the original blocked cohort.
     """
 
-    def __init__(self, store, *, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS):
-        """Borrow the existing energy database namespace without adding tables or weather ownership."""
-        self.store = store
+    def __init__(
+        self,
+        store,
+        *,
+        discovery_basis=DISCOVERY_BASIS,
+        chunk_basis=CHUNK_BASIS,
+        live=False,
+        lookback_days=None,
+    ):
+        """Use a transient working set and compact durable source bindings in HA mode."""
+        self.binding_documents = store.documents if live else None
+        self.store = HistoryArchive(WorkingHistoryDocuments()) if live else store
+        self.lookback_days = lookback_days if live else None
+        self.refreshed = {}
         self.discovery_basis = discovery_basis
         self.chunk_basis = chunk_basis
         self.states = {}
@@ -215,15 +226,24 @@ class HistoryImport:
     def transaction(self):
         """Commit source and accepted-cohort pointers together, retaining continuity faults on rejection."""
         states, issues, chunks = self.states.copy(), self.issues.copy(), self._chunks.copy()
+        refreshed = self.refreshed.copy()
+        durable = (
+            self.binding_documents.transaction()
+            if self.binding_documents is not None
+            else nullcontext()
+        )
         continuity_error = None
         try:
-            with self.store.transaction():
+            with self.store.transaction(), durable:
                 try:
                     yield
                 except HistoryContinuityError as error:
                     continuity_error = error
+                if self.binding_documents is not None:
+                    self.store.documents.retain_current()
         except BaseException:
             self.states, self.issues, self._chunks = states, issues, chunks
+            self.refreshed = refreshed
             raise
         if continuity_error is not None:
             raise continuity_error
@@ -235,18 +255,27 @@ class HistoryImport:
         original quarantine. Immutable chunks from earlier cohorts stay archived.
         """
         starts = {source.entity_id: source.learning_start for source in sources}
-        self.states = {
-            entity: state
-            for entity, state in self.states.items()
-            if entity in starts and self.learning_starts.get(entity) == starts[entity]
+        retained = {
+            entity for entity, start in starts.items() if self.learning_starts.get(entity) == start
         }
-        self.issues = {
-            entity: issue
-            for entity, issue in self.issues.items()
-            if entity in starts and self.learning_starts.get(entity) == starts[entity]
-        }
+        self.retain_sources(retained)
         self.learning_starts = starts
-        self._chunks = {key: value for key, value in self._chunks.items() if key[0] in starts}
+
+    def retain_sources(self, entities, cohort_pointers=()):
+        """Discard transient evidence for unselected sources and superseded regimes."""
+        entities = set(entities)
+        self.states = {entity: state for entity, state in self.states.items() if entity in entities}
+        self.issues = {entity: issue for entity, issue in self.issues.items() if entity in entities}
+        self.refreshed = {key: value for key, value in self.refreshed.items() if key[0] in entities}
+        self._chunks = {key: value for key, value in self._chunks.items() if key[0] in entities}
+        if self.binding_documents is not None:
+            pointers = set(cohort_pointers)
+            for entity in entities:
+                key = self._cohort_key(entity)
+                pointers.update(
+                    (f"history-import-current-{key}.json", f"history-import-quarantine-{key}.json")
+                )
+            self.store.documents.retain_current(pointers)
 
     def _cohort_key(self, entity):
         """Keep default meter pointers stable and bind explicit dates to separate pointer families."""
@@ -528,15 +557,24 @@ class HistoryImport:
             }
         return result
 
-    def request(self, entity, configuration_version, now):
-        """Discover available months once, then request each missing or current annual UTC chunk."""
+    def request(self, entity, configuration_version, now, *, lookback_days=None):
+        """Discover available months, then request only the annual ranges in scope."""
         if self.issues.get(entity) == "history_cache_unreadable":
             return None
         now = aware(now).astimezone(UTC)
         target = now.replace(hour=0, minute=0, second=0, microsecond=0) - HOUR
         state = self._state(entity)
-        if state is None or state["available_start"] is None:
-            if state and datetime.fromisoformat(state["discovered_at"]).date() == now.date():
+        discovered_today = (
+            state is not None
+            and datetime.fromisoformat(state["discovered_at"]).date() == now.date()
+        )
+        needs_discovery = (
+            state is None
+            or state["available_start"] is None
+            or (self.binding_documents is not None and not discovered_today)
+        )
+        if needs_discovery:
+            if discovered_today:
                 return None
             body = {
                 "basis": self.discovery_basis,
@@ -546,13 +584,19 @@ class HistoryImport:
                 "configuration_version": configuration_version,
             }
             return {**body, "version": version(body)}
-        return self._chunk_request(entity, state, target, configuration_version)
+        days = self.lookback_days if lookback_days is None else lookback_days
+        floor = target - timedelta(days=days) if days is not None else None
+        return self._chunk_request(entity, state, target, configuration_version, floor)
 
-    def _chunk_request(self, entity, state, target, configuration_version):
+    def _chunk_request(self, entity, state, target, configuration_version, floor):
         """Request the first incomplete yearly range using the current source boundaries."""
         first = datetime.fromisoformat(state["available_start"])
         first_endpoint = self._first_endpoint(entity)
         first = max(first, first_endpoint + HOUR if self.learning_starts.get(entity) else first)
+        if floor is not None:
+            first = max(first, floor + HOUR)
+        if self.binding_documents is not None:
+            first_endpoint = max(first_endpoint, first - HOUR)
         completed = {chunk["year"]: chunk for chunk in state["chunks"]}
         for year in range(first.year, target.year + 1):
             start = max(first_endpoint, datetime(year, 1, 1, tzinfo=UTC) - HOUR)
@@ -563,6 +607,7 @@ class HistoryImport:
                 year in completed
                 and completed[year]["start"] == start.isoformat()
                 and completed[year]["end"] == end.isoformat()
+                and (self.binding_documents is None or self.refreshed.get((entity, year)) == target)
             ):
                 continue
             body = {
@@ -573,6 +618,9 @@ class HistoryImport:
                 "import_year": year,
                 "configuration_version": configuration_version,
             }
+            if self.binding_documents is not None:
+                body["refresh_through"] = target.isoformat()
+                body["window_start"] = first_endpoint.isoformat()
             return {**body, "version": version(body)}
         return None
 
@@ -594,14 +642,90 @@ class HistoryImport:
             proposed = self._admit_discovery(state, report, bounds, now)
         else:
             proposed = self._admit_chunk(state, request, report, bounds)
-        return self._activate(entity, proposed)
+        if window_start := request.get("window_start"):
+            proposed = self._retain_window(proposed, window_start)
+        history = self._activate(entity, proposed)
+        if "refresh_through" in request:
+            self.refreshed[entity, request["import_year"]] = datetime.fromisoformat(
+                request["refresh_through"]
+            )
+        return history
+
+    def _retain_window(self, state, start):
+        """Drop obsolete chunks and their decoded cache after the first bounded response."""
+        entity = state["entity_id"]
+        first_year = (datetime.fromisoformat(start) + HOUR).year
+        chunks = [chunk for chunk in state["chunks"] if chunk["year"] >= first_year]
+        years = {chunk["year"] for chunk in chunks}
+        self._chunks = {
+            key: value for key, value in self._chunks.items() if key[0] != entity or key[1] in years
+        }
+        self.refreshed = {
+            key: value
+            for key, value in self.refreshed.items()
+            if key[0] != entity or key[1] in years
+        }
+        return {**state, "chunks": chunks}
+
+    def available_from(self, entity):
+        """Return discovery metadata bounded to the configured meter regime."""
+        state = self.states.get(entity)
+        if state and state["available_start"]:
+            return max(
+                datetime.fromisoformat(state["available_start"]), self._first_endpoint(entity)
+            )
+        return None
+
+    def release_before(self, history, floor, cohort_pointer=None):
+        """Trim a fitted history and let its older transient checkpoints expire."""
+        if history.hours[0].start >= floor:
+            return history
+        if cohort_pointer is not None:
+            self.store.documents.delete(cohort_pointer)
+        self.discard_hours(history.entity_id)
+        return replace(history, hours=tuple(hour for hour in history.hours if hour.start >= floor))
+
+    def discard_hours(self, entity):
+        """Release one transient fitting window while keeping discovery and identity."""
+        if (state := self.states.get(entity)) is None:
+            return
+        with self.transaction():
+            self.store.documents.delete(
+                "history-import-current-" + self._cohort_key(entity) + ".json"
+            )
+            self.states[entity] = {**state, "chunks": []}
+            self._chunks = {key: value for key, value in self._chunks.items() if key[0] != entity}
+            self.refreshed = {
+                key: value for key, value in self.refreshed.items() if key[0] != entity
+            }
+
+    def _source_binding(self, entity):
+        """Load only meter identity from a legacy manifest when adopting the new runtime."""
+        documents = self.binding_documents
+        key = self._cohort_key(entity)
+        pointer = f"history-source-binding-{key}.json"
+        if documents.exists(pointer):
+            return pointer, _statistics_identity(documents.read(pointer))
+        legacy = f"history-import-current-{key}.json"
+        if documents.exists(legacy):
+            reference = documents.read(legacy)
+            state = documents.read(f"history-import-{reference}.json")
+            self._validate_state(entity, reference, state)
+            return pointer, _statistics_identity(state["statistics_identity"])
+        return pointer, None
 
     def _archive_incoming(self, kind, body, state):
         """Keep original Recorder evidence before quarantining a changed statistics identity."""
         reference = version(body)
         self.store.archive(kind, reference, body)
-        if state and body["statistics_identity"] != state["statistics_identity"]:
-            self._quarantine(body["entity_id"], kind, reference)
+        entity, incoming = body["entity_id"], body["statistics_identity"]
+        accepted = state["statistics_identity"] if state else None
+        if self.binding_documents is not None and accepted is None:
+            pointer, accepted = self._source_binding(entity)
+            if accepted in (None, incoming) and not self.binding_documents.exists(pointer):
+                self.binding_documents.write(pointer, incoming)
+        if accepted is not None and incoming != accepted:
+            self._quarantine(entity, kind, reference)
             raise HistoryContinuityError("Energy statistics identity changed")
         return reference
 
@@ -621,18 +745,21 @@ class HistoryImport:
             "captured_at": aware(now).isoformat(),
         }
         self._archive_incoming("history-import-discovery", discovery, state)
-        available = (state["available_start"] if state else None, discovery["available_start"])
-        return {
+        available = discovery["available_start"]
+        if self.binding_documents is None and state and state["available_start"]:
+            available = min(filter(None, (state["available_start"], available)))
+        proposed = {
             "entity_id": entity,
             **self._cohort_fields(entity),
             "statistics_identity": report.statistics_identity,
-            "available_start": min(
-                (value for value in available if value is not None), default=None
-            ),
+            "available_start": available,
             "discovered_at": discovery["captured_at"],
-            "chunks": list(state["chunks"]) if state else [],
+            "chunks": list(state["chunks"]) if state and available else [],
             "conflicts": state.get("conflicts", []) if state else [],
         }
+        if self.binding_documents is not None and available is None:
+            return self._retain_window(proposed, HISTORY_EPOCH.isoformat())
+        return proposed
 
     def _admit_chunk(self, state, request, report, bounds):
         """Archive one bounded annual batch and prepare its replacement manifest."""
@@ -649,7 +776,11 @@ class HistoryImport:
             "alignment": ALIGNMENT_POLICY,
         }
         reference = self._archive_incoming("history-import-chunk", body, state)
-        conflicts = self._chunk_conflicts(state, report.history, year, bounds)
+        conflicts = (
+            self._chunk_conflicts(state, report.history, year, bounds)
+            if self.binding_documents is None
+            else {}
+        )
         descriptor = {field: body[field] for field in ("year", "start", "end")}
         descriptor["reference"] = reference
         return {
