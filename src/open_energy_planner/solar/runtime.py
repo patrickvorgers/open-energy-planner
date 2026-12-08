@@ -4,6 +4,7 @@ import logging
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as distribution_version
+from math import ceil
 from threading import Lock
 from zoneinfo import ZoneInfo
 
@@ -22,7 +23,8 @@ from open_energy_planner.weather.run import (
 )
 
 from ..planning_policy import FINE_INTERVAL_MINUTES, PLANNING_HORIZON_HOURS
-from .boosting import TrainingStatus, fit_boosted_model
+from .backtest import scheduled_runs
+from .boosting import VALIDATION_DAYS, TrainingStatus, clear_training_rows, fit_boosted_model
 from .calculation.projection import (
     forecast_window,
     learned_forecast,
@@ -43,6 +45,7 @@ from .ha_forecasts import HA_REFRESH_MAX_AGE
 from .source_selection import MIN_ACCURACY_DAYS, SOURCE_POLICY, ha_energies
 from .storage.history import HistoryContinuityError, SolarHistoryImport
 from .training import RETRYABLE_TRAINING, DailySolarTraining
+from .trend import MIN_TREND_TRAINING_DAYS, quarterly_windows
 from .wire import configuration_document, document, forecast_document
 
 __all__ = ["SolarRuntime", "TrainingStatus", "learning_document"]
@@ -52,6 +55,7 @@ HARD_HISTORY_ISSUES = frozenset({"history_continuity_unavailable", "history_cach
 MODEL_RETRY_MINUTES = 5
 MIN_HISTORY_MODEL_UPDATE_SECONDS = 60
 FEEDBACK_RESTORE_RETRY_SECONDS = 300
+SOLAR_SHORT_HISTORY_DAYS = 63
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -85,6 +89,8 @@ class SolarRuntime:
         self.weather_revision, self.history_revision = 0, 0
         self.histories, self.ranges, self.history_issues = {}, {}, {}
         self.history_retry_after = {}
+        self.extended_history = set()
+        self.released_history = {}
         self.feedback = {}
         self.feedback_revision = 0
         self.feedback_logs = {}
@@ -197,6 +203,8 @@ class SolarRuntime:
         }
         self.history_issues.update(self.history_import.issues)
         self.history_retry_after = retries
+        self.extended_history.clear()
+        self.released_history.clear()
 
     def restore_training_revisions(self):
         """Restore compact generations during worker-owned state changes, keeping job snapshots memory-only."""
@@ -528,14 +536,68 @@ class SolarRuntime:
         self.forecast_runs_revision += 1
         return True
 
+    def weather_history_start(self, now):
+        """Request only the original weather needed by a configured Solar fitting window."""
+        if self.history_import.binding_documents is None:
+            return min(
+                (history.hours[0].start for history in self.histories.values()), default=None
+            )
+        if self.configuration is None:
+            return None
+        return min(
+            (
+                start
+                for source in self.configuration.sources
+                if (start := self._source_weather_start(source.entity_id, now)) is not None
+            ),
+            default=None,
+        )
+
+    def _source_weather_start(self, entity, now):
+        """Use monthly Recorder discovery to bound forecast-weather imports before loading hours."""
+        first = self.history_import.available_from(entity)
+        if first is None:
+            return None
+        short = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        short -= timedelta(days=SOLAR_SHORT_HISTORY_DAYS)
+        full = self._trend_history_start(now)
+        return full if first <= full else max(first, short)
+
+    @staticmethod
+    def _trend_history_start(now):
+        """Allow the oldest replay fit two years before its eight complete seasonal folds."""
+        latest_training = scheduled_runs(now)[0] - timedelta(days=VALIDATION_DAYS + 1)
+        first_fold = quarterly_windows(((latest_training,),))[0][0]
+        return first_fold - timedelta(days=ceil(MIN_TREND_TRAINING_DAYS) + 2)
+
+    def _history_request(self, entity, now):
+        """Expand only when original weather covers the trend, and release after fitting."""
+        version = self.configuration.version
+        if self.history_import.binding_documents is None:
+            return self.history_import.request(entity, version, now)
+        if self.released_history.get(entity) == now.astimezone(UTC).date():
+            return None
+        days = SOLAR_SHORT_HISTORY_DAYS
+        start = self._source_weather_start(entity, now)
+        if (
+            start is not None
+            and start < now - timedelta(days=days + 1)
+            and self.forecast_runs
+            and self.location
+            and self.weather
+            and self.forecast_runs[0].initialized_at <= start + timedelta(days=1)
+        ):
+            days = ceil((now - start).total_seconds() / timedelta(days=1).total_seconds())
+        return self.history_import.request(entity, version, now, lookback_days=days)
+
     def request(self, now):
-        """Discover all available years and resume one bounded source transfer at a time."""
+        """Discover available months and resume one bounded source transfer at a time."""
         if self.configuration is None or self.store.issue:
             return None
         for source in self.configuration.sources:
             if now < self.history_retry_after.get(source.entity_id, now):
                 continue
-            pending = self.history_import.request(source.entity_id, self.configuration.version, now)
+            pending = self._history_request(source.entity_id, now)
             if pending is not None:
                 return pending
         return None
@@ -573,28 +635,41 @@ class SolarRuntime:
             accepted = self.history_import.receive(pending, report, now)
             if (
                 self.history_import.binding_documents is not None
-                and self.history_import.request(entity, self.configuration.version, now) is not None
+                and self._history_request(entity, now) is not None
             ):
                 return None
             previous = self.histories.get(entity)
             fresh = {hour.start: hour.total_kwh for hour in accepted.hours} if accepted else {}
+            cutoff = (
+                datetime.fromisoformat(pending["window_start"])
+                if "window_start" in pending
+                else None
+            )
             destructive = previous and any(
-                fresh.get(hour.start) != hour.total_kwh for hour in previous.hours
+                fresh.get(hour.start) != hour.total_kwh
+                for hour in previous.hours
+                if cutoff is None or hour.start >= cutoff
             )
             if destructive:
                 self.training.invalidate((entity,))
             revisions = self.training.revisions(
                 source.entity_id for source in self.configuration.sources
             )
-        return accepted, destructive, revisions
+        extended = cutoff is not None and cutoff < now - timedelta(
+            days=SOLAR_SHORT_HISTORY_DAYS + 2
+        )
+        return accepted, destructive, revisions, extended
 
-    def _install_history_response(self, entity, accepted, destructive, revisions):
+    def _install_history_response(self, entity, accepted, destructive, revisions, extended):
         """Install the committed history and clear only this Recorder source's retry state."""
         self.evidence_revisions = revisions
         if destructive:
             self._withdraw_evidence_forecast()
+        self.extended_history.discard(entity)
         if accepted:
             self.histories[entity] = accepted
+            if extended:
+                self.extended_history.add(entity)
         else:
             self.histories.pop(entity, None)
         self.history_revision += 1
@@ -848,12 +923,20 @@ class SolarRuntime:
             return job.key, forecast, (), None, None, statuses, {}, {}
         adapters = ForecastAdapters(_run_learned_prediction, distribution_version)
         builder = SolarForecastBuilder(
-            self.store, self.weather_archive, self.learning_log, adapters
+            self.store,
+            self.weather_archive,
+            self.learning_log,
+            adapters,
+            archive_meter_history=self.history_import.binding_documents is None,
         )
         learner = SolarCandidateLearning(
             self.store, self.training, self.learning_log, _run_learning_fit
         )
-        return builder.build(job, learner.candidates)
+        try:
+            return builder.build(job, learner.candidates)
+        finally:
+            if self.history_import.binding_documents is not None:
+                clear_training_rows()
 
     def install(self, result, now):
         """Preserve every captured input guard except additive immutable forecast-history imports."""
@@ -872,7 +955,26 @@ class SolarRuntime:
         ) = result
         self.failed_key, self.retry_after, self.issue = None, None, None
         self.last_fit_at = now
+        if self.learning and self.extended_history:
+            self._release_extended_history(now)
         return True
+
+    def _release_extended_history(self, now):
+        """Keep only recent comparison evidence after the worker publishes the fit."""
+        fitted = {
+            source.entity_id
+            for source in self.configuration.sources
+            if source.source_id in self.learning
+        }
+        floor = now - timedelta(days=SOLAR_SHORT_HISTORY_DAYS + 1)
+        for entity in fitted & self.extended_history:
+            history = self.histories[entity]
+            self.history_import.discard_hours(entity)
+            self.histories[entity] = replace(
+                history, hours=tuple(hour for hour in history.hours if hour.start >= floor)
+            )
+            self.released_history[entity] = now.astimezone(UTC).date()
+            self.extended_history.remove(entity)
 
     def failed(self, job, now):
         """Return whether this failure received backoff, without changing newer-input diagnostics."""

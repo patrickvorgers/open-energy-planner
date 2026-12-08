@@ -7,6 +7,7 @@ from functools import partial
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.demand.calculation.model import DemandForecast, digest, horizon
+from open_energy_planner.forecast_selection.device_history import REPLAY_METER_HISTORY_DAYS
 from open_energy_planner.history.importer import HistoryImport
 from open_energy_planner.history.storage import HistoryArchive
 
@@ -48,7 +49,11 @@ class DemandRuntime:
         self.daily_selection = None
         from open_energy_planner.appliances.forecasting import ConsumerForecasts
 
-        self.history_import = HistoryImport(HistoryArchive(store.documents), live=live_history)
+        self.history_import = HistoryImport(
+            HistoryArchive(store.documents),
+            live=live_history,
+            lookback_days=REPLAY_METER_HISTORY_DAYS,
+        )
         self.history_retry_after = {}
         self.pending_histories = self.history_import.restore(
             self.configuration.entities if self.configuration else ()

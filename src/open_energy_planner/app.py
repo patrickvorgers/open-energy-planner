@@ -369,7 +369,7 @@ def _register_weather_inputs(app, live, lock, sources):
                 instant
                 for instant in (
                     device_start,
-                    *(item.hours[0].start for item in solar.histories.values() if item.hours),
+                    solar.weather_history_start(datetime.now(UTC)),
                 )
                 if instant is not None
             ),

@@ -27,6 +27,7 @@ from open_energy_planner.demand.calculation.model import (
 from open_energy_planner.demand.reconstruction import DemandReconstructor
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.demand.wire import forecast_document, forecast_window
+from open_energy_planner.forecast_selection.device_history import REPLAY_METER_HISTORY_DAYS
 from open_energy_planner.history.importer import HistoryImport
 from open_energy_planner.history.model import EnergyHistory
 from open_energy_planner.history.storage import HistoryArchive
@@ -85,7 +86,9 @@ class ConsumerForecasts:
                 self.selected = parse_selection(documents.read(CONSUMER_SETTINGS_POINTER))
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "consumer_configuration_unreadable"
-        self.history_import = HistoryImport(HistoryArchive(documents), live=live_history)
+        self.history_import = HistoryImport(
+            HistoryArchive(documents), live=live_history, lookback_days=REPLAY_METER_HISTORY_DAYS
+        )
         self.history_import.restore(item["entity_id"] for item in self.selected)
         self.histories = self._restore_histories()
         self.failures.update(self.history_import.issues)

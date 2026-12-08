@@ -1,6 +1,7 @@
 """Exercise multi-year live Recorder history and compact source continuity."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,17 +22,18 @@ __all__ = ["archive"]
 
 ENTITY = "sensor.house"
 NOW = datetime(2026, 6, 5, tzinfo=UTC)
-FIRST = datetime(2023, 5, 1, tzinfo=UTC)
+FIRST = datetime(2025, 5, 17, tzinfo=UTC)
 
 
 def _history(first_total):
-    """Provide sparse but valid endpoints spanning three closed calendar years."""
+    """Provide accepted endpoints and two much older readings outside the learning window."""
     return CumulativeHistory(
         ENTITY,
         (
+            EnergyEndpoint(datetime(2015, 1, 1, tzinfo=UTC), 1.0),
+            EnergyEndpoint(datetime(2024, 3, 1, tzinfo=UTC), 30.0),
             EnergyEndpoint(FIRST, first_total),
             EnergyEndpoint(FIRST + timedelta(hours=1), 41.0),
-            EnergyEndpoint(datetime(2024, 3, 1, tzinfo=UTC), 80.0),
             EnergyEndpoint(datetime(2026, 5, 1, tzinfo=UTC), 130.0),
         ),
     )
@@ -60,15 +62,15 @@ def _live_runtime(archive):
     return DemandRuntime(store, live_history=True), documents
 
 
-def test_live_history_refetches_old_years_and_uses_corrected_recorder_values(archive):
+def test_live_history_refetches_needed_years_and_uses_corrected_recorder_values(archive):
     """A later Recorder cycle corrects an old year and restart has no permanent raw cache."""
     runtime, documents = _live_runtime(archive)
-    assert _transfer(runtime, _history(40.0), NOW) == [2023, 2024, 2025, 2026]
+    assert _transfer(runtime, _history(40.0), NOW) == [2025, 2026]
     assert runtime.histories[ENTITY].hours[0].total_kwh == 40.0
     before = runtime._recorder_model_version()
     assert _transfer(runtime, _history(40.5), NOW) == []
     following = NOW + timedelta(days=1)
-    assert _transfer(runtime, _history(40.5), following) == [2023, 2024, 2025, 2026]
+    assert _transfer(runtime, _history(40.5), following) == [2025, 2026]
     assert runtime.histories[ENTITY].hours[0].total_kwh == 40.5
     assert runtime._recorder_model_version() != before
     for prefix in ("history-import-", "household-history-cohort-"):
@@ -78,7 +80,7 @@ def test_live_history_refetches_old_years_and_uses_corrected_recorder_values(arc
     restarted = DemandRuntime(DemandStore(documents), live_history=True)
     assert restarted.histories == {}
     assert restarted.request(following)["basis"] == "energy_history_range"
-    assert _transfer(restarted, _history(40.5), following) == [2023, 2024, 2025, 2026]
+    assert _transfer(restarted, _history(40.5), following) == [2025, 2026]
     assert restarted.histories[ENTITY].hours[0].total_kwh == 40.5
     assert len(list(documents.iter_prefix("history-source-binding-"))) == 1
 
@@ -98,28 +100,70 @@ def test_live_history_rejects_replaced_meter_after_restart(archive):
 
 
 def test_solar_live_history_publishes_only_complete_source_refresh(archive):
-    """The live solar runtime accepts all years before using corrections and leaves no raw archive."""
+    """The live Solar runtime waits for the bounded cohort and publishes without copying meter rows."""
     from open_energy_planner.solar.runtime import SolarRuntime
     from open_energy_planner.solar.storage import SolarStore
     from tests.app.solar.history_support import chunk_report, discover, finish
-    from tests.app.solar.support import plant
+    from tests.app.solar.support import SITE, plant, weather
 
     engine, _ = archive
     documents = SqlDocuments(engine, "solar")
     store = SolarStore(documents)
     store.save(plant())
     runtime = SolarRuntime(store, live_history=True)
-    discover(runtime, NOW)
-    pending = runtime.request(NOW)
+    now = datetime(2026, 2, 15, tzinfo=UTC)
+    discover(runtime, now)
+    pending = runtime.request(now)
+    assert pending["import_year"] == 2025
+    assert now - datetime.fromisoformat(pending["start"]) < timedelta(days=65)
     report = chunk_report(pending)
-    runtime.receive(pending["version"], report.history, NOW, report=report)
+    runtime.receive(pending["version"], report.history, now, report=report)
     assert runtime.histories == {}
-    assert [request["import_year"] for request in finish(runtime, NOW)] == [2024, 2025, 2026]
-    assert len(runtime.histories["sensor.pv0"].hours) > 25_000
-    assert not list(documents.iter_prefix("history-import-"))
+    assert [request["import_year"] for request in finish(runtime, now)] == [2026]
+    assert len(runtime.histories["sensor.pv0"].hours) == 63 * 24
+    runtime.set_weather(SITE, weather(now))
+    assert runtime.install(runtime.build(runtime.job(now)), now)
+    assert documents.exists(f"forecast-{runtime.forecast.version}.json")
+    assert list(documents.iter_prefix("history-")) == list(
+        documents.iter_prefix("history-source-binding-")
+    )
     restarted = SolarRuntime(SolarStore(documents), live_history=True)
     assert restarted.histories == {}
     assert restarted.request(NOW)["basis"] == "solar_history_range"
+
+
+def test_solar_live_releases_extended_trend_window_after_fit(archive):
+    """Expand for the trend only with matching original weather, then release the older hours."""
+    from open_energy_planner.solar.runtime import SolarRuntime
+    from open_energy_planner.solar.storage import SolarStore
+    from tests.app.solar.history_support import discover, finish
+    from tests.app.solar.support import plant
+
+    engine, _ = archive
+    documents = SqlDocuments(engine, "solar")
+    store = SolarStore(documents)
+    config = plant()
+    store.save(config)
+    runtime = SolarRuntime(store, live_history=True)
+    discover(runtime, NOW, first="2015-01-01T00:00:00+00:00")
+    finish(runtime, NOW)
+    entity = config.sources[0].entity_id
+    assert len(runtime.histories[entity].hours) == 63 * 24
+    floor = runtime.weather_history_start(NOW)
+    runtime.location, runtime.weather = True, (True,)
+    runtime.forecast_runs = (SimpleNamespace(initialized_at=floor),)
+    requests = finish(runtime, NOW)
+    assert 4 <= len(requests) <= 5
+    assert datetime.fromisoformat(requests[0]["start"]) >= floor - timedelta(days=2)
+    assert len(runtime.histories[entity].hours) > timedelta(days=365 * 4).days * 24
+    runtime.location = None
+
+    result = (runtime.key(NOW), None, (), None, None, {}, {}, {config.sources[0].source_id: True})
+    assert runtime.install(result, NOW)
+    assert len(runtime.histories[entity].hours) <= 64 * 24
+    assert not runtime.history_import.store.documents.values
+    assert runtime.request(NOW) is None
+    assert runtime.request(NOW + timedelta(days=1))["basis"] == "solar_history_range"
 
 
 def test_individual_consumer_live_history_is_not_persisted(archive):

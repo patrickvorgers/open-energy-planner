@@ -944,10 +944,16 @@ The cohort hash still distinguishes an explicitly configured learning start.
 During upgrade the importer can read the legacy manifest for source identity
 without reading any archived hourly values. Legacy rows remain readable for
 historical compatibility and are not rewritten on startup. A new live process
-discovers currently available HA history and fills its working set again.
+discovers monthly availability and fills only the current working window.
+Household and individual-consumer replay use 394 days. Solar normally uses
+63 days and releases the extended trend window after fitting when matching
+original weather permits an extended fit. Live Solar issues keep provenance
+digests without writing copies of meter rows under `history-<sha256>.json`.
+The schema version stays at 1.
 
-The existing HA request bridge reads each annual range in bounded transfers,
-including closed years. The next UTC input cycle refreshes those ranges once
+The existing HA request bridge reads only selected annual ranges in bounded
+transfers, including the relevant parts of closed years. The next UTC input cycle
+refreshes those ranges once
 when the learning request path is active. A fresh request carries
 `refresh_through`, the shared UTC cycle boundary used in its request digest.
 Only a complete refreshed source cohort becomes active. Corrections from the
@@ -2000,7 +2006,7 @@ scores are derived read results in kWh or percent, not stored as measurements.
 These documents participate in all four backend persistence/migration contracts
 without new SQL columns, tables, indexes, relationships or external stores.
 
-The existing `demand` document namespace additionally owns `quality-history-<binding-sha256>-YYYY-MM-DD.json` daily pointers. A pointer contains `block`, `received_at` and `request`. The binding hashes `entity_id`, HA registry `device_id` and source `unit`. `quality-block-<sha256>.json` is immutable and contains `entity_id` plus `hours`, tuples of UTC hour start, cumulative normalized kWh and meter kWh. `quality-receipt-<sha256>.json` retains each admitted pointer revision. Requests retain source, UTC start/end, configuration binding and request version. Daily addressing uses the existing unique namespace/name key. Receipt admission reads the affected daily pointers and their original blocks in bounded batches within the same transaction that installs the replacement. No global listing or new SQL index is required.
+The existing `demand` document namespace additionally owns `quality-history-<binding-sha256>-YYYY-MM-DD.json` daily pointers. A pointer contains `block`, `received_at` and `request`. The binding hashes `entity_id`, HA registry `device_id` and source `unit`. `quality-block-<sha256>.json` is immutable and contains `entity_id` plus `hours`, tuples of UTC hour start, cumulative normalized kWh and meter kWh. The day pointer retains the current receipt. Standalone `quality-receipt-<sha256>.json` documents were legacy duplicate receipts and have no runtime reader. Requests retain source, UTC start/end, configuration binding and request version. Daily addressing uses the existing unique namespace/name key. Receipt admission reads the affected daily pointers and their original blocks in bounded batches within the same transaction that installs the replacement. No global listing or new SQL index is required.
 
 The same namespace owns immutable `quality-components-<household-forecast-version>.json` references to the same-issue individual composite forecast archive. This preserves component evidence when a different household model was selected. Existing forecast documents remain the prediction authority.
 

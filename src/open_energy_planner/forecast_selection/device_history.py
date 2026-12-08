@@ -38,6 +38,8 @@ REPLAY_WEEKEND_DAYS_PER_SEASON = 2
 REPLAY_SEASONS = ("winter", "spring", "summer", "autumn")
 REPLAY_CALENDAR_LEAD_HOURS = 12
 REPLAY_WEATHER_HISTORY_DAYS = 366
+# The oldest replay origin still needs a minimum fitting period and a local-day boundary.
+REPLAY_METER_HISTORY_DAYS = REPLAY_HISTORY_DAYS + MIN_RIDGE_TRAINING_DAYS + 2
 REPLAY_POLICY = "device-chronological-weather-replay-v1"
 _LOGGER = logging.getLogger(__name__)
 _REPLAY_LOGS = WeakKeyDictionary()

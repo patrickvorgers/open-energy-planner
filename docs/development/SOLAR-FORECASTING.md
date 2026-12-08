@@ -220,18 +220,20 @@ without technical-detail disclosures. Authenticated API diagnostics remain avail
 
 ### Historical measurement and weather coverage
 
-The integration discovers each selected source's earliest available Recorder
-month, then imports all available calendar years in bounded annual requests.
-The monthly availability boundary is coarse metadata, not proof of the first
-complete hourly measurement. Each annual request remains bounded to 367 days
-and the shared 9,000-hour wire limit. It includes the preceding cumulative
-endpoint needed for the first hourly delta. The aggregate has no fixed year-count
-cutoff. Empty years retain explicit completed transfer coverage without hiding
-later years or inventing zero production.
+The integration discovers the earliest Recorder month as availability metadata.
+For routine learning, OEP requests 63 days of completed hours. This includes
+training, validation and the oldest scheduled replay origin. The seasonal trend
+can extend this window to cover the earliest replay fit, eight completed
+calendar quarters and the two earlier years required for training. OEP requests
+the extended meter window when the available Recorder history and original
+forecast weather can cover it and releases the older hours after the fit.
+Each transfer remains limited to 367 days and 9,000 endpoints, including the
+cumulative predecessor needed for the first delta. Missing hours remain gaps.
 
-Live annual chunks are held in memory. The app persists only the Recorder
-meter identity, source and original unit. Restart requests each available
-range again. The open and closed years are refreshed once per UTC input cycle.
+The app persists the Recorder identity and the issued forecasts, weather,
+trained models and validation results. Live forecast publication also keeps
+the measurement digest for provenance. Raw Recorder learning hours are
+requested again for the next UTC input cycle or after restart.
 The hourly production target is the difference between successive
 Recorder `statistics.sum` values. Physical `statistics.state` can reset or be
 unavailable without invalidating a usable sum.

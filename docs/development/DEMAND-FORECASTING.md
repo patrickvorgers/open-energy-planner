@@ -124,14 +124,16 @@ cache fault. Missing or partial sources do not establish a new cohort.
 
 Demand and selected consumers use the same history-owned importer as Solar.
 Recorder monthly discovery starts at 1970 and identifies the first available
-month. Live Home Assistant mode requests all available years in bounded annual
-transfers. Every hourly response remains limited to 367 days and 9000 endpoints.
-The app rechecks availability and closed years once per UTC input cycle.
+month. Live Home Assistant mode reads the last 394 days for household and
+individual-consumer learning. The 364-day replay range includes 28 earlier
+training days and two days for local cutoffs. Transfers remain limited to
+367 days and 9,000 endpoints each. The app revisits only this window on each
+UTC input cycle.
 Empty years, missing hours and source resets never become zero measurements.
 
 A gap-spanning cumulative jump at the first returned endpoint is omitted.
 The next contiguous one-hour difference is usable. A gap does not discard the
-remaining year. Model fitting uses every usable supplied year. Temperature
+remaining range. Model fitting uses every usable sample inside its window. Temperature
 history extends to the oldest loaded household or consumer measurement, using
 bounded annual provider requests. Retrieved weather retains its actual receipt
 as `known_at`. It cannot establish knowledge at an earlier decision time.
@@ -145,8 +147,8 @@ The live importer retains only the working cohort and the last accepted cohort
 in memory. A complete replacement may accept changed sums from the same
 Recorder identity. A new accepted evidence version permits a new model fit,
 including on the same local calendar day. A changed meter identity cannot
-silently replace the original. Restart requests the original data again from
-Home Assistant. Existing archived evidence is still readable through the
+silently replace the original. After restart the configured learners request
+only their current windows from Home Assistant. Existing archived evidence is still readable through the
 legacy archive representation.
 
 Demand history parsing, archive work and configuration history restoration run

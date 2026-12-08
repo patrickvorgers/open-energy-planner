@@ -103,13 +103,11 @@ class HistoryArchive:
         return days
 
     def _write_day(self, name, block, receipt, retained_blocks):
-        """Publish the immutable replacement block and its receipt before the current pointer."""
+        """Publish the immutable replacement block and retain its receipt in the day pointer."""
         block_name = "quality-block-" + digest(block) + ".json"
         if block_name not in retained_blocks and not self.documents.exists(block_name):
             self.documents.write(block_name, block)
-        receipt = {"block": block_name, **receipt}
-        self.documents.write("quality-receipt-" + digest(receipt) + ".json", receipt)
-        self.documents.write(name, receipt)
+        self.documents.write(name, {"block": block_name, **receipt})
 
     def read(self, binding, start, end):
         """Read only requested days and contiguous cumulative endpoints. No interpolation or zero filling."""

@@ -64,8 +64,8 @@ Unreliable history can be excluded from training without changing Home Assistant
 
 Solar forecasts combine the configured arrays, their orientation and tilt, inverter limits and weather inputs. Review these under **Settings > Installation > Solar production**.
 
-Stored solar measurements and weather history survive restarts. The active solar
-forecast is recalculated after startup. **Solar forecast is updating** means that
+Issued solar forecasts, models and weather history survive restarts. OEP
+recalculates the active solar forecast after startup. **Solar forecast is updating** means that
 forecast inputs are available and calculation is running. It does not mean the
 stored data is missing. Missing or expired weather and failed forecast updates
 have separate explanations. Planning still requires a valid, current forecast,
@@ -84,27 +84,18 @@ eligible sources using forecast accuracy. ML can establish eligibility from a
 historical forecast backtest or from predictions saved before later measurements.
 Insufficient or unproven learning keeps PVWatts available.
 
-OEP requests available historical solar and consumption figures from Home
-Assistant in bounded annual ranges. It keeps the working measurements in
-memory and refreshes the available years for the next daily input cycle.
-Corrected Home Assistant statistics feed new model fits after a complete
-refresh. After an OEP restart, history becomes available as Home Assistant
-answers those requests. Earlier issued forecasts and finalized Savings keep
-their original evidence.
+OEP requests solar and consumption measurements from Home Assistant as needed.
+Household and individual-consumer learning use about 13 months. Solar normally
+uses 63 days. It requests a longer window for seasonal trend fitting when both
+Recorder data and original weather forecasts cover that period, then releases
+the older measurements. Corrections enter new model fits after a complete
+refresh. After restart, OEP requests the current windows. Earlier forecasts,
+Forecast Quality measurements, cycle evidence and finalized Savings keep
+their own records.
 
-Solar learning uses the available production years from Home Assistant and
-pairs usable measurements with archived ECMWF IFS weather forecasts. The live
-PVWatts and ML service also uses ECMWF IFS, choosing the newest available run.
-The individual transfers are bounded,
-but the combined training history is not restricted to one year. Missing
-readings or weather still reduce the usable coverage. Existing history can
-already satisfy training and historical accuracy requirements. Importing several years does not require
-waiting those years again.
-
-The archived forecasts currently start in 2024, so older production readings
-remain stored without being paired with reanalysis for training. Reanalysis
-describes reconstructed weather rather than a forecast. It cannot substitute
-for missing historical forecasts.
+Solar learning pairs measurements with archived ECMWF IFS forecasts. Those
+forecasts are available from 2024. The live PVWatts and ML service uses the newest
+available IFS run. Missing readings or original runs reduce usable coverage.
 
 Training and validation measurements all count equally. When several archived
 weather forecasts predict the same production hour, their samples share that
@@ -124,13 +115,13 @@ this optional trend even when ordinary ML can train and pass its accuracy test.
 After replacing panels, changing the meter or another fundamental installation
 change, optionally set **Learning data from** for that solar source under
 **Settings > Installation > Solar production**. The selected date starts at
-midnight in Home Assistant time. Earlier history remains stored but no longer
+midnight in Home Assistant time. Earlier history remains available in Home Assistant but no longer
 trains or validates that source. Future dates are not accepted. Leave it empty to
-use all otherwise eligible history. This is separate from the curtailment
+use the otherwise eligible learning window. This is separate from the curtailment
 feedback described below.
 Saving a different date starts a separate history import for that production
 regime. A replacement meter can establish its own statistics identity without
-rewriting earlier evidence. Clearing the date restores the original history
+rewriting earlier evidence. Clearing the date restores the default learning window
 selection, including any unresolved continuity issue. The first learning hour
 must start at or after the boundary.
 
