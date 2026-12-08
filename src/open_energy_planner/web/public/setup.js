@@ -756,6 +756,11 @@ function refreshHybridConnections() {
 
 let connectionCheckRead;
 
+/** Keep the standard setup landing and allow a direct link to diagnostics. */
+function initialInstallationArea() {
+    return layout.wizard || location.hash === "#connection-check" ? -1 : 0;
+}
+
 /** Refresh diagnostics independently of discovery and saved/editor state. */
 async function loadConnectionCheck() {
     connectionCheckRead?.abort();
@@ -1087,8 +1092,7 @@ function loadConfirmedInstallation(catalogue, discard) {
     $("strategy-settings").hidden = false;
     const keepArea = layout.ready && !layout.wizard;
     layout.loaded(config, true, discard);
-    const linkedCheck = location.hash === "#connection-check";
-    showStep(keepArea || layout.area >= 4 ? layout.area : layout.wizard || linkedCheck ? -1 : 0);
+    showStep(keepArea || layout.area >= 4 ? layout.area : initialInstallationArea());
     installationBaseline = JSON.stringify(installationValues());
     if (!saveState.ready) saveState.loaded();
     installationReady = true;

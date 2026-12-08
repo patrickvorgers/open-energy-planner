@@ -139,22 +139,27 @@ function metric(label, value) {
     return node;
 }
 
-function planCard(plan, battery, connection, name) {
+/** Use archived prices for the current interval and the next scheduled discharge. */
+function decisionPrices(plan, battery, checkedAt) {
     const intervals = plan.input_snapshot?.problem?.intervals || [];
-    const now = Date.parse(connection.checked_at);
+    const now = Date.parse(checkedAt);
     const discharge = nextDischarge(plan, battery.id, now);
-    const interval = intervalAt(intervals, now);
-    const later = discharge && intervalAt(intervals, Date.parse(discharge.start));
-    const lowerImportRate = interval?.buy_price != null && later?.buy_price != null && interval.buy_price < later.buy_price;
+    const current = intervalAt(intervals, now)?.buy_price;
+    const later = discharge && intervalAt(intervals, Date.parse(discharge.start))?.buy_price;
+    const metrics = textElement("dl", "", "battery-decision-metrics");
+    const rateUnit = plan.currency ? plan.currency + "/kWh" : "per kWh";
+    if (current != null) metrics.append(metric("Import price now", `${money(current)} ${rateUnit}`));
+    if (later != null) metrics.append(metric("Import price at next discharge", `${money(later)} ${rateUnit}`));
+    if (discharge) metrics.append(metric("Next planned discharge", when(discharge.start)));
+    return {metrics, discharge, lowerImportRate: current != null && later != null && current < later};
+}
+
+/** Assemble the current intent, its supporting prices, and independent observation evidence. */
+function planCard(plan, battery, connection, name) {
+    const {metrics, discharge, lowerImportRate} = decisionPrices(plan, battery, connection.checked_at);
     const [title, reason] = batteryIntent(battery.command, discharge, lowerImportRate);
     const card = textElement("article", "", "chart-card battery-decision-card");
-    card.append(textElement("h2", title), textElement("p", `${name}: ${clock(connection.interval.start)}–${clock(connection.interval.end)}`, "muted"), textElement("p", reason));
-    const metrics = textElement("dl", "", "battery-decision-metrics");
-    const currency = plan.input_snapshot?.problem?.currency || "EUR";
-    if (interval?.buy_price != null) metrics.append(metric("Import price now", `${money(interval.buy_price)} ${currency}/kWh`));
-    if (later?.buy_price != null) metrics.append(metric("Import price at next discharge", `${money(later.buy_price)} ${currency}/kWh`));
-    if (discharge) metrics.append(metric("Next planned discharge", when(discharge.start)));
-    card.append(metrics);
+    card.append(textElement("h2", title), textElement("p", `${name}: ${clock(connection.interval.start)}–${clock(connection.interval.end)}`, "muted"), textElement("p", reason), metrics);
     const details = textElement("details", "");
     details.append(textElement("summary", "View plan details"), textElement("p", commandText(battery.command)));
     if (battery.readings.power) details.append(textElement("p", `${readingText(battery.readings.power, "discharge", "charge")}. ${readingTime(battery.readings.power)}`));

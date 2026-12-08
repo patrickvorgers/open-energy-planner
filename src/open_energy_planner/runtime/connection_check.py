@@ -72,11 +72,11 @@ def _power_result(readings, target, since):
     return "matches" if abs(actual - target) <= POWER_COMPARISON_TOLERANCE_W else "differs"
 
 
-def _battery_result(command, readings, grid, since, acknowledged):
+def _battery_result(command, readings, grid, since):
     """Keep acknowledgement, battery power, and shared grid evidence independent."""
     if not command:
         return "no_target"
-    if not acknowledged:
+    if since is None:
         return "unverified"
     if command["mode"] == "follow_grid_target":
         result = _power_result(grid, 0, since)
@@ -97,7 +97,7 @@ def _battery_rows(readings, step, plan, acknowledged):
     commands = step["devices"] if step else {}
     since = (
         max(datetime.fromisoformat(step["start"]), datetime.fromisoformat(plan["generated_at"]))
-        if step
+        if step and acknowledged
         else None
     )
     return grid, [
@@ -105,7 +105,7 @@ def _battery_rows(readings, step, plan, acknowledged):
             "id": identity,
             "readings": sensors,
             "command": command,
-            "response": _battery_result(command, sensors, grid, since, acknowledged),
+            "response": _battery_result(command, sensors, grid, since),
         }
         for identity, sensors in batteries.items()
         if (command := commands.get(identity)) is None or command.get("kind") == "battery"
