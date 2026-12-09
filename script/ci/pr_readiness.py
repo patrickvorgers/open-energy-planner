@@ -123,6 +123,11 @@ class _FormalReviewHistory:
         self.historical_objection = False
 
     def _accept_reviewers(self, rows, head):
+        """Record distinct review and actor identities across pages.
+
+        Accept a change request during reassessment only when its reviewed
+        revision and submission time establish that it is historical.
+        """
         if not isinstance(rows, list) or len(rows) > 100:
             raise VerificationError("Invalid formal review evidence")
         for review in rows:
