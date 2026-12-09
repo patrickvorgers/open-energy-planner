@@ -102,8 +102,8 @@ class ThermalService:
         self.source_modes = {}
         self.source_mode_history = {}
         self._restore_room_history()
-        self._restore_room_exclusions()
         self._restore_configuration()
+        self._restore_room_exclusions()
         self._restore_source_modes()
 
     def _restore_room_history(self):
@@ -124,7 +124,11 @@ class ThermalService:
                 }
         except (AttributeError, OSError, TypeError, ValueError, OverflowError):
             hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-            self.room_exclusions = dict.fromkeys(self.room_history, hour)
+            self.room_exclusions = {
+                self.room_history_id(application): hour
+                for application in self.state.get("applications", [])
+                if application["kind"] == ApplicationKind.SPACE_HEATING
+            }
             LOGGER.warning("Buffer transition hours unreadable. Skipping the current room sample")
 
     def _restore_configuration(self):
