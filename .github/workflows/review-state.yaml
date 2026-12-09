@@ -1,4 +1,8 @@
 name: Formal review state (trusted main)
+run-name: >-
+  ${{ inputs.owner_review_exception_reason &&
+      format('Owner review exception for PR {0} at {1} on {2}', inputs.pull_request, inputs.expected_head, inputs.expected_base)
+      || 'Formal review state (trusted main)' }}
 on:
   workflow_dispatch:
     inputs:
@@ -14,9 +18,14 @@ on:
         description: Frozen main base SHA
         required: true
         type: string
+      owner_review_exception_reason:
+        description: Repository owner only. Reason for using candidate CI without a completed provider review.
+        required: false
+        type: string
 
 permissions:
   contents: read
+  actions: read
   checks: read
   pull-requests: read
 

@@ -6,15 +6,21 @@ findings. A successful snapshot does not replace the expected-head merge guard.
 """
 
 import json
+from html import escape
 from os import environ
 from pathlib import Path
 
 from script.ci.check_ci_candidate import (
+    OWNER_REVIEW_ACCOUNT_ID,
+    OWNER_REVIEW_REPOSITORY,
+    OWNER_REVIEW_REPOSITORY_ID,
+    OWNER_REVIEW_WORKFLOW,
+    changed_files,
     current_checks,
-    require_automated_review,
     require_included_base,
     require_prerequisites,
     require_repowise_disposition,
+    require_review_evidence,
     require_unchanged_repowise_scan,
     review_comments,
 )
@@ -22,7 +28,7 @@ from script.ci.check_commit_signatures import GitHub, VerificationError, sha
 from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
 
 
-def check(repository, number, head, base, client):
+def check(repository, number, head, base, client, *, granting_exception=False):
     """Recheck a frozen open PR without changing readiness, reviews, comments or CI.
 
     The formal-review reader checks live head/base on every page. Repeat it after
@@ -41,7 +47,10 @@ def check(repository, number, head, base, client):
     require_prerequisites(checks)
     accepted_scan = None
     if current.get("user", {}).get("login") != "dependabot[bot]":
-        require_automated_review(checks, repository, number, head, client)
+        if granting_exception:
+            changed_files(repository, number, current, client)
+        else:
+            require_review_evidence(checks, repository, number, head, base, client)
         accepted_scan = require_repowise_disposition(
             checks,
             review_comments(repository, number, client),
@@ -67,6 +76,61 @@ def _require_open_main_revision(current, repository, head, base):
         raise VerificationError("Review-state check requires the frozen open PR against main")
 
 
+def _owner_exception_reason(event, repository, inputs, number, base):
+    """Authorize only the configured owner, on the original trusted-main dispatch attempt."""
+    reason = inputs.get("owner_review_exception_reason", "")
+    if not reason:
+        return ""
+    sender = event.get("sender")
+    if (
+        environ.get("GITHUB_ACTOR_ID") != str(OWNER_REVIEW_ACCOUNT_ID)
+        or environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or not isinstance(sender, dict)
+        or sender.get("id") != OWNER_REVIEW_ACCOUNT_ID
+        or event["repository"].get("id") != OWNER_REVIEW_REPOSITORY_ID
+        or environ.get("GITHUB_WORKFLOW_REF")
+        != f"{repository}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main"
+    ):
+        raise VerificationError("Only the repository owner can dispatch a review exception")
+    if (
+        not isinstance(reason, str)
+        or not 1 <= len(reason.strip()) <= 500
+        or reason.splitlines() != [reason]
+    ):
+        raise VerificationError("Provide a one-line reason of at most 500 characters")
+    if inputs["pull_request"] != str(number) or environ["GITHUB_SHA"] != base:
+        raise VerificationError(
+            "Dispatch the exception on the exact current main revision and PR number"
+        )
+    return reason.strip()
+
+
+def _write_summary(number, head, base, reason):
+    """Audit the reason in Actions without publishing an approval or changing PR state."""
+    header = f"PR: {number}\n\nHead: `{head}`\n\nBase: `{base}`\n\n"
+    lines = (
+        "No outstanding formal change requests or unresolved threads were found. "
+        "Current-head prerequisites and applicable RepoWise disposition passed. "
+        "The operator must still evaluate every finding, including outside-diff findings. "
+        "No review was dismissed and no approval was created. "
+        "Recheck immediately before Ready and before merge. "
+    )
+    if reason:
+        contents = (
+            f"## Owner review exception\n\n{header}Owner account ID: `{OWNER_REVIEW_ACCOUNT_ID}`\n\n"
+            f"Reason: <code>{escape(reason)}</code>\n\n{lines}"
+            "The exact revision may request candidate CI without provider completion. "
+            "A successful candidate remains required before merge.\n"
+        )
+    else:
+        contents = (
+            f"## Review-state snapshot\n\n{header}{lines}"
+            "Current-head provider completion or an owner review exception was verified when applicable. "
+            "This snapshot is not candidate or merge evidence.\n"
+        )
+    Path(environ["GITHUB_STEP_SUMMARY"]).write_text(contents, encoding="utf-8")
+
+
 def main():
     """Accept only an explicit trusted-main dispatch, using a read-only workflow token."""
     try:
@@ -75,7 +139,7 @@ def main():
         if (
             environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
             or environ.get("GITHUB_REF") != "refs/heads/main"
-            or repository != "patrickvorgers/open-energy-planner"
+            or repository != OWNER_REVIEW_REPOSITORY
             or event["repository"]["full_name"] != repository
             or event["repository"]["default_branch"] != "main"
         ):
@@ -84,17 +148,13 @@ def main():
         inputs = event["inputs"]
         number = int(inputs["pull_request"])
         head, base = sha(inputs["expected_head"]), sha(inputs["expected_base"])
-        check(repository, number, head, base, GitHub(environ["GITHUB_TOKEN"]))
-        Path(environ["GITHUB_STEP_SUMMARY"]).write_text(
-            f"## Review-state snapshot\n\nPR: {number}\n\nHead: `{head}`\n\nBase: `{base}`\n\n"
-            "No outstanding formal change requests or unresolved threads were found. "
-            "Current-head prerequisites, provider completion and applicable RepoWise disposition passed. "
-            "The operator must still evaluate every finding, including outside-diff findings. "
-            "No review was dismissed and no approval was created. "
-            "Recheck immediately before Ready and before merge. "
-            "This snapshot is not candidate or merge evidence.\n",
-            encoding="utf-8",
-        )
+        reason = _owner_exception_reason(event, repository, inputs, number, base)
+        client = GitHub(environ["GITHUB_TOKEN"])
+        if reason:
+            check(repository, number, head, base, client, granting_exception=True)
+        else:
+            check(repository, number, head, base, client)
+        _write_summary(number, head, base, reason)
     except VerificationError as error:
         print(f"Review-state check failed: {error}. No review or PR state was changed.")
         return 1

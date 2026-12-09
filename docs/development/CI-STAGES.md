@@ -629,7 +629,31 @@ The review check proves review completion, and thread resolution proves
 acknowledgement. Neither proves semantic correctness. Choosing Ready attests that
 the operator evaluated and addressed all findings, including outside-diff
 comments without a resolution flag. Inspect them again before merging. Historical
-resolved comments are allowed. A completed current-head review is always required, including when it produces no comments.
+resolved comments are allowed. Use a completed current-head provider review, including when it produces no comments, or the owner-only exception below.
+
+### Owner-only review exception
+
+Use this route when a review provider cannot finish and the repository owner
+has evaluated all available findings. Dispatch the exception yourself. Coding
+agents must leave the exception field empty. Open **Actions → Formal review state
+(trusted main) → Run workflow** on `main`. Fill in the PR number and both current
+SHAs. In **Owner review exception reason**, enter one public line explaining
+the exception. Only the repository owner's configured GitHub account ID
+(`10108665`, `patrickvorgers`) can authorize it. A rerun cannot authorize an
+exception. Leave the reason empty to run the ordinary review-state check.
+
+The trusted workflow records the reason in the run summary. Candidate admission
+and the final review-state check verify the successful original dispatch through
+the GitHub Actions API. The evidence binds the repository, workflow, owner, PR,
+head and base. A changed head or base needs a new review or a new exception.
+PR comments and labels cannot authorize an exception.
+
+The exception satisfies only the completed-provider-review requirement. The
+ordinary Ready or `ci: run` route still checks the exact RepoWise disposition,
+Quick checks, verified commits, CodeQL, formal objections and unresolved
+threads. Candidate CI must pass before the owner can merge. The workflow never
+marks the PR Ready, starts a candidate, submits a review or modifies branch
+protection. Use the usual pre-merge snapshot with the reason field empty.
 
 ### Formal change requests and individual recovery
 
@@ -1211,7 +1235,7 @@ Both literal and unresolved plugin declarations are rejected rather than assumin
 ordinary imports cover pytest's separate loading mechanism. Wildcard imports
 also retain full validation because their exported bindings are not classified.
 Static import analysis is conservative coverage evidence, not a proof that a
-changed expectation is correct. Latest-head review remains mandatory.
+changed expectation is correct. Require current review evidence or the owner-only exception.
 
 | Complete change | Candidate and main policy |
 | --- | --- |
