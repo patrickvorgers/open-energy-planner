@@ -841,21 +841,28 @@ def _require_fallback_route(evidence, request):
     """Verify the prior result and preserve evidence for every provider bypassed by a pause."""
     if not request.fallback:
         return
+    _require_terminal_fallback_check(evidence.checks, request)
+    _require_no_overlapping_provider(evidence, request)
+
+
+def _require_terminal_fallback_check(checks, request):
+    """Revalidate an authenticated terminal check when no reply authorized the transition."""
+    if request.credit_reply is not None or request.availability_reply is not None:
+        return
     phase = request.previous_phase
-    if request.credit_reply is None and request.availability_reply is None:
-        name, check = _terminal_provider_check(evidence.checks, phase, request.previous_checks)
-        if check is None or _terminal_fallback_target(phase, name, check) != request.target:
-            raise VerificationError(f"{name} timeout or failure evidence changed before fallback")
-    if phase in {"quota", "coderabbit"} and request.target != "kody":
-        kody_request_command(evidence.checks)
+    name, check = _terminal_provider_check(checks, phase, request.previous_checks)
+    if check is None or _terminal_fallback_target(phase, name, check) != request.target:
+        raise VerificationError(f"{name} timeout or failure evidence changed before fallback")
+
+
+def _require_no_overlapping_provider(evidence, request):
+    """Account for existing provider evidence even when a pause skips new requests."""
+    phase = request.previous_phase
+    if phase in {"quota", "coderabbit"}:
+        if request.target != "kody":
+            kody_request_command(evidence.checks)
         _require_no_provider_marker(evidence.comments, "kody", request.head)
-    if request.target == "kody":
-        _require_no_provider_marker(evidence.comments, "kody", request.head)
-    if request.target == "greptile" and any(
-        row.get("app", {}).get("id") == GREPTILE_APP_ID for row in evidence.checks
-    ):
-        raise VerificationError("Greptile already has check evidence for this revision")
-    if request.target == "codex" and phase != "greptile":
+    if request.target != "kody" and phase != "greptile":
         if any(row.get("app", {}).get("id") == GREPTILE_APP_ID for row in evidence.checks):
             raise VerificationError("Greptile already has check evidence for this revision")
         _require_no_provider_marker(evidence.comments, "greptile", request.head)
