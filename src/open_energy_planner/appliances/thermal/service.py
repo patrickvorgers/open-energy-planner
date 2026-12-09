@@ -523,10 +523,7 @@ class ThermalService:
             now,
             full_load_power_w=power,
         )
-        if model and (
-            freeze
-            or (buffer is not None and self._unusable_buffer_archive(key, room_identity, now))
-        ):
+        if model and (freeze or self._unusable_buffer_archive(key, room_identity, now)):
             with self.documents.transaction():
                 self.documents.write(
                     key,

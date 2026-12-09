@@ -926,7 +926,10 @@ def _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved):
     )
 
 
-def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(service):
+@pytest.mark.parametrize("remove_buffer", [False, True])
+def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(
+    service, remove_buffer
+):
     """Select the actual COP inputs and archive a guarded command through the real planner."""
     from custom_components.open_energy_planner.protocol import Plan
     from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -1055,7 +1058,11 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     archived = restored.documents.read(calibration_key)
     restored.documents.write(calibration_key, {**archived, "binding": "another-room"})
     assert not restored.prepare(current, demand, NOW, "Europe/Amsterdam").problem.thermal_work
-    room["buffer"]["enabled"] = False
+    buffer_settings = room["buffer"]
+    if remove_buffer:
+        del room["buffer"]
+    else:
+        buffer_settings["enabled"] = False
     room["sources"][0]["full_load_power_w"] = 1000
     restored.configure(config, metadata)
     restored.room_history[binding] = indoor
@@ -1077,7 +1084,7 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     ).problem.thermal_work
     assert ordinary_work.buffer is None
     assert restored.documents.read(calibration_key)["binding"] == binding
-    room["buffer"]["enabled"] = True
+    room["buffer"] = {**buffer_settings, "enabled": True}
     restored.configure(config, metadata)
     restored.receive({**incoming, "configuration_version": restored.configuration_version}, NOW)
     (recovered_work,) = restored.prepare(

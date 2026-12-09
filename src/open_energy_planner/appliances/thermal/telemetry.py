@@ -131,6 +131,7 @@ def updated_room_exclusions(previous, before, after, now):
     """Mark the UTC hour when an existing room's buffer permission changes."""
 
     def enabled_bindings(configuration):
+        """Use thermostat and source identities to identify excluded transition hours."""
         return {
             room_history_id(row)
             for row in configuration.get("applications", [])
