@@ -14,6 +14,7 @@ from tests.frontend.browser.helpers import (
     discover,
     edit_price_rule,
     finish,
+    fit_desktop_sidebar_for_capture,
     installation_area,
     read_settings,
 )
@@ -50,6 +51,7 @@ def capture(page, name, selector=None):
                     "(bar, previous) => bar.style.visibility = previous", visibility
                 )
     else:
+        fit_desktop_sidebar_for_capture(page)
         page.screenshot(path=path, full_page=True)
 
 
@@ -410,7 +412,7 @@ def test_documentation_zonneplan_contract_shows_daylight_bonus(app_page):
     summary = page.locator("#contract-summary")
     expect(summary).to_contain_text(place["name"])
     expect(summary).to_contain_text("7,500.00 kWh")
-    capture(page, "contract-zonneplan", ".contract-paper")
+    capture(page, "contract-zonneplan")
 
 
 def test_documentation_quality_shows_complete_nonconstant_hourly_comparison(app_page):

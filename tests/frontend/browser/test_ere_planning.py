@@ -266,7 +266,9 @@ def test_price_inputs_show_bonus_and_ere_together(app_page):
                     && series[index].data.some(point => point.y > 0);
             };
             const car = series.find(dataset => dataset.label === "Example car: SoC");
+            const soc = series.filter(dataset => dataset.label.endsWith(": SoC"));
             return showsProduction("Solar production: AC") && showsProduction("Solar production: DC")
+                && soc.length === 2 && soc.some(dataset => dataset.label === "Example home battery: SoC")
                 && car.data.some(point => Math.abs(point.y - 90) < 0.01);
         }"""
     )

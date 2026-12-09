@@ -116,6 +116,11 @@ captions identify the examples as synthetic. Refresh affected images when a UI
 change makes the prose or screenshot disagree. Do not copy a CI delivery receipt
 or private installation capture into the site.
 
+For a full desktop app screenshot, fit the browser viewport to the content and
+the entire fixed sidebar before capturing. Check that the selected menu item,
+the destinations below it and the footer are visible. A component-only crop
+can omit the menu completely.
+
 Rebuild the site after copying images. Open the actual rendered article and
 verify the images load and remain readable. Keep their original aspect ratio.
 The publication boundary and browser checks protect inclusion and rendering,
@@ -162,8 +167,10 @@ check the screenshot alongside its source attribution.
 Use the same solved example for `planning-example.png` and
 `planning-mobile.png`. The fixture writes `optimizer-1280.png` and
 `optimizer-390.png` with the tooltip closed so the costs, energy chart, Price
-inputs and both conditional rates remain visible. Use the same desktop image
-in the repository README and on the documentation homepage. Use a 90.0%
+inputs and both conditional rates remain visible. Use one home battery
+in these introductory figures so the state-of-charge lines remain easy to
+follow. Use the same desktop image in the repository README and on the
+documentation homepage. Use a 90.0%
 departure target for the example EV and leave enough charging time for the
 solver to reach it. Keep the tooltip capture in the Planning guide.
 

@@ -12,6 +12,7 @@ from tests.frontend.browser.helpers import (
     TOKEN,
     connect,
     finish,
+    fit_desktop_sidebar_for_capture,
     grid,
     installation_area,
     read_settings,
@@ -75,6 +76,7 @@ def _capture(page, filename, locator=None):
     path = str(directory / f"{filename}-{page.viewport_size['width']}.png")
     if locator is None:
         page.evaluate("window.scrollTo(0, 0)")
+        fit_desktop_sidebar_for_capture(page)
         page.screenshot(path=path, full_page=True)
     else:
         locator.screenshot(

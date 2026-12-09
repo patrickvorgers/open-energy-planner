@@ -194,7 +194,7 @@ def _zonneplan_tariff(interval, market, version):
 
 def seed(directory, *, ere=False, zonneplan=False):
     """Preserve full solar/household variation and independently validate the solved flexible plan."""
-    seed_household(directory, two_batteries=zonneplan)
+    seed_household(directory, mixed_solar=zonneplan)
     repository = SqlPlanRepository(directory)
     try:
         original = repository.state["plan"]
