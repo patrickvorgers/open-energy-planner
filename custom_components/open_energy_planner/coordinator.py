@@ -224,7 +224,10 @@ class PlanCoordinator:
         if self.boundary_cancel:
             self.boundary_cancel()
             self.boundary_cancel = None
-        boundary = self.schedule.next_boundary(now)
+        from .thermal import next_buffer_boundary
+
+        boundaries = (self.schedule.next_boundary(now), next_buffer_boundary(self, now))
+        boundary = min((value for value in boundaries if value is not None), default=None)
         if boundary:
             self.boundary_cancel = async_track_point_in_utc_time(self.hass, self.refresh, boundary)
         self.watch_thermal()

@@ -1084,3 +1084,75 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
         current, demand, NOW, "Europe/Amsterdam"
     ).problem.thermal_work
     assert recovered_work.buffer is not None
+
+
+def test_buffer_transition_excludes_the_overlap_even_after_restart(service, monkeypatch):
+    """A buffer used within an hour cannot train the normal room response."""
+    from open_energy_planner.appliances.thermal import service as module
+
+    clock = SimpleNamespace(instant=NOW + timedelta(minutes=10))
+    monkeypatch.setattr(module, "datetime", SimpleNamespace(now=lambda _tz: clock.instant))
+    metadata = catalogue()
+    metadata["areas"] = [{"id": "room", "name": "Room"}]
+    metadata["entities"].extend(
+        [
+            {"entity_id": METER, "device_class": "energy", "unit": "kWh"},
+            {"entity_id": "climate.room"},
+            {"entity_id": "sensor.buffer_water", "device_class": "temperature", "unit": "°C"},
+        ]
+    )
+    metadata["suggestions"]["consumers"].append({"entity_id": METER, "upstream": None})
+    service.consumers.sync(metadata)
+    config, room = settings(), application()
+    room["buffer"] = {
+        "enabled": False,
+        "temperature_entity": "sensor.buffer_water",
+        "volume_litres": 500,
+        "minimum_c": 35,
+        "maximum_c": 55,
+        "ambient_c": 18,
+        "loss_w_per_c": 3,
+        "delivery_w": 3000,
+        "direct_cop": 3.5,
+        "charge_cop": 2.5,
+    }
+    config["applications"] = [room]
+    service.configure(config, metadata)
+
+    def capture(target, captured):
+        """Pass a real hourly direct-heating report through admission and persistence."""
+        target.receive(
+            {
+                "configuration_version": target.configuration_version,
+                "at": captured.isoformat(),
+                "readings": [],
+                "climate": [
+                    {
+                        "id": ROOM,
+                        "entity_id": "climate.room",
+                        "temperature_c": 20,
+                        "target_c": 20,
+                        "heat_mode": True,
+                        "observed_at": captured.isoformat(),
+                    }
+                ],
+            },
+            captured,
+        )
+
+    prior = NOW - timedelta(hours=1)
+    capture(service, prior)
+    capture(service, NOW)
+    binding = service.room_history_id(room)
+    assert set(service.room_history[binding]) == {prior, NOW}
+    room["buffer"]["enabled"] = True
+    service.configure(config, metadata)
+    clock.instant = NOW + timedelta(minutes=40)
+    room["buffer"]["enabled"] = False
+    service.configure(config, metadata)
+
+    restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    capture(restored, NOW + timedelta(minutes=1))
+    following = NOW + timedelta(hours=1)
+    capture(restored, following)
+    assert set(restored.room_history[binding]) == {prior, following}

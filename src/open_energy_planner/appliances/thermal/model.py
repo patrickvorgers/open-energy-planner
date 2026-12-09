@@ -48,7 +48,14 @@ class BufferMode(StrEnum):
 
 @dataclass(frozen=True)
 class BufferWork:
-    """A lumped store attached to one calibrated room and its existing heat pump."""
+    """A lumped water store attached to one calibrated room and its heat pump.
+
+    Temperatures are degrees Celsius and the water capacity is thermal kWh per
+    degree. Delivery is thermal watts and charging power is compressor electrical
+    watts. The dimensionless charge COP converts electrical input to buffer heat.
+    Direct COP converts buffer heat to equivalent electrical input by division
+    for the existing room model.
+    """
 
     initial_c: float
     minimum_c: float
@@ -77,7 +84,7 @@ class BufferWork:
 
 @dataclass(frozen=True)
 class BufferFlow:
-    """Record the selected mode and measured units needed for independent validation."""
+    """Record the designed mode, end water temperature in °C and delivered thermal kWh."""
 
     mode: BufferMode
     end_c: float

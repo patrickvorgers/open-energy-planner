@@ -1240,6 +1240,7 @@ def test_buffer_cop_capture_skips_unavailable_invalid_and_stale_sensors(tmp_path
 
 def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tmp_path):
     """Expose the current mode only while the matching plan and local sensor allow it."""
+    from custom_components.open_energy_planner.thermal import next_buffer_boundary
     from custom_components.open_energy_planner.thermal_controls import BufferTarget
 
     async def scenario():
@@ -1303,7 +1304,17 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             assert delivery.native_value == 1250
             assert command(data, "room") is False
             assert mode.native_value == "use_buffer"
-            assert expiry.native_value == boundary
+            report = hass.states.get("sensor.buffer_water")
+            measurement_expiry = report.last_reported + timedelta(minutes=5)
+            assert expiry.native_value == measurement_expiry
+            assert next_buffer_boundary(data, dt_util.utcnow()) == measurement_expiry
+            assert next_buffer_boundary(data, measurement_expiry) is None
+            with patch(
+                "custom_components.open_energy_planner.thermal.dt_util.utcnow",
+                return_value=measurement_expiry,
+            ):
+                assert not mode.available
+                assert not delivery.available
             assert not maximum.available
             water(34)
             assert not mode.available

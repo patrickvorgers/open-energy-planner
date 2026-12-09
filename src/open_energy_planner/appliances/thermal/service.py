@@ -3,7 +3,7 @@
 from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from zoneinfo import ZoneInfo
 
@@ -64,6 +64,7 @@ from open_energy_planner.appliances.thermal.telemetry import (
     room_history_id,
     source_mode_options,
     updated_mode_history,
+    updated_room_exclusions,
 )
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.home_assistant.names import source_name
@@ -73,6 +74,7 @@ LOGGER = getLogger(__name__)
 STATE_KEY = "thermal-state.json"
 SOURCE_MODES_KEY = "thermal-source-modes.json"
 ROOM_HISTORY_KEY = "space-heating-history.json"
+ROOM_EXCLUSIONS_KEY = "space-heating-buffer-hour-exclusions.json"
 ROOM_TARGET_ECHO_TOLERANCE_C = 0.01
 
 
@@ -95,6 +97,7 @@ class ThermalService:
         self.active_rooms = ()
         self.echoed_targets = {}
         self.room_history = {}
+        self.room_exclusions = {}
         self.captured_at = None
         self.source_modes = {}
         self.source_mode_history = {}
@@ -107,7 +110,13 @@ class ThermalService:
         try:
             if self.documents.exists(ROOM_HISTORY_KEY):
                 self.room_history = self.restore_room_history(self.documents.read(ROOM_HISTORY_KEY))
-        except (OSError, TypeError, ValueError, OverflowError):
+            if self.documents.exists(ROOM_EXCLUSIONS_KEY):
+                self.room_exclusions = {
+                    identity: instant(hour)
+                    for identity, hour in self.documents.read(ROOM_EXCLUSIONS_KEY).items()
+                }
+        except (AttributeError, OSError, TypeError, ValueError, OverflowError):
+            self.room_history, self.room_exclusions = {}, {}
             LOGGER.warning("Space heating history unreadable. Rebuilding from new observations")
 
     def _restore_configuration(self):
@@ -275,9 +284,23 @@ class ThermalService:
                 tuple(selected), self.consumers.version, self.documents
             )
         )
+        exclusions = updated_room_exclusions(
+            self.room_exclusions, self.state, checked, datetime.now(UTC)
+        )
+        exclusions_changed = exclusions != self.room_exclusions
+        history = (
+            self._remove_transition_samples(exclusions) if exclusions_changed else self.room_history
+        )
         with transaction:
             self.documents.write("thermal-state-" + digest(checked) + ".json", checked)
             self.documents.write(STATE_KEY, checked)
+            if exclusions_changed:
+                self.documents.write(ROOM_HISTORY_KEY, room_history_document(history))
+                self.documents.write(
+                    ROOM_EXCLUSIONS_KEY,
+                    {identity: hour.isoformat() for identity, hour in exclusions.items()},
+                )
+        self.room_history, self.room_exclusions = history, exclusions
         self.state, self.issue = checked, None
         self.configuration_unreadable = False
         self.readings, self.active_ids = {}, ()
@@ -286,6 +309,14 @@ class ThermalService:
         self.echoed_targets = {}
         self.captured_at = None
         self.source_modes = current_modes
+
+    def _remove_transition_samples(self, exclusions):
+        """Remove only changed boundary samples while retaining unrelated thermal evidence."""
+        history = deepcopy(self.room_history)
+        for identity, hour in exclusions.items():
+            if self.room_exclusions.get(identity) != hour:
+                history.get(identity, {}).pop(hour, None)
+        return history
 
     def receive(self, body, now, plan=None):
         """Admit a complete bounded HA report. Missing or stale values never become zero."""
@@ -345,7 +376,11 @@ class ThermalService:
     def record_room_history(self, readings, captured):
         """Persist a new UTC-hour room sample before replacing live history."""
         history = room_history_after(
-            self.room_history, self.state.get("applications", []), readings, captured
+            self.room_history,
+            self.state.get("applications", []),
+            readings,
+            captured,
+            self.room_exclusions,
         )
         if history is not None:
             self.documents.write(ROOM_HISTORY_KEY, room_history_document(history))

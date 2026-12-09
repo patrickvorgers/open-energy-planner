@@ -127,7 +127,26 @@ def room_history_id(application):
     )
 
 
-def room_history_after(previous, applications, readings, captured):
+def updated_room_exclusions(previous, before, after, now):
+    """Mark the UTC hour when an existing room's buffer permission changes."""
+
+    def enabled_bindings(configuration):
+        return {
+            room_history_id(row)
+            for row in configuration.get("applications", [])
+            if row.get("buffer", {}).get("enabled") is True
+        }
+
+    changed = enabled_bindings(before) ^ enabled_bindings(after)
+    if not changed:
+        return previous
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    cutoff = hour - INDOOR_HISTORY_HOURS * HOUR
+    retained = {identity: stamp for identity, stamp in previous.items() if stamp >= cutoff}
+    return {**retained, **dict.fromkeys(changed, hour)}
+
+
+def room_history_after(previous, applications, readings, captured, exclusions):
     """Return a new room history only when the capture adds a trustworthy UTC-hour sample."""
     hour = captured.replace(minute=0, second=0, microsecond=0)
     if not readings or (captured - hour).total_seconds() > ROOM_HOURLY_CAPTURE_SECONDS:
@@ -140,7 +159,11 @@ def room_history_after(previous, applications, readings, captured):
         reading = readings.get(application["id"])
         if not reading or not _near_hour(reading, hour):
             continue
-        samples = history.setdefault(room_history_id(application), {})
+        identity = room_history_id(application)
+        boundary = exclusions.get(identity)
+        if boundary is not None and hour <= boundary:
+            continue
+        samples = history.setdefault(identity, {})
         if hour not in samples:
             samples[hour] = reading["temperature_c"]
             updated = True

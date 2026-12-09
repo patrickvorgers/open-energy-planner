@@ -2,7 +2,7 @@
 
 import re
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from math import isfinite
 
@@ -596,10 +596,10 @@ def room_command(coordinator, identity):
         return None
 
 
-def buffer_command(coordinator, identity):
+def buffer_command(coordinator, identity, now=None):
     """Publish one current room/buffer mode with local comfort and temperature guards."""
     try:
-        now = dt_util.utcnow()
+        now = now or dt_util.utcnow()
         document = coordinator.thermal
         binding = next(row for row in document.get("climate_bindings", []) if row["id"] == identity)
         buffer = binding["buffer"]
@@ -615,15 +615,27 @@ def buffer_command(coordinator, identity):
         mode = target.buffer_mode
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
-        return (
-            mode,
-            target.power_w,
-            target.buffer_delivery_w,
-            buffer["maximum_c"],
-            coordinator.schedule.next_boundary(now),
-        )
+        boundary = coordinator.schedule.next_boundary(now)
+        if mode != "direct_heating":
+            state = coordinator.hass.states.get(buffer["temperature_entity"])
+            expires = state.last_reported + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS)
+            boundary = min(boundary, expires) if boundary else expires
+        return mode, target.power_w, target.buffer_delivery_w, buffer["maximum_c"], boundary
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
+
+
+def next_buffer_boundary(coordinator, now):
+    """Refresh active water-dependent permissions as soon as their source report expires."""
+    commands = (
+        buffer_command(coordinator, binding["id"], now)
+        for binding in coordinator.thermal.get("climate_bindings", [])
+        if "buffer" in binding
+    )
+    return min(
+        (request[-1] for request in commands if request and request[0] != "direct_heating"),
+        default=None,
+    )
 
 
 def _buffer_mode_allowed(mode, buffer, reading, target_c):
