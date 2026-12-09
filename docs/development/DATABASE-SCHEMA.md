@@ -943,8 +943,12 @@ HTTP requests and native fitting run outside the write lock.
 
 In live Home Assistant mode, solar, household demand and individual consumer
 learning use a transient working archive for the Recorder import documents
-listed above. The app persists only `history-source-binding-<cohort-hash>.json`
+listed above. The app persists `history-source-binding-<cohort-hash>.json`
 with `metadata_id`, `source` and the original `unit` for meter continuity.
+For household and consumer sources, JSON `true` at
+`history-projection-blocked-<cohort-hash>.json` records negative Recorder
+evidence. The marker survives restart and is removed after a complete usable
+refresh of that source. It contains no measurements.
 The cohort hash still distinguishes an explicitly configured learning start.
 During upgrade the importer can read the legacy manifest for source identity
 without reading any archived hourly values. Legacy rows remain readable for

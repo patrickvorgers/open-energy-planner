@@ -85,7 +85,9 @@ class ConsumerForecasts:
                 self.selected = parse_selection(documents.read(CONSUMER_SETTINGS_POINTER))
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "consumer_configuration_unreadable"
-        self.history_import = HistoryImport(HistoryArchive(documents), live=live_history)
+        self.history_import = HistoryImport(
+            HistoryArchive(documents), live=live_history, protect_projection=True
+        )
         self.released_history, self.accepted_versions = {}, {}
         self.history_import.restore(item["entity_id"] for item in self.selected)
         self.histories = self._restore_histories()
@@ -217,6 +219,10 @@ class ConsumerForecasts:
         if error:
             from open_energy_planner.demand.runtime import HISTORY_RETRY_MINUTES
 
+            if error == "unsupported_statistics":
+                self.history_import.set_projection_blocked(entity)
+            if entity in self.history_import.projection_blocked and entity not in self.histories:
+                self.result = None
             self.failures[entity] = error
             self.retry_after[entity] = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
         else:

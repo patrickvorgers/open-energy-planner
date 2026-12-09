@@ -209,11 +209,14 @@ class HistoryImport:
         chunk_basis=CHUNK_BASIS,
         live=False,
         lookback_days=None,
+        protect_projection=False,
     ):
         """Use a transient working set and compact durable source bindings in HA mode."""
         self.binding_documents = store.documents if live else None
         self.store = HistoryArchive(WorkingHistoryDocuments()) if live else store
         self.lookback_days = lookback_days if live else None
+        self.protect_projection = live and protect_projection
+        self.projection_blocked = set()
         self.refreshed = {}
         self.discovery_basis = discovery_basis
         self.chunk_basis = chunk_basis
@@ -227,6 +230,7 @@ class HistoryImport:
         """Commit source and accepted-cohort pointers together, retaining continuity faults on rejection."""
         states, issues, chunks = self.states.copy(), self.issues.copy(), self._chunks.copy()
         refreshed = self.refreshed.copy()
+        projection_blocked = self.projection_blocked.copy()
         durable = (
             self.binding_documents.transaction()
             if self.binding_documents is not None
@@ -244,6 +248,7 @@ class HistoryImport:
         except BaseException:
             self.states, self.issues, self._chunks = states, issues, chunks
             self.refreshed = refreshed
+            self.projection_blocked = projection_blocked
             raise
         if continuity_error is not None:
             raise continuity_error
@@ -267,6 +272,7 @@ class HistoryImport:
         self.states = {entity: state for entity, state in self.states.items() if entity in entities}
         self.issues = {entity: issue for entity, issue in self.issues.items() if entity in entities}
         self.refreshed = {key: value for key, value in self.refreshed.items() if key[0] in entities}
+        self.projection_blocked.intersection_update(entities)
         self._chunks = {key: value for key, value in self._chunks.items() if key[0] in entities}
         if self.binding_documents is not None:
             pointers = set(cohort_pointers)
@@ -286,6 +292,22 @@ class HistoryImport:
         """Record an explicit regime boundary in durable pointer targets without changing defaults."""
         start = self.learning_starts.get(entity)
         return {"learning_start": start} if start else {}
+
+    def _projection_pointer(self, entity):
+        """Address the small negative-evidence marker for one live source."""
+        return "history-projection-blocked-" + self._cohort_key(entity) + ".json"
+
+    def set_projection_blocked(self, entity, blocked=True):
+        """Retain a source rejection until a complete usable Recorder refresh replaces it."""
+        if not self.protect_projection or blocked == (entity in self.projection_blocked):
+            return
+        pointer = self._projection_pointer(entity)
+        if blocked:
+            self.binding_documents.write(pointer, True)
+            self.projection_blocked.add(entity)
+        else:
+            self.binding_documents.delete(pointer)
+            self.projection_blocked.discard(entity)
 
     def _first_endpoint(self, entity):
         """Keep one cumulative endpoint before the first complete UTC hour in the selected regime."""
@@ -312,6 +334,7 @@ class HistoryImport:
             self.store.documents.write(
                 "history-import-quarantine-" + self._cohort_key(entity) + ".json", fault_reference
             )
+            self.set_projection_blocked(entity)
         self.issues[entity] = "history_continuity_unavailable"
 
     def _restore_quarantine(self, entity):
@@ -533,6 +556,10 @@ class HistoryImport:
         histories = {}
         for entity in entities:
             try:
+                if self.protect_projection and self.binding_documents.exists(
+                    self._projection_pointer(entity)
+                ):
+                    self.projection_blocked.add(entity)
                 state = self._state(entity)
                 history = self._history(state) if state else None
                 if history:
@@ -649,6 +676,11 @@ class HistoryImport:
             self.refreshed[entity, request["import_year"]] = datetime.fromisoformat(
                 request["refresh_through"]
             )
+        if (
+            self.protect_projection
+            and self.request(entity, request["configuration_version"], now) is None
+        ):
+            self.set_projection_blocked(entity, history is None)
         return history
 
     def _retain_window(self, state, start):
@@ -675,16 +707,6 @@ class HistoryImport:
                 datetime.fromisoformat(state["available_start"]), self._first_endpoint(entity)
             )
         return None
-
-    def empty_sources(self, entities, histories, configuration_version, now):
-        """Identify finished sources whose Recorder refresh supplied no usable history."""
-        return {
-            entity
-            for entity in entities
-            if entity not in histories
-            and self.states.get(entity)
-            and self.request(entity, configuration_version, now) is None
-        }
 
     def release_before(self, history, floor, cohort_pointer=None):
         """Trim a fitted history and let its older transient checkpoints expire."""

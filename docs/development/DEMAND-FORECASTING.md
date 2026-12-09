@@ -153,7 +153,9 @@ including on the same local calendar day. A changed meter identity cannot
 silently replace the original. After restart, a saved household, residual or
 device fit can issue a fresh forecast while Recorder imports run. The fit must
 match the current measurements, separation boundary and feature policy.
-A known incompatible Recorder source cannot use the saved fit. The usual
+An empty or incompatible Recorder source cannot use the saved fit. This
+decision survives restarts and remains in effect until a complete usable
+refresh of that source. The usual
 planning checks still require current coverage and compatible device separation.
 Once the source cohorts are available, the regular daily fit and comparison
 process uses the completed measured hours. A fit without a projection binding

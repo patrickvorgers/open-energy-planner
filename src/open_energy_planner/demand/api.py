@@ -117,15 +117,17 @@ def register(app, demand, live, setup_catalogue, lock, persist_then_install, sna
 
     async def admit_history(body, pending, now, household):
         """Admit the peer status or finish the normalized write while holding the owner lock."""
-        if set(body) == {"request_version", "error"} and body["error"] in (
-            "recorder_unavailable",
-            "history_unavailable",
-            "unsupported_statistics",
-        ):
-            record_history_failure(pending, body["error"], now, household)
-            return
         try:
-            cancellation = await complete_write(accept_history, body, pending, now, household)
+            if set(body) == {"request_version", "error"} and body["error"] in (
+                "recorder_unavailable",
+                "history_unavailable",
+                "unsupported_statistics",
+            ):
+                cancellation = await complete_write(
+                    record_history_failure, pending, body["error"], now, household
+                )
+            else:
+                cancellation = await complete_write(accept_history, body, pending, now, household)
             if cancellation is not None:
                 raise cancellation
         except HistoryContinuityError:

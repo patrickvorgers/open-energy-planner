@@ -368,7 +368,24 @@ def _assert_connected_ev_plan(runtime, ev, now):
     assert sum(flow.ev[0].stored_kwh for flow in solved.plan.flows) == pytest.approx(1.2)
 
 
-def test_restart_projects_measured_components_before_recorder_history_returns(archive):
+def _reject_recorder_source(runtime, history, now, reason):
+    """Deliver explicit negative Recorder evidence through the import owner."""
+    request = runtime.consumers.request(runtime.configuration, now)
+    if reason == "unsupported":
+        runtime.consumers.receive(request, error="unsupported_statistics", now=now)
+        return
+    body = history_report(request, history)
+    if reason == "empty":
+        runtime.consumers.receive(request, parse_report({**body, "available_start": None}), now=now)
+        assert runtime.consumers.request(runtime.configuration, now) is None
+        return
+    body["statistics_identity"]["metadata_id"] += 1
+    with pytest.raises(HistoryContinuityError, match="identity changed"):
+        runtime.consumers.receive(request, parse_report(body), now=now)
+
+
+@pytest.mark.parametrize("rejection", ["empty", "replaced", "unsupported"])
+def test_restart_projects_measured_components_before_recorder_history_returns(archive, rejection):
     """Project new inputs, solve an EV request, then admit the completed Recorder refresh."""
     from tests.app.ev.support.devices import catalogue, settings
 
@@ -414,14 +431,23 @@ def test_restart_projects_measured_components_before_recorder_history_returns(ar
 
     missing = DemandRuntime(DemandStore(documents), live_history=True)
     missing.consumers.sync(catalogue())
-    pending = missing.consumers.request(missing.configuration, following)
-    empty_range = {**history_report(pending, device_history), "available_start": None}
-    missing.consumers.receive(pending, parse_report(empty_range), now=following)
-    assert missing.consumers.request(missing.configuration, following) is None
-    following += timedelta(minutes=5)
+    _reject_recorder_source(missing, device_history, following, rejection)
+    following += timedelta(days=1, minutes=5)
+    assert missing.consumers.request(missing.configuration, following)
     assert missing.install(missing.build(missing.job(following)), following)
     assert missing.forecast.model != "consumer-composite-v1"
     assert missing.consumers.result["devices"] == []
+
+    restarted_again = DemandRuntime(DemandStore(documents), live_history=True)
+    restarted_again.consumers.sync(catalogue())
+    following += timedelta(minutes=5)
+    assert restarted_again.install(restarted_again.build(restarted_again.job(following)), following)
+    assert restarted_again.consumers.result["devices"] == []
+
+    _transfer_consumer(restarted_again, device_history, following)
+    following += timedelta(minutes=5)
+    assert restarted_again.install(restarted_again.build(restarted_again.job(following)), following)
+    assert restarted_again.forecast.model == "consumer-composite-v1"
 
 
 def test_released_consumer_survives_selection_save(archive):
