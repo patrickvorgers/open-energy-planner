@@ -1033,6 +1033,7 @@ samples during enabled buffer operation are excluded from direct-heating calibra
 per room binding and an optional binding-independent recovery hour. A transition
 removes the overlapping indoor sample atomically with the saved settings.
 Replacing a damaged ledger keeps the recovery hour across a restart.
+Older flat ledgers still restore their per-binding exclusions.
 Plan evidence freezes the configuration and any admitted COP values.
 The optional `buffer` data on original work and interval flows preserves
 solver assumptions, planned mode, stored temperature and delivered heat.

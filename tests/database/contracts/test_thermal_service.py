@@ -1056,7 +1056,11 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     binding = restored.room_history_id(room)
     calibration_key = f"buffer-room-{binding}.json"
     archived = restored.documents.read(calibration_key)
-    restored.documents.write(calibration_key, {**archived, "binding": "another-room"})
+    if remove_buffer:
+        archived["direct_heating_model"]["gain_c_per_kwh"] = 10**400
+    else:
+        archived["binding"] = "another-room"
+    restored.documents.write(calibration_key, archived)
     assert not restored.prepare(current, demand, NOW, "Europe/Amsterdam").problem.thermal_work
     buffer_settings = room["buffer"]
     if remove_buffer:
@@ -1093,7 +1097,28 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     assert recovered_work.buffer is not None
 
 
-def test_buffer_transition_excludes_the_overlap_even_after_restart(service, monkeypatch):
+def test_restart_accepts_a_legacy_room_exclusion_ledger(service):
+    """Preserve the old binding-specific exclusion without starting a global hold."""
+    from open_energy_planner.appliances.thermal.service import ROOM_EXCLUSIONS_KEY
+
+    binding = service.room_history_id(application())
+    service.documents.write(ROOM_EXCLUSIONS_KEY, {binding: NOW.isoformat()})
+    restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    assert restored.room_exclusions == {binding: NOW}
+    assert restored.room_exclusion_recovery_hour is None
+
+
+@pytest.mark.parametrize(
+    "corrupt_ledger",
+    [
+        {"broken": []},
+        {"bindings": {}, "recovery_hour": False},
+        {"bindings": {}, "recovery_hour": (NOW + timedelta(minutes=1)).isoformat()},
+    ],
+)
+def test_buffer_transition_excludes_the_overlap_even_after_restart(
+    service, monkeypatch, corrupt_ledger
+):
     """A buffer used within an hour cannot train the normal room response."""
     from open_energy_planner.appliances.thermal import service as module
 
@@ -1167,7 +1192,7 @@ def test_buffer_transition_excludes_the_overlap_even_after_restart(service, monk
 
     room["climate_entity"] = "climate.annex"
     restored.configure(config, metadata)
-    restored.documents.write(module.ROOM_EXCLUSIONS_KEY, {"broken": []})
+    restored.documents.write(module.ROOM_EXCLUSIONS_KEY, corrupt_ledger)
     recovered = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert recovered.room_history == restored.room_history
     room["climate_entity"] = "climate.room"

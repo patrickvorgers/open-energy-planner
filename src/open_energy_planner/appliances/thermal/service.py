@@ -120,12 +120,18 @@ class ThermalService:
         try:
             if self.documents.exists(ROOM_EXCLUSIONS_KEY):
                 document = self.documents.read(ROOM_EXCLUSIONS_KEY)
-                exclusions = {
-                    identity: instant(hour) for identity, hour in document["bindings"].items()
-                }
-                recovery = document["recovery_hour"]
-                self.room_exclusion_recovery_hour = instant(recovery) if recovery else None
+                if "bindings" in document or "recovery_hour" in document:
+                    bindings, recovery = document["bindings"], document["recovery_hour"]
+                else:
+                    bindings, recovery = document, None
+                exclusions = {identity: instant(hour) for identity, hour in bindings.items()}
+                recovery_hour = instant(recovery) if recovery is not None else None
+                if recovery_hour and (
+                    recovery_hour.minute or recovery_hour.second or recovery_hour.microsecond
+                ):
+                    raise ValueError("Buffer recovery timestamp is not an hourly boundary")
                 self.room_exclusions = exclusions
+                self.room_exclusion_recovery_hour = recovery_hour
         except (AttributeError, KeyError, OSError, TypeError, ValueError, OverflowError):
             self.room_exclusion_recovery_hour = datetime.now(UTC).replace(
                 minute=0, second=0, microsecond=0
@@ -554,7 +560,7 @@ class ThermalService:
             number(cached.coldest_c, -100, 100)
             number(cached.warmest_c, cached.coldest_c, 100)
             number(cached.holdout_error_c, 0, MAXIMUM_HOLDOUT_ERROR_C)
-        except (OSError, KeyError, TypeError, ValueError):
+        except (OSError, KeyError, TypeError, ValueError, OverflowError):
             return None
         return cached
 
