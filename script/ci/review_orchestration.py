@@ -413,24 +413,17 @@ def provider_active(checks):
     )
 
 
-def greptile_fallback_target():
-    """Select the next provider from the trusted workflow's temporary repository setting."""
-    return "codex" if environ.get("OEP_GREPTILE_PAUSED") == "true" else "greptile"
+FALLBACK_PROVIDERS = ("kody", "greptile", "codex")
 
 
-def require_paused_greptile_fallback(checks, checks_after, availability_reply):
-    """Keep a paused fallback tied to a CodeRabbit refusal or timeout and no Greptile work."""
-    if any(row.get("app", {}).get("id") == GREPTILE_APP_ID for row in checks):
-        raise VerificationError("Greptile already has check evidence for this revision")
-    if availability_reply is None:
-        check = latest_check(checks, "CodeRabbit", CODERABBIT_APP_ID)
-        if (
-            not check
-            or check["id"] <= checks_after
-            or check.get("status") != "completed"
-            or check.get("conclusion") != "timed_out"
-        ):
-            raise VerificationError("CodeRabbit timeout evidence changed before fallback")
+def fallback_target(phase):
+    """Choose the next eligible provider without restarting an older review phase."""
+    start = FALLBACK_PROVIDERS.index(phase) + 1 if phase in FALLBACK_PROVIDERS else 0
+    return next(
+        provider
+        for provider in FALLBACK_PROVIDERS[start:]
+        if provider == "codex" or environ.get(f"OEP_{provider.upper()}_PAUSED") != "true"
+    )
 
 
 def greptile_credit_reply(row, command, sent):
@@ -662,15 +655,14 @@ def _recognized_availability_reply(state, comments, reply):
     return quota_reply(reply["body"], created)[0]
 
 
-def _availability_authorizes(target, availability):
-    """Keep the original provider-specific command authorization table."""
+def _availability_authorizes(phase, target, availability):
+    """Tie an availability reply to the authorized next command."""
     if availability not in {"available", "limited"}:
         return False
     expected = {
         "quota": availability,
         "coderabbit": "available",
-        "greptile": "limited",
-        "codex": "limited" if greptile_fallback_target() == "codex" else None,
+        fallback_target(phase): "limited",
     }
     return expected.get(target) == availability
 
@@ -684,7 +676,7 @@ def require_previous_feedback(state, comments, target, availability_reply):
     previous_comments = comments
     if availability_reply is not None:
         availability = _recognized_availability_reply(state, comments, availability_reply)
-        if not _availability_authorizes(target, availability):
+        if not _availability_authorizes(state["phase"], target, availability):
             raise VerificationError("CodeRabbit availability does not authorize this command")
         previous_comments = [row for row in comments if row["id"] != availability_reply["id"]]
     if state["sequence"] > 0 and state.get("feedback_digest") != feedback_digest(previous_comments):
@@ -752,7 +744,9 @@ class _ProposedCommand:
         self.previous_sent = state["sent"]
         self.previous_command = state["command"]
         self.previous_checks = state["checks_after"]
-        self.paused_codex = target == "codex" and state["phase"] in {"quota", "coderabbit"}
+        self.previous_phase = state["phase"]
+        self.head = state["head"]
+        self.fallback = target in FALLBACK_PROVIDERS
 
 
 def _credit_fallback_evidence(step, evidence, request):
@@ -780,10 +774,7 @@ def _require_command_feedback(step, evidence, request):
     if request.credit_reply is not None:
         return _credit_fallback_evidence(step, evidence, request)
     require_previous_feedback(state, evidence.comments, request.target, request.availability_reply)
-    if request.paused_codex:
-        require_paused_greptile_fallback(
-            evidence.checks, state["checks_after"], request.availability_reply
-        )
+    if request.fallback:
         prior_comments = [row for row in evidence.comments if row != request.availability_reply]
         require_no_unclassified_feedback(
             step.repository, step.number, state, prior_comments, step.client
@@ -813,21 +804,18 @@ def _publication_snapshot(step):
 def _require_fallback_publication(step, evidence, request, credit_evidence):
     """Revalidate fallback evidence against the snapshot taken after saving the intent."""
     state = step.state
-    if credit_evidence is None and not request.paused_codex:
+    if not request.fallback:
         return
     if credit_evidence is not None:
         require_credit_evidence(credit_evidence, evidence.comments)
         if greptile_completed_check(evidence.checks):
             raise VerificationError("Greptile review publication is still possible")
-    if request.paused_codex:
-        require_paused_greptile_fallback(
-            evidence.checks, request.previous_checks, request.availability_reply
-        )
-        if any(
-            row["id"] > request.previous_command and provider_command_comment(row)
-            for row in evidence.comments
-        ):
-            raise VerificationError("Another provider command makes this request ambiguous")
+    _require_fallback_route(evidence, request)
+    if any(
+        row["id"] > request.previous_command and provider_command_comment(row)
+        for row in evidence.comments
+    ):
+        raise VerificationError("Another provider command makes this request ambiguous")
     require_no_unclassified_feedback(
         step.repository,
         step.number,
@@ -849,17 +837,35 @@ def _initial_command_evidence(step):
     return _ProviderEvidence(checks, comments_for(step.repository, step.number, step.client))
 
 
-def _require_paused_route(state, evidence, request):
-    """Keep existing Greptile work authoritative when the repository pauses new requests."""
-    if not request.paused_codex:
+def _require_fallback_route(evidence, request):
+    """Verify the prior result and preserve evidence for every provider bypassed by a pause."""
+    if not request.fallback:
         return
-    if greptile_fallback_target() != "codex" or state["greptile_used"]:
-        raise VerificationError("The Greptile pause does not supersede existing review work")
-    if any(
-        f"<!-- oep-greptile-head:{state['head']} -->" in row["body"].splitlines()
-        for row in evidence.comments
+    phase = request.previous_phase
+    if request.credit_reply is None and request.availability_reply is None:
+        name, check = _terminal_provider_check(evidence.checks, phase, request.previous_checks)
+        if check is None or _terminal_fallback_target(phase, name, check) != request.target:
+            raise VerificationError(f"{name} timeout or failure evidence changed before fallback")
+    if phase in {"quota", "coderabbit"} and request.target != "kody":
+        kody_request_command(evidence.checks)
+        _require_no_provider_marker(evidence.comments, "kody", request.head)
+    if request.target == "kody":
+        _require_no_provider_marker(evidence.comments, "kody", request.head)
+    if request.target == "greptile" and any(
+        row.get("app", {}).get("id") == GREPTILE_APP_ID for row in evidence.checks
     ):
-        raise VerificationError("The Greptile pause does not supersede existing review work")
+        raise VerificationError("Greptile already has check evidence for this revision")
+    if request.target == "codex" and phase != "greptile":
+        if any(row.get("app", {}).get("id") == GREPTILE_APP_ID for row in evidence.checks):
+            raise VerificationError("Greptile already has check evidence for this revision")
+        _require_no_provider_marker(evidence.comments, "greptile", request.head)
+
+
+def _require_no_provider_marker(comments, provider, head):
+    """Keep earlier same-revision command evidence authoritative even without a check."""
+    marker = f"<!-- oep-{provider}-head:{head} -->"
+    if any(marker in row["body"].splitlines() for row in comments):
+        raise VerificationError(f"Existing {provider} work makes this request ambiguous")
 
 
 def _reserve_publication(step, evidence, request, credit_evidence):
@@ -895,7 +901,7 @@ def send_command(step, target, *, availability_reply=None, credit_reply=None):
     state = step.state
     evidence = _initial_command_evidence(step)
     request = _ProposedCommand(state, target, availability_reply, credit_reply)
-    _require_paused_route(state, evidence, request)
+    _require_fallback_route(evidence, request)
     credit_evidence = _require_command_feedback(step, evidence, request)
     command, kody_command = _reserve_publication(step, evidence, request, credit_evidence)
     final = _publication_snapshot(step)
@@ -1142,8 +1148,8 @@ def _advance_coderabbit_retry(step, checks, parsed, *, expired):
         return
     state = step.state
     state["resume"] = resume.isoformat() if resume is not None else None
-    if not state["greptile_used"] and not state["kody_used"]:
-        step.request(greptile_fallback_target(), availability_reply=reply)
+    if not any(state[f"{provider}_used"] for provider in FALLBACK_PROVIDERS):
+        step.request(fallback_target(state["phase"]), availability_reply=reply)
         return
     if resume is None:
         raise VerificationError("CodeRabbit supplied no usable retry interval")
@@ -1184,10 +1190,10 @@ def _terminal_fallback_target(phase, provider_name, provider):
     if provider.get("name") != provider_name:
         return None
     conclusion = provider.get("conclusion")
-    if conclusion == "timed_out":
-        return {"coderabbit": "greptile", "greptile": "kody", "kody": "codex"}.get(phase)
+    if conclusion == "timed_out" and phase != "codex":
+        return fallback_target(phase)
     if phase == "kody" and _known_kody_failure(conclusion, provider.get("output") or {}):
-        return "codex"
+        return fallback_target(phase)
     return None
 
 
@@ -1282,7 +1288,7 @@ def _advance_documented_fallback(step, target, comments):
     require_clear_formal_reviews(
         step.repository, step.number, state["head"], state["base"], step.client
     )
-    step.request(greptile_fallback_target() if target == "greptile" else target)
+    step.request(target)
 
 
 def _unchanged_draft(current, state):

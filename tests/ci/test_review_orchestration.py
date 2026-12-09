@@ -95,6 +95,7 @@ def configured_publisher_token(monkeypatch):
     """Supply a synthetic second credential without reading host credentials in entrypoint tests."""
     monkeypatch.setenv("OEP_REVIEW_COMMAND_TOKEN", "synthetic-command-token")
     monkeypatch.delenv("OEP_GREPTILE_PAUSED", raising=False)
+    monkeypatch.delenv("OEP_KODY_PAUSED", raising=False)
 
 
 class GitHubEvidence:
@@ -389,13 +390,13 @@ def test_old_formal_objection_allows_fresh_provider_review_but_keeps_ready_block
 
     client.post = old_formal_objection
     client.run(explicit=True)
-    client.reply(LIMITED)
+    client.reply(AVAILABLE)
     client.run()
-    client.published_result("greptile")
+    _publish_expected_substantive_completion(client, "coderabbit")
     client.run()
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
+        "@coderabbitai review",
     ]
     assert client.state()["phase"] == "complete"
     assert "formal review clearance is blocked" in client.state()["message"]
@@ -431,13 +432,11 @@ def test_confirmed_quota_selects_kody_and_findings_do_not_trigger_a_fallback():
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    client.greptile_timeout()
     client.kody_result()
     client.unresolved = True
     client.run()
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
         "@kody start-review",
     ]
     assert client.state()["phase"] == "complete"
@@ -445,15 +444,20 @@ def test_confirmed_quota_selects_kody_and_findings_do_not_trigger_a_fallback():
     assert not any("convertPullRequestToDraft" in str(call) for call in client.calls)
 
 
-def test_kody_technical_failure_requests_one_final_codex_review():
-    """A terminal Kody failure advances once to the authorized account-linked GitHub review."""
+@pytest.mark.parametrize("greptile_paused", [False, True])
+def test_kody_technical_failure_requests_one_final_codex_review(monkeypatch, greptile_paused):
+    """A terminal Kody failure uses Greptile only when its independent pause permits it."""
+    if greptile_paused:
+        monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    client.greptile_timeout()
     client.kody_result("failure", "Code Review Failed")
     client.run(minutes=5)
+    if not greptile_paused:
+        assert client.state()["phase"] == "greptile"
+        client.greptile_timeout()
     assert client.state()["phase"] == "codex"
     client.run(minutes=30)
     client.published_result("codex")
@@ -461,8 +465,8 @@ def test_kody_technical_failure_requests_one_final_codex_review():
     assert client.state()["phase"] == "complete"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
         "@kody start-review",
+        *(["@greptileai review this draft"] if not greptile_paused else []),
         "@codex review",
     ]
 
@@ -601,14 +605,12 @@ def test_kody_content_failure_or_unknown_result_does_not_trigger_technical_fallb
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    client.greptile_timeout()
     client.kody_result("failure", "Code Review Complete")
     client.run()
     client.run(minutes=60)
     assert client.state()["phase"] == "blocked"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
         "@kody start-review",
     ]
 
@@ -669,7 +671,7 @@ def test_quota_can_disappear_between_query_and_actual_review():
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
         "@coderabbitai review",
-        "@greptileai review this draft",
+        "@kody start-review",
     ]
 
 
@@ -689,14 +691,12 @@ def test_kody_skip_is_not_a_technical_failure():
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    client.greptile_timeout()
     client.kody_result("skipped", "Code Review Skipped")
     client.checks[-1]["output"]["summary"] = "Unrecognized review skip reason"
     client.run()
     assert client.state()["phase"] == "blocked"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
         "@kody start-review",
     ]
 
@@ -722,7 +722,7 @@ def test_no_fallback_while_a_rate_limited_provider_still_reports_running():
     assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
     client.checks[-1].update(status="completed", conclusion="skipped")
     client.run()
-    assert client.provider_commands()[-1] == "@greptileai review this draft"
+    assert client.provider_commands()[-1] == "@kody start-review"
 
 
 def test_final_fallback_never_loops_back_to_quota_or_repeats_a_provider():
@@ -731,9 +731,9 @@ def test_final_fallback_never_loops_back_to_quota_or_repeats_a_provider():
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    client.greptile_timeout()
     client.kody_result("failure", "Code Review Failed")
     client.run()
+    client.greptile_timeout()
     for attempt in range(1, 8):
         client.run(minutes=attempt * 30)
         client.reply(LIMITED)
@@ -850,11 +850,8 @@ def _request_review_and_list_original_commands(client, provider):
     client.run(explicit=True)
     client.reply(LIMITED if provider == "kody" else AVAILABLE)
     client.run()
-    if provider == "kody":
-        client.greptile_timeout()
     commands = [
         "@coderabbitai rate limit",
-        *(["@greptileai review this draft"] if provider == "kody" else []),
         "@kody start-review" if provider == "kody" else "@coderabbitai review",
     ]
     return commands
@@ -953,7 +950,6 @@ def test_nonmetadata_provider_results_keep_existing_failure_boundaries(mutation,
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    client.greptile_timeout()
     client.kody_result("skipped", "Code Review Skipped")
     check = client.checks[-1]
     check["output"]["summary"] = "Unrecognized provider result"
@@ -973,7 +969,6 @@ def test_nonmetadata_provider_results_keep_existing_failure_boundaries(mutation,
     assert client.state()["phase"] == phase
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
         "@kody start-review",
     ]
 
@@ -990,19 +985,15 @@ def test_merge_only_skip_allows_quota_then_one_appropriate_review(availability):
     assert client.provider_commands() == ["@coderabbitai rate limit"]
     client.reply(availability)
     client.run()
-    if availability == LIMITED:
-        client.greptile_timeout()
     expected = "@coderabbitai review" if availability == AVAILABLE else "@kody review --force"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        *(["@greptileai review this draft"] if availability == LIMITED else []),
         expected,
     ]
     client.run(explicit=True)
     client.run()
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        *(["@greptileai review this draft"] if availability == LIMITED else []),
         expected,
     ]
     if availability == LIMITED:
@@ -1036,10 +1027,8 @@ def test_merge_only_force_requires_concrete_current_provider_evidence(mutation):
         client.run(explicit=True)
         client.reply(LIMITED)
         client.run()
-        client.greptile_timeout()
         assert client.provider_commands() == [
             "@coderabbitai rate limit",
-            "@greptileai review this draft",
             "@kody start-review",
         ]
     else:
@@ -1063,7 +1052,6 @@ def test_merge_only_force_rechecks_provider_evidence_before_sending(monkeypatch,
     if change == "before-quota-reply":
         client.checks[-1]["output"]["summary"] = "Unknown provider state"
         client.run()
-        client.greptile_timeout()
         assert client.state()["phase"] == "blocked"
     else:
         original_post = client.post
@@ -1082,13 +1070,11 @@ def test_merge_only_force_rechecks_provider_evidence_before_sending(monkeypatch,
         monkeypatch.setattr(client, "post", change_after_intent)
         with pytest.raises(VerificationError):
             client.run()
-            client.greptile_timeout()
         assert client.state()["phase"] == "sending"
         client.run()
         assert client.state()["phase"] == "blocked"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
     ]
 
 
@@ -1294,15 +1280,15 @@ def test_final_fallback_does_not_need_an_invented_coderabbit_retry_time():
     client.run(explicit=True)
     client.reply(LIMITED.replace(" Your next review will be available in 30 minutes.", ""))
     client.run()
-    client.greptile_timeout()
     client.kody_result("failure", "Code Review Failed")
     client.run(minutes=5)
+    client.greptile_timeout()
     client.run(minutes=60)
     assert client.state()["phase"] == "codex"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
         "@kody start-review",
+        "@greptileai review this draft",
         "@codex review",
     ]
 
@@ -2280,10 +2266,10 @@ def test_published_exact_head_review_stops_the_chain_even_with_findings(provider
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
     if provider == "codex":
         client.greptile_timeout()
-        client.kody_result("failure", "Code Review Failed")
-        client.run()
     comment = client.published_result(provider)
     if provider == "codex":
         comment["body"] = (
@@ -2307,6 +2293,8 @@ def test_greptile_check_waits_for_exact_head_summary_publication():
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
     comment = client.published_result("greptile")
     client.comments.remove(comment)
     client.run(minutes=1)
@@ -2321,14 +2309,21 @@ def greptile_requested(client):
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
 
 
 @pytest.mark.parametrize("pause", [None, "false", "true"])
 @pytest.mark.parametrize("outcome", ["quota", "timeout"])
-def test_greptile_pause_routes_only_recognized_coderabbit_results(monkeypatch, pause, outcome):
+@pytest.mark.parametrize("kody_paused", [False, True])
+def test_greptile_pause_routes_only_recognized_coderabbit_results(
+    monkeypatch, pause, outcome, kody_paused
+):
     """Only the enabled repository pause changes the target of an eligible fallback."""
     if pause is not None:
         monkeypatch.setenv("OEP_GREPTILE_PAUSED", pause)
+    if kody_paused:
+        monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)
     client.reply(LIMITED if outcome == "quota" else AVAILABLE)
@@ -2347,6 +2342,8 @@ def test_greptile_pause_routes_only_recognized_coderabbit_results(monkeypatch, p
     client.run(minutes=1)
     client.run(minutes=2)
     expected = "@codex review" if pause == "true" else "@greptileai review this draft"
+    if not kody_paused:
+        expected = "@kody start-review"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
         *(["@coderabbitai review"] if outcome == "timeout" else []),
@@ -2355,30 +2352,34 @@ def test_greptile_pause_routes_only_recognized_coderabbit_results(monkeypatch, p
 
 
 @pytest.mark.parametrize(
-    "evidence", ["active-check", "greptile-marker", "findings", "unknown", "silence"]
+    "evidence", ["active-check", "greptile-marker", "kody-marker", "findings", "unknown", "silence"]
 )
 def test_greptile_pause_does_not_override_existing_work(monkeypatch, evidence):
     """A repository pause does not authorize a review through an unresolved request."""
     client = GitHubEvidence()
     if evidence == "silence":
         greptile_requested(client)
+        monkeypatch.setenv("OEP_KODY_PAUSED", "true")
         monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
         client.run(minutes=1)
         client.run(minutes=121)
         assert client.state()["phase"] == "blocked"
         assert client.provider_commands() == [
             "@coderabbitai rate limit",
+            "@kody start-review",
             "@greptileai review this draft",
         ]
         return
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client.run(explicit=True)
     if evidence == "unknown":
         client.reply("<!-- This is an auto-generated reply by CodeRabbit -->\nUnknown quota")
     else:
         client.reply(LIMITED)
-    if evidence == "greptile-marker":
-        client.comment(f"<!-- oep-greptile-head:{HEAD} -->", "developer", "User")
+    if evidence.endswith("-marker"):
+        provider = evidence.removesuffix("-marker")
+        client.comment(f"<!-- oep-{provider}-head:{HEAD} -->", "developer", "User")
     if evidence == "findings":
         client.unresolved = True
     if evidence == "active-check":
@@ -2399,14 +2400,15 @@ def test_greptile_pause_does_not_override_existing_work(monkeypatch, evidence):
 @pytest.mark.parametrize(
     ("change", "error"),
     [
-        ("timeout", "timeout evidence changed"),
-        ("check_identity", "timeout evidence changed"),
+        ("timeout", "evidence changed before fallback"),
+        ("check_identity", "evidence changed before fallback"),
         ("competing_command", "Another provider command"),
         ("publisher_permission", "Provider command account could not be verified"),
     ],
 )
 def test_greptile_pause_rechecks_evidence_before_publishing(monkeypatch, change, error):
     """Changed evidence after a durable intent prevents the pending publication."""
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)
@@ -2553,6 +2555,7 @@ def test_greptile_credit_denial_requests_codex_once(recovery):
         assert client.state()["phase"] == "complete"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
+        "@kody start-review",
         "@greptileai review this draft",
         "@codex review",
     ]
@@ -2626,6 +2629,7 @@ def test_unsafe_greptile_credit_evidence_cannot_start_codex(evidence):
     client.run(minutes=1)
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
+        "@kody start-review",
         "@greptileai review this draft",
     ]
 
@@ -2681,6 +2685,8 @@ def test_uncertain_greptile_result_never_starts_an_overlapping_fallback(result):
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
     if result == "quota-message":
         client.comment("Review quota exhausted", "greptile-apps[bot]")
     elif result != "missing":
@@ -2707,6 +2713,7 @@ def test_uncertain_greptile_result_never_starts_an_overlapping_fallback(result):
     assert client.state()["phase"] == "blocked"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
+        "@kody start-review",
         "@greptileai review this draft",
     ]
 
@@ -2717,11 +2724,14 @@ def test_greptile_terminal_timeout_cannot_bypass_unresolved_findings():
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
     client.unresolved = True
     client.greptile_timeout()
     assert client.state()["phase"] == "blocked"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
+        "@kody start-review",
         "@greptileai review this draft",
     ]
 
@@ -2732,13 +2742,16 @@ def test_new_provider_uncertain_publication_recovers_without_sending_twice(provi
     client = GitHubEvidence()
     client.run(explicit=True)
     client.reply(LIMITED)
+    client.run()
+    client.kody_result("failure", "Code Review Failed")
     if provider == "codex":
         client.run()
-        client.greptile_timeout()
-        client.kody_result("failure", "Code Review Failed")
     client.lose_response = True
     with pytest.raises(VerificationError, match="response loss"):
-        client.run()
+        if provider == "codex":
+            client.greptile_timeout()
+        else:
+            client.run()
     assert client.state()["phase"] == "sending"
     client.lose_response = False
     commands = client.provider_commands()
@@ -2774,7 +2787,7 @@ def test_existing_durable_request_without_new_flags_remains_readable():
 @pytest.mark.parametrize(
     "status,conclusion,expected_phase",
     [
-        ("completed", "timed_out", "greptile"),
+        ("completed", "timed_out", "kody"),
         ("completed", "failure", "blocked"),
         ("completed", "cancelled", "blocked"),
         ("in_progress", None, "coderabbit"),
@@ -2801,7 +2814,7 @@ def test_only_provider_terminal_timeout_advances_coderabbit(status, conclusion, 
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
         "@coderabbitai review",
-        *(["@greptileai review this draft"] if expected_phase == "greptile" else []),
+        *(["@kody start-review"] if expected_phase == "kody" else []),
     ]
 
 
@@ -2813,10 +2826,10 @@ def test_published_summary_events_resume_existing_requests(tmp_path, monkeypatch
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
     if provider == "codex":
         client.greptile_timeout()
-        client.kody_result("failure", "Code Review Failed")
-        client.run()
     comment = client.published_result(provider)
     event_file = tmp_path / "event.json"
     event_file.write_text(
@@ -2857,8 +2870,9 @@ def test_technical_failure_cannot_bypass_partial_or_outside_diff_feedback(channe
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    if provider == "kody":
-        client.greptile_timeout()
+    if provider == "greptile":
+        client.kody_result("failure", "Code Review Failed")
+        client.run()
     login = "greptile-apps[bot]" if provider == "greptile" else "kody-ai[bot]"
     if channel == "comment":
         client.comment("A partially published outside-diff finding", login)
@@ -2909,8 +2923,9 @@ def test_edited_historical_summary_blocks_terminal_fallback(provider, summary_pr
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    if provider == "kody":
-        client.greptile_timeout()
+    if provider == "greptile":
+        client.kody_result("failure", "Code Review Failed")
+        client.run()
     comment["body"] += "\nA new partially published finding requires evaluation."
     comment["updated_at"] = (NOW + timedelta(minutes=1)).isoformat()
     commands = client.provider_commands()
@@ -2932,12 +2947,15 @@ def test_unchanged_historical_summary_does_not_block_terminal_fallback(summary_p
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
     client.greptile_timeout()
-    assert client.state()["phase"] == "kody"
+    assert client.state()["phase"] == "codex"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
         "@kody start-review",
+        "@greptileai review this draft",
+        "@codex review",
     ]
 
 
@@ -2955,7 +2973,7 @@ def test_comment_only_codex_pending_between_intent_and_publication_blocks_overla
         if (
             not injected
             and client.state()["phase"] == "sending"
-            and client.state()["target"] == "greptile"
+            and client.state()["target"] == "kody"
         ):
             comment = client.published_result("codex")
             comment["body"] = comment["body"].replace(
@@ -2993,6 +3011,8 @@ def test_ambiguous_or_changed_publication_evidence_blocks_fallback(change):
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
     commands = client.provider_commands()
     if change == "same-timestamp-body-edit":
         comment["body"] += "\nNew partial feedback within the timestamp resolution."
@@ -3024,7 +3044,7 @@ def test_historical_summary_edit_during_command_intent_prevents_publication(monk
     def edit_after_intent(path, payload):
         """Change an old provider summary just after persisting the next command intent."""
         result = original_post(path, payload)
-        if client.state()["phase"] == "sending" and client.state()["target"] == "greptile":
+        if client.state()["phase"] == "sending" and client.state()["target"] == "kody":
             comment["body"] += "\nPartial feedback published during intent persistence."
             comment["updated_at"] = (NOW + timedelta(seconds=1)).isoformat()
         return result
@@ -3048,8 +3068,9 @@ def test_fallback_read_cannot_absorb_feedback_after_advance_guard(monkeypatch, p
     client.run(explicit=True)
     client.reply(LIMITED)
     client.run()
-    if provider == "kody":
-        client.greptile_timeout()
+    if provider == "greptile":
+        client.kody_result("failure", "Code Review Failed")
+        client.run()
     original_guard = review.require_no_unclassified_feedback
     passed_guard = []
 
@@ -3074,10 +3095,12 @@ def test_fallback_read_cannot_absorb_feedback_after_advance_guard(monkeypatch, p
     else:
         client.kody_result("failure", "Code Review Failed")
         client.run()
-    assert passed_guard == [True]
+    assert passed_guard
+    if change != "unchanged":
+        assert passed_guard == [True]
     assert (historical["id"], historical["created_at"]) == original_identity
     if change == "unchanged":
-        assert client.state()["phase"] == ("kody" if provider == "greptile" else "codex")
+        assert client.state()["phase"] == ("codex" if provider == "greptile" else "greptile")
         assert len(client.provider_commands()) == len(commands) + 1
     else:
         assert client.state()["phase"] == "blocked"
@@ -3102,9 +3125,7 @@ def test_known_quota_reply_cannot_absorb_other_partial_feedback(answer, change):
     commands = client.provider_commands()
     client.run()
     if change == "quota-only":
-        expected = (
-            "@coderabbitai review" if answer == AVAILABLE else "@greptileai review this draft"
-        )
+        expected = "@coderabbitai review" if answer == AVAILABLE else "@kody start-review"
         assert client.provider_commands() == [*commands, expected]
     else:
         assert client.state()["phase"] == "blocked"
@@ -3177,6 +3198,7 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
 ):
     """Use only the configured fallback, once, and retain the reply-relative deadline."""
     if paused:
+        monkeypatch.setenv("OEP_KODY_PAUSED", "true")
         monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)
@@ -3186,10 +3208,10 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
     client.run(minutes=4)
     state = client.state()
     assert state["resume"] == (reply_time + timedelta(minutes=minutes)).isoformat()
-    assert state["phase"] == ("codex" if paused else "greptile")
+    assert state["phase"] == ("codex" if paused else "kody")
     expected = [
         "@coderabbitai rate limit",
-        "@codex review" if paused else "@greptileai review this draft",
+        "@codex review" if paused else "@kody start-review",
     ]
     assert client.provider_commands() == expected
     client.run(explicit=True, minutes=4)
