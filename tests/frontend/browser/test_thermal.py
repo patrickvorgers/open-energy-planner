@@ -162,7 +162,7 @@ def test_add_application_lists_all_thermal_types_and_cancel_keeps_the_current_bo
     dialog = page.get_by_role("dialog", name="Add thermal application", exact=True)
     kind = dialog.get_by_label("Application type", exact=True)
     expect(kind.locator("option")).to_have_text(
-        ["Space heating", "Domestic hot water", "Electric boiler", "Space heating buffer"]
+        ["Space heating", "Domestic hot water", "Electric boiler", "Space heating buffer (Beta)"]
     )
     kind.select_option(label="Electric boiler")
     evidence = Path("results/ci")
@@ -1094,7 +1094,9 @@ def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_pa
     )
     page.reload()
     page.get_by_role("button", name="Add application", exact=True).click()
-    page.get_by_label("Application type", exact=True).select_option(label="Space heating buffer")
+    page.get_by_label("Application type", exact=True).select_option(
+        label="Space heating buffer (Beta)"
+    )
     page.locator("#thermal-buffer-owner").select_option(application_id)
     page.get_by_role("button", name="Continue", exact=True).click()
     page.get_by_label("Buffer water temperature", exact=True).select_option("sensor.buffer_water")
@@ -1124,6 +1126,7 @@ def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_pa
         full_page=True,
     )
     page.get_by_role("button", name="Save settings", exact=True).click()
+    expect(page.locator("#thermal-type")).to_have_text("Space heating buffer (Beta)")
     saved = document["configuration"]["applications"][0]["buffer"]
     assert saved["enabled"] is True
     assert (saved["direct_cop_entity"], saved["charge_cop_entity"]) == (
@@ -1152,7 +1155,7 @@ def test_buffer_monitor_preserves_plan_disclosure_when_refreshed(thermal_monitor
     refresh = page.get_by_role("button", name="Refresh evidence", exact=True)
     refresh.click()
     card = page.locator("#space-heating-buffers article")
-    expect(card.get_by_role("heading")).to_have_text("Living room: Space heating buffer")
+    expect(card.get_by_role("heading")).to_have_text("Living room: Space heating buffer (Beta)")
     expect(card.get_by_text("Measured buffer temperature: 48.0 °C")).to_be_visible()
     summary = card.get_by_text("Planned buffer operation")
     summary.focus()

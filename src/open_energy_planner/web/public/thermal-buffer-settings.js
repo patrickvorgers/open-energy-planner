@@ -1,4 +1,5 @@
 /** Edit the simple buffer limits on their existing space-heating application. */
+import {SPACE_HEATING_BUFFER_LABEL} from "./thermal-evidence.js";
 
 export const bufferDefaults = () => ({
     temperature_entity: "", volume_litres: null, minimum_c: null, maximum_c: null,
@@ -77,7 +78,7 @@ export function renderBuffer(editor, application, catalogue, changed, rerender) 
     const row = application.buffer;
     const section = node("section");
     section.className = "thermal-heat-source-editor";
-    section.append(node("h3", "Space heating buffer"));
+    section.append(node("h3", SPACE_HEATING_BUFFER_LABEL));
     section.append(node("p", "Uses this application's heat pump and thermostat. A heat meter is optional."));
     const inputs = node("div");
     inputs.className = "settings-fields";

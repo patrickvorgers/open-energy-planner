@@ -86,7 +86,7 @@ and equipment protections active.
 
 ### Add a space heating buffer
 
-In **Settings > Appliances > Thermal**, add a **Space heating buffer** and link it to an
+In **Settings > Appliances > Thermal**, add a **Space heating buffer (Beta)** and link it to an
 existing **Space heating** application. The linked application must have an independently
 metered heat pump, a Home Assistant thermostat, a calibrated room model and permission to
 schedule heating. Enter the heat pump's electrical full-load power on that application.

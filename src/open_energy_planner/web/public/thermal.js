@@ -3,7 +3,7 @@ import {localOccurrenceLabels, when, useHomeAssistantTimezone} from "./display.j
 import "./chart_theme.js";
 import {calendarDays, calendarTime} from "./chart_days.js";
 import {bindSettingsActions} from "./settings-actions.js";
-import {boilerMonitorFacts, thermalDecimal as decimal} from "./thermal-evidence.js";
+import {boilerMonitorFacts, SPACE_HEATING_BUFFER_LABEL, thermalDecimal as decimal} from "./thermal-evidence.js";
 bindSettingsActions();
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
@@ -72,7 +72,7 @@ function bufferCard(application, expanded) {
     const card = node("article");
     card.className = "chart-card";
     const temperature = application.actual?.buffer_temperature_c;
-    card.append(node("h2", application.name + ": Space heating buffer"));
+    card.append(node("h2", application.name + ": " + SPACE_HEATING_BUFFER_LABEL));
     card.append(node("p", Number.isFinite(temperature) ? "Measured buffer temperature: " + decimal(temperature) + " °C" : "Waiting for a fresh buffer temperature from Home Assistant."));
     const plan = application.buffer_plan || [];
     if (!plan.length) {
