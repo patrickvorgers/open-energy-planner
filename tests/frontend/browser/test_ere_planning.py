@@ -245,6 +245,16 @@ def pick_quarter(chart, *, active):
 def test_price_inputs_show_bonus_and_ere_together(app_page):
     """Document both conditional rates on the same charging quarter and preserve base rates."""
     page, url = app_page
+    plans = page.request.get(url + "/v1/plans", headers={"Authorization": "Bearer " + TOKEN})
+    message = {
+        "phase": "confirmed",
+        "title": "Plan confirmed by Home Assistant",
+        "active_plan": True,
+        "plan_id": plans.json()["plans"][0]["plan_id"],
+    }
+    page.route("**/v1/planning-readiness", lambda route: route.fulfill(json={"message": message}))
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
     page.clock.set_fixed_time(START)
     page.route("**/v1/notifications", lambda route: route.fulfill(json={"notifications": []}))
     page.goto(url + "/overview")
@@ -272,6 +282,21 @@ def test_price_inputs_show_bonus_and_ere_together(app_page):
                 && car.data.some(point => Math.abs(point.y - 90) < 0.01);
         }"""
     )
+    expect(
+        page.get_by_role("region", name="Current battery decisions", include_hidden=True)
+    ).to_have_count(0)
+    assert all(not url.endswith("/v1/connection-check") for url in requests)
+    directory = Path("results/ci/connection-check")
+    directory.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    readiness = page.locator("#planning-readiness")
+    expect(readiness.get_by_text("Plan confirmed by Home Assistant", exact=True)).to_be_visible()
+    readiness.evaluate("""notice => {
+        window.scrollTo(0, window.scrollY + notice.getBoundingClientRect().top - 88);
+        return document.fonts.ready;
+    }""")
+    page.screenshot(path=str(directory / f"planning-top-{width}.png"))
+
     selected = select_price_quarter(page.locator("#price-chart"), active=True)
     tooltip = page.locator("#price-chart-tooltip")
     expect(tooltip.locator(".chart-linked-rates").get_by_role("rowheader")).to_have_text(
@@ -291,9 +316,6 @@ def test_price_inputs_show_bonus_and_ere_together(app_page):
     expect(tooltip.locator(".chart-linked-rates .chart-tooltip-value")).to_have_text(
         [f"{rate:.2f}" for rate in (market, buy, buy - 0.083, sell, sell * 1.10)]
     )
-    directory = Path("results/ci/connection-check")
-    directory.mkdir(parents=True, exist_ok=True)
-    width = page.viewport_size["width"]
     page.screenshot(path=str(directory / f"price-inputs-{width}.png"))
     tooltip.screenshot(path=str(directory / f"price-inputs-detail-{width}.png"))
     page.keyboard.press("Escape")
