@@ -19,11 +19,12 @@ Open Energy Planner (OEP) is a local home energy management system for Home Assi
 
 ## Start with the data you already have
 
-| Home Assistant provides | OEP uses it to |
-| --- | --- |
-| The Energy dashboard's grid, solar, battery and individual consumer sources | Prefill the installation so you can review detected equipment and meters. OEP also reuses battery capacity and supported solar panel settings when available. |
-| Live power readings and battery state of charge | Start each plan from the measured installation and compare planned targets with fresh readings. |
-| Recorded energy history | Estimate annual household use when coverage is sufficient, forecast demand and learn the energy, duration and power profile of supported appliance cycles. |
+| What you already have or need | How OEP uses it | What you can do with it |
+| --- | --- | --- |
+| Your Home Assistant Energy dashboard | Detects configured grid, solar, battery and individual consumer sources. It reuses battery capacity and supported panel settings when available. | Review familiar meters and equipment instead of entering every source again. |
+| Live power readings and battery state of charge | Uses the measured state as the starting point for the plan. It compares current targets with fresh readings. | Check whether Home Assistant received the plan and whether the battery is following its target. |
+| Recorded energy history | Estimates annual household use when coverage is sufficient. It learns demand patterns and the energy, duration and power profile of supported appliance cycles. | Start forecasting from your own measurements and schedule a complete cycle around its actual energy use. |
+| Your electricity contract and equipment limits | Applies the configured import and export formulas, bonuses, grid limits and equipment ratings. | Compare plans that use your rates and respect the limits of your installation. |
 
 Review the proposed sources, confirm your grid and equipment limits, and add your contract. You can enter a whole-home annual-use estimate to start with a provisional demand profile if history is limited. Solar and batteries are optional. [Prepare your Home Assistant Energy dashboard](docs/users/before-you-start.md#prepare-home-assistant-energy)
 
