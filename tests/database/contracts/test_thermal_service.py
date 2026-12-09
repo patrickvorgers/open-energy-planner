@@ -929,6 +929,13 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
         "charge_cop": 2.5,
     }
     config["applications"] = [room]
+    duplicate = deepcopy(config)
+    duplicate["stores"][0]["enabled"] = True
+    duplicate["applications"][0]["buffer"]["temperature_entity"] = duplicate["stores"][0][
+        "temperature_entity"
+    ]
+    with pytest.raises(ValueError, match="measurement bindings must be unique"):
+        service.configure(duplicate, metadata)
     service.configure(config, metadata)
 
     indoor, outdoor, history = evidence()
@@ -993,6 +1000,14 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     assert {row["mode"] for row in published_room["buffer_plan"]} == {
         command["buffer_mode"] for command in commands
     }
+    delivery_targets = [
+        command
+        for step in decoded.steps
+        for command in step.command.devices
+        if command.device_id == ROOM and command.buffer_mode == "use_buffer"
+    ]
+    assert delivery_targets
+    assert all(100 <= command.buffer_delivery_w <= 3000 for command in delivery_targets)
     restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert restored.state["applications"][0]["buffer"] == room["buffer"]
     assert restored.fresh_climate(ROOM, NOW) is None
@@ -1003,3 +1018,30 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     changed = restored.prepare(current, demand, NOW, "Europe/Amsterdam")
     (updated_work,) = changed.problem.thermal_work
     assert (updated_work.heater_w, updated_work.buffer.charge_w) == (1200, 1200)
+
+    binding = restored.room_history_id(room)
+    calibration_key = f"buffer-room-{binding}.json"
+    archived = restored.documents.read(calibration_key)
+    restored.documents.write(calibration_key, {**archived, "binding": "another-room"})
+    assert not restored.prepare(current, demand, NOW, "Europe/Amsterdam").problem.thermal_work
+    room["buffer"]["enabled"] = False
+    room["sources"][0]["full_load_power_w"] = 1000
+    restored.configure(config, metadata)
+    restored.room_history[binding] = indoor
+    ordinary = {
+        key: value
+        for key, value in reading.items()
+        if key not in {"direct_cop", "buffer_temperature_c"}
+    }
+    restored.receive(
+        {
+            **incoming,
+            "configuration_version": restored.configuration_version,
+            "climate": [ordinary],
+        },
+        NOW,
+    )
+    (ordinary_work,) = restored.prepare(
+        current, demand, NOW, "Europe/Amsterdam"
+    ).problem.thermal_work
+    assert ordinary_work.buffer is None

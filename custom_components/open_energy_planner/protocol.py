@@ -192,6 +192,7 @@ class DeviceCommand:
     vehicle_id: str | None = None
     session_id: str | None = None
     buffer_mode: str | None = None
+    buffer_delivery_w: float | None = None
 
 
 def device_commands(body):
@@ -221,7 +222,10 @@ def device_commands(body):
             "session_id",
         }:
             result.append(_ev_target(identity, value))
-        elif value.get("kind") == "thermal" and set(value) - {"buffer_mode"} == {"kind", "power_w"}:
+        elif value.get("kind") == "thermal" and set(value) - {
+            "buffer_mode",
+            "buffer_delivery_w",
+        } == {"kind", "power_w"}:
             result.append(_thermal_target(identity, value))
         else:
             raise ValueError("Invalid device capability target")
@@ -272,7 +276,15 @@ def _thermal_target(identity, value):
     mode = value.get("buffer_mode")
     if "buffer_mode" in value and mode not in ("charge_buffer", "use_buffer", "direct_heating"):
         raise ValueError("Invalid thermal buffer mode")
-    return DeviceCommand(identity, "thermal", power_w=power, buffer_mode=mode)
+    delivery = value.get("buffer_delivery_w")
+    if mode == "use_buffer":
+        if not _bounded_thermal_quantity(delivery, 100, MAX_THERMAL_HEATER_W):
+            raise ValueError("Invalid thermal buffer delivery")
+    elif "buffer_delivery_w" in value:
+        raise ValueError("Thermal buffer delivery requires use mode")
+    return DeviceCommand(
+        identity, "thermal", power_w=power, buffer_mode=mode, buffer_delivery_w=delivery
+    )
 
 
 @dataclass(frozen=True)
@@ -465,6 +477,8 @@ def _validate_thermal_command(start, command, row):
     required_power = {"charge_buffer": row["heater_w"], "use_buffer": 0}.get(buffer_mode)
     if required_power is not None and command.power_w != required_power:
         raise ValueError("Thermal buffer mode and electrical power disagree")
+    if buffer_mode == "use_buffer" and command.buffer_delivery_w > row["buffer"]["delivery_w"]:
+        raise ValueError("Thermal buffer delivery exceeds the coil rating")
     if (
         (command.power_w or buffer_mode == "use_buffer")
         and row.get("kind") == "space_heating"

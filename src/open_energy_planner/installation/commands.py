@@ -99,7 +99,7 @@ def _ev_command_power(work, power_w):
     return min(work.maximum_w, max(work.minimum_w, power_w))
 
 
-def _add_non_battery_commands(problem, flow, commands):
+def _add_non_battery_commands(problem, flow, commands, duration_hours):
     """Add PV, EV and thermal controls, preserving source identity and collision checks."""
     for source in problem.pv_sources:
         if not source.can_curtail:
@@ -120,7 +120,12 @@ def _add_non_battery_commands(problem, flow, commands):
             raise ValueError("Thermal command identity collides with another device")
         commands[work.device_id] = {"kind": "thermal", "power_w": round(heating.power_w)}
         if heating.buffer is not None:
-            commands[work.device_id]["buffer_mode"] = heating.buffer.mode.value
+            target = commands[work.device_id]
+            target["buffer_mode"] = heating.buffer.mode.value
+            if target["buffer_mode"] == "use_buffer":
+                target["buffer_delivery_w"] = round(
+                    heating.buffer.delivered_kwh * WATTS_PER_KW / duration_hours, 6
+                )
 
 
 def _append_step(steps, step, *, require_adjacency):
@@ -147,7 +152,7 @@ def _plan_steps(problem, flows, hold_ends):
     for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
         group = groups[interval.control_group or interval_index]
         commands = _battery_commands(units, flow.batteries, interval.duration_h, group)
-        _add_non_battery_commands(problem, flow, commands)
+        _add_non_battery_commands(problem, flow, commands, interval.duration_h)
         step = {
             "start": interval.start.isoformat(),
             "end": (interval.start + timedelta(hours=interval.duration_h)).isoformat(),

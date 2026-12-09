@@ -42,6 +42,7 @@ class BufferTarget(PlannerEntity, SensorEntity):
             "buffer_mode": "Requested operating mode",
             "buffer_target": "Requested buffer temperature",
             "buffer_power": "Requested heat pump power",
+            "buffer_delivery": "Requested buffer heat delivery",
             "buffer_valid_until": "Buffer plan valid until",
         }[key]
         super().__init__(coordinator, "thermal_" + row["id"], key, label)
@@ -50,7 +51,7 @@ class BufferTarget(PlannerEntity, SensorEntity):
         if key == "buffer_target":
             self._attr_device_class = SensorDeviceClass.TEMPERATURE
             self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
-        elif key == "buffer_power":
+        elif key in ("buffer_power", "buffer_delivery"):
             self._attr_device_class = SensorDeviceClass.POWER
             self._attr_native_unit_of_measurement = UnitOfPower.WATT
         elif key == "buffer_valid_until":
@@ -62,7 +63,9 @@ class BufferTarget(PlannerEntity, SensorEntity):
         current = buffer_command(self.coordinator, self.identity)
         if current is None:
             return None
-        mode, power, limit, until = current
+        mode, power, delivery, limit, until = current
+        if self.key == "buffer_delivery":
+            return delivery if mode == "use_buffer" else None
         if self.key == "buffer_power":
             return power
         if self.key == "buffer_mode":

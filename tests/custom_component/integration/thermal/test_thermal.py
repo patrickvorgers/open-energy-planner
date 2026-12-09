@@ -1272,7 +1272,12 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
                     "ready_at": now.isoformat(),
                 }
             ]
-            target = SimpleNamespace(device_id="room", buffer_mode="use_buffer", power_w=0)
+            target = SimpleNamespace(
+                device_id="room",
+                buffer_mode="use_buffer",
+                power_w=0,
+                buffer_delivery_w=1250,
+            )
             data.schedule.project = lambda instant: SimpleNamespace(
                 command=SimpleNamespace(devices=[target]) if instant < boundary else None
             )
@@ -1293,7 +1298,10 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             maximum = BufferTarget(data, room, "buffer_target")
             expiry = BufferTarget(data, room, "buffer_valid_until")
             power = BufferTarget(data, room, "buffer_power")
+            delivery = BufferTarget(data, room, "buffer_delivery")
             water(42)
+            assert delivery.native_value == 1250
+            assert command(data, "room") is False
             assert mode.native_value == "use_buffer"
             assert expiry.native_value == boundary
             assert not maximum.available
@@ -1306,8 +1314,11 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             target.buffer_mode = "direct_heating"
             assert mode.native_value == "direct_heating"
             assert power.available and power.native_value == 0
+            assert not delivery.available
+            assert command(data, "room") is False
             target.power_w = 1000
             assert power.native_value == 1000
+            assert command(data, "room") is True
             with patch(
                 "custom_components.open_energy_planner.thermal.dt_util.utcnow",
                 return_value=boundary,

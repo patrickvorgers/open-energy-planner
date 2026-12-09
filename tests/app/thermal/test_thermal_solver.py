@@ -140,6 +140,13 @@ def test_buffer_moves_compressor_load_out_of_the_expensive_quarter():
     )
     with pytest.raises(ValueError, match="Buffer cannot supply"):
         validate_thermal(inputs, replace(plan, flows=tuple(forged)), 1e-5)
+    forged[shifted] = replace(
+        flow,
+        thermal=(replace(rows[shifted], buffer=replace(rows[shifted].buffer, mode="synthetic")),),
+    )
+    with pytest.raises(ValueError, match="^Invalid buffer mode$") as exc:
+        validate_thermal(inputs, replace(plan, flows=tuple(forged)), 1e-5)
+    assert exc.value.__suppress_context__
 
 
 def test_buffer_rejects_forged_inactive_heat():

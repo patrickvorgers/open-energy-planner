@@ -562,7 +562,7 @@ def command(coordinator, device_id):
         )
         if binding and "buffer" in binding:
             request = buffer_command(coordinator, device_id)
-            return request[0] != "use_buffer" if request else None
+            return request[1] > 0 if request else None
         if binding:
             room = room_command(coordinator, device_id)
             return room[0] if room else None
@@ -615,7 +615,13 @@ def buffer_command(coordinator, identity):
         mode = target.buffer_mode
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
-        return mode, target.power_w, buffer["maximum_c"], coordinator.schedule.next_boundary(now)
+        return (
+            mode,
+            target.power_w,
+            target.buffer_delivery_w,
+            buffer["maximum_c"],
+            coordinator.schedule.next_boundary(now),
+        )
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
 
@@ -808,6 +814,7 @@ def register_entities(coordinator, async_add_entities, platform):
                     for key in (
                         "buffer_mode",
                         "buffer_power",
+                        "buffer_delivery",
                         "buffer_target",
                         "buffer_valid_until",
                     )

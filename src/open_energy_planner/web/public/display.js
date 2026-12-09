@@ -51,6 +51,22 @@ function dateLanguage(locale, format) {
     catch { return undefined; }
 }
 export function useHomeAssistantTimezone(value) { timeZone = value || "UTC"; }
+/** Label separate instants that share a visible local date and minute. */
+export function localOccurrenceLabels(values) {
+    const groups = new Map(), labels = new Map();
+    const instants = [...new Set(values.map(value => Date.parse(value)))].sort((a, b) => a - b);
+    for (const instant of instants) {
+        const label = when(instant);
+        if (!groups.has(label)) groups.set(label, []);
+        groups.get(label).push(instant);
+    }
+    for (const [label, group] of groups) {
+        group.forEach((instant, index) => {
+            labels.set(instant, group.length > 1 ? `${label} (${index + 1} of ${group.length})` : label);
+        });
+    }
+    return labels;
+}
 export function money(value) { return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {minimumFractionDigits: MONEY_DECIMALS, maximumFractionDigits: MONEY_DECIMALS}) : "-"; }
 /** Retain a configured source coefficient instead of rounding a small nonzero rate to zero. */
 export function configuredRate(value) {

@@ -276,7 +276,8 @@ The solver shares one mutually exclusive mode across each control quarter. It mo
 buffer as a single thermal mass with standing losses and a capped thermal delivery rate. It
 counts compressor input once. Charging keeps the room at or above its heating target
 throughout each billing segment. Valid direct commands publish the compressor power,
-including zero while the compressor is requested to stay idle. Heat supplied from the buffer is converted to equivalent direct
+including zero while the compressor is requested to stay idle. Use-buffer commands
+carry the requested thermal delivery in watts independently of electrical draw. Heat supplied from the buffer is converted to equivalent direct
 electrical input for the existing room model. Independent validation replays both temperatures
 and rejects delivery below the usable temperature. The counterfactual keeps ordinary direct
 thermostat operation.

@@ -228,9 +228,16 @@ class ThermalService:
         for field in ("id", "energy_entity", "temperature_entity", "power_entity"):
             if len({row[field] for row in stores}) != len(stores):
                 raise ValueError("Thermal devices and measurement bindings must be unique")
-        if {row["id"] for row in stores} & {
-            row["id"] for row in configuration.get("applications", [])
-        }:
+        applications = configuration.get("applications", [])
+        if {row["id"] for row in stores} & {row["id"] for row in applications}:
+            raise ValueError("Thermal devices and measurement bindings must be unique")
+        thermometers = [row["temperature_entity"] for row in stores if row["enabled"]]
+        thermometers.extend(
+            buffer["temperature_entity"]
+            for application in applications
+            if (buffer := application.get("buffer")) and buffer["enabled"]
+        )
+        if len(set(thermometers)) != len(thermometers):
             raise ValueError("Thermal devices and measurement bindings must be unique")
 
     def configure(self, configuration, catalogue):
@@ -443,25 +450,17 @@ class ThermalService:
 
     def _room_model(self, application, source, demand, now):
         """Retain the validated direct-heating calibration before buffer operation starts."""
-        key = "buffer-room-" + self.room_history_id(application) + ".json"
+        room_identity = self.room_history_id(application)
+        key = "buffer-room-" + room_identity + ".json"
         buffer = application.get("buffer")
         freeze = bool(buffer and buffer["enabled"])
         power = source.get("full_load_power_w")
-        if self.documents.exists(key):
-            try:
-                cached = RoomModel(**self.documents.read(key))
-                number(cached.loss_per_hour, LOSS_RATES_PER_HOUR[0], LOSS_RATES_PER_HOUR[-1])
-                number(cached.gain_c_per_kwh, *EFFECTIVE_GAIN_BOUNDS_C_PER_KWH)
-                number(cached.coldest_c, -100, 100)
-                number(cached.warmest_c, cached.coldest_c, 100)
-                number(cached.holdout_error_c, 0, MAXIMUM_HOLDOUT_ERROR_C)
-            except (OSError, KeyError, TypeError, ValueError):
-                return None
-            # Loss and gain per electrical kWh describe the same room and heat source.
-            # A corrected full-load input changes the dispatch limit without refitting mixed history.
-            return replace(cached, heater_w=power) if power else None
+        if freeze and self.documents.exists(key):
+            cached = self._read_buffer_calibration(key, room_identity, now)
+            # A corrected input rating changes the dispatch limit for the same heat source.
+            return replace(cached, heater_w=power) if cached and power else None
         model = fit_room(
-            self.room_history.get(self.room_history_id(application), {}),
+            self.room_history.get(room_identity, {}),
             demand.temperatures,
             self.consumers.histories.get(source["energy_entity"]),
             now,
@@ -469,8 +468,31 @@ class ThermalService:
         )
         if model and freeze:
             with self.documents.transaction():
-                self.documents.write(key, asdict(model))
+                self.documents.write(
+                    key,
+                    {
+                        "binding": room_identity,
+                        "calibrated_at": now.isoformat(),
+                        "direct_heating_model": asdict(model),
+                    },
+                )
         return model
+
+    def _read_buffer_calibration(self, key, room_identity, now):
+        """Check direct-heating provenance before restoring the bounded coefficients."""
+        try:
+            document = self.documents.read(key)
+            if document["binding"] != room_identity or instant(document["calibrated_at"]) > now:
+                return None
+            cached = RoomModel(**document["direct_heating_model"])
+            number(cached.loss_per_hour, LOSS_RATES_PER_HOUR[0], LOSS_RATES_PER_HOUR[-1])
+            number(cached.gain_c_per_kwh, *EFFECTIVE_GAIN_BOUNDS_C_PER_KWH)
+            number(cached.coldest_c, -100, 100)
+            number(cached.warmest_c, cached.coldest_c, 100)
+            number(cached.holdout_error_c, 0, MAXIMUM_HOLDOUT_ERROR_C)
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+        return cached
 
     def prepare(self, snapshot, demand, now, timezone):
         """Replace controlled baselines once, then attach refined heat and frozen provenance."""

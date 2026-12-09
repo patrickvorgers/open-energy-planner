@@ -1,5 +1,5 @@
 /** Thermal monitoring and daily intent reuse the existing app and HA contracts. */
-import {when, useHomeAssistantTimezone} from "./display.js";
+import {localOccurrenceLabels, when, useHomeAssistantTimezone} from "./display.js";
 import "./chart_theme.js";
 import {calendarDays, calendarTime} from "./chart_days.js";
 import {bindSettingsActions} from "./settings-actions.js";
@@ -85,7 +85,8 @@ function bufferCard(application, expanded) {
     details.append(node("summary", "Planned buffer operation"));
     const list = node("ul");
     const modes = {charge_buffer: "Charge buffer", use_buffer: "Use buffer", direct_heating: "Direct heating"};
-    for (const row of plan) list.append(node("li", when(row.start) + ": " + modes[row.mode] + " (" + decimal(row.end_c) + " °C)"));
+    const labels = localOccurrenceLabels(plan.map(row => row.start));
+    for (const row of plan) list.append(node("li", labels.get(Date.parse(row.start)) + ": " + modes[row.mode] + " (" + decimal(row.end_c) + " °C)"));
     details.append(list);
     card.append(details);
     return card;

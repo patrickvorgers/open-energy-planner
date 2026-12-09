@@ -33,7 +33,10 @@ def validate_buffer_interval(work, row, active, before_room, before_buffer, tole
         raise ValueError("Buffer delivery limit")
     if row.unmet_draw_kwh != 0:
         raise ValueError("Buffer cannot claim an independent heat draw")
-    mode = BufferMode(result.mode)
+    try:
+        mode = BufferMode(result.mode)
+    except ValueError:
+        raise ValueError("Invalid buffer mode") from None
     charge = _validate_mode(work, row, active, before_buffer, mode, tolerance)
     room_heat = (
         row.ac_kwh if mode is BufferMode.DIRECT else result.delivered_kwh / buffer.direct_cop

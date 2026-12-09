@@ -127,3 +127,6 @@ def test_buffer_uses_each_admitted_cop_or_its_own_fallback(measured):
     del buffer["charge_cop_entity"]
     with pytest.raises(ValueError, match="Invalid thermal reading identity"):
         admit_climate([room], [{**observation, "charge_cop": 3}], START)
+    buffer["enabled"] = False
+    with pytest.raises(ValueError, match="Invalid thermal reading identity"):
+        admit_climate([room], [observation], START)

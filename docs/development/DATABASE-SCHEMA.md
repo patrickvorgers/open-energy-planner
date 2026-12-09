@@ -1026,7 +1026,9 @@ A space heating application can embed one optional buffer configuration with
 the temperature sensor, capacity inputs, temperature limits, coil delivery
 power, fixed COP values and optional direct/charge COP sensor IDs. A
 `buffer-room-<digest>.json` document retains the room calibration for its
-existing application and source identity once buffer planning starts.
+existing application and source identity once buffer planning starts. It records
+the direct-heating binding fingerprint and calibration timestamp. Indoor
+samples during enabled buffer operation are excluded from direct-heating calibration.
 Plan evidence freezes the configuration and any admitted COP values.
 The optional `buffer` data on original work and interval flows preserves
 solver assumptions, planned mode, stored temperature and delivered heat.

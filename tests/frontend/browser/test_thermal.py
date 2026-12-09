@@ -1143,9 +1143,9 @@ def test_buffer_monitor_preserves_plan_disclosure_when_refreshed(thermal_monitor
             "buffer": {"enabled": True},
             "actual": {"buffer_temperature_c": 48},
             "buffer_plan": [
-                {"start": "2026-10-26T12:15:00Z", "mode": "charge_buffer", "end_c": 49},
-                {"start": "2026-10-26T12:30:00Z", "mode": "use_buffer", "end_c": 47.5},
-                {"start": "2026-10-26T12:45:00Z", "mode": "direct_heating", "end_c": 47.4},
+                {"start": "2026-10-25T00:15:00Z", "mode": "charge_buffer", "end_c": 49},
+                {"start": "2026-10-25T01:15:00Z", "mode": "use_buffer", "end_c": 47.5},
+                {"start": "2026-10-25T01:30:00Z", "mode": "direct_heating", "end_c": 47.4},
             ],
         }
     ]
@@ -1163,6 +1163,8 @@ def test_buffer_monitor_preserves_plan_disclosure_when_refreshed(thermal_monitor
     expect(card.get_by_text("Measured buffer temperature: 47.0 °C")).to_be_visible()
     expect(card.get_by_text("Use buffer", exact=False)).to_be_visible()
     expect(summary).to_be_focused()
+    expect(card.get_by_text("(1 of 2): Charge buffer", exact=False)).to_be_visible()
+    expect(card.get_by_text("(2 of 2): Use buffer", exact=False)).to_be_visible()
     evidence = Path("results/ci")
     evidence.mkdir(parents=True, exist_ok=True)
     card.screenshot(

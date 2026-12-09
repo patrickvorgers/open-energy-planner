@@ -66,12 +66,12 @@ def _admit_buffer_observation(row, configuration):
     """Validate measurements only from enabled and explicitly configured buffer inputs."""
     buffer = configuration.get("buffer", {})
     if "buffer_temperature_c" in row:
-        if not buffer:
+        if buffer.get("enabled") is not True:
             raise ValueError("Invalid thermal reading identity")
         number(row["buffer_temperature_c"], *THERMAL_CONFIGURATION_BOUNDS["minimum_c"])
     for field in BUFFER_COP_FIELDS:
         if field in row:
-            if not buffer.get("enabled") or not buffer.get(f"{field}_entity"):
+            if buffer.get("enabled") is not True or not buffer.get(f"{field}_entity"):
                 raise ValueError("Invalid thermal reading identity")
             number(row[field], *BUFFER_COP_BOUNDS)
 
@@ -135,6 +135,8 @@ def room_history_after(previous, applications, readings, captured):
     history = _recent_room_history(previous, hour - INDOOR_HISTORY_HOURS * HOUR)
     updated = False
     for application in applications:
+        if application.get("buffer", {}).get("enabled") is True:
+            continue
         reading = readings.get(application["id"])
         if not reading or not _near_hour(reading, hour):
             continue
