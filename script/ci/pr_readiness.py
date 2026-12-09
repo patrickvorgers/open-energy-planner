@@ -1,6 +1,8 @@
 """Keep changed PRs in Draft and verify resolved discussions before candidate admission."""
 
 import json
+import re
+from datetime import datetime
 from os import environ
 from pathlib import Path
 
@@ -14,7 +16,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
       state headRefOid baseRefOid reviewDecision
       latestOpinionatedReviews(first: 100, after: $cursor, writersOnly: false) {
         totalCount
-        nodes { id state author { __typename login ... on Node { id } } }
+        nodes { id state submittedAt commit { oid } author { __typename login ... on Node { id } } }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -95,29 +97,45 @@ def _formal_review_id(review, seen):
     return review_id
 
 
-def _require_valid_formal_reviewers(rows, seen, reviewers):
-    """Validate page rows and remember reviewed actors to reject ambiguous history."""
-    if not isinstance(rows, list) or len(rows) > 100:
-        raise VerificationError("Invalid formal review evidence")
-    for review in rows:
-        seen.add(_formal_review_id(review, seen))
-        _require_formal_actor(review, reviewers)
-        if review["state"] == "CHANGES_REQUESTED":
-            raise VerificationError(
-                "Outstanding CHANGES_REQUESTED review. "
-                "Keep Draft and follow the individual review-disposition procedure"
-            )
+def _predates_reassessment(review, head, cutoff):
+    """Prove a change request belongs to a different revision and predates the new review."""
+    commit = review.get("commit")
+    oid = commit.get("oid") if isinstance(commit, dict) else None
+    if cutoff is None or oid == head or not isinstance(oid, str):
+        return False
+    try:
+        submitted_at = datetime.fromisoformat(review["submittedAt"])
+        return re.fullmatch(r"[a-f0-9]{40}", oid) is not None and submitted_at < cutoff
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 class _FormalReviewHistory:
     """Track the frozen count, identities and pagination across formal review pages."""
 
-    def __init__(self):
+    def __init__(self, reassessment_before):
         """Start with no accepted review evidence."""
         self.reviews = set()
         self.reviewers = set()
         self.cursors = set()
         self.total = None
+        self.reassessment_before = reassessment_before
+        self.historical_objection = False
+
+    def _accept_reviewers(self, rows, head):
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise VerificationError("Invalid formal review evidence")
+        for review in rows:
+            self.reviews.add(_formal_review_id(review, self.reviews))
+            _require_formal_actor(review, self.reviewers)
+            if review["state"] != "CHANGES_REQUESTED":
+                continue
+            if not _predates_reassessment(review, head, self.reassessment_before):
+                raise VerificationError(
+                    "Outstanding CHANGES_REQUESTED review. "
+                    "Keep Draft and follow the individual review-disposition procedure"
+                )
+            self.historical_objection = True
 
     def _accept_count(self, total):
         if type(total) is not int or total < 0:
@@ -145,23 +163,30 @@ class _FormalReviewHistory:
     def accept_page(self, response, head, base):
         decision, rows, page, total = _formal_review_page(response, head, base)
         self._accept_count(total)
-        _require_valid_formal_reviewers(rows, self.reviews, self.reviewers)
-        if decision == "CHANGES_REQUESTED":
+        self._accept_reviewers(rows, head)
+        next_cursor = self._next_cursor(page, rows)
+        if decision == "CHANGES_REQUESTED" and not self.historical_objection:
+            if self.reassessment_before is not None and next_cursor is not None:
+                return next_cursor
             raise VerificationError("GitHub still reports CHANGES_REQUESTED")
-        return self._next_cursor(page, rows)
+        return next_cursor
 
 
-def require_clear_formal_reviews(repository, number, head, base, client):
+def require_clear_formal_reviews(
+    repository, number, head, base, client, *, reassessment_before=None
+):
     """Reject effective formal objections, independent of thread and provider completion.
 
     Paginate GitHub's own latest opinionated review per actor on the frozen open
     revision, including non-writers. A later APPROVED can supersede that actor's
     change request. COMMENTED, resolved threads and successful checks cannot.
     Missing or duplicate actor identities fail closed. No review is mutated.
+    Initial Greptile reassessment can supply a cutoff for proven earlier revisions.
+    Ready and merge always use the default and reject every effective objection.
     """
     owner, name = repository.split("/")
     cursor = None
-    history = _FormalReviewHistory()
+    history = _FormalReviewHistory(reassessment_before)
     for _ in range(MAX_THREAD_PAGES):
         response = client.post(
             "graphql",

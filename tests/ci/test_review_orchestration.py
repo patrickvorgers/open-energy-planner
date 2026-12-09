@@ -351,7 +351,20 @@ class GitHubEvidence:
         )
 
 
-def test_old_formal_objection_allows_fresh_provider_review_but_keeps_ready_blocked():
+@pytest.mark.parametrize(
+    ("availability", "commit", "submitted_at", "expected_provider"),
+    [
+        (AVAILABLE, "3" * 40, NOW - timedelta(minutes=5), "coderabbit"),
+        (LIMITED, "3" * 40, NOW - timedelta(minutes=5), "greptile"),
+        (LIMITED, HEAD, NOW - timedelta(minutes=5), None),
+        (LIMITED, "3" * 40, NOW + timedelta(seconds=1), None),
+        (LIMITED, "3" * 40, None, None),
+        (LIMITED, None, NOW - timedelta(minutes=5), None),
+    ],
+)
+def test_formal_objections_allow_only_proven_historical_reassessment(
+    availability, commit, submitted_at, expected_provider
+):
     """The controller obtains fresh coverage without treating completion as review dismissal authority."""
     client = GitHubEvidence()
     query = client.post
@@ -373,6 +386,10 @@ def test_old_formal_objection_allows_fresh_provider_review_but_keeps_ready_block
                                     {
                                         "id": "PRR_17",
                                         "state": "CHANGES_REQUESTED",
+                                        "commit": {"oid": commit} if commit else None,
+                                        "submittedAt": submitted_at.isoformat()
+                                        if submitted_at
+                                        else None,
                                         "author": {
                                             "__typename": "Bot",
                                             "id": "synthetic-bot",
@@ -390,13 +407,22 @@ def test_old_formal_objection_allows_fresh_provider_review_but_keeps_ready_block
 
     client.post = old_formal_objection
     client.run(explicit=True)
-    client.reply(AVAILABLE)
+    client.reply(availability)
     client.run()
-    _publish_expected_substantive_completion(client, "coderabbit")
+    if expected_provider is None:
+        assert client.state()["phase"] == "blocked"
+        assert client.provider_commands() == ["@coderabbitai rate limit"]
+        return
+    if expected_provider == "coderabbit":
+        _publish_expected_substantive_completion(client, expected_provider)
+    else:
+        client.published_result(expected_provider)
     client.run()
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@coderabbitai review",
+        "@coderabbitai review"
+        if expected_provider == "coderabbit"
+        else "@greptileai review this draft",
     ]
     assert client.state()["phase"] == "complete"
     assert "formal review clearance is blocked" in client.state()["message"]

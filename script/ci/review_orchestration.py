@@ -755,6 +755,11 @@ class _ProposedCommand:
         self.previous_phase = state["phase"]
         self.head = state["head"]
         self.fallback = target in FALLBACK_PROVIDERS
+        self.reassessment_before = (
+            instant(state["started"])
+            if target == "greptile" and state["phase"] == "quota" and availability_reply is not None
+            else None
+        )
 
 
 def _credit_fallback_evidence(step, evidence, request):
@@ -788,7 +793,12 @@ def _require_command_feedback(step, evidence, request):
             step.repository, step.number, state, prior_comments, step.client
         )
         require_clear_formal_reviews(
-            step.repository, step.number, state["head"], state["base"], step.client
+            step.repository,
+            step.number,
+            state["head"],
+            state["base"],
+            step.client,
+            reassessment_before=request.reassessment_before,
         )
     return None
 
@@ -832,7 +842,12 @@ def _require_fallback_publication(step, evidence, request, credit_evidence):
         step.client,
     )
     require_clear_formal_reviews(
-        step.repository, step.number, state["head"], state["base"], step.client
+        step.repository,
+        step.number,
+        state["head"],
+        state["base"],
+        step.client,
+        reassessment_before=request.reassessment_before,
     )
 
 

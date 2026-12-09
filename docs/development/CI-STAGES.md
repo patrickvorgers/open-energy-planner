@@ -298,7 +298,10 @@ base and progress in an **OEP review** PR comment. It applies this order:
    Recovery can accept the authenticated Codex `running` state for that head
    while its findings fields are still unset. Other provider evidence must
    still match the fingerprint saved before publication. A fallback also checks
-   formal review state before publication.
+   formal review state before publication. An initial Greptile review after a
+   confirmed CodeRabbit quota limit can reassess a revised Draft if GitHub
+   attributes every effective objection to an earlier revision and a time before
+   the review request. Ready and merge still require formal clearance.
 6. A genuine terminal Kody `timed_out` check or failed check titled
    `Code Review Failed`, or a Kody pause after an eligible Greptile fallback, permits one final `@codex review` request with an
    `oep-codex-head` marker. All Codex paths share the same single-request limit
