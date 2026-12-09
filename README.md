@@ -15,9 +15,9 @@ Open Energy Planner (OEP) is a local **home energy management system (HEMS) for 
 [![Checks](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/checks.yaml/badge.svg?branch=main)](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/checks.yaml)
 [![Documentation](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/pages.yaml/badge.svg?branch=main)](https://patrickvorgers.github.io/open-energy-planner/)
 
-[![Planning shows household demand, solar production, battery flows and state of charge over a complete example day.](docs/assets/planning-example.png)](docs/assets/planning-example.png)
+[![Planning shows the optimizer and the price tooltip with the spot rate, ordinary import and export rates, ERE-adjusted import and bonus-inclusive export.](docs/assets/price-inputs-bonus-ere.png)](docs/assets/price-inputs-bonus-ere.png)
 
-*Follow the same expected day through the optimizer, ordinary battery self-consumption and a without-battery baseline. All screenshots show the actual interface with synthetic examples. They do not demonstrate physical execution or measured savings. Click an image to inspect it at full size.*
+*The two-day simulation uses Dutch quarter-hour spot prices and example Zonneplan-style export rules. The selected interval shows the export rate including bonus and the import rate after the estimated ERE credit. Click any screenshot to inspect it at full size.*
 
 > [!IMPORTANT]
 > OEP targets Home Assistant 2026.11 or newer. Install the integration through the built-in Marketplace and the matching planner through its separate app repository on AMD64 Home Assistant OS. These channels require a published tested release. Follow [Install OEP](docs/users/install.md) and its availability check. Physical control and equipment protection remain in your own Home Assistant automations and local controllers. See the [release boundaries](design/FIRST-RELEASE-SCOPE.md).
@@ -102,6 +102,10 @@ In OEP, add your electricity contract and confirm planning details such as grid 
 
 Existing history can supply an annual-use estimate. Without enough usable history, you can confirm your own annual whole-home estimate and obtain a provisional demand profile. Solar and batteries are optional. See [installation settings](docs/users/installation.md).
 
+The [connection check](docs/users/installation.md#check-the-home-assistant-connection) appears below the Home Assistant configuration. It shows meter readings and whether Home Assistant received the plan. In this example the battery reading has expired, so execution is unverified.
+
+[![The Home Assistant configuration and connection check show a received plan and unverified battery execution.](docs/assets/installation-connection-check.png)](docs/assets/installation-connection-check.png)
+
 ## Forecast from measurements and inspect the evidence
 
 Household and individual-consumer history inform expected demand. Supported weather-sensitive devices can learn from consumption and temperature history. Solar forecasting combines configured geometry and weather, with independently evaluated learned alternatives. Suitable evidence is required before a learned model is selected. Missing history does not become zero demand.
@@ -134,7 +138,9 @@ The target horizon is 48 hours in quarter-hour decisions when inputs cover it. P
 
 The app sends the current plan to the integration, which publishes targets, modes and permissions on its virtual devices. For example, a battery automation reads **Control mode** first. In `fixed_power`, the battery’s **Power target** gives signed DC watts. In `follow_grid_target`, that sensor reports `unknown` with `applicable: false`, and the automation follows the Grid device’s target. The integration creates these entities and updates them as your configuration changes, so you can select them directly in Home Assistant without creating template sensors. See the [virtual device and sensor guide](docs/users/virtual-device-sensors.md).
 
-The current plan explains scheduled battery actions above the Optimizer chart. The Home Assistant connection check shows plan receipt and measured response separately. See [the battery decision example](docs/users/read-your-plan.md#see-the-current-battery-decision) and [the connection check](docs/users/installation.md#check-the-home-assistant-connection).
+The [battery decision above the Optimizer](docs/users/read-your-plan.md#see-the-current-battery-decision) explains why the plan charges now. It shows the current import price and the price at the next planned discharge. This example shows both plan receipt and a measured response that matches the target.
+
+[![Planning explains why the battery charges now and shows separate badges for receipt and measured response.](docs/assets/planning-battery-decision.png)](docs/assets/planning-battery-decision.png)
 
 Your own Home Assistant automations or local controllers translate the plan into physical actions and enforce equipment safety. An accepted command confirms receipt. Missing measurements remain unknown and expired commands become unavailable.
 
