@@ -1156,3 +1156,8 @@ def test_buffer_transition_excludes_the_overlap_even_after_restart(service, monk
     following = NOW + timedelta(hours=1)
     capture(restored, following)
     assert set(restored.room_history[binding]) == {prior, following}
+
+    restored.documents.write(module.ROOM_EXCLUSIONS_KEY, {"broken": []})
+    recovered = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    assert recovered.room_history == restored.room_history
+    assert recovered.room_exclusions[binding] == NOW

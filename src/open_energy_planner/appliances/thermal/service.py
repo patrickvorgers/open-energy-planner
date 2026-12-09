@@ -102,6 +102,7 @@ class ThermalService:
         self.source_modes = {}
         self.source_mode_history = {}
         self._restore_room_history()
+        self._restore_room_exclusions()
         self._restore_configuration()
         self._restore_source_modes()
 
@@ -110,14 +111,21 @@ class ThermalService:
         try:
             if self.documents.exists(ROOM_HISTORY_KEY):
                 self.room_history = self.restore_room_history(self.documents.read(ROOM_HISTORY_KEY))
+        except (OSError, TypeError, ValueError, OverflowError):
+            LOGGER.warning("Space heating history unreadable. Rebuilding from new observations")
+
+    def _restore_room_exclusions(self):
+        """Keep valid historical samples even if the latest transition ledger is unavailable."""
+        try:
             if self.documents.exists(ROOM_EXCLUSIONS_KEY):
                 self.room_exclusions = {
                     identity: instant(hour)
                     for identity, hour in self.documents.read(ROOM_EXCLUSIONS_KEY).items()
                 }
         except (AttributeError, OSError, TypeError, ValueError, OverflowError):
-            self.room_history, self.room_exclusions = {}, {}
-            LOGGER.warning("Space heating history unreadable. Rebuilding from new observations")
+            hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+            self.room_exclusions = dict.fromkeys(self.room_history, hour)
+            LOGGER.warning("Buffer transition hours unreadable. Skipping the current room sample")
 
     def _restore_configuration(self):
         """Keep settings fail-closed if a saved document cannot be validated."""
@@ -490,8 +498,7 @@ class ThermalService:
         buffer = application.get("buffer")
         freeze = bool(buffer and buffer["enabled"])
         power = source.get("full_load_power_w")
-        archive_exists = self.documents.exists(key)
-        if freeze and archive_exists:
+        if freeze and self.documents.exists(key):
             cached = self._read_buffer_calibration(key, room_identity, now)
             # A corrected input rating changes the dispatch limit for the same heat source.
             return replace(cached, heater_w=power) if cached and power else None
@@ -502,8 +509,9 @@ class ThermalService:
             now,
             full_load_power_w=power,
         )
-        if model and self._needs_buffer_calibration_archive(
-            freeze, archive_exists, key, room_identity, now
+        if model and (
+            freeze
+            or (buffer is not None and self._unusable_buffer_archive(key, room_identity, now))
         ):
             with self.documents.transaction():
                 self.documents.write(
@@ -516,10 +524,11 @@ class ThermalService:
                 )
         return model
 
-    def _needs_buffer_calibration_archive(self, freeze, archive_exists, key, room_identity, now):
-        """Create a buffer archive or repair it from an independently qualified direct-heating fit."""
-        return freeze or (
-            archive_exists and self._read_buffer_calibration(key, room_identity, now) is None
+    def _unusable_buffer_archive(self, key, room_identity, now):
+        """Repair an existing invalid archive after a qualified direct-heating fit."""
+        return (
+            self.documents.exists(key)
+            and self._read_buffer_calibration(key, room_identity, now) is None
         )
 
     def _read_buffer_calibration(self, key, room_identity, now):

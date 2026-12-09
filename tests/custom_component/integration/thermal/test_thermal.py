@@ -1240,6 +1240,7 @@ def test_buffer_cop_capture_skips_unavailable_invalid_and_stale_sensors(tmp_path
 
 def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tmp_path):
     """Expose the current mode only while the matching plan and local sensor allow it."""
+    from custom_components.open_energy_planner.coordinator import PlanCoordinator
     from custom_components.open_energy_planner.thermal import next_buffer_boundary
     from custom_components.open_energy_planner.thermal_controls import BufferTarget
 
@@ -1287,12 +1288,13 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
                 "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
             )
 
-            def water(value):
-                """Set the independent buffer thermometer."""
+            def water(value, reported_at=None):
+                """Set the independent buffer thermometer, including unchanged reports."""
                 hass.states.async_set(
                     "sensor.buffer_water",
                     value,
                     {"device_class": "temperature", "unit_of_measurement": "°C"},
+                    timestamp=(reported_at or dt_util.utcnow()).timestamp(),
                 )
 
             mode = BufferTarget(data, room, "buffer_mode")
@@ -1300,7 +1302,19 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             expiry = BufferTarget(data, room, "buffer_valid_until")
             power = BufferTarget(data, room, "buffer_power")
             delivery = BufferTarget(data, room, "buffer_delivery")
-            water(42)
+            water(42, now - timedelta(minutes=6))
+            assert not mode.available
+            data.thermal_watch, data.thermal_cancel, data.thermal_report_cancel = (), None, None
+            modes = []
+            data.refresh = lambda: modes.append(mode.native_value)
+            PlanCoordinator.watch_thermal(data)
+            try:
+                water(42)
+                await hass.async_block_till_done()
+                assert modes == ["use_buffer"]
+            finally:
+                data.thermal_cancel()
+                data.thermal_report_cancel()
             assert delivery.native_value == 1250
             assert command(data, "room") is False
             assert mode.native_value == "use_buffer"
