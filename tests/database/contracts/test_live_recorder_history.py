@@ -306,6 +306,20 @@ def _transfer_consumer(runtime, device_history, now):
         runtime.consumers.receive(request, report, now=now)
 
 
+def test_restart_projects_standalone_household_before_recorder_history_returns(archive):
+    """Keep the measured household forecast usable without any selected appliance."""
+    runtime, documents = _live_runtime(archive)
+    _transfer(runtime, _hourly_history(ENTITY, 3), NOW)
+    assert runtime.install(runtime.build(runtime.job(NOW)), NOW)
+    following = NOW + timedelta(hours=5, minutes=15)
+    restarted = DemandRuntime(DemandStore(documents), live_history=True)
+    assert not restarted.histories and restarted.request(following)
+    assert restarted.install(restarted.build(restarted.job(following)), following)
+    assert restarted.forecast.issued_at == following
+    assert restarted.forecast.model == "weekday-hour-v2"
+    assert restarted.forecast.steps[0].kwh == pytest.approx(0.75)
+
+
 def _startup_ev_service(engine, runtime):
     """Build the normal planning owners for a persistent EV installation."""
     from open_energy_planner.appliances.cycles.service import ApplianceService
