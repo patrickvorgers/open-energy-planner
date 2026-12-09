@@ -8,10 +8,10 @@ from script.ci.review_orchestration import _terminal_fallback_target
 @pytest.mark.parametrize(
     ("phase", "name", "conclusion", "title", "target"),
     [
-        ("coderabbit", "current", "timed_out", None, "kody"),
-        ("greptile", "current", "timed_out", None, "codex"),
-        ("kody", "current", "timed_out", None, "greptile"),
-        ("kody", "current", "failure", "Code Review Failed", "greptile"),
+        ("coderabbit", "current", "timed_out", None, "greptile"),
+        ("greptile", "current", "timed_out", None, "kody"),
+        ("kody", "current", "timed_out", None, "codex"),
+        ("kody", "current", "failure", "Code Review Failed", "codex"),
         ("coderabbit", "current", "failure", "Code Review Failed", None),
         ("greptile", "current", "failure", "Code Review Failed", None),
         ("kody", "current", "failure", "Ordinary review output", None),

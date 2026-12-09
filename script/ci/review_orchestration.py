@@ -201,11 +201,15 @@ def _require_state_provenance(state):
 
 
 def _require_state_credit(state):
-    """Accept stored Greptile credit evidence only for a chronologically valid Codex fallback."""
+    """Accept chronologically valid Greptile credit evidence for an eligible fallback."""
     if "greptile_credit" not in state:
         return
     evidence = state["greptile_credit"]
-    if state["target"] != "codex" or not isinstance(evidence, list) or len(evidence) != 3:
+    if (
+        state["target"] not in {"kody", "codex"}
+        or not isinstance(evidence, list)
+        or len(evidence) != 3
+    ):
         raise VerificationError("Invalid durable Greptile credit evidence")
     refusal, command, received = evidence
     if not _credit_receipt_follows_command(refusal, command) or not isinstance(received, str):
@@ -413,7 +417,7 @@ def provider_active(checks):
     )
 
 
-FALLBACK_PROVIDERS = ("kody", "greptile", "codex")
+FALLBACK_PROVIDERS = ("greptile", "kody", "codex")
 
 
 def fallback_target(phase):
@@ -486,12 +490,16 @@ def require_recovery_feedback(state, comments, published):
     """Accept unchanged evidence or one authenticated progress update after publication."""
     if feedback_digest(comments) == state["feedback_digest"]:
         return
-    progress = _codex_progress_after_receipt(state, comments, published)
+    progress = (
+        _codex_progress_after_receipt(state, comments, published)
+        if state["target"] == "codex"
+        else None
+    )
     if progress is not None:
         previous_comments = [row for row in comments if row["id"] != progress["id"]]
         if feedback_digest(previous_comments) == state["feedback_digest"]:
             return
-    raise VerificationError("Provider feedback changed during Codex recovery")
+    raise VerificationError("Provider feedback changed during command recovery")
 
 
 def feedback_digest(comments):
@@ -752,7 +760,7 @@ class _ProposedCommand:
 def _credit_fallback_evidence(step, evidence, request):
     """Authorize a verified Greptile credit refusal against the current provider state."""
     state = step.state
-    if state["phase"] != "greptile" or request.target != "codex":
+    if state["phase"] != "greptile" or request.target != fallback_target("greptile"):
         raise VerificationError("Greptile credit evidence does not authorize this command")
     credit_evidence = [request.credit_reply["id"], state["command"], state["sent"]]
     require_credit_evidence(credit_evidence, evidence.comments)
@@ -859,13 +867,13 @@ def _require_no_overlapping_provider(evidence, request):
     """Account for existing provider evidence even when a pause skips new requests."""
     phase = request.previous_phase
     if phase in {"quota", "coderabbit"}:
-        if request.target != "kody":
-            kody_request_command(evidence.checks)
-        _require_no_provider_marker(evidence.comments, "kody", request.head)
-    if request.target != "kody" and phase != "greptile":
         if any(row.get("app", {}).get("id") == GREPTILE_APP_ID for row in evidence.checks):
             raise VerificationError("Greptile already has check evidence for this revision")
         _require_no_provider_marker(evidence.comments, "greptile", request.head)
+    if request.target == "codex" and phase != "kody":
+        kody_request_command(evidence.checks)
+    if request.target in {"kody", "codex"} and phase != "kody":
+        _require_no_provider_marker(evidence.comments, "kody", request.head)
 
 
 def _require_no_provider_marker(comments, provider, head):
@@ -897,6 +905,7 @@ def _reserve_publication(step, evidence, request, credit_evidence):
         message=f"Publishing the {request.target} request.",
         feedback_digest=feedback_digest(evidence.comments),
     )
+    state.pop("greptile_credit", None)
     if credit_evidence is not None:
         state["greptile_credit"] = credit_evidence
     step.save()
@@ -1060,14 +1069,25 @@ def _recover_command_receipt(state, comments):
         return published
     try:
         require_credit_evidence(state["greptile_credit"], comments, published_id=published["id"])
-        if published["id"] <= state["greptile_credit"][0] or published["body"] != (
-            f"@codex review\n<!-- oep-codex-head:{state['head']} -->\n{command_marker(state)}"
-        ):
-            raise VerificationError("Codex outbox publication changed")
+        if not _matches_credit_publication(state, published):
+            raise VerificationError("Outbox publication changed after Greptile credit refusal")
         require_recovery_feedback(state, comments, published)
     except VerificationError:
         return None
     return published
+
+
+def _matches_credit_publication(state, published):
+    """Verify the exact form and chronology of a recovered fallback command."""
+    commands = {
+        "codex": ("@codex review",),
+        "kody": ("@kody start-review", "@kody review --force"),
+    }
+    target = state["target"]
+    suffix = f"\n<!-- oep-{target}-head:{state['head']} -->\n{command_marker(state)}"
+    return published["id"] > state["greptile_credit"][0] and published["body"] in {
+        command + suffix for command in commands[target]
+    }
 
 
 def _coderabbit_availability_reply(fresh):
@@ -1252,7 +1272,7 @@ def _advance_greptile_credit(step, checks, fresh):
     if len(refusals) != 1:
         raise VerificationError("Ambiguous Greptile credit replies")
     if not provider_active(checks):
-        step.request("codex", credit_reply=refusals[0])
+        step.request(fallback_target("greptile"), credit_reply=refusals[0])
     return True
 
 
