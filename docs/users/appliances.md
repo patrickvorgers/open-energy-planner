@@ -84,6 +84,37 @@ reference thermostat's own target independent of your automation. Use the
 virtual target as a cap for the physical heat source and keep the thermostat
 and equipment protections active.
 
+### Add a space heating buffer
+
+In **Settings > Appliances > Thermal**, add a **Space heating buffer (Beta)** and link it to an
+existing **Space heating** application. The linked application must have an independently
+metered heat pump, a Home Assistant thermostat, a calibrated room model and permission to
+schedule heating. Enter the heat pump's electrical full-load power on that application.
+
+Enter the buffer volume, its lowest usable temperature, its maximum charging temperature,
+and the heat transfer the coil can sustain near the lowest usable temperature. Select the
+Home Assistant temperature sensor that measures the buffer water. A heat meter is optional.
+
+Enter a representative COP for direct heating and one for charging the buffer. You can also
+select a unitless Home Assistant COP sensor for each mode. Choose a sensor that represents
+that operating mode, such as a recent mode-specific average. Open Energy Planner freezes the
+latest valid readings in each new plan. It uses the entered value for a mode while its sensor
+is missing, unavailable, outside the accepted range of 1 to 8, or was last
+reported more than five minutes before the integration captured it.
+
+Open Energy Planner chooses one mode at a time. **Charge buffer** uses the heat pump to store
+heat. **Use buffer** supplies the room circuit from the store. **Direct heating** leaves the
+heat pump on the room circuit. For direct heating, the requested heat pump power tells your
+automation whether the compressor is requested. A zero-watt request means it should stay off
+while the plan is valid, subject to your local equipment and comfort protections. In Home
+Assistant, use the buffer mode, requested heat pump power, requested buffer heat delivery,
+charging temperature ceiling and validity deadline from the virtual space heating device.
+The requested heat delivery is thermal power in watts for the buffer circuit. Return to
+ordinary thermostat operation when permission
+expires or becomes unavailable. Put the valve, pump, compressor, flow-temperature and
+equipment interlocks in Home Assistant or the installation controller.
+
+
 ## Schedule a complete appliance cycle
 
 1. Configure the appliance's energy and power measurement in Home Assistant Energy.

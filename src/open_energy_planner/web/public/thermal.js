@@ -1,9 +1,9 @@
 /** Thermal monitoring and daily intent reuse the existing app and HA contracts. */
-import {when, useHomeAssistantTimezone} from "./display.js";
+import {localOccurrenceLabels, when, useHomeAssistantTimezone} from "./display.js";
 import "./chart_theme.js";
 import {calendarDays, calendarTime} from "./chart_days.js";
 import {bindSettingsActions} from "./settings-actions.js";
-import {boilerMonitorFacts, thermalDecimal as decimal} from "./thermal-evidence.js";
+import {boilerMonitorFacts, SPACE_HEATING_BUFFER_LABEL, thermalDecimal as decimal} from "./thermal-evidence.js";
 bindSettingsActions();
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
@@ -41,7 +41,55 @@ async function load() {
     for (const device of data.devices) { const option = node("option", device.name); option.value = device.id; selector.append(option); }
     selector.value = selectedId || ""; selector.disabled = busy || !data.devices.length;
     find("connect").hidden = true; find("thermal-monitor").hidden = false;
+    renderBufferEvidence(data.applications || []);
     renderSelection();
+}
+
+/** Present published buffer modes separately from the boiler's comfort controls. */
+function renderBufferEvidence(applications) {
+    let panel = find("space-heating-buffers");
+    if (!panel) {
+        panel = node("section");
+        panel.id = "space-heating-buffers";
+        panel.className = "panel-stack";
+        find("thermal-monitor").before(panel);
+    }
+    const focused = document.activeElement;
+    const owner = focused.matches("summary") && panel.contains(focused)
+        ? focused.parentElement.dataset.application : null;
+    const expanded = new Set([...panel.querySelectorAll("details[open]")].map(details => details.dataset.application));
+    const buffers = applications.filter(application => application.buffer);
+    panel.hidden = !buffers.length;
+    panel.replaceChildren(...buffers.map(application => bufferCard(application, expanded.has(application.id))));
+    if (owner) {
+        const replacement = [...panel.querySelectorAll("details")].find(details => details.dataset.application === owner);
+        replacement?.querySelector("summary")?.focus({preventScroll: true});
+    }
+}
+
+/** Present one buffer's original plan while retaining the user's disclosure state. */
+function bufferCard(application, expanded) {
+    const card = node("article");
+    card.className = "chart-card";
+    const temperature = application.actual?.buffer_temperature_c;
+    card.append(node("h2", application.name + ": " + SPACE_HEATING_BUFFER_LABEL));
+    card.append(node("p", Number.isFinite(temperature) ? "Measured buffer temperature: " + decimal(temperature) + " °C" : "Waiting for a fresh buffer temperature from Home Assistant."));
+    const plan = application.buffer_plan || [];
+    if (!plan.length) {
+        card.append(node("p", "No current buffer plan. The normal heating controls remain available."));
+        return card;
+    }
+    const details = node("details");
+    details.dataset.application = application.id;
+    details.open = expanded;
+    details.append(node("summary", "Planned buffer operation"));
+    const list = node("ul");
+    const modes = {charge_buffer: "Charge buffer", use_buffer: "Use buffer", direct_heating: "Direct heating"};
+    const labels = localOccurrenceLabels(plan.map(row => row.start));
+    for (const row of plan) list.append(node("li", labels.get(Date.parse(row.start)) + ": " + modes[row.mode] + " (" + decimal(row.end_c) + " °C)"));
+    details.append(list);
+    card.append(details);
+    return card;
 }
 /** Keep the displayed boiler and intent target aligned before any asynchronous refresh. */
 function renderSelection() {

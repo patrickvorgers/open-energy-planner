@@ -10,7 +10,8 @@ from open_energy_planner.appliances.sources import (
     replacement_selection,
     validate_membership,
 )
-from open_energy_planner.appliances.thermal.model import number
+from open_energy_planner.appliances.thermal.buffer import BUFFER_COP_ENTITIES, configured_buffer
+from open_energy_planner.appliances.thermal.model import THERMAL_CONFIGURATION_BOUNDS, number
 from open_energy_planner.home_assistant.names import source_name
 
 MAXIMUM_PREHEATING_C = 3
@@ -43,7 +44,7 @@ def validate_shape(applications):
         raise TypeError(INVALID_APPLICATION)
     identities, areas = set(), set()
     for application in applications:
-        if not isinstance(application, dict) or set(application) != {
+        if not isinstance(application, dict) or set(application) - {"buffer"} != {
             "id",
             "kind",
             "name",
@@ -62,6 +63,45 @@ def validate_shape(applications):
             raise ValueError(INVALID_APPLICATION)
         _validate_sources(application["sources"], application["kind"])
         _validate_application_binding(application, areas)
+        if "buffer" in application:
+            _validate_buffer(application)
+
+
+def _validate_buffer(application):
+    """Keep the buffer subordinate to one independently metered space-heating source."""
+    row = application["buffer"]
+    sources = application["sources"]
+    if application["kind"] != ApplicationKind.SPACE_HEATING or len(sources) != 1:
+        raise ValueError(INVALID_APPLICATION)
+    _validate_buffer_bindings(row)
+    heater_w = sources[0].get("full_load_power_w")
+    if row["enabled"] and not (sources[0]["allow_scheduling"] and heater_w):
+        raise ValueError("Enable heating scheduling and enter full-load power first")
+    number(row["volume_litres"], *THERMAL_CONFIGURATION_BOUNDS["volume_litres"])
+    configured_buffer(row, row["minimum_c"], heater_w or 100)
+
+
+def _validate_buffer_bindings(row):
+    """Require the complete physical configuration and optional sensor identities."""
+    required = {
+        "temperature_entity",
+        "volume_litres",
+        "minimum_c",
+        "maximum_c",
+        "ambient_c",
+        "loss_w_per_c",
+        "delivery_w",
+        "direct_cop",
+        "charge_cop",
+        "enabled",
+    }
+    if not isinstance(row, dict) or set(row) - BUFFER_COP_ENTITIES != required:
+        raise ValueError(INVALID_APPLICATION)
+    entities = ({"temperature_entity"} | BUFFER_COP_ENTITIES) & row.keys()
+    if any(not valid_entity(row[field], "sensor") for field in entities):
+        raise ValueError(INVALID_APPLICATION)
+    if type(row["enabled"]) is not bool:
+        raise ValueError(INVALID_APPLICATION)
 
 
 def _validate_identity(identity, seen):
@@ -166,12 +206,35 @@ def validate_choices(configuration, previous, catalogue):
         for row in catalogue.get("entities", [])
         if row["entity_id"].startswith("climate.")
     }
+    thermometers = {
+        row["entity_id"]
+        for row in catalogue.get("entities", [])
+        if row.get("device_class") == "temperature" and row.get("unit") in {"°C", "°F"}
+    }
+    cop_sensors = {
+        row["entity_id"]
+        for row in catalogue.get("entities", [])
+        if row["entity_id"].startswith("sensor.") and row.get("unit") in (None, "")
+    }
     old = {row["id"]: row for row in previous.get("applications", [])}
     for application in configuration.get("applications", []):
         saved = old.get(application["id"], {})
         area, climate = application["area_id"], application["climate_entity"]
         _validate_choice(area, saved.get("area_id"), areas, UNKNOWN_AREA)
         _validate_choice(climate, saved.get("climate_entity"), climates, UNKNOWN_CLIMATE)
+        _validate_choice(
+            application.get("buffer", {}).get("temperature_entity"),
+            saved.get("buffer", {}).get("temperature_entity"),
+            thermometers,
+            "Select a temperature sensor or water heater",
+        )
+        for field in sorted(BUFFER_COP_ENTITIES):
+            _validate_choice(
+                application.get("buffer", {}).get(field),
+                saved.get("buffer", {}).get(field),
+                cop_sensors,
+                "Select a unitless COP sensor",
+            )
 
 
 def _validate_choice(proposed, saved, available, error):

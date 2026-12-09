@@ -256,3 +256,32 @@ shared capacity, and a controller that ignores stale or replaced commands.
 Home Assistant consumes valid OEP virtual targets through user-owned
 automations. The simulated plan establishes the app contract. Device-specific
 comfort and protection remain the responsibility of the physical controls.
+
+
+
+## Space heating buffer
+
+A buffer is an optional binding on one scheduled space heating application. Its configuration
+is stored with the application in the existing thermal document. The qualified direct-room model
+is retained before buffer operation can affect the measurements used for fitting. A correction
+to the existing heat source's full-load input updates the dispatch power without training on
+mixed buffer and direct operation.
+
+Home Assistant supplies the thermostat, a fresh buffer temperature and optional unitless
+mode-specific COP readings. The planner uses each valid COP from its current capture and
+falls back to the corresponding configured value independently. The selected values are
+reproducible from the archived configuration and original capture.
+
+The solver shares one mutually exclusive mode across each control quarter. It models the
+buffer as a single thermal mass with standing losses and a capped thermal delivery rate. It
+counts compressor input once. Charging keeps the room at or above its heating target
+throughout each billing segment. Valid direct commands publish the compressor power,
+including zero while the compressor is requested to stay idle. Use-buffer commands
+carry the requested thermal delivery in watts independently of electrical draw. Heat supplied from the buffer is converted to equivalent direct
+electrical input for the existing room model. Independent validation replays both temperatures
+and rejects delivery below the usable temperature. The counterfactual keeps ordinary direct
+thermostat operation.
+
+The received plan binds the buffer mode to the original configuration. The integration checks
+plan validity, current device ownership, the thermostat and local buffer temperature before
+exposing it. Physical transitions and equipment safety remain in user-owned automations.

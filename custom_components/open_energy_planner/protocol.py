@@ -191,6 +191,8 @@ class DeviceCommand:
     mode: str = "fixed_power"
     vehicle_id: str | None = None
     session_id: str | None = None
+    buffer_mode: str | None = None
+    buffer_delivery_w: float | None = None
 
 
 def device_commands(body):
@@ -220,7 +222,10 @@ def device_commands(body):
             "session_id",
         }:
             result.append(_ev_target(identity, value))
-        elif value.get("kind") == "thermal" and set(value) == {"kind", "power_w"}:
+        elif value.get("kind") == "thermal" and set(value) - {
+            "buffer_mode",
+            "buffer_delivery_w",
+        } == {"kind", "power_w"}:
             result.append(_thermal_target(identity, value))
         else:
             raise ValueError("Invalid device capability target")
@@ -268,7 +273,18 @@ def _thermal_target(identity, value):
         or not float(power).is_integer()
     ):
         raise ValueError("Thermal target requires bounded whole nonnegative watts")
-    return DeviceCommand(identity, "thermal", power_w=power)
+    mode = value.get("buffer_mode")
+    if "buffer_mode" in value and mode not in ("charge_buffer", "use_buffer", "direct_heating"):
+        raise ValueError("Invalid thermal buffer mode")
+    delivery = value.get("buffer_delivery_w")
+    if mode == "use_buffer":
+        if not _bounded_thermal_quantity(delivery, 100, MAX_THERMAL_HEATER_W):
+            raise ValueError("Invalid thermal buffer delivery")
+    elif "buffer_delivery_w" in value:
+        raise ValueError("Thermal buffer delivery requires use mode")
+    return DeviceCommand(
+        identity, "thermal", power_w=power, buffer_mode=mode, buffer_delivery_w=delivery
+    )
 
 
 @dataclass(frozen=True)
@@ -455,8 +471,16 @@ def _validate_thermal_command(start, command, row):
     """Check the heater's fixed power and room dispatch boundary for one interval."""
     if command.power_w not in (0, row["heater_w"]):
         raise ValueError("Thermal command differs from fixed heater power")
+    buffer_mode = getattr(command, "buffer_mode", None)
+    if ("buffer" in row) != (buffer_mode is not None):
+        raise ValueError("Thermal buffer command requires matching execution context")
+    required_power = {"charge_buffer": row["heater_w"], "use_buffer": 0}.get(buffer_mode)
+    if required_power is not None and command.power_w != required_power:
+        raise ValueError("Thermal buffer mode and electrical power disagree")
+    if buffer_mode == "use_buffer" and command.buffer_delivery_w > row["buffer"]["delivery_w"]:
+        raise ValueError("Thermal buffer delivery exceeds the coil rating")
     if (
-        command.power_w
+        (command.power_w or buffer_mode == "use_buffer")
         and row.get("kind") == "space_heating"
         and start < timestamp(row["ready_at"])
     ):
@@ -539,7 +563,7 @@ def _validate_thermal_draw_profile(profile):
 
 def validate_space_heating_context(row, by_id, seen):
     """Bind configured heating power to one independent thermostat and a bounded setpoint."""
-    if set(row) != {
+    if set(row) - {"buffer"} != {
         "id",
         "kind",
         "energy_entity",
@@ -557,9 +581,50 @@ def validate_space_heating_context(row, by_id, seen):
         raise ValueError("Invalid or duplicate space heating source")
     _validate_space_heating_entities(meter, climate, seen["energy_entity"])
     _validate_space_heating_quantities(row)
+    if "buffer" in row:
+        buffer = row["buffer"]
+        validate_space_heating_buffer(buffer)
+        if buffer["temperature_entity"] in seen["temperature_entity"]:
+            raise ValueError("Duplicate space heating buffer temperature sensor")
+        seen["temperature_entity"].add(buffer["temperature_entity"])
     timestamp(row["ready_at"])
     seen["energy_entity"].add(meter)
     return identity
+
+
+BUFFER_COP_BOUNDS = (1, 8)
+BUFFER_COP_FIELDS = ("direct_cop", "charge_cop")
+BUFFER_COP_ENTITIES = frozenset(f"{field}_entity" for field in BUFFER_COP_FIELDS)
+
+
+def validate_space_heating_buffer(row):
+    """Validate buffer temperature authority and complete physics in received context."""
+    bounds = {
+        "volume_litres": (1, 10000),
+        "minimum_c": (0, 120),
+        "maximum_c": (1, 120),
+        "ambient_c": (0, 60),
+        "loss_w_per_c": (0, 1000),
+        "delivery_w": (100, 30000),
+        "direct_cop": BUFFER_COP_BOUNDS,
+        "charge_cop": BUFFER_COP_BOUNDS,
+    }
+    if not isinstance(row, dict) or set(row) - BUFFER_COP_ENTITIES != bounds.keys() | {
+        "enabled",
+        "temperature_entity",
+    }:
+        raise ValueError("Invalid space heating buffer binding")
+    bindings = {"temperature_entity"} | (BUFFER_COP_ENTITIES & row.keys())
+    if row["enabled"] is not True or any(
+        not fullmatch(r"sensor\.[a-z0-9_]+", identifier(row[field])) for field in bindings
+    ):
+        raise ValueError("Invalid space heating buffer binding")
+    if not all(
+        _bounded_thermal_quantity(row[field], low, high) for field, (low, high) in bounds.items()
+    ):
+        raise ValueError("Invalid space heating buffer quantity")
+    if max(row["minimum_c"], row["ambient_c"]) >= row["maximum_c"]:
+        raise ValueError("Invalid space heating buffer temperature limits")
 
 
 def _validate_space_heating_entities(meter, climate, used_meters):

@@ -8,7 +8,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork, refine
-from open_energy_planner.appliances.thermal.model import ThermalWork
+from open_energy_planner.appliances.thermal.model import BufferMode, BufferWork, ThermalWork
 from open_energy_planner.appliances.thermal.validation import validate as validate_thermal
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
 from open_energy_planner.installation.validation import validate
@@ -98,6 +98,70 @@ def test_no_hot_water_draw_does_not_invent_thermal_consumption():
     plan = solve(problem(work()))
     assert [flow.thermal[0].end_c for flow in plan.flows] == pytest.approx([40] * 4)
     assert sum(flow.thermal[0].ac_kwh for flow in plan.flows) == 0
+
+
+def test_buffer_moves_compressor_load_out_of_the_expensive_quarter():
+    """Conserve heat while shifting an otherwise necessary expensive compressor run."""
+    room = work(
+        3,
+        initial_c=20.25,
+        minimum_c=20,
+        maximum_c=20.25,
+        terminal_c=20,
+        ambient_c=0,
+        capacity_kwh_per_c=1,
+        loss_w_per_c=40,
+        buffer=BufferWork(32, 32, 55, 1, 15, 0, 6000, 2000, 3, 3),
+    )
+    inputs = problem(room, prices=(0.02, 0.8, 0.8))
+    plan = solve(inputs)
+    rows = [flow.thermal[0] for flow in plan.flows]
+    assert rows[0].buffer.mode == BufferMode.CHARGE
+    assert rows[0].ac_kwh == pytest.approx(0.5)
+    assert rows[0].end_c >= 20
+    colder_room = replace(room, initial_c=20)
+    colder_problem = problem(colder_room, prices=(0.02, 0.8, 0.8))
+    assert solve(colder_problem).flows[0].thermal[0].buffer.mode != BufferMode.CHARGE
+    with pytest.raises(ValueError, match="charging would take the room below"):
+        validate_thermal(colder_problem, plan, 1e-5)
+    assert any(row.buffer.mode == BufferMode.USE for row in rows[1:])
+    assert all(row.ac_kwh == 0 for row in rows[1:] if row.buffer.mode == BufferMode.USE)
+    assert sum(row.buffer.delivered_kwh for row in rows) <= 1.5 + 1e-6
+    shifted = next(
+        interval_index
+        for interval_index, row in enumerate(rows)
+        if row.buffer.mode == BufferMode.USE
+    )
+    forged = list(plan.flows)
+    flow = forged[shifted]
+    forged[shifted] = replace(
+        flow,
+        thermal=(replace(rows[shifted], buffer=replace(rows[shifted].buffer, end_c=31)),),
+    )
+    with pytest.raises(ValueError, match="Buffer cannot supply"):
+        validate_thermal(inputs, replace(plan, flows=tuple(forged)), 1e-5)
+    forged[shifted] = replace(
+        flow,
+        thermal=(replace(rows[shifted], buffer=replace(rows[shifted].buffer, mode="synthetic")),),
+    )
+    with pytest.raises(ValueError, match="^Invalid buffer mode$") as exc:
+        validate_thermal(inputs, replace(plan, flows=tuple(forged)), 1e-5)
+    assert exc.value.__suppress_context__
+
+
+def test_buffer_rejects_forged_inactive_heat():
+    """Only later intervals can evolve the measured buffer state."""
+    ready = START + timedelta(minutes=15)
+    room = work(
+        3, state_at=ready, ready_at=ready, buffer=BufferWork(40, 35, 55, 1, 15, 0, 3000, 2000, 3, 3)
+    )
+    inputs = problem(room)
+    plan = solve(inputs)
+    first, *rest = plan.flows
+    (row,) = first.thermal
+    forged = replace(first, thermal=(replace(row, buffer=replace(row.buffer, delivered_kwh=999)),))
+    with pytest.raises(ValueError, match="physical evidence before state admission"):
+        validate_thermal(inputs, replace(plan, flows=(forged, *rest)), 1e-5)
 
 
 def test_missing_interval_draw_is_rejected_instead_of_filled_with_zero():

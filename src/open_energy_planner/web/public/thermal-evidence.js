@@ -1,6 +1,8 @@
 /** Keep actual boiler measurements separate from requests and predicted comfort. */
 import {when} from "./display.js";
 
+export const SPACE_HEATING_BUFFER_LABEL = "Space heating buffer (Beta)";
+
 /** Preserve unavailable evidence and format temperature with one decimal by default. */
 export function thermalDecimal(value, digits = 1) {
     return Number.isFinite(value)

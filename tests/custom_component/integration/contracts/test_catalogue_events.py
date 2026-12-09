@@ -28,7 +28,26 @@ def test_thermal_chooser_projects_registry_areas_and_climate_metadata():
             hass.states.async_set(
                 thermostat.entity_id, "heat", {"current_temperature": 19, "temperature": 21}
             )
+            hass.states.async_set("sensor.buffer_charge_cop", "3.6")
+            hass.states.async_set("sensor.not_a_cop", "closed")
+            hass.states.async_set(
+                "sensor.buffer_temperature",
+                "44",
+                {
+                    "device_class": "temperature",
+                    "unit_of_measurement": "°C",
+                },
+            )
             choices = await catalogue.source_choices(hass, "thermal")
+            measured = {row["entity_id"]: row for row in choices["entities"]}
+            assert measured["sensor.buffer_charge_cop"]["unit"] == ""
+            assert measured["sensor.buffer_temperature"]["unit"] == "°C"
+            assert "sensor.not_a_cop" not in measured
+            assert "state" not in measured["sensor.buffer_charge_cop"]
+            ev_choices = await catalogue.source_choices(hass, "ev")
+            assert all(
+                row["entity_id"] != "sensor.buffer_charge_cop" for row in ev_choices["entities"]
+            )
             assert {area["id"]: area["name"] for area in choices["areas"]} == {
                 living.id: "Living area",
                 hall.id: "Hall",

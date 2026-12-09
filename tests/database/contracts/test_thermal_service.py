@@ -894,3 +894,332 @@ def test_telemetry_admission_window_does_not_become_a_five_minute_plan_lifetime(
         coordinator.publication_rejection(published, ready, prepared)
         == "thermal_dispatch_window_elapsed"
     )
+
+
+def _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved):
+    """The shipped command must stay within the physical limit after decimal normalization."""
+    from custom_components.open_energy_planner.protocol import Plan
+
+    deliveries = [
+        flow.thermal[0].buffer.delivered_kwh * 1000 / interval.duration_h
+        for interval, flow in zip(prepared.problem.intervals, solved.plan.flows, strict=True)
+        if flow.thermal[0].buffer.mode == "use_buffer"
+    ]
+    limit = round(max(deliveries), 6) - 0.0000001
+    assert limit > 100
+    (work,) = prepared.problem.thermal_work
+    bounded = replace(work, buffer=replace(work.buffer, delivery_w=limit))
+    changed = replace(prepared.problem, thermal_work=(bounded,))
+    recorded = deepcopy(prepared.thermal_evidence)
+    recorded[0]["configuration"]["buffer"]["delivery_w"] = limit
+    scoped = replace(prepared, problem=changed, thermal_evidence=recorded)
+    plan = plan_document(scoped, solved, validate(changed, solved.plan), NOW)
+    decoded = Plan.parse(plan, scoped.config_revision)
+    assert (
+        max(
+            command.buffer_delivery_w
+            for step in decoded.steps
+            for command in step.command.devices
+            if command.device_id == ROOM and command.buffer_mode == "use_buffer"
+        )
+        == limit
+    )
+
+
+def _assert_published_buffer_plan(prepared, service, metadata):
+    """Check that the solver plan publishes matching commands and monitor evidence."""
+    from custom_components.open_energy_planner.protocol import Plan
+    from open_energy_planner.optimization.adapters.highs import HighsSolver
+
+    solved = HighsSolver().solve(prepared.problem)
+    assert solved.plan is not None, solved.stop_reason
+    plan = plan_document(prepared, solved, validate(prepared.problem, solved.plan), NOW)
+    commands = [step["devices"][ROOM] for step in plan["steps"] if ROOM in step["devices"]]
+    assert commands and all(
+        command["buffer_mode"]
+        in {
+            "charge_buffer",
+            "use_buffer",
+            "direct_heating",
+        }
+        for command in commands
+    )
+    decoded = Plan.parse(plan, prepared.config_revision)
+    assert {
+        command.buffer_mode
+        for step in decoded.steps
+        for command in step.command.devices
+        if command.device_id == ROOM
+    } == {command["buffer_mode"] for command in commands}
+    (published_room,) = service.document(NOW, metadata, plan)["applications"]
+    assert published_room["actual"]["buffer_temperature_c"] == 48
+    assert {row["mode"] for row in published_room["buffer_plan"]} == {
+        command["buffer_mode"] for command in commands
+    }
+    delivery_targets = [
+        command
+        for step in decoded.steps
+        for command in step.command.devices
+        if command.device_id == ROOM and command.buffer_mode == "use_buffer"
+    ]
+    assert delivery_targets
+    assert all(100 <= command.buffer_delivery_w <= 3000 for command in delivery_targets)
+    _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved)
+
+
+@pytest.mark.parametrize("remove_buffer", [False, True])
+def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(
+    service, remove_buffer
+):
+    """Select the actual COP inputs and archive a guarded command through the real planner."""
+    metadata = catalogue()
+    metadata["areas"] = [{"id": "room", "name": "Room"}]
+    metadata["entities"].extend(
+        [
+            {"entity_id": METER, "device_class": "energy", "unit": "kWh"},
+            {"entity_id": "climate.room"},
+            {"entity_id": "sensor.buffer_water", "device_class": "temperature", "unit": "°C"},
+            {"entity_id": "sensor.direct_cop"},
+        ]
+    )
+    metadata["suggestions"]["consumers"].append({"entity_id": METER, "upstream": None})
+    service.consumers.sync(metadata)
+    config, room = settings(), application()
+    config["stores"][0]["enabled"] = False
+    room["buffer"] = {
+        "enabled": True,
+        "temperature_entity": "sensor.buffer_water",
+        "direct_cop_entity": "sensor.direct_cop",
+        "volume_litres": 500,
+        "minimum_c": 35,
+        "maximum_c": 55,
+        "ambient_c": 18,
+        "loss_w_per_c": 3,
+        "delivery_w": 3000,
+        "direct_cop": 3.5,
+        "charge_cop": 2.5,
+    }
+    config["applications"] = [room]
+    duplicate = deepcopy(config)
+    duplicate["stores"][0]["enabled"] = True
+    duplicate["applications"][0]["buffer"]["temperature_entity"] = duplicate["stores"][0][
+        "temperature_entity"
+    ]
+    with pytest.raises(ValueError, match="measurement bindings must be unique"):
+        service.configure(duplicate, metadata)
+    service.configure(config, metadata)
+
+    indoor, outdoor, history = evidence()
+    service.room_history[service.room_history_id(room)] = indoor
+    service.consumers.histories[METER] = history
+    forecasts(service)
+    boiler = service.consumers.result["devices"][0]
+    service.consumers.result["devices"].append({**deepcopy(boiler), "entity_id": METER})
+    demand = SimpleNamespace(
+        temperatures=outdoor,
+        live_temperatures=(SimpleNamespace(start=NOW, celsius=8),),
+        live_weather_until=NOW + timedelta(hours=2),
+    )
+    reading = {
+        "id": ROOM,
+        "entity_id": "climate.room",
+        "temperature_c": 20.25,
+        "target_c": 20,
+        "heat_mode": True,
+        "observed_at": NOW.isoformat(),
+        "direct_cop": 4.1,
+    }
+    incoming = {
+        "configuration_version": service.configuration_version,
+        "at": NOW.isoformat(),
+        "readings": [],
+        "climate": [reading],
+    }
+    current = snapshot()
+    service.receive(incoming, NOW)
+    baseline = service.prepare(current, demand, NOW, "Europe/Amsterdam").problem
+    assert baseline.thermal_work == ()
+    assert sum(step.load_kwh for step in baseline.intervals) == pytest.approx(1.4)
+
+    reading["buffer_temperature_c"] = 48
+    service.receive(incoming, NOW)
+    prepared = service.prepare(current, demand, NOW, "Europe/Amsterdam")
+    (work,) = prepared.problem.thermal_work
+    assert (work.buffer.direct_cop, work.buffer.charge_cop) == (4.1, 2.5)
+    _assert_published_buffer_plan(prepared, service, metadata)
+    restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    assert restored.state["applications"][0]["buffer"] == room["buffer"]
+    assert restored.fresh_climate(ROOM, NOW) is None
+
+    room["sources"][0]["full_load_power_w"] = 1200
+    restored.configure(config, metadata)
+    restored.receive({**incoming, "configuration_version": restored.configuration_version}, NOW)
+    changed = restored.prepare(current, demand, NOW, "Europe/Amsterdam")
+    (updated_work,) = changed.problem.thermal_work
+    assert (updated_work.heater_w, updated_work.buffer.charge_w) == (1200, 1200)
+
+    binding = restored.room_history_id(room)
+    calibration_key = f"buffer-room-{binding}.json"
+    archived = restored.documents.read(calibration_key)
+    if remove_buffer:
+        archived["direct_heating_model"]["gain_c_per_kwh"] = 10**400
+    else:
+        archived["binding"] = "another-room"
+    restored.documents.write(calibration_key, archived)
+    assert not restored.prepare(current, demand, NOW, "Europe/Amsterdam").problem.thermal_work
+    buffer_settings = room["buffer"]
+    if remove_buffer:
+        del room["buffer"]
+    else:
+        buffer_settings["enabled"] = False
+    room["sources"][0]["full_load_power_w"] = 1000
+    restored.configure(config, metadata)
+    restored.room_history[binding] = indoor
+    ordinary = {
+        key: value
+        for key, value in reading.items()
+        if key not in {"direct_cop", "buffer_temperature_c"}
+    }
+    restored.receive(
+        {
+            **incoming,
+            "configuration_version": restored.configuration_version,
+            "climate": [ordinary],
+        },
+        NOW,
+    )
+    (ordinary_work,) = restored.prepare(
+        current, demand, NOW, "Europe/Amsterdam"
+    ).problem.thermal_work
+    assert ordinary_work.buffer is None
+    assert restored.documents.read(calibration_key)["binding"] == binding
+    room["buffer"] = {**buffer_settings, "enabled": True}
+    restored.configure(config, metadata)
+    restored.receive({**incoming, "configuration_version": restored.configuration_version}, NOW)
+    (recovered_work,) = restored.prepare(
+        current, demand, NOW, "Europe/Amsterdam"
+    ).problem.thermal_work
+    assert recovered_work.buffer is not None
+
+
+def test_restart_accepts_a_legacy_room_exclusion_ledger(service):
+    """Preserve the old binding-specific exclusion without starting a global hold."""
+    from open_energy_planner.appliances.thermal.service import ROOM_EXCLUSIONS_KEY
+
+    binding = service.room_history_id(application())
+    service.documents.write(ROOM_EXCLUSIONS_KEY, {binding: NOW.isoformat()})
+    restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    assert restored.room_exclusions == {binding: NOW}
+    assert restored.room_exclusion_recovery_hour is None
+
+
+@pytest.mark.parametrize(
+    "corrupt_ledger",
+    [
+        {"broken": []},
+        {"bindings": {}, "recovery_hour": False},
+        {"bindings": {}, "recovery_hour": (NOW + timedelta(minutes=1)).isoformat()},
+    ],
+)
+def test_buffer_transition_excludes_the_overlap_even_after_restart(
+    service, monkeypatch, corrupt_ledger
+):
+    """A buffer used within an hour cannot train the normal room response."""
+    from open_energy_planner.appliances.thermal import service as module
+
+    clock = SimpleNamespace(instant=NOW + timedelta(minutes=10))
+    monkeypatch.setattr(module, "datetime", SimpleNamespace(now=lambda _tz: clock.instant))
+    metadata = catalogue()
+    metadata["areas"] = [{"id": "room", "name": "Room"}]
+    metadata["entities"].extend(
+        [
+            {"entity_id": METER, "device_class": "energy", "unit": "kWh"},
+            {"entity_id": "climate.room"},
+            {"entity_id": "sensor.buffer_water", "device_class": "temperature", "unit": "°C"},
+            {"entity_id": "climate.annex"},
+        ]
+    )
+    metadata["suggestions"]["consumers"].append({"entity_id": METER, "upstream": None})
+    service.consumers.sync(metadata)
+    config, room = settings(), application()
+    room["buffer"] = {
+        "enabled": False,
+        "temperature_entity": "sensor.buffer_water",
+        "volume_litres": 500,
+        "minimum_c": 35,
+        "maximum_c": 55,
+        "ambient_c": 18,
+        "loss_w_per_c": 3,
+        "delivery_w": 3000,
+        "direct_cop": 3.5,
+        "charge_cop": 2.5,
+    }
+    config["applications"] = [room]
+    service.configure(config, metadata)
+
+    def capture(target, captured):
+        """Pass a real hourly direct-heating report through admission and persistence."""
+        target.receive(
+            {
+                "configuration_version": target.configuration_version,
+                "at": captured.isoformat(),
+                "readings": [],
+                "climate": [
+                    {
+                        "id": ROOM,
+                        "entity_id": "climate.room",
+                        "temperature_c": 20,
+                        "target_c": 20,
+                        "heat_mode": True,
+                        "observed_at": captured.isoformat(),
+                    }
+                ],
+            },
+            captured,
+        )
+
+    prior = NOW - timedelta(hours=1)
+    capture(service, prior)
+    capture(service, NOW)
+    binding = service.room_history_id(room)
+    assert set(service.room_history[binding]) == {prior, NOW}
+    room["buffer"]["enabled"] = True
+    service.configure(config, metadata)
+    clock.instant = NOW + timedelta(minutes=40)
+    room["buffer"]["enabled"] = False
+    service.configure(config, metadata)
+
+    restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    capture(restored, NOW + timedelta(minutes=1))
+    following = NOW + timedelta(hours=1)
+    capture(restored, following)
+    assert set(restored.room_history[binding]) == {prior, following}
+
+    room["climate_entity"] = "climate.annex"
+    restored.configure(config, metadata)
+    restored.documents.write(module.ROOM_EXCLUSIONS_KEY, corrupt_ledger)
+    recovered = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    assert recovered.room_history == restored.room_history
+    room["climate_entity"] = "climate.room"
+    recovered.configure(config, metadata)
+    capture(recovered, NOW + timedelta(minutes=1))
+    assert set(recovered.room_history[binding]) == {prior, following}
+
+    room["climate_entity"] = "climate.annex"
+    room["buffer"]["enabled"] = True
+    recovered.configure(config, metadata)
+    room["climate_entity"] = "climate.room"
+    room["buffer"]["enabled"] = False
+    recovered.configure(config, metadata)
+    repaired = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    capture(repaired, NOW + timedelta(minutes=1))
+    assert set(repaired.room_history[binding]) == {prior, following}
+
+    restored.documents.write(module.ROOM_HISTORY_KEY, {})
+    first_sample = ThermalService(
+        service.documents, service.consumers, service.appliances, service.ev
+    )
+    capture(first_sample, NOW + timedelta(minutes=1))
+    assert not first_sample.room_history
+    capture(first_sample, following)
+    assert set(first_sample.room_history[binding]) == {following}

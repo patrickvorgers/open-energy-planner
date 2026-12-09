@@ -3,6 +3,7 @@
 from datetime import timedelta
 from uuid import uuid4
 
+from open_energy_planner.appliances.thermal.buffer import BUFFER_COP_ENTITIES
 from open_energy_planner.home_assistant.catalogue_transfer import CatalogueTransfer
 
 CHOICE_SCOPES = ("ev", "thermal")
@@ -22,6 +23,13 @@ def configured_sources(configuration, ev, thermal):
         (thermal.get("applications", ()), ("climate_entity",)),
     ):
         identities.update(row[field] for row in rows for field in fields if row.get(field))
+    for application in thermal.get("applications", ()):
+        buffer = application.get("buffer", {})
+        identities.update(
+            buffer[field]
+            for field in {"temperature_entity", *BUFFER_COP_ENTITIES}
+            if buffer.get(field)
+        )
     return sorted(identities)
 
 

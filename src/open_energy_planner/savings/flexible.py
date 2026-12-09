@@ -44,6 +44,8 @@ def _heater(document):
             else None,
             "demand_kwh": tuple(document["demand_kwh"]),
             "ambient_profile_c": tuple(document.get("ambient_profile_c", ())),
+            # The unoptimized reference supplies the same room through its direct heater.
+            "buffer": None,
         }
     )
 

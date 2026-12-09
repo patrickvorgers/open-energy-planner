@@ -18,6 +18,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
     async_track_state_change_event,
+    async_track_state_report_event,
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
@@ -160,6 +161,7 @@ class PlanCoordinator:
         self.thermal = {}
         self.thermal_watch = ()
         self.thermal_cancel = None
+        self.thermal_report_cancel = None
         self.grid_configuration = None
         self.catalogue_sent = None
         self.catalogue_request = None
@@ -224,7 +226,10 @@ class PlanCoordinator:
         if self.boundary_cancel:
             self.boundary_cancel()
             self.boundary_cancel = None
-        boundary = self.schedule.next_boundary(now)
+        from .thermal import next_buffer_boundary
+
+        boundaries = (self.schedule.next_boundary(now), next_buffer_boundary(self, now))
+        boundary = min((value for value in boundaries if value is not None), default=None)
         if boundary:
             self.boundary_cancel = async_track_point_in_utc_time(self.hass, self.refresh, boundary)
         self.watch_thermal()
@@ -257,31 +262,37 @@ class PlanCoordinator:
     @callback
     def watch_thermal(self):
         """Refresh local heater guards on source changes. Command deadlines remain independent."""
-        sources = tuple(
-            sorted(
-                {
-                    device[field]
-                    for device in self.thermal.get("devices", [])
-                    for field in ("temperature_entity", "power_entity")
-                }
-                | {row["climate_entity"] for row in self.thermal.get("climate_bindings", [])}
-            )
+        climates = self.thermal.get("climate_bindings", [])
+        water = {row["buffer"]["temperature_entity"] for row in climates if "buffer" in row}
+        states = (
+            water
+            | {row["climate_entity"] for row in climates}
+            | {
+                device[field]
+                for device in self.thermal.get("devices", [])
+                for field in ("temperature_entity", "power_entity")
+            }
         )
-        if sources != self.thermal_watch:
-            if self.thermal_cancel:
-                self.thermal_cancel()
-                self.thermal_cancel = None
-            self.thermal_watch = sources
-            if sources:
+        watches = (tuple(sorted(states)), tuple(sorted(water)))
+        if watches == self.thermal_watch:
+            return
+        self.thermal_watch = watches
+        if self.thermal_cancel:
+            self.thermal_cancel()
+        if self.thermal_report_cancel:
+            self.thermal_report_cancel()
 
-                @callback
-                def changed(_event):
-                    """Withdraw unsafe permission immediately after any contributing report changes."""
-                    self.refresh()
+        @callback
+        def changed(_event):
+            """Refresh on a state change or a new report from a buffer thermometer."""
+            self.refresh()
 
-                self.thermal_cancel = async_track_state_change_event(
-                    self.hass, list(sources), changed
-                )
+        self.thermal_cancel = (
+            async_track_state_change_event(self.hass, states, changed) if states else None
+        )
+        self.thermal_report_cancel = (
+            async_track_state_report_event(self.hass, water, changed) if water else None
+        )
 
     async def set_enabled(self, value):
         """Apply explicit local intent immediately, persist it and synchronize with the app."""
@@ -1339,6 +1350,7 @@ class PlanCoordinator:
             "shutdown_cancel",
             "ev_cancel",
             "thermal_cancel",
+            "thermal_report_cancel",
         ):
             cancel = getattr(self, attribute)
             if cancel:

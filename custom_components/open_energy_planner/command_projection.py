@@ -7,7 +7,9 @@ def _guard_targets(projection, kind, unavailable):
     """Withdraw only the unavailable permissions belonging to one device kind."""
     command = projection.command
     targets = tuple(
-        replace(target, power_w=None) if target.kind == kind and unavailable(target) else target
+        replace(target, power_w=None, buffer_mode=None, buffer_delivery_w=None)
+        if target.kind == kind and unavailable(target)
+        else target
         for target in command.devices
     )
     return replace(projection, command=replace(command, devices=targets))
@@ -55,6 +57,12 @@ def command_event(coordinator):
                 "kind": target.kind,
                 "power_w": target.power_w,
                 "enabled": target.enabled,
+                **({"buffer_mode": target.buffer_mode} if target.buffer_mode is not None else {}),
+                **(
+                    {"buffer_delivery_w": target.buffer_delivery_w}
+                    if target.buffer_delivery_w is not None
+                    else {}
+                ),
             }
             for target in command.devices
         }

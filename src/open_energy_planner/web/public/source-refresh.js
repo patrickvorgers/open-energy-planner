@@ -12,15 +12,19 @@ function fieldControls(field) {
     return [...document.querySelectorAll("[data-field]")].filter(control => control.dataset.field === field);
 }
 
-/** Restore draft values by position and retain the focused input for native editing. */
-function restoreInputDraft(values, focused, focusIndex) {
-    const replacement = inputControls();
-    // Keep the native input itself: incomplete numbers and their caret cannot be read through .value.
-    const focusedReplacement = replacement[focusIndex];
-    if (focusedReplacement && focusedReplacement !== focused) focusedReplacement.replaceWith(focused);
-    replacement.forEach((input, index) => {
-        if (index < values.length && index !== focusIndex) input.value = values[index];
-    });
+function inputIdentity({dataset}) {
+    return dataset.field === undefined ? "hour:" + dataset.hour : "field:" + dataset.field;
+}
+
+/** Preserve native editing and match repeated inputs only within the same field. */
+function restoreInputDraft(previous, focused) {
+    for (const input of inputControls()) {
+        const saved = previous.get(inputIdentity(input))?.shift();
+        if (!saved) continue;
+        // An incomplete number and its caret cannot be recovered from .value.
+        if (saved.input === focused && input !== focused) input.replaceWith(focused);
+        else input.value = saved.value;
+    }
 }
 
 /** Restore focus without scrolling, falling back to the matching field and position. */
@@ -31,20 +35,24 @@ function restoreInputFocus(focused, field, fieldIndex) {
 
 /** Rebuild source options while retaining draft input text, invalid values and keyboard focus. */
 export function retainInputs(render) {
-    const previous = inputControls();
-    const values = previous.map(input => input.value);
-    const focused = document.activeElement;
-    const focusIndex = previous.indexOf(focused);
+    const inputs = inputControls(), focused = document.activeElement;
+    const previous = new Map();
+    for (const input of inputs) {
+        const identity = inputIdentity(input);
+        if (!previous.has(identity)) previous.set(identity, []);
+        previous.get(identity).push({input, value: input.value});
+    }
+    const retainsNativeFocus = inputs.includes(focused);
     const field = focused?.dataset.field;
     const fieldIndex = field ? fieldControls(field).indexOf(focused) : -1;
     const keepNativeEditing = event => event.stopImmediatePropagation();
-    if (focusIndex >= 0) for (const type of nativeEditingEvents) focused.addEventListener(type, keepNativeEditing, true);
+    if (retainsNativeFocus) for (const type of nativeEditingEvents) focused.addEventListener(type, keepNativeEditing, true);
     try {
         render();
-        restoreInputDraft(values, focused, focusIndex);
+        restoreInputDraft(previous, focused);
         restoreInputFocus(focused, field, fieldIndex);
     } finally {
-        if (focusIndex >= 0) for (const type of nativeEditingEvents) focused.removeEventListener(type, keepNativeEditing, true);
+        if (retainsNativeFocus) for (const type of nativeEditingEvents) focused.removeEventListener(type, keepNativeEditing, true);
     }
 }
 

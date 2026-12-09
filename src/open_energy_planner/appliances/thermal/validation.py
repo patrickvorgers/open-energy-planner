@@ -4,6 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import exp, isfinite
 
+from open_energy_planner.appliances.thermal.buffer_validation import (
+    validate_buffer_interval,
+    validate_idle_buffer,
+)
 from open_energy_planner.core.units import SECONDS_PER_HOUR, SECONDS_PER_MINUTE, WATTS_PER_KW
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
 
@@ -34,6 +38,7 @@ def validate(problem, plan, tolerance):
     """
     works = {work.device_id: work for work in getattr(problem, "thermal_work", ())}
     previous = {identity: work.initial_c for identity, work in works.items()}
+    buffers = {identity: work.buffer.initial_c for identity, work in works.items() if work.buffer}
     controls = {}
 
     for interval_index, (step, flow) in enumerate(zip(problem.intervals, plan.flows, strict=True)):
@@ -50,7 +55,15 @@ def validate(problem, plan, tolerance):
             if duration_hours:
                 active = AdmittedInterval(interval_index, active_start, end, duration_hours)
                 _validate_command(work, row, active, controls)
-                expected_temperature = _expected_temperature(work, row, active, previous[identity])
+                if work.buffer is not None:
+                    expected_temperature = validate_buffer_interval(
+                        work, row, active, previous[identity], buffers[identity], tolerance
+                    )
+                    buffers[identity] = row.buffer.end_c
+                else:
+                    expected_temperature = _expected_temperature(
+                        work, row, active, previous[identity]
+                    )
             else:
                 _require(
                     abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
@@ -60,6 +73,8 @@ def validate(problem, plan, tolerance):
                     abs(row.unmet_draw_kwh) <= tolerance,
                     "Thermal unmet draw before state admission",
                 )
+                if work.buffer is not None:
+                    validate_idle_buffer(row.buffer, buffers[identity], tolerance)
                 expected_temperature = previous[identity]
             _require(
                 abs(row.ac_kwh - row.power_w * duration_hours / WATTS_PER_KW) <= tolerance,
@@ -109,6 +124,9 @@ def _validate_evidence(work, row, interval_index, tolerance):
         row.unmet_draw_kwh <= tolerance or row.end_c * work.capacity_kwh_per_c <= tolerance,
         "Thermal unmet draw requires exhausted heat",
     )
+    if work.buffer is not None:
+        return
+    _require(row.buffer is None, "Unexpected buffer heat")
     _require(
         abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE
         or abs(row.power_w - work.heater_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
@@ -131,6 +149,13 @@ def _validate_command(work, row, active, controls):
             abs(row.power_w - control_power) <= THERMAL_COMMAND_WATT_TOLERANCE,
             "Thermal quarter control",
         )
+        if row.buffer is not None:
+            rate = row.buffer.delivered_kwh / active.duration_hours
+            previous = controls.setdefault((control_key, "buffer"), (row.buffer.mode, rate))
+            _require(
+                previous[0] == row.buffer.mode and abs(previous[1] - rate) <= 1e-6,
+                "Buffer quarter control",
+            )
     else:
         _require(
             abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,

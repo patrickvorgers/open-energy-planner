@@ -3,7 +3,7 @@
 from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from logging import getLogger
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,7 @@ from open_energy_planner.appliances.thermal.applications import (
     validate_choices,
     validate_shape,
 )
+from open_energy_planner.appliances.thermal.buffer import configured_buffer
 from open_energy_planner.appliances.thermal.configuration import (
     named_applications,
     validate_boiler_bindings,
@@ -27,11 +28,13 @@ from open_energy_planner.appliances.thermal.configuration import (
 from open_energy_planner.appliances.thermal.evidence import (
     actual_boiler,
     planned_boiler,
+    planned_buffer,
     room_status,
 )
 from open_energy_planner.appliances.thermal.model import (
     MAX_THERMAL_CLOCK_SKEW_SECONDS,
     TEMPERATURE_MAX_AGE_SECONDS,
+    number,
 )
 from open_energy_planner.appliances.thermal.planning import (
     DispatchWindow,
@@ -40,7 +43,11 @@ from open_energy_planner.appliances.thermal.planning import (
     refine,
 )
 from open_energy_planner.appliances.thermal.room import (
+    EFFECTIVE_GAIN_BOUNDS_C_PER_KWH,
+    LOSS_RATES_PER_HOUR,
+    MAXIMUM_HOLDOUT_ERROR_C,
     RoomForecast,
+    RoomModel,
     fit_room,
     room_work,
 )
@@ -57,6 +64,7 @@ from open_energy_planner.appliances.thermal.telemetry import (
     room_history_id,
     source_mode_options,
     updated_mode_history,
+    updated_room_exclusions,
 )
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.home_assistant.names import source_name
@@ -66,6 +74,7 @@ LOGGER = getLogger(__name__)
 STATE_KEY = "thermal-state.json"
 SOURCE_MODES_KEY = "thermal-source-modes.json"
 ROOM_HISTORY_KEY = "space-heating-history.json"
+ROOM_EXCLUSIONS_KEY = "space-heating-buffer-hour-exclusions.json"
 ROOM_TARGET_ECHO_TOLERANCE_C = 0.01
 
 
@@ -88,11 +97,14 @@ class ThermalService:
         self.active_rooms = ()
         self.echoed_targets = {}
         self.room_history = {}
+        self.room_exclusions = {}
+        self.room_exclusion_recovery_hour = None
         self.captured_at = None
         self.source_modes = {}
         self.source_mode_history = {}
         self._restore_room_history()
         self._restore_configuration()
+        self._restore_room_exclusions()
         self._restore_source_modes()
 
     def _restore_room_history(self):
@@ -102,6 +114,29 @@ class ThermalService:
                 self.room_history = self.restore_room_history(self.documents.read(ROOM_HISTORY_KEY))
         except (OSError, TypeError, ValueError, OverflowError):
             LOGGER.warning("Space heating history unreadable. Rebuilding from new observations")
+
+    def _restore_room_exclusions(self):
+        """Keep valid historical samples even if the latest transition ledger is unavailable."""
+        try:
+            if self.documents.exists(ROOM_EXCLUSIONS_KEY):
+                document = self.documents.read(ROOM_EXCLUSIONS_KEY)
+                if "bindings" in document or "recovery_hour" in document:
+                    bindings, recovery = document["bindings"], document["recovery_hour"]
+                else:
+                    bindings, recovery = document, None
+                exclusions = {identity: instant(hour) for identity, hour in bindings.items()}
+                recovery_hour = instant(recovery) if recovery is not None else None
+                if recovery_hour and (
+                    recovery_hour != recovery_hour.replace(minute=0, second=0, microsecond=0)
+                ):
+                    raise ValueError("Buffer recovery timestamp is not an hourly boundary")
+                self.room_exclusions = exclusions
+                self.room_exclusion_recovery_hour = recovery_hour
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, OverflowError):
+            self.room_exclusion_recovery_hour = datetime.now(UTC).replace(
+                minute=0, second=0, microsecond=0
+            )
+            LOGGER.warning("Buffer transition hours unreadable. Skipping the current room sample")
 
     def _restore_configuration(self):
         """Keep settings fail-closed if a saved document cannot be validated."""
@@ -221,9 +256,16 @@ class ThermalService:
         for field in ("id", "energy_entity", "temperature_entity", "power_entity"):
             if len({row[field] for row in stores}) != len(stores):
                 raise ValueError("Thermal devices and measurement bindings must be unique")
-        if {row["id"] for row in stores} & {
-            row["id"] for row in configuration.get("applications", [])
-        }:
+        applications = configuration.get("applications", [])
+        if {row["id"] for row in stores} & {row["id"] for row in applications}:
+            raise ValueError("Thermal devices and measurement bindings must be unique")
+        thermometers = [row["temperature_entity"] for row in stores if row["enabled"]]
+        thermometers.extend(
+            buffer["temperature_entity"]
+            for application in applications
+            if (buffer := application.get("buffer")) and buffer["enabled"]
+        )
+        if len(set(thermometers)) != len(thermometers):
             raise ValueError("Thermal devices and measurement bindings must be unique")
 
     def configure(self, configuration, catalogue):
@@ -261,9 +303,29 @@ class ThermalService:
                 tuple(selected), self.consumers.version, self.documents
             )
         )
+        exclusions = updated_room_exclusions(
+            self.room_exclusions, self.state, checked, datetime.now(UTC)
+        )
+        exclusions_changed = exclusions != self.room_exclusions
+        history = (
+            self._remove_transition_samples(exclusions) if exclusions_changed else self.room_history
+        )
         with transaction:
             self.documents.write("thermal-state-" + digest(checked) + ".json", checked)
             self.documents.write(STATE_KEY, checked)
+            if exclusions_changed:
+                self.documents.write(ROOM_HISTORY_KEY, room_history_document(history))
+                recovery = self.room_exclusion_recovery_hour
+                self.documents.write(
+                    ROOM_EXCLUSIONS_KEY,
+                    {
+                        "bindings": {
+                            identity: hour.isoformat() for identity, hour in exclusions.items()
+                        },
+                        "recovery_hour": recovery.isoformat() if recovery else None,
+                    },
+                )
+        self.room_history, self.room_exclusions = history, exclusions
         self.state, self.issue = checked, None
         self.configuration_unreadable = False
         self.readings, self.active_ids = {}, ()
@@ -272,6 +334,14 @@ class ThermalService:
         self.echoed_targets = {}
         self.captured_at = None
         self.source_modes = current_modes
+
+    def _remove_transition_samples(self, exclusions):
+        """Remove only changed boundary samples while retaining unrelated thermal evidence."""
+        history = deepcopy(self.room_history)
+        for identity, hour in exclusions.items():
+            if self.room_exclusions.get(identity) != hour:
+                history.get(identity, {}).pop(hour, None)
+        return history
 
     def receive(self, body, now, plan=None):
         """Admit a complete bounded HA report. Missing or stale values never become zero."""
@@ -330,8 +400,15 @@ class ThermalService:
 
     def record_room_history(self, readings, captured):
         """Persist a new UTC-hour room sample before replacing live history."""
+        recovery = self.room_exclusion_recovery_hour
+        if recovery is not None and captured < recovery + timedelta(hours=1):
+            return
         history = room_history_after(
-            self.room_history, self.state.get("applications", []), readings, captured
+            self.room_history,
+            self.state.get("applications", []),
+            readings,
+            captured,
+            self.room_exclusions,
         )
         if history is not None:
             self.documents.write(ROOM_HISTORY_KEY, room_history_document(history))
@@ -424,14 +501,68 @@ class ThermalService:
         reading = self.fresh_climate(application["id"], now)
         if not reading or not reading.get("heat_mode"):
             return None
-        model = fit_room(
-            self.room_history.get(self.room_history_id(application), {}),
-            demand.temperatures,
-            self.consumers.histories.get(meter),
-            now,
-            full_load_power_w=source.get("full_load_power_w"),
-        )
+        buffer = application.get("buffer")
+        if (
+            buffer
+            and buffer["enabled"]
+            and not (0 <= reading.get("buffer_temperature_c", -1) <= buffer["maximum_c"])
+        ):
+            return None
+        model = self._room_model(application, source, demand, now)
         return (application, reading, model, meter) if model else None
+
+    def _room_model(self, application, source, demand, now):
+        """Retain the validated direct-heating calibration before buffer operation starts."""
+        room_identity = self.room_history_id(application)
+        key = "buffer-room-" + room_identity + ".json"
+        buffer = application.get("buffer")
+        freeze = bool(buffer and buffer["enabled"])
+        power = source.get("full_load_power_w")
+        if freeze and self.documents.exists(key):
+            cached = self._read_buffer_calibration(key, room_identity, now)
+            # A corrected input rating changes the dispatch limit for the same heat source.
+            return replace(cached, heater_w=power) if cached and power else None
+        model = fit_room(
+            self.room_history.get(room_identity, {}),
+            demand.temperatures,
+            self.consumers.histories.get(source["energy_entity"]),
+            now,
+            full_load_power_w=power,
+        )
+        if model and (freeze or self._unusable_buffer_archive(key, room_identity, now)):
+            with self.documents.transaction():
+                self.documents.write(
+                    key,
+                    {
+                        "binding": room_identity,
+                        "calibrated_at": now.isoformat(),
+                        "direct_heating_model": asdict(model),
+                    },
+                )
+        return model
+
+    def _unusable_buffer_archive(self, key, room_identity, now):
+        """Repair an existing invalid archive after a qualified direct-heating fit."""
+        return (
+            self.documents.exists(key)
+            and self._read_buffer_calibration(key, room_identity, now) is None
+        )
+
+    def _read_buffer_calibration(self, key, room_identity, now):
+        """Check direct-heating provenance before restoring the bounded coefficients."""
+        try:
+            document = self.documents.read(key)
+            if document["binding"] != room_identity or instant(document["calibrated_at"]) > now:
+                return None
+            cached = RoomModel(**document["direct_heating_model"])
+            number(cached.loss_per_hour, LOSS_RATES_PER_HOUR[0], LOSS_RATES_PER_HOUR[-1])
+            number(cached.gain_c_per_kwh, *EFFECTIVE_GAIN_BOUNDS_C_PER_KWH)
+            number(cached.coldest_c, -100, 100)
+            number(cached.warmest_c, cached.coldest_c, 100)
+            number(cached.holdout_error_c, 0, MAXIMUM_HOLDOUT_ERROR_C)
+        except (OSError, KeyError, TypeError, ValueError, OverflowError):
+            return None
+        return cached
 
     def prepare(self, snapshot, demand, now, timezone):
         """Replace controlled baselines once, then attach refined heat and frozen provenance."""
@@ -511,6 +642,14 @@ class ThermalService:
             work = room_work(app, reading, model, forecast)
             if work is None:
                 return None
+            buffer = app.get("buffer")
+            if buffer and buffer["enabled"]:
+                work = replace(
+                    work,
+                    buffer=configured_buffer(
+                        buffer, reading["buffer_temperature_c"], work.heater_w, reading
+                    ),
+                )
             works.append(work)
             evidence.append(
                 {
@@ -523,6 +662,7 @@ class ThermalService:
                         "target_c": reading["target_c"],
                         "maximum_preheat_c": app["maximum_preheat_c"],
                         "ready_at": window.ready.isoformat(),
+                        **({"buffer": deepcopy(buffer)} if work.buffer else {}),
                     },
                     "reading": deepcopy(reading),
                     "demand_source": "calibrated_room",
@@ -539,6 +679,8 @@ class ThermalService:
         sources = shared_sources(applications)
         for application in applications:
             application.update(self.space_heating_status(application, now))
+            if application.get("buffer"):
+                application["buffer_plan"] = planned_buffer(plan, self.revision, application["id"])
         return {
             "configuration": deepcopy(self.state),
             "configuration_version": self.configuration_version,

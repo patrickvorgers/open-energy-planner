@@ -11,6 +11,7 @@ from open_energy_planner.core.units import SECONDS_PER_MINUTE, WATTS_PER_KW
 
 from ....planning_policy import FINE_INTERVAL_MINUTES
 from .recovery import set_time_budget
+from .thermal_buffer import buffer_flow, declare_buffer
 
 THERMAL_PRIORITY_TOLERANCE_KWH = 1e-7
 THERMAL_TIME_TOLERANCE_SECONDS = 1e-6
@@ -39,17 +40,19 @@ def _declare_store(context, work, intervals):
     deficits = context.variables(
         binding, "shortfall", lb=0, ub=work.capacity_kwh_per_c * work.minimum_c
     )
-    previous, ac, power, on, unmet = _declare_segments(context.native, work, intervals, binding)
+    if work.buffer is None:
+        previous, ac, power, _on, unmet = _declare_segments(
+            context.native, work, intervals, binding
+        )
+        binding.ports.update(ac=ac, power=power, unmet_draw=unmet)
+    else:
+        previous = declare_buffer(context, binding, work, intervals)
     native = context.native
     terminal_deficit = native.addVariable(lb=0, ub=work.capacity_kwh_per_c * work.terminal_c)
     native.addConstr(terminal_deficit >= work.capacity_kwh_per_c * (work.terminal_c - previous))
     binding.ports.update(
-        ac=ac,
-        power=power,
-        on=on,
         end_c=temperatures,
         shortfall=deficits,
-        unmet_draw=unmet,
         terminal_shortfall=terminal_deficit,
     )
 
@@ -156,15 +159,16 @@ def extract(context, problem, interval_index, values):
     for work in problem.thermal_work:
         ports = context.binding("thermal:" + work.device_id).ports
         end_temperature = value(ports["end_c"][interval_index])
-        on = value(ports["on"][interval_index]) > 0.5
+        power = value(ports["power"][interval_index])
         flows.append(
             ThermalFlow(
                 work.device_id,
-                value(ports["ac"][interval_index]) if on else 0.0,
+                value(ports["ac"][interval_index]),
                 end_temperature,
                 max(0.0, work.minimum_c - end_temperature) * work.capacity_kwh_per_c,
-                work.heater_w if on else 0.0,
+                power,
                 value(ports["unmet_draw"][interval_index]),
+                buffer_flow(ports, interval_index, value) if work.buffer is not None else None,
             )
         )
     return tuple(flows)

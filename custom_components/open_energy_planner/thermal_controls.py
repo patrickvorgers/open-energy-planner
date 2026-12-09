@@ -14,7 +14,7 @@ from homeassistant.util import dt as dt_util
 
 from .entity import PlannerEntity
 from .protocol import timestamp
-from .thermal import command, reading, room_command
+from .thermal import buffer_command, command, reading, room_command
 
 HEATING_POWER_FRACTION = 0.5
 LABELS = {
@@ -29,6 +29,55 @@ LABELS = {
 }
 MODE_UNKNOWN = "Unknown"
 MODE_VALIDITY_SECONDS = 300
+
+
+class BufferTarget(PlannerEntity, SensorEntity):
+    """Expose the current buffer mode, charging ceiling or command expiry."""
+
+    planning_group = "thermal"
+
+    def __init__(self, coordinator, row, key):
+        """Bind read-only attributes to the app-owned heating device identity."""
+        label = {
+            "buffer_mode": "Requested operating mode",
+            "buffer_target": "Requested buffer temperature",
+            "buffer_power": "Requested heat pump power",
+            "buffer_delivery": "Requested buffer heat delivery",
+            "buffer_valid_until": "Buffer plan valid until",
+        }[key]
+        super().__init__(coordinator, "thermal_" + row["id"], key, label)
+        self.identity, self.key = row["id"], key
+        self._attr_device_info["name"] = row["name"]
+        if key == "buffer_target":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+            self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+        elif key in ("buffer_power", "buffer_delivery"):
+            self._attr_device_class = SensorDeviceClass.POWER
+            self._attr_native_unit_of_measurement = UnitOfPower.WATT
+        elif key == "buffer_valid_until":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    @property
+    def native_value(self):
+        """Return the individual value from fresh, matching published evidence."""
+        current = buffer_command(self.coordinator, self.identity)
+        if current is None:
+            return None
+        mode, power, delivery, limit, until = current
+        if self.key == "buffer_delivery":
+            return delivery if mode == "use_buffer" else None
+        if self.key == "buffer_power":
+            return power
+        if self.key == "buffer_mode":
+            return mode
+        if self.key == "buffer_valid_until":
+            return until
+        return limit if mode == "charge_buffer" else None
+
+    @property
+    def available(self):
+        """Distinguish a withdrawn plan from every executable operating mode."""
+        return self.native_value is not None
 
 
 class RoomPreheatTarget(PlannerEntity, SensorEntity):

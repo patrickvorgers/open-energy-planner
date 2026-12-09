@@ -10,6 +10,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import IntegrationNotLoaded, async_get_loaded_integration
 
+from .protocol import BUFFER_COP_BOUNDS
 from .solar_adapters import solar_configuration_suggestion
 
 MAX_CATALOGUE_TEXT_LENGTH = 160
@@ -502,14 +503,22 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
 
 
 def _chooser_sensor_matches(state, scope):
-    """Admit the power, state-of-charge or temperature descriptors for this chooser."""
+    """Admit only the measurement sources supported by the selected editor."""
     kind = state.attributes.get("device_class")
     unit = state.attributes.get("unit_of_measurement")
     if kind == "power" and unit in ("W", "kW"):
         return True
     if scope == "ev":
         return unit == "%" and kind in (None, "", "battery")
-    return kind == "temperature" and unit in ("°C", "°F")
+    if kind == "temperature" and unit in ("°C", "°F"):
+        return True
+    if unit not in (None, ""):
+        return False
+    try:
+        low, high = BUFFER_COP_BOUNDS
+        return low <= float(state.state) <= high
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 async def source_choices(hass, scope):

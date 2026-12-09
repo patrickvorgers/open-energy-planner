@@ -162,7 +162,7 @@ def test_add_application_lists_all_thermal_types_and_cancel_keeps_the_current_bo
     dialog = page.get_by_role("dialog", name="Add thermal application", exact=True)
     kind = dialog.get_by_label("Application type", exact=True)
     expect(kind.locator("option")).to_have_text(
-        ["Space heating", "Domestic hot water", "Electric boiler"]
+        ["Space heating", "Domestic hot water", "Electric boiler", "Space heating buffer (Beta)"]
     )
     kind.select_option(label="Electric boiler")
     evidence = Path("results/ci")
@@ -867,7 +867,7 @@ def test_energy_boiler_intents_do_not_replace_configuration(thermal_monitor_page
     expect(page.get_by_role("button", name="Add application", exact=True)).to_have_count(0)
     expect(page.locator('[data-field="volume_litres"]')).to_have_count(0)
     expect(
-        page.get_by_role("link", name="Configure electric boilers in Appliances settings")
+        page.get_by_role("link", name="Configure thermal applications in Appliances settings")
     ).to_have_attribute("href", "/appliance-settings/thermal")
     target = page.get_by_label("Comfort target (°C)", exact=True)
     target.fill("47.125")
@@ -1055,3 +1055,121 @@ def test_comfort_reset_restores_cached_target_when_refresh_fails(thermal_monitor
     assert state["intents"] == [
         {"device_id": thermal_fixture.STORE, "field": "minimum_c", "value": 45}
     ]
+
+
+def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_page):
+    """Add a linked buffer through Settings and save both Home Assistant COP choices."""
+    page, state = thermal_page
+    document = state["document"]
+    _add_room_catalogue(document)
+    application_id = "00000000-0000-4000-8000-000000000500"
+    document["configuration"]["applications"] = [
+        {
+            "id": application_id,
+            "kind": "space_heating",
+            "name": "Living room",
+            "area_id": "living",
+            "climate_entity": "climate.living",
+            "maximum_preheat_c": 0.5,
+            "sources": [
+                {
+                    "energy_entity": "sensor.living_airco",
+                    "allow_scheduling": True,
+                    "full_load_power_w": 1200,
+                }
+            ],
+        }
+    ]
+    document["catalogue"]["entities"].extend(
+        [
+            {
+                "entity_id": "sensor.buffer_water",
+                "name": "Buffer water",
+                "device_class": "temperature",
+                "unit": "°C",
+            },
+            {"entity_id": "sensor.direct_cop", "name": "Direct heating average"},
+            {"entity_id": "sensor.charge_cop", "name": "Buffer charging average"},
+        ]
+    )
+    page.reload()
+    page.get_by_role("button", name="Add application", exact=True).click()
+    page.get_by_label("Application type", exact=True).select_option(
+        label="Space heating buffer (Beta)"
+    )
+    page.locator("#thermal-buffer-owner").select_option(application_id)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    page.get_by_label("Buffer water temperature", exact=True).select_option("sensor.buffer_water")
+    for field, value in {
+        "volume_litres": "500",
+        "minimum_c": "35",
+        "maximum_c": "55",
+        "delivery_w": "3000",
+        "direct_cop": "3.5",
+        "charge_cop": "2.5",
+    }.items():
+        page.locator(f'[data-field="buffer-{field}"]').fill(value)
+    page.get_by_label("Direct heating COP sensor", exact=True).select_option("sensor.direct_cop")
+    page.get_by_label("Buffer charging COP sensor", exact=True).select_option("sensor.charge_cop")
+    page.get_by_label("Allow buffer scheduling", exact=True).check()
+    room_scheduling = page.get_by_label("Allow scheduling", exact=True)
+    room_scheduling.uncheck()
+    expect(page.get_by_label("Electrical input at full load (W)", exact=True)).to_have_count(0)
+    expect(page.locator('[data-field="buffer-volume_litres"]')).to_have_value("500")
+    expect(page.locator('[data-field="buffer-minimum_c"]')).to_have_value("35")
+    room_scheduling.check()
+    expect(page.get_by_label("Electrical input at full load (W)", exact=True)).to_have_value("1200")
+    evidence = Path("results/ci")
+    evidence.mkdir(parents=True, exist_ok=True)
+    page.screenshot(
+        path=str(evidence / f"thermal-buffer-edit-{page.viewport_size['width']}.png"),
+        full_page=True,
+    )
+    page.get_by_role("button", name="Save settings", exact=True).click()
+    expect(page.locator("#thermal-type")).to_have_text("Space heating buffer (Beta)")
+    saved = document["configuration"]["applications"][0]["buffer"]
+    assert saved["enabled"] is True
+    assert (saved["direct_cop_entity"], saved["charge_cop_entity"]) == (
+        "sensor.direct_cop",
+        "sensor.charge_cop",
+    )
+    assert (saved["direct_cop"], saved["charge_cop"]) == (3.5, 2.5)
+
+
+def test_buffer_monitor_preserves_plan_disclosure_when_refreshed(thermal_monitor_page):
+    """Show retained mode evidence separately from measured water temperature."""
+    page, state = thermal_monitor_page
+    state["document"]["applications"] = [
+        {
+            "id": "test-buffer",
+            "name": "Living room",
+            "buffer": {"enabled": True},
+            "actual": {"buffer_temperature_c": 48},
+            "buffer_plan": [
+                {"start": "2026-10-25T00:15:00Z", "mode": "charge_buffer", "end_c": 49},
+                {"start": "2026-10-25T01:15:00Z", "mode": "use_buffer", "end_c": 47.5},
+                {"start": "2026-10-25T01:30:00Z", "mode": "direct_heating", "end_c": 47.4},
+            ],
+        }
+    ]
+    refresh = page.get_by_role("button", name="Refresh evidence", exact=True)
+    refresh.click()
+    card = page.locator("#space-heating-buffers article")
+    expect(card.get_by_role("heading")).to_have_text("Living room: Space heating buffer (Beta)")
+    expect(card.get_by_text("Measured buffer temperature: 48.0 °C")).to_be_visible()
+    summary = card.get_by_text("Planned buffer operation")
+    summary.focus()
+    summary.press("Space")
+    expect(card.get_by_text("Use buffer", exact=False)).to_be_visible()
+    state["document"]["applications"][0]["actual"]["buffer_temperature_c"] = 47
+    page.evaluate("document.getElementById('refresh-thermal-evidence').click()")
+    expect(card.get_by_text("Measured buffer temperature: 47.0 °C")).to_be_visible()
+    expect(card.get_by_text("Use buffer", exact=False)).to_be_visible()
+    expect(summary).to_be_focused()
+    expect(card.get_by_text("(1 of 2): Charge buffer", exact=False)).to_be_visible()
+    expect(card.get_by_text("(2 of 2): Use buffer", exact=False)).to_be_visible()
+    evidence = Path("results/ci")
+    evidence.mkdir(parents=True, exist_ok=True)
+    card.screenshot(
+        path=str(evidence / f"thermal-buffer-monitor-{page.viewport_size['width']}.png")
+    )

@@ -53,6 +53,25 @@ def _boiler_interval(step, result):
     }
 
 
+def planned_buffer(plan, revision, identity):
+    """Expose the matching archive's hydraulic mode, temperature and delivered heat."""
+    if not plan or plan.get("thermal_context", {}).get("revision") != revision:
+        return []
+    intervals = plan.get("input_snapshot", {}).get("problem", {}).get("intervals", [])
+    flows = plan.get("expected_flows", [])
+    return [
+        {
+            "start": step["start"],
+            "end": (instant(step["start"]) + timedelta(hours=step["duration_h"])).isoformat(),
+            "power_w": result["power_w"],
+            **result["buffer"],
+        }
+        for step, flow in zip(intervals, flows, strict=True)
+        for result in _device_results(flow, identity)
+        if result.get("buffer")
+    ]
+
+
 def actual_boiler(reading, now):
     """Expose the current physical measurement without substituting a planned value."""
     reading = fresh_reading(reading, now)
