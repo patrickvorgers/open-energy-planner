@@ -25,7 +25,7 @@ from open_energy_planner.demand.calculation.model import (
     digest,
 )
 from open_energy_planner.demand.reconstruction import DemandReconstructor
-from open_energy_planner.demand.training import daily_models
+from open_energy_planner.demand.training import daily_models, needs_retained_fit
 from open_energy_planner.demand.wire import forecast_document, forecast_window
 from open_energy_planner.history.importer import HistoryImport
 from open_energy_planner.history.model import EnergyHistory
@@ -85,7 +85,9 @@ class ConsumerForecasts:
                 self.selected = parse_selection(documents.read(CONSUMER_SETTINGS_POINTER))
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "consumer_configuration_unreadable"
-        self.history_import = HistoryImport(HistoryArchive(documents), live=live_history)
+        self.history_import = HistoryImport(
+            HistoryArchive(documents), live=live_history, protect_projection=True
+        )
         self.released_history, self.accepted_versions = {}, {}
         self.history_import.restore(item["entity_id"] for item in self.selected)
         self.histories = self._restore_histories()
@@ -217,6 +219,10 @@ class ConsumerForecasts:
         if error:
             from open_energy_planner.demand.runtime import HISTORY_RETRY_MINUTES
 
+            if error == "unsupported_statistics":
+                self.history_import.set_projection_blocked(entity)
+            if entity in self.history_import.projection_blocked and entity not in self.histories:
+                self.result = None
             self.failures[entity] = error
             self.retry_after[entity] = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
         else:
@@ -440,6 +446,7 @@ class ForecastIssue:
     recorder_version: str | None = None
     reuse_accepted: bool = False
     completed: Callable[[str], None] | None = None
+    blocked_retained_sources: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -518,6 +525,9 @@ def build_components(
                 else controlled_days.get(item["entity_id"], ()),
             ),
             replay_cohorts=component_replay,
+            retained_only=needs_retained_fit(
+                single.entities, histories, issue.blocked_retained_sources
+            ),
         )
 
     reconstruct = DemandReconstructor().reconstruct
@@ -559,6 +569,11 @@ def build_components(
                 excluded_dates=("*",)
                 if control_history_unavailable
                 else _residual_controlled_dates(controlled_days, separated),
+            ),
+            retained_only=needs_retained_fit(
+                configuration.entities,
+                (*household_histories, *histories),
+                issue.blocked_retained_sources,
             ),
         )
         baseline = forecast_document(baseline_forecast)
@@ -797,6 +812,7 @@ def component(
     policy: ComponentPolicy,
     *,
     replay_cohorts: ReplayCohorts | None = None,
+    retained_only: bool = False,
 ):
     """Select suitable models by preserved daily accuracy, retaining a measured weekday baseline.
 
@@ -824,7 +840,7 @@ def component(
     from open_energy_planner.forecast_selection import device_history as replay
     from open_energy_planner.forecast_selection.accuracy import DailyComparison, choose_daily
 
-    if not component_history_ready(configuration, samples):
+    if not retained_only and not component_history_ready(configuration, samples):
         raise ValueError("At least seven complete days covering every hour are required")
     fitted = daily_models(
         issue.documents,
@@ -838,8 +854,11 @@ def component(
         learner=policy.learner,
         recorder_version=issue.recorder_version,
         reuse_accepted=issue.reuse_accepted,
+        retained_only=retained_only,
         on_complete=issue.completed,
     )
+    if not fitted:
+        raise ValueError("No compatible retained demand model is available")
     weather = issue.temperatures if policy.weather_sensitive else ()
     predict_model = prepare_prediction(
         configuration, samples, issue.now, grid=issue.grid, weather_version=issue.weather_version
@@ -864,8 +883,12 @@ def component(
             replays=replays,
         ),
     )
-    if replay_cohorts is not None and _needs_component_replay(
-        replay_cohorts.jobs, issue.documents, replay_cohorts.windows, models
+    if (
+        not retained_only
+        and replay_cohorts is not None
+        and _needs_component_replay(
+            replay_cohorts.jobs, issue.documents, replay_cohorts.windows, models
+        )
     ):
         replay_inputs = replay.DeviceReplayInputs(
             configuration,

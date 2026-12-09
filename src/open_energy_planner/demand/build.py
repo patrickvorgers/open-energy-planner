@@ -5,7 +5,11 @@ from datetime import datetime, timedelta
 from functools import cached_property, partial
 from typing import NamedTuple
 
-from open_energy_planner.demand.calculation.forecasting import live_forecast_grid, predict
+from open_energy_planner.demand.calculation.forecasting import (
+    WeekdayProfile,
+    live_forecast_grid,
+    predict,
+)
 from open_energy_planner.demand.calculation.model import (
     DemandConfiguration,
     DemandForecast,
@@ -16,7 +20,7 @@ from open_energy_planner.weather.model import TemperatureHour
 
 from .evaluation import DecisionComparison, compare, evaluation_cutoffs
 from .reconstruction import DemandReconstructor
-from .training import daily_models
+from .training import daily_models, needs_retained_fit
 
 
 class DemandWork(NamedTuple):
@@ -37,6 +41,7 @@ class DemandWork(NamedTuple):
     replay_binding: tuple
     recorder_version: str | None = None
     reuse_accepted: bool = False
+    blocked_retained_sources: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +132,22 @@ class DemandBuild:
         reconstruction = DemandReconstructor().analyze(
             work.configuration, work.histories, before=work.now
         )
+        if self.restore_household:
+            fitted = daily_models(
+                self.store.documents,
+                work.configuration,
+                (),
+                work.now,
+                weather_sensitive=True,
+                include_weather=False,
+                retained_only=True,
+            )
+            if fitted:
+                return reconstruction, fitted
+        if work.blocked_retained_sources is not None and not set(
+            work.configuration.entities
+        ).issubset(history.entity_id for history in work.histories):
+            return reconstruction, {"baseline": WeekdayProfile.fit(work.configuration, ())}
         fitted = daily_models(
             self.store.documents,
             work.configuration,
@@ -140,6 +161,14 @@ class DemandBuild:
             on_complete=self.completed.add,
         )
         return reconstruction, fitted
+
+    @cached_property
+    def restore_household(self):
+        """Use the accepted fit while the live household cohort is still arriving."""
+        work = self.work
+        return needs_retained_fit(
+            work.configuration.entities, work.histories, work.blocked_retained_sources
+        )
 
     def _compare_ridge(self, fitted, samples, project):
         """Project the shadow model and retain any independent decision comparison."""
@@ -189,6 +218,7 @@ class DemandBuild:
             recorder_version=self.work.recorder_version,
             reuse_accepted=self.work.reuse_accepted,
             completed=self.completed.add,
+            blocked_retained_sources=self.work.blocked_retained_sources,
             **self.projection,
         )
 
@@ -206,7 +236,7 @@ class DemandBuild:
         if (
             self.scorer is None
             and baseline.residual_profile
-            and component_history_ready(work.configuration, samples)
+            and (self.restore_household or component_history_ready(work.configuration, samples))
         ):
             excluded_dates = sorted({day for days in controlled_days.values() for day in days})
             selected, _forecast, daily_selection, _ = component(
@@ -219,6 +249,7 @@ class DemandBuild:
                     learner="household",
                     excluded_dates=excluded_dates,
                 ),
+                retained_only=self.restore_household,
             )
             status = daily_selection["status"]
         elif self.scorer is None:
