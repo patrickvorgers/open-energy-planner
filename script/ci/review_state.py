@@ -76,20 +76,21 @@ def _require_open_main_revision(current, repository, head, base):
         raise VerificationError("Review-state check requires the frozen open PR against main")
 
 
-def _owner_exception_reason(event, repository, inputs, number, base):
+def _owner_exception_reason(event, number, base):
     """Authorize only the configured owner, on the original trusted-main dispatch attempt."""
+    inputs = event["inputs"]
     reason = inputs.get("owner_review_exception_reason", "")
     if not reason:
         return ""
-    sender = event.get("sender")
+    expected_environment = {
+        "GITHUB_ACTOR_ID": str(OWNER_REVIEW_ACCOUNT_ID),
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_WORKFLOW_REF": f"{OWNER_REVIEW_REPOSITORY}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main",
+    }
     if (
-        environ.get("GITHUB_ACTOR_ID") != str(OWNER_REVIEW_ACCOUNT_ID)
-        or environ.get("GITHUB_RUN_ATTEMPT") != "1"
-        or not isinstance(sender, dict)
-        or sender.get("id") != OWNER_REVIEW_ACCOUNT_ID
-        or event["repository"].get("id") != OWNER_REVIEW_REPOSITORY_ID
-        or environ.get("GITHUB_WORKFLOW_REF")
-        != f"{repository}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main"
+        any(environ.get(name) != value for name, value in expected_environment.items())
+        or event["sender"]["id"] != OWNER_REVIEW_ACCOUNT_ID
+        or event["repository"]["id"] != OWNER_REVIEW_REPOSITORY_ID
     ):
         raise VerificationError("Only the repository owner can dispatch a review exception")
     if (
@@ -148,7 +149,7 @@ def main():
         inputs = event["inputs"]
         number = int(inputs["pull_request"])
         head, base = sha(inputs["expected_head"]), sha(inputs["expected_base"])
-        reason = _owner_exception_reason(event, repository, inputs, number, base)
+        reason = _owner_exception_reason(event, number, base)
         client = GitHub(environ["GITHUB_TOKEN"])
         if reason:
             check(repository, number, head, base, client, granting_exception=True)

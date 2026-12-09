@@ -691,26 +691,27 @@ def require_automated_review(checks, repository=None, number=None, head=None, cl
 
 def _owner_review_run(run, title, base):
     """Match the exact audited dispatch on the trusted main revision."""
-    if not isinstance(run, dict):
+    if not isinstance(run, dict) or type(run.get("run_attempt")) is not int:
         return False
-    return (
-        run.get("display_title") == title
-        and run.get("path") == OWNER_REVIEW_WORKFLOW
-        and run.get("event") == "workflow_dispatch"
-        and run.get("head_branch") == "main"
-        and run.get("head_sha") == base
-        and run.get("status") == "completed"
-        and run.get("conclusion") == "success"
-        and type(run.get("run_attempt")) is int
-        and run["run_attempt"] == 1
-        and all(
-            isinstance(run.get(key), dict) and run[key].get("id") == expected_id
-            for key, expected_id in (
-                ("actor", OWNER_REVIEW_ACCOUNT_ID),
-                ("triggering_actor", OWNER_REVIEW_ACCOUNT_ID),
-                ("head_repository", OWNER_REVIEW_REPOSITORY_ID),
-                ("repository", OWNER_REVIEW_REPOSITORY_ID),
-            )
+    expected_fields = {
+        "display_title": title,
+        "path": OWNER_REVIEW_WORKFLOW,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "head_sha": base,
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+    }
+    if any(run.get(key) != value for key, value in expected_fields.items()):
+        return False
+    return all(
+        isinstance(run.get(key), dict) and run[key].get("id") == expected_id
+        for key, expected_id in (
+            ("actor", OWNER_REVIEW_ACCOUNT_ID),
+            ("triggering_actor", OWNER_REVIEW_ACCOUNT_ID),
+            ("head_repository", OWNER_REVIEW_REPOSITORY_ID),
+            ("repository", OWNER_REVIEW_REPOSITORY_ID),
         )
     )
 
