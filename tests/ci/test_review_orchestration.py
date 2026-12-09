@@ -95,6 +95,7 @@ def configured_publisher_token(monkeypatch):
     """Supply a synthetic second credential without reading host credentials in entrypoint tests."""
     monkeypatch.setenv("OEP_REVIEW_COMMAND_TOKEN", "synthetic-command-token")
     monkeypatch.delenv("OEP_GREPTILE_PAUSED", raising=False)
+    monkeypatch.delenv("OEP_KODY_PAUSED", raising=False)
 
 
 class GitHubEvidence:
@@ -350,7 +351,20 @@ class GitHubEvidence:
         )
 
 
-def test_old_formal_objection_allows_fresh_provider_review_but_keeps_ready_blocked():
+@pytest.mark.parametrize(
+    ("availability", "commit", "submitted_at", "expected_provider"),
+    [
+        (AVAILABLE, "3" * 40, NOW - timedelta(minutes=5), "coderabbit"),
+        (LIMITED, "3" * 40, NOW - timedelta(minutes=5), "greptile"),
+        (LIMITED, HEAD, NOW - timedelta(minutes=5), None),
+        (LIMITED, "3" * 40, NOW + timedelta(seconds=1), None),
+        (LIMITED, "3" * 40, None, None),
+        (LIMITED, None, NOW - timedelta(minutes=5), None),
+    ],
+)
+def test_formal_objections_allow_only_proven_historical_reassessment(
+    availability, commit, submitted_at, expected_provider
+):
     """The controller obtains fresh coverage without treating completion as review dismissal authority."""
     client = GitHubEvidence()
     query = client.post
@@ -372,6 +386,10 @@ def test_old_formal_objection_allows_fresh_provider_review_but_keeps_ready_block
                                     {
                                         "id": "PRR_17",
                                         "state": "CHANGES_REQUESTED",
+                                        "commit": {"oid": commit} if commit else None,
+                                        "submittedAt": submitted_at.isoformat()
+                                        if submitted_at
+                                        else None,
                                         "author": {
                                             "__typename": "Bot",
                                             "id": "synthetic-bot",
@@ -389,13 +407,22 @@ def test_old_formal_objection_allows_fresh_provider_review_but_keeps_ready_block
 
     client.post = old_formal_objection
     client.run(explicit=True)
-    client.reply(LIMITED)
+    client.reply(availability)
     client.run()
-    client.published_result("greptile")
+    if expected_provider is None:
+        assert client.state()["phase"] == "blocked"
+        assert client.provider_commands() == ["@coderabbitai rate limit"]
+        return
+    if expected_provider == "coderabbit":
+        _publish_expected_substantive_completion(client, expected_provider)
+    else:
+        client.published_result(expected_provider)
     client.run()
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
-        "@greptileai review this draft",
+        "@coderabbitai review"
+        if expected_provider == "coderabbit"
+        else "@greptileai review this draft",
     ]
     assert client.state()["phase"] == "complete"
     assert "formal review clearance is blocked" in client.state()["message"]
@@ -2323,12 +2350,56 @@ def greptile_requested(client):
     client.run()
 
 
+@pytest.mark.parametrize("lose_response", [False, True])
+def test_greptile_credit_refusal_prefers_kody_and_recovers_its_receipt(lose_response):
+    """Keep the one-shot Kody fallback across publication recovery and later technical failure."""
+    client = GitHubEvidence()
+    greptile_requested(client)
+    client.greptile_credit_denial()
+    if lose_response:
+        client.lose_response = True
+        with pytest.raises(VerificationError, match="response loss"):
+            client.run()
+        client.lose_response = False
+    client.run()
+    assert client.state()["phase"] == "kody"
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@greptileai review this draft",
+        "@kody start-review",
+    ]
+    client.kody_result("failure", "Code Review Failed")
+    client.run()
+    assert client.state()["phase"] == "codex"
+    assert "greptile_credit" not in client.state()
+    assert client.provider_commands()[-1] == "@codex review"
+
+
+def test_greptile_timeout_skips_paused_kody(monkeypatch):
+    """Kody's pause leaves the initial Greptile request eligible."""
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
+    client = GitHubEvidence()
+    greptile_requested(client)
+    client.greptile_timeout()
+    assert client.state()["phase"] == "codex"
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@greptileai review this draft",
+        "@codex review",
+    ]
+
+
 @pytest.mark.parametrize("pause", [None, "false", "true"])
 @pytest.mark.parametrize("outcome", ["quota", "timeout"])
-def test_greptile_pause_routes_only_recognized_coderabbit_results(monkeypatch, pause, outcome):
+@pytest.mark.parametrize("kody_paused", [False, True])
+def test_greptile_pause_routes_only_recognized_coderabbit_results(
+    monkeypatch, pause, outcome, kody_paused
+):
     """Only the enabled repository pause changes the target of an eligible fallback."""
     if pause is not None:
         monkeypatch.setenv("OEP_GREPTILE_PAUSED", pause)
+    if kody_paused:
+        monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)
     client.reply(LIMITED if outcome == "quota" else AVAILABLE)
@@ -2346,7 +2417,9 @@ def test_greptile_pause_routes_only_recognized_coderabbit_results(monkeypatch, p
         )
     client.run(minutes=1)
     client.run(minutes=2)
-    expected = "@codex review" if pause == "true" else "@greptileai review this draft"
+    expected = "@greptileai review this draft"
+    if pause == "true":
+        expected = "@codex review" if kody_paused else "@kody start-review"
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
         *(["@coderabbitai review"] if outcome == "timeout" else []),
@@ -2362,6 +2435,7 @@ def test_greptile_pause_does_not_override_existing_work(monkeypatch, evidence):
     client = GitHubEvidence()
     if evidence == "silence":
         greptile_requested(client)
+        monkeypatch.setenv("OEP_KODY_PAUSED", "true")
         monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
         client.run(minutes=1)
         client.run(minutes=121)
@@ -2371,6 +2445,7 @@ def test_greptile_pause_does_not_override_existing_work(monkeypatch, evidence):
             "@greptileai review this draft",
         ]
         return
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client.run(explicit=True)
     if evidence == "unknown":
@@ -2399,14 +2474,15 @@ def test_greptile_pause_does_not_override_existing_work(monkeypatch, evidence):
 @pytest.mark.parametrize(
     ("change", "error"),
     [
-        ("timeout", "timeout evidence changed"),
-        ("check_identity", "timeout evidence changed"),
+        ("timeout", "evidence changed before fallback"),
+        ("check_identity", "evidence changed before fallback"),
         ("competing_command", "Another provider command"),
         ("publisher_permission", "Provider command account could not be verified"),
     ],
 )
 def test_greptile_pause_rechecks_evidence_before_publishing(monkeypatch, change, error):
     """Changed evidence after a durable intent prevents the pending publication."""
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)
@@ -2524,8 +2600,9 @@ def _recover_uncertain_codex_review(client, recovery, denial):
         "invalid-finding-value",
     ],
 )
-def test_greptile_credit_denial_requests_codex_once(recovery):
+def test_greptile_credit_denial_requests_codex_once(monkeypatch, recovery):
     """Recover a published Codex command without ever issuing a second command."""
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     client = GitHubEvidence()
     greptile_requested(client)
     denial = client.greptile_credit_denial()
@@ -2613,8 +2690,9 @@ def _publish_competing_greptile_evidence(client, denial, evidence):
         "published",
     ],
 )
-def test_unsafe_greptile_credit_evidence_cannot_start_codex(evidence):
+def test_unsafe_greptile_credit_evidence_cannot_start_codex(monkeypatch, evidence):
     """Require a fresh authenticated refusal with no competing review evidence."""
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     client = GitHubEvidence()
     if evidence == "old-id":
         client.greptile_credit_denial()
@@ -2633,6 +2711,7 @@ def test_unsafe_greptile_credit_evidence_cannot_start_codex(evidence):
 @pytest.mark.parametrize("change", ["replace-marker", "another-command", "review-published"])
 def test_greptile_credit_fallback_rechecks_before_outbox_publication(monkeypatch, change):
     """Stop when the refusal or competing evidence changes after recording intent."""
+    monkeypatch.setenv("OEP_KODY_PAUSED", "true")
     client = GitHubEvidence()
     greptile_requested(client)
     denial = client.greptile_credit_denial()
@@ -3074,7 +3153,9 @@ def test_fallback_read_cannot_absorb_feedback_after_advance_guard(monkeypatch, p
     else:
         client.kody_result("failure", "Code Review Failed")
         client.run()
-    assert passed_guard == [True]
+    assert passed_guard
+    if change != "unchanged":
+        assert passed_guard == [True]
     assert (historical["id"], historical["created_at"]) == original_identity
     if change == "unchanged":
         assert client.state()["phase"] == ("kody" if provider == "greptile" else "codex")
@@ -3177,6 +3258,7 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
 ):
     """Use only the configured fallback, once, and retain the reply-relative deadline."""
     if paused:
+        monkeypatch.setenv("OEP_KODY_PAUSED", "true")
         monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)

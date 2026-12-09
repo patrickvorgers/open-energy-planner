@@ -282,14 +282,14 @@ base and progress in an **OEP review** PR comment. It applies this order:
 3. If CodeRabbit explicitly reports no included capacity, request Greptile once
    with `@greptileai review this draft` and an `oep-greptile-head` marker.
    A confirmed rate limit on the actual CodeRabbit request or its authentic
-   terminal `timed_out` check follows the same route. When the repository's
-   Greptile pause is enabled, send one `@codex review` for this new fallback.
+   terminal `timed_out` check follows the same route. If Greptile is paused, continue to Kody-ai (Kodus), or to GitHub Codex
+   if Kody is also paused.
 4. A genuine current-head `Greptile Review` check from app `867647` with
    `status: completed` and `conclusion: timed_out` permits one Kody-ai request.
    Use `@kody start-review` with an `oep-kody-head` marker. The exact merge-only
    Kody skip instead selects `@kody review --force`, as described below.
 5. When the Greptile App explicitly refuses the active request because its review
-   credits are exhausted, proceed directly to GitHub Codex. The controller
+   credits are exhausted, proceed to Kody-ai, or to GitHub Codex when Kody is paused. The controller
    recognizes the observed `Your organization has run out of review credits.`
    reply with its `greptile-credit-pause` marker. It requires the real GitHub bot
    and App IDs and one unedited reply posted after the active command on the
@@ -297,10 +297,14 @@ base and progress in an **OEP review** PR comment. It applies this order:
    the refusal before publication and when recovering a published command.
    Recovery can accept the authenticated Codex `running` state for that head
    while its findings fields are still unset. Other provider evidence must
-   still match the fingerprint saved before publication.
+   still match the fingerprint saved before publication. A fallback also checks
+   formal review state before publication. An initial Greptile review after a
+   confirmed CodeRabbit quota limit can reassess a revised Draft if GitHub
+   attributes every effective objection to an earlier revision and a time before
+   the review request. Ready and merge still require formal clearance.
 6. A genuine terminal Kody `timed_out` check or failed check titled
-   `Code Review Failed` permits one final `@codex review` request with an
-   `oep-codex-head` marker. Both Codex paths share the same single-request limit
+   `Code Review Failed`, or a Kody pause after an eligible Greptile fallback, permits one final `@codex review` request with an
+   `oep-codex-head` marker. All Codex paths share the same single-request limit
    and use the already authorized GitHub Codex
    connection, not an OpenAI API key or another local reviewer.
 7. Stop after any substantive current-head review completes, even if it reports
@@ -410,18 +414,21 @@ bot credential. Missing, expired, malformed or unauthorized credentials block
 visibly with administrator recovery advice. No raw token or API error body is
 included in status comments or logs.
 
-### Temporarily pause Greptile for this repository
+### Temporarily pause Greptile or Kody for this repository
 
-A repository administrator can set the GitHub Actions repository variable
-`OEP_GREPTILE_PAUSED` to `true` after confirming the Greptile review-credit
-outage. Only the trusted main orchestration job reads the variable. The pause
-changes the target of eligible new fallbacks after a confirmed CodeRabbit quota
-refusal or authenticated terminal timeout. The workflow still checks the frozen
-head/base, reviewer activity, command permissions and existing findings. A
-previously issued Greptile request stays on its existing path, including during
-silence. When credits return, the administrator removes the variable or sets it
-to `false`. The default route resumes, including direct Codex fallback for an
-authenticated Greptile credit refusal.
+A repository administrator can set these GitHub Actions repository variables
+under **Settings → Secrets and variables → Actions → Variables**:
+
+- `OEP_GREPTILE_PAUSED=true` skips new Greptile requests.
+- `OEP_KODY_PAUSED=true` skips new Kody-ai (Kodus) requests.
+
+The variables are independent. Set a pause after confirming a credit outage,
+then remove the variable or set it to `false` when credits return. The workflow
+does not query either provider's credit balance. It can recognize an exact
+authenticated credit refusal for an active Greptile request when the provider
+publishes one. With both pauses enabled, the next eligible fallback after
+CodeRabbit is GitHub Codex. The pauses never supersede previously issued work.
+
 
 ### Configure the provider command credential
 
@@ -579,8 +586,9 @@ request. It remains metadata only and never supplies substantive review evidence
 The exact completed current-head Kody skip `Only Merge Commits (All new commits
 identified as merge commits)` also permits the initial CodeRabbit quota check.
 Available CodeRabbit capacity still selects CodeRabbit. Only a confirmed quota
-limit enters Greptile. Only a recognized terminal Greptile timeout then permits
-one `@kody review --force` request backed by that exact Kody skip.
+limit or terminal CodeRabbit timeout enters Greptile when eligible. A recognized
+Greptile timeout, authenticated credit refusal or Greptile pause permits one
+`@kody review --force` request backed by that exact Kody skip when Kody is eligible.
 The controller rechecks this evidence before publication and retains its one-Kody
 request limit and durable publication recovery. Unknown skips, active work and
 failed checks cannot authorize force. A skipped check never supplies a missing
