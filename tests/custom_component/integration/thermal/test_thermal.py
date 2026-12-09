@@ -1180,11 +1180,9 @@ def test_device_configuration_links_open_shared_settings_without_changing_identi
     thermal = ThermalMinimum(peer, row, "minimum_c")
     vehicle = EVTarget(peer, "vehicles", {"id": "car", "name": "Family car"}, "target_soc")
     expected = "homeassistant:/" + ui_url if ui_url and ui_url.startswith("/") else ui_url
-    assert thermal.device_info["configuration_url"] == (
+    assert thermal.device_info.configuration_url == (
         expected or "http://app/appliance-settings/thermal"
     )
-    assert vehicle.device_info["configuration_url"] == (
-        expected or "http://app/appliance-settings/ev"
-    )
+    assert vehicle.device_info.configuration_url == (expected or "http://app/appliance-settings/ev")
     assert thermal.unique_id == "entry_thermal_tank_minimum_c"
     assert vehicle.unique_id == "entry_ev_car_target_soc"
