@@ -162,7 +162,7 @@ def test_add_application_lists_all_thermal_types_and_cancel_keeps_the_current_bo
     dialog = page.get_by_role("dialog", name="Add thermal application", exact=True)
     kind = dialog.get_by_label("Application type", exact=True)
     expect(kind.locator("option")).to_have_text(
-        ["Space heating", "Domestic hot water", "Electric boiler"]
+        ["Space heating", "Domestic hot water", "Electric boiler", "Space heating buffer"]
     )
     kind.select_option(label="Electric boiler")
     evidence = Path("results/ci")
@@ -1055,3 +1055,72 @@ def test_comfort_reset_restores_cached_target_when_refresh_fails(thermal_monitor
     assert state["intents"] == [
         {"device_id": thermal_fixture.STORE, "field": "minimum_c", "value": 45}
     ]
+
+
+def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_page):
+    """Add a linked buffer through Settings and save both Home Assistant COP choices."""
+    page, state = thermal_page
+    document = state["document"]
+    _add_room_catalogue(document)
+    application_id = "00000000-0000-4000-8000-000000000500"
+    document["configuration"]["applications"] = [
+        {
+            "id": application_id,
+            "kind": "space_heating",
+            "name": "Living room",
+            "area_id": "living",
+            "climate_entity": "climate.living",
+            "maximum_preheat_c": 0.5,
+            "sources": [
+                {
+                    "energy_entity": "sensor.living_airco",
+                    "allow_scheduling": True,
+                    "full_load_power_w": 1200,
+                }
+            ],
+        }
+    ]
+    document["catalogue"]["entities"].extend(
+        [
+            {
+                "entity_id": "sensor.buffer_water",
+                "name": "Buffer water",
+                "device_class": "temperature",
+                "unit": "°C",
+            },
+            {"entity_id": "sensor.direct_cop", "name": "Direct heating average"},
+            {"entity_id": "sensor.charge_cop", "name": "Buffer charging average"},
+        ]
+    )
+    page.reload()
+    page.get_by_role("button", name="Add application", exact=True).click()
+    page.get_by_label("Application type", exact=True).select_option(label="Space heating buffer")
+    page.locator("#thermal-buffer-owner").select_option(application_id)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    page.get_by_label("Buffer water temperature", exact=True).select_option("sensor.buffer_water")
+    for field, value in {
+        "volume_litres": "500",
+        "minimum_c": "35",
+        "maximum_c": "55",
+        "delivery_w": "3000",
+        "direct_cop": "3.5",
+        "charge_cop": "2.5",
+    }.items():
+        page.locator(f'[data-field="buffer-{field}"]').fill(value)
+    page.get_by_label("Direct heating COP sensor", exact=True).select_option("sensor.direct_cop")
+    page.get_by_label("Buffer charging COP sensor", exact=True).select_option("sensor.charge_cop")
+    page.get_by_label("Allow buffer scheduling", exact=True).check()
+    evidence = Path("results/ci")
+    evidence.mkdir(parents=True, exist_ok=True)
+    page.screenshot(
+        path=str(evidence / f"thermal-buffer-edit-{page.viewport_size['width']}.png"),
+        full_page=True,
+    )
+    page.get_by_role("button", name="Save settings", exact=True).click()
+    saved = document["configuration"]["applications"][0]["buffer"]
+    assert saved["enabled"] is True
+    assert (saved["direct_cop_entity"], saved["charge_cop_entity"]) == (
+        "sensor.direct_cop",
+        "sensor.charge_cop",
+    )
+    assert (saved["direct_cop"], saved["charge_cop"]) == (3.5, 2.5)

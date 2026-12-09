@@ -1,6 +1,7 @@
 /** Configure area-based and named applications using the existing thermal settings draft. */
 import {settingsSummary} from "./appliance-settings-detail.js";
 import {applicationFacts, heatSourceFacts} from "./thermal-evidence.js";
+import {validBuffer} from "./thermal-buffer-settings.js";
 
 export const SPACE_HEATING = "space_heating";
 export const HOT_WATER = "hot_water";
@@ -8,6 +9,7 @@ const MINIMUM_FULL_LOAD_POWER_W = 100, MAXIMUM_FULL_LOAD_POWER_W = 12000;
 
 /** Return the saved application type label. */
 export function applicationType(application) {
+    if (application.buffer) return "Space heating buffer";
     return application.kind === SPACE_HEATING ? "Space heating" : "Domestic hot water";
 }
 
@@ -23,6 +25,7 @@ function validFullLoadPower(power) {
 
 /** Reject incomplete edits before submitting the combined thermal draft. */
 export function validApplication(application) {
+    if (!validBuffer(application)) return false;
     if (application.kind === HOT_WATER) return Boolean(application.name.trim());
     if (!application.area_id) return false;
     if (!application.sources.every(source => validFullLoadPower(source.full_load_power_w))) return false;

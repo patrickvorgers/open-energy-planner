@@ -85,3 +85,45 @@ def test_calibrated_room_uses_cheaper_heat_under_the_live_temperature_limit():
     assert (
         room_work(application(), readings, model, RoomForecast({}, intervals, START, START)) is None
     )
+
+
+@pytest.mark.parametrize("measured", [{}, {"direct_cop": 4.25}, {"charge_cop": 2.75}])
+def test_buffer_uses_each_admitted_cop_or_its_own_fallback(measured):
+    """Feed the measured values through climate admission into the solver inputs."""
+    from open_energy_planner.appliances.thermal.buffer import configured_buffer
+    from open_energy_planner.appliances.thermal.telemetry import admit_climate
+
+    room = application()
+    buffer = {
+        "enabled": True,
+        "temperature_entity": "sensor.buffer_temperature",
+        "direct_cop_entity": "sensor.direct_cop",
+        "charge_cop_entity": "sensor.buffer_cop",
+        "volume_litres": 500,
+        "minimum_c": 35,
+        "maximum_c": 55,
+        "ambient_c": 18,
+        "loss_w_per_c": 3,
+        "delivery_w": 3000,
+        "direct_cop": 3.5,
+        "charge_cop": 2.5,
+    }
+    room["buffer"] = buffer
+    observation = {
+        "id": ROOM,
+        "entity_id": room["climate_entity"],
+        "observed_at": START.isoformat(),
+        "temperature_c": 20,
+        "target_c": 20,
+        "heat_mode": True,
+        "buffer_temperature_c": 40,
+        **measured,
+    }
+    reading = admit_climate([room], [observation], START)[ROOM]
+    work = configured_buffer(buffer, reading["buffer_temperature_c"], 1000, reading)
+    assert work.direct_cop == measured.get("direct_cop", 3.5)
+    assert work.charge_cop == measured.get("charge_cop", 2.5)
+
+    del buffer["charge_cop_entity"]
+    with pytest.raises(ValueError, match="Invalid thermal reading identity"):
+        admit_climate([room], [{**observation, "charge_cop": 3}], START)

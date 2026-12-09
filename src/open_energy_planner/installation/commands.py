@@ -119,6 +119,8 @@ def _add_non_battery_commands(problem, flow, commands):
         if work.device_id in commands:
             raise ValueError("Thermal command identity collides with another device")
         commands[work.device_id] = {"kind": "thermal", "power_w": round(heating.power_w)}
+        if heating.buffer is not None:
+            commands[work.device_id]["buffer_mode"] = heating.buffer.mode.value
 
 
 def _append_step(steps, step, *, require_adjacency):

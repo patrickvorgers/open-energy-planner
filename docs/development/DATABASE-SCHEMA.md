@@ -1022,6 +1022,14 @@ configuration, declared draw, AC intake, temperature, bounded unserved draw
 (`unmet_draw_kwh`) and comfort deficit. The existing
 namespace/name key serves point reads. No new table, column or index is needed.
 Backend transfer includes all of these documents and plan archives.
+A space heating application can embed one optional buffer configuration with
+the temperature sensor, capacity inputs, temperature limits, coil delivery
+power, fixed COP values and optional direct/charge COP sensor IDs. A
+`buffer-room-<digest>.json` document retains the room calibration for its
+existing application and source identity once buffer planning starts.
+Plan evidence freezes the configuration and any admitted COP values.
+The optional `buffer` data on original work and interval flows preserves
+solver assumptions, planned mode, stored temperature and delivered heat.
 The optional `applications` list in the same thermal configuration contains UUID,
 kind, display name, HA area ID, an optional climate entity, preheating margin in
 degrees Celsius and source links. Each link holds the Energy meter ID and

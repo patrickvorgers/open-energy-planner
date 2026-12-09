@@ -18,6 +18,7 @@ from open_energy_planner.appliances.thermal.applications import (
     validate_choices,
     validate_shape,
 )
+from open_energy_planner.appliances.thermal.buffer import configured_buffer
 from open_energy_planner.appliances.thermal.configuration import (
     named_applications,
     validate_boiler_bindings,
@@ -27,11 +28,13 @@ from open_energy_planner.appliances.thermal.configuration import (
 from open_energy_planner.appliances.thermal.evidence import (
     actual_boiler,
     planned_boiler,
+    planned_buffer,
     room_status,
 )
 from open_energy_planner.appliances.thermal.model import (
     MAX_THERMAL_CLOCK_SKEW_SECONDS,
     TEMPERATURE_MAX_AGE_SECONDS,
+    number,
 )
 from open_energy_planner.appliances.thermal.planning import (
     DispatchWindow,
@@ -40,7 +43,11 @@ from open_energy_planner.appliances.thermal.planning import (
     refine,
 )
 from open_energy_planner.appliances.thermal.room import (
+    EFFECTIVE_GAIN_BOUNDS_C_PER_KWH,
+    LOSS_RATES_PER_HOUR,
+    MAXIMUM_HOLDOUT_ERROR_C,
     RoomForecast,
+    RoomModel,
     fit_room,
     room_work,
 )
@@ -424,14 +431,44 @@ class ThermalService:
         reading = self.fresh_climate(application["id"], now)
         if not reading or not reading.get("heat_mode"):
             return None
+        buffer = application.get("buffer")
+        if (
+            buffer
+            and buffer["enabled"]
+            and not (0 <= reading.get("buffer_temperature_c", -1) <= buffer["maximum_c"])
+        ):
+            return None
+        model = self._room_model(application, source, demand, now)
+        return (application, reading, model, meter) if model else None
+
+    def _room_model(self, application, source, demand, now):
+        """Retain the validated direct-heating calibration before buffer operation starts."""
+        key = "buffer-room-" + self.room_history_id(application) + ".json"
+        buffer = application.get("buffer")
+        freeze = bool(buffer and buffer["enabled"])
+        power = source.get("full_load_power_w")
+        if self.documents.exists(key):
+            try:
+                cached = RoomModel(**self.documents.read(key))
+                number(cached.loss_per_hour, LOSS_RATES_PER_HOUR[0], LOSS_RATES_PER_HOUR[-1])
+                number(cached.gain_c_per_kwh, *EFFECTIVE_GAIN_BOUNDS_C_PER_KWH)
+                number(cached.coldest_c, -100, 100)
+                number(cached.warmest_c, cached.coldest_c, 100)
+                number(cached.holdout_error_c, 0, MAXIMUM_HOLDOUT_ERROR_C)
+            except (OSError, KeyError, TypeError, ValueError):
+                return None
+            return cached if cached.heater_w == power else None
         model = fit_room(
             self.room_history.get(self.room_history_id(application), {}),
             demand.temperatures,
-            self.consumers.histories.get(meter),
+            self.consumers.histories.get(source["energy_entity"]),
             now,
-            full_load_power_w=source.get("full_load_power_w"),
+            full_load_power_w=power,
         )
-        return (application, reading, model, meter) if model else None
+        if model and freeze:
+            with self.documents.transaction():
+                self.documents.write(key, asdict(model))
+        return model
 
     def prepare(self, snapshot, demand, now, timezone):
         """Replace controlled baselines once, then attach refined heat and frozen provenance."""
@@ -511,6 +548,14 @@ class ThermalService:
             work = room_work(app, reading, model, forecast)
             if work is None:
                 return None
+            buffer = app.get("buffer")
+            if buffer and buffer["enabled"]:
+                work = replace(
+                    work,
+                    buffer=configured_buffer(
+                        buffer, reading["buffer_temperature_c"], work.heater_w, reading
+                    ),
+                )
             works.append(work)
             evidence.append(
                 {
@@ -523,6 +568,7 @@ class ThermalService:
                         "target_c": reading["target_c"],
                         "maximum_preheat_c": app["maximum_preheat_c"],
                         "ready_at": window.ready.isoformat(),
+                        **({"buffer": deepcopy(buffer)} if work.buffer else {}),
                     },
                     "reading": deepcopy(reading),
                     "demand_source": "calibrated_room",
@@ -539,6 +585,8 @@ class ThermalService:
         sources = shared_sources(applications)
         for application in applications:
             application.update(self.space_heating_status(application, now))
+            if application.get("buffer"):
+                application["buffer_plan"] = planned_buffer(plan, self.revision, application["id"])
         return {
             "configuration": deepcopy(self.state),
             "configuration_version": self.configuration_version,

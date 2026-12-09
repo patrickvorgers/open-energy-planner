@@ -265,6 +265,11 @@ class PlanCoordinator:
                     for field in ("temperature_entity", "power_entity")
                 }
                 | {row["climate_entity"] for row in self.thermal.get("climate_bindings", [])}
+                | {
+                    row["buffer"]["temperature_entity"]
+                    for row in self.thermal.get("climate_bindings", [])
+                    if "buffer" in row
+                }
             )
         )
         if sources != self.thermal_watch:

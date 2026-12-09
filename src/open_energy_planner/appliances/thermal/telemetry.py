@@ -7,6 +7,7 @@ from open_energy_planner.appliances.thermal.applications import (
     MAXIMUM_SPACE_TEMPERATURE_C,
     ApplicationKind,
 )
+from open_energy_planner.appliances.thermal.buffer import BUFFER_COP_BOUNDS, BUFFER_COP_FIELDS
 from open_energy_planner.appliances.thermal.model import (
     MAX_THERMAL_CLOCK_SKEW_SECONDS,
     TEMPERATURE_MAX_AGE_SECONDS,
@@ -60,6 +61,20 @@ def _validate_climate_observation(row, captured):
         raise ValueError("Thermal observation expired")
 
 
+def _admit_buffer_observation(row, configuration):
+    """Validate measurements only from enabled and explicitly configured buffer inputs."""
+    buffer = configuration.get("buffer", {})
+    if "buffer_temperature_c" in row:
+        if not buffer:
+            raise ValueError("Invalid thermal reading identity")
+        number(row["buffer_temperature_c"], *THERMAL_CONFIGURATION_BOUNDS["minimum_c"])
+    for field in BUFFER_COP_FIELDS:
+        if field in row:
+            if not buffer.get("enabled") or not buffer.get(f"{field}_entity"):
+                raise ValueError("Invalid thermal reading identity")
+            number(row[field], *BUFFER_COP_BOUNDS)
+
+
 def admit_climate(applications, rows, captured):
     """Admit current thermostat values from an already validated integration capture."""
     if not isinstance(rows, list):
@@ -70,6 +85,7 @@ def admit_climate(applications, rows, captured):
         if not _valid_climate_shape(row) or not _matches_climate_binding(row, allowed, admitted):
             raise ValueError("Invalid thermal reading identity")
         _validate_climate_observation(row, captured)
+        _admit_buffer_observation(row, allowed[row["id"]])
         admitted[row["id"]] = {**row, "captured_at": captured.isoformat()}
     return admitted
 
@@ -77,7 +93,7 @@ def admit_climate(applications, rows, captured):
 def _climate_bindings(applications):
     """List the explicitly configured climate references for room applications."""
     return {
-        application["id"]: application["climate_entity"]
+        application["id"]: application
         for application in applications
         if application["kind"] == ApplicationKind.SPACE_HEATING and application["climate_entity"]
     }
@@ -167,7 +183,7 @@ def _valid_climate_shape(row):
     """Check the closed observation shape before using its identity or numeric values."""
     return (
         isinstance(row, dict)
-        and set(row) - {"heat_mode"}
+        and set(row) - {"heat_mode", "buffer_temperature_c", *BUFFER_COP_FIELDS}
         == {
             "id",
             "entity_id",
@@ -183,7 +199,9 @@ def _matches_climate_binding(row, allowed, admitted):
     """Admit each configured room only once and only from its saved climate entity."""
     identity = row["id"]
     return (
-        identity in allowed and identity not in admitted and row["entity_id"] == allowed[identity]
+        identity in allowed
+        and identity not in admitted
+        and row["entity_id"] == allowed[identity]["climate_entity"]
     )
 
 

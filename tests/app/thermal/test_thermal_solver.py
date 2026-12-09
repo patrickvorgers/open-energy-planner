@@ -8,6 +8,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork, refine
+from open_energy_planner.appliances.thermal.buffer import BufferMode, BufferWork
 from open_energy_planner.appliances.thermal.model import ThermalWork
 from open_energy_planner.appliances.thermal.validation import validate as validate_thermal
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
@@ -98,6 +99,38 @@ def test_no_hot_water_draw_does_not_invent_thermal_consumption():
     plan = solve(problem(work()))
     assert [flow.thermal[0].end_c for flow in plan.flows] == pytest.approx([40] * 4)
     assert sum(flow.thermal[0].ac_kwh for flow in plan.flows) == 0
+
+
+def test_buffer_moves_compressor_load_out_of_the_expensive_quarter():
+    """Conserve heat while shifting an otherwise necessary expensive compressor run."""
+    room = work(
+        3,
+        initial_c=20,
+        minimum_c=20,
+        maximum_c=20.25,
+        terminal_c=20,
+        ambient_c=0,
+        capacity_kwh_per_c=1,
+        loss_w_per_c=40,
+        buffer=BufferWork(32, 32, 55, 1, 15, 0, 6000, 2000, 3, 3),
+    )
+    inputs = problem(room, prices=(0.02, 0.8, 0.8))
+    plan = solve(inputs)
+    rows = [flow.thermal[0] for flow in plan.flows]
+    assert rows[0].buffer.mode == BufferMode.CHARGE
+    assert rows[0].ac_kwh == pytest.approx(0.5)
+    assert any(row.buffer.mode == BufferMode.USE for row in rows[1:])
+    assert all(row.ac_kwh == 0 for row in rows[1:] if row.buffer.mode == BufferMode.USE)
+    assert sum(row.buffer.delivered_kwh for row in rows) <= 1.5 + 1e-6
+    shifted = next(i for i, row in enumerate(rows) if row.buffer.mode == BufferMode.USE)
+    forged = list(plan.flows)
+    flow = forged[shifted]
+    forged[shifted] = replace(
+        flow,
+        thermal=(replace(rows[shifted], buffer=replace(rows[shifted].buffer, end_c=31)),),
+    )
+    with pytest.raises(ValueError, match="Buffer cannot supply"):
+        validate_thermal(inputs, replace(plan, flows=tuple(forged)), 1e-5)
 
 
 def test_missing_interval_draw_is_rejected_instead_of_filled_with_zero():

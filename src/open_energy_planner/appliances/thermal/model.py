@@ -3,9 +3,13 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
+from typing import TYPE_CHECKING
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR, SECONDS_PER_MINUTE
 from open_energy_planner.optimization.domain import DEFAULT_SOLVER_TIME_LIMIT_SECONDS
+
+if TYPE_CHECKING:
+    from open_energy_planner.appliances.thermal.buffer import BufferFlow, BufferWork
 
 MAX_THERMAL_STORE_ID_LENGTH = 64
 MAX_THERMAL_ENTITY_ID_LENGTH = 127
@@ -62,6 +66,7 @@ class ThermalWork:
     state_at: datetime | None = None
     initially_heating: bool = False
     ambient_profile_c: tuple[float, ...] = ()
+    buffer: "BufferWork | None" = None
 
     def __post_init__(self):
         """Require bounded physical quantities and an immutable nonnegative demand forecast."""
@@ -132,6 +137,7 @@ class ThermalFlow:
     shortfall_kwh: float
     power_w: float
     unmet_draw_kwh: float = 0
+    buffer: "BufferFlow | None" = None
 
 
 def active_hours(work, step):

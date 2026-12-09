@@ -9,6 +9,7 @@ import {assignedEnergySources, pickEnergySource} from "./energy-source-picker.js
 import {applianceSettingsApi} from "./appliance-settings-api.js";
 import {applicationType, HOT_WATER, renderApplication, SPACE_HEATING, validApplication} from "./thermal-applications.js";
 import {renderBoilerEditor, renderBoilerSummary, validBoiler} from "./thermal-boiler-settings.js";
+import {bufferDefaults, renderBuffer} from "./thermal-buffer-settings.js";
 
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
@@ -93,6 +94,7 @@ function renderEditor() {
         renderApplication({app: store, current, draft, editor, summary: find("thermal-summary"),
             dialog: find("thermal-heat-source-dialog"), sourceActions: find("thermal-source-actions"), editing,
             rerender: () => retainInputs(renderEditor), changed: () => saveState.update()});
+        if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor);
         syncEditor();
         return;
     }
@@ -175,12 +177,40 @@ const refreshSources = sourceRefresh(api, "thermal", find("refresh-thermal-sourc
 find("refresh-thermal-sources").onclick = () => { if (!saveState.busy) return refreshSources(); };
 find("edit-thermal").onclick = () => { editOriginId = selectedId; editing = true; renderEditor(); refreshSources(); };
 const applicationDialog = find("thermal-application-dialog");
-find("add-thermal-application").onclick = () => { if (!editing && !saveState.busy) applicationDialog.showModal(); };
+const applicationKind = find("thermal-application-kind"), bufferOwner = find("thermal-buffer-owner");
+applicationKind.onchange = () => {
+    const isBuffer = applicationKind.value === "space_heating_buffer";
+    bufferOwner.closest("label").hidden = !isBuffer;
+    bufferOwner.required = isBuffer;
+};
+find("add-thermal-application").onclick = () => {
+    if (editing || saveState.busy) return;
+    const options = (draft.applications || []).filter(app =>
+        app.kind === SPACE_HEATING && !app.buffer && app.sources.length === 1);
+    bufferOwner.replaceChildren(new Option("Choose a space heating application", ""),
+        ...options.map(app => new Option(displayName(app), app.id)));
+    applicationKind.onchange();
+    applicationDialog.showModal();
+};
 find("close-thermal-application").onclick = () => applicationDialog.close();
 find("thermal-application-form").onsubmit = event => {
     event.preventDefault();
     if (editing || saveState.busy) return;
     const kind = find("thermal-application-kind").value;
+    if (kind === "space_heating_buffer") {
+        const owner = (draft.applications || []).find(app =>
+            app.id === bufferOwner.value && app.kind === SPACE_HEATING && !app.buffer);
+        if (!owner) return;
+        editOriginId = selectedId;
+        owner.buffer = bufferDefaults();
+        selectedId = owner.id;
+        editing = true;
+        applicationDialog.close();
+        renderEditor();
+        find("thermal-editor").querySelector('[data-field="buffer-temperature"]')?.focus();
+        refreshSources();
+        return;
+    }
     if (kind === "electric_boiler") {
         applicationDialog.close();
         return addElectricBoiler();

@@ -1186,3 +1186,131 @@ def test_device_configuration_links_open_shared_settings_without_changing_identi
     assert vehicle.device_info.configuration_url == (expected or "http://app/appliance-settings/ev")
     assert thermal.unique_id == "entry_thermal_tank_minimum_c"
     assert vehicle.unique_id == "entry_ev_car_target_soc"
+
+
+def test_buffer_cop_capture_skips_unavailable_invalid_and_stale_sensors(tmp_path):
+    """Read each HA COP independently and leave absent values for the app's fixed fallback."""
+
+    async def scenario():
+        """Report valid and expired or unavailable observations through HA's state machine."""
+        hass = HomeAssistant(str(tmp_path))
+        try:
+            now = dt_util.utcnow()
+            hass.states.async_set(
+                "climate.hall",
+                "heat",
+                {"current_temperature": 20, "temperature": 21},
+                timestamp=now.timestamp(),
+            )
+            hass.states.async_set("sensor.direct_cop", "3.7", timestamp=now.timestamp())
+            hass.states.async_set(
+                "sensor.charge_cop", "2.8", timestamp=(now - timedelta(minutes=6)).timestamp()
+            )
+            source = SimpleNamespace(hass=hass)
+            binding = {
+                "id": "room",
+                "climate_entity": "climate.hall",
+                "buffer": {
+                    "temperature_entity": "sensor.buffer_temperature",
+                    "direct_cop_entity": "sensor.direct_cop",
+                    "charge_cop_entity": "sensor.charge_cop",
+                },
+            }
+            projection = {"climate_bindings": [binding]}
+            (first,) = capture(source, projection, now)["climate"]
+            assert first["direct_cop"] == 3.7
+            assert "charge_cop" not in first
+
+            hass.states.async_set("sensor.direct_cop", "unavailable", timestamp=now.timestamp())
+            hass.states.async_set("sensor.charge_cop", "2.8", timestamp=now.timestamp())
+            (second,) = capture(source, projection, now)["climate"]
+            assert "direct_cop" not in second
+            assert second["charge_cop"] == 2.8
+
+            hass.states.async_set(
+                "sensor.charge_cop", "3", {"unit_of_measurement": "kW"}, timestamp=now.timestamp()
+            )
+            (third,) = capture(source, projection, now)["climate"]
+            assert "charge_cop" not in third
+        finally:
+            await hass.async_stop()
+
+    asyncio.run(scenario())
+
+
+def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tmp_path):
+    """Expose the current mode only while the matching plan and local sensor allow it."""
+    from custom_components.open_energy_planner.thermal_controls import BufferTarget
+
+    async def scenario():
+        """Use actual HA state transitions without an attached valve or heat pump."""
+        hass = HomeAssistant(str(tmp_path))
+        try:
+            now = dt_util.utcnow()
+            boundary = now + timedelta(minutes=10)
+            room = {
+                "id": "room",
+                "name": "Living room",
+                "climate_entity": "climate.hall",
+                "energy_entity": "sensor.room_heat",
+                "maximum_preheat_c": 0.6,
+                "buffer": {
+                    "temperature_entity": "sensor.buffer_water",
+                    "minimum_c": 35,
+                    "maximum_c": 55,
+                },
+            }
+            data = coordinator(hass, device(now))
+            data.thermal["climate_bindings"] = [room]
+            data.consumer_forecasts["options"] = [{"entity_id": room["energy_entity"]}]
+            data.schedule.document["thermal_context"]["devices"] = [
+                {
+                    **deepcopy(room),
+                    "kind": "space_heating",
+                    "target_c": 20,
+                    "heater_w": 1000,
+                    "ready_at": now.isoformat(),
+                }
+            ]
+            target = SimpleNamespace(device_id="room", buffer_mode="use_buffer")
+            data.schedule.project = lambda instant: SimpleNamespace(
+                command=SimpleNamespace(devices=[target]) if instant < boundary else None
+            )
+            data.schedule.next_boundary = lambda _instant: boundary
+            hass.states.async_set(
+                "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
+            )
+
+            def water(value):
+                """Set the independent buffer thermometer."""
+                hass.states.async_set(
+                    "sensor.buffer_water",
+                    value,
+                    {"device_class": "temperature", "unit_of_measurement": "°C"},
+                )
+
+            mode = BufferTarget(data, room, "buffer_mode")
+            maximum = BufferTarget(data, room, "buffer_target")
+            expiry = BufferTarget(data, room, "buffer_valid_until")
+            water(42)
+            assert mode.native_value == "use_buffer"
+            assert expiry.native_value == boundary
+            assert not maximum.available
+            water(34)
+            assert not mode.available
+            target.buffer_mode = "charge_buffer"
+            assert maximum.native_value == 55
+            water(55)
+            assert not mode.available
+            target.buffer_mode = "direct_heating"
+            assert mode.native_value == "direct_heating"
+            with patch(
+                "custom_components.open_energy_planner.thermal.dt_util.utcnow",
+                return_value=boundary,
+            ):
+                assert not mode.available
+                assert not expiry.available
+        finally:
+            await hass.async_stop()
+
+    asyncio.run(scenario())

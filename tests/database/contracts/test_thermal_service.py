@@ -894,3 +894,92 @@ def test_telemetry_admission_window_does_not_become_a_five_minute_plan_lifetime(
         coordinator.publication_rejection(published, ready, prepared)
         == "thermal_dispatch_window_elapsed"
     )
+
+
+def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(service):
+    """Select the actual COP inputs and archive a guarded command through the real planner."""
+    from open_energy_planner.optimization.adapters.highs import HighsSolver
+
+    metadata = catalogue()
+    metadata["areas"] = [{"id": "room", "name": "Room"}]
+    metadata["entities"].extend(
+        [
+            {"entity_id": METER, "device_class": "energy", "unit": "kWh"},
+            {"entity_id": "climate.room"},
+            {"entity_id": "sensor.buffer_water", "device_class": "temperature", "unit": "°C"},
+            {"entity_id": "sensor.direct_cop"},
+        ]
+    )
+    metadata["suggestions"]["consumers"].append({"entity_id": METER, "upstream": None})
+    service.consumers.sync(metadata)
+    config, room = settings(), application()
+    config["stores"][0]["enabled"] = False
+    room["buffer"] = {
+        "enabled": True,
+        "temperature_entity": "sensor.buffer_water",
+        "direct_cop_entity": "sensor.direct_cop",
+        "volume_litres": 500,
+        "minimum_c": 35,
+        "maximum_c": 55,
+        "ambient_c": 18,
+        "loss_w_per_c": 3,
+        "delivery_w": 3000,
+        "direct_cop": 3.5,
+        "charge_cop": 2.5,
+    }
+    config["applications"] = [room]
+    service.configure(config, metadata)
+
+    indoor, outdoor, history = evidence()
+    service.room_history[service.room_history_id(room)] = indoor
+    service.consumers.histories[METER] = history
+    forecasts(service)
+    boiler = service.consumers.result["devices"][0]
+    service.consumers.result["devices"].append({**deepcopy(boiler), "entity_id": METER})
+    demand = SimpleNamespace(
+        temperatures=outdoor,
+        live_temperatures=(SimpleNamespace(start=NOW, celsius=8),),
+        live_weather_until=NOW + timedelta(hours=2),
+    )
+    reading = {
+        "id": ROOM,
+        "entity_id": "climate.room",
+        "temperature_c": 20.25,
+        "target_c": 20,
+        "heat_mode": True,
+        "observed_at": NOW.isoformat(),
+        "direct_cop": 4.1,
+    }
+    incoming = {
+        "configuration_version": service.configuration_version,
+        "at": NOW.isoformat(),
+        "readings": [],
+        "climate": [reading],
+    }
+    current = snapshot()
+    service.receive(incoming, NOW)
+    baseline = service.prepare(current, demand, NOW, "Europe/Amsterdam").problem
+    assert baseline.thermal_work == ()
+    assert sum(step.load_kwh for step in baseline.intervals) == pytest.approx(1.4)
+
+    reading["buffer_temperature_c"] = 48
+    service.receive(incoming, NOW)
+    prepared = service.prepare(current, demand, NOW, "Europe/Amsterdam")
+    (work,) = prepared.problem.thermal_work
+    assert (work.buffer.direct_cop, work.buffer.charge_cop) == (4.1, 2.5)
+    solved = HighsSolver().solve(prepared.problem)
+    assert solved.plan is not None, solved.stop_reason
+    plan = plan_document(prepared, solved, validate(prepared.problem, solved.plan), NOW)
+    commands = [step["devices"][ROOM] for step in plan["steps"] if ROOM in step["devices"]]
+    assert commands and all(
+        command["buffer_mode"]
+        in {
+            "charge_buffer",
+            "use_buffer",
+            "direct_heating",
+        }
+        for command in commands
+    )
+    restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    assert restored.state["applications"][0]["buffer"] == room["buffer"]
+    assert restored.fresh_climate(ROOM, NOW) is None
