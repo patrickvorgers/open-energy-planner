@@ -896,6 +896,36 @@ def test_telemetry_admission_window_does_not_become_a_five_minute_plan_lifetime(
     )
 
 
+def _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved):
+    """The shipped command must stay within the physical limit after decimal normalization."""
+    from custom_components.open_energy_planner.protocol import Plan
+
+    deliveries = [
+        flow.thermal[0].buffer.delivered_kwh * 1000 / interval.duration_h
+        for interval, flow in zip(prepared.problem.intervals, solved.plan.flows, strict=True)
+        if flow.thermal[0].buffer.mode == "use_buffer"
+    ]
+    limit = round(max(deliveries), 6) - 0.0000001
+    assert limit > 100
+    (work,) = prepared.problem.thermal_work
+    bounded = replace(work, buffer=replace(work.buffer, delivery_w=limit))
+    changed = replace(prepared.problem, thermal_work=(bounded,))
+    recorded = deepcopy(prepared.thermal_evidence)
+    recorded[0]["configuration"]["buffer"]["delivery_w"] = limit
+    scoped = replace(prepared, problem=changed, thermal_evidence=recorded)
+    plan = plan_document(scoped, solved, validate(changed, solved.plan), NOW)
+    decoded = Plan.parse(plan, scoped.config_revision)
+    assert (
+        max(
+            command.buffer_delivery_w
+            for step in decoded.steps
+            for command in step.command.devices
+            if command.device_id == ROOM and command.buffer_mode == "use_buffer"
+        )
+        == limit
+    )
+
+
 def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(service):
     """Select the actual COP inputs and archive a guarded command through the real planner."""
     from custom_components.open_energy_planner.protocol import Plan
@@ -1008,6 +1038,7 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     ]
     assert delivery_targets
     assert all(100 <= command.buffer_delivery_w <= 3000 for command in delivery_targets)
+    _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved)
     restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert restored.state["applications"][0]["buffer"] == room["buffer"]
     assert restored.fresh_climate(ROOM, NOW) is None
@@ -1045,3 +1076,11 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
         current, demand, NOW, "Europe/Amsterdam"
     ).problem.thermal_work
     assert ordinary_work.buffer is None
+    assert restored.documents.read(calibration_key)["binding"] == binding
+    room["buffer"]["enabled"] = True
+    restored.configure(config, metadata)
+    restored.receive({**incoming, "configuration_version": restored.configuration_version}, NOW)
+    (recovered_work,) = restored.prepare(
+        current, demand, NOW, "Europe/Amsterdam"
+    ).problem.thermal_work
+    assert recovered_work.buffer is not None

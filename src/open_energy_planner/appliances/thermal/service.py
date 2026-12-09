@@ -455,7 +455,8 @@ class ThermalService:
         buffer = application.get("buffer")
         freeze = bool(buffer and buffer["enabled"])
         power = source.get("full_load_power_w")
-        if freeze and self.documents.exists(key):
+        archive_exists = self.documents.exists(key)
+        if freeze and archive_exists:
             cached = self._read_buffer_calibration(key, room_identity, now)
             # A corrected input rating changes the dispatch limit for the same heat source.
             return replace(cached, heater_w=power) if cached and power else None
@@ -466,7 +467,9 @@ class ThermalService:
             now,
             full_load_power_w=power,
         )
-        if model and freeze:
+        if model and self._needs_buffer_calibration_archive(
+            freeze, archive_exists, key, room_identity, now
+        ):
             with self.documents.transaction():
                 self.documents.write(
                     key,
@@ -477,6 +480,12 @@ class ThermalService:
                     },
                 )
         return model
+
+    def _needs_buffer_calibration_archive(self, freeze, archive_exists, key, room_identity, now):
+        """Create a buffer archive or repair it from an independently qualified direct-heating fit."""
+        return freeze or (
+            archive_exists and self._read_buffer_calibration(key, room_identity, now) is None
+        )
 
     def _read_buffer_calibration(self, key, room_identity, now):
         """Check direct-heating provenance before restoring the bounded coefficients."""

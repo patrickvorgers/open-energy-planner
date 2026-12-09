@@ -123,9 +123,8 @@ def _add_non_battery_commands(problem, flow, commands, duration_hours):
             target = commands[work.device_id]
             target["buffer_mode"] = heating.buffer.mode.value
             if target["buffer_mode"] == "use_buffer":
-                target["buffer_delivery_w"] = round(
-                    heating.buffer.delivered_kwh * WATTS_PER_KW / duration_hours, 6
-                )
+                delivery = round(heating.buffer.delivered_kwh * WATTS_PER_KW / duration_hours, 6)
+                target["buffer_delivery_w"] = min(work.buffer.delivery_w, delivery)
 
 
 def _append_step(steps, step, *, require_adjacency):
