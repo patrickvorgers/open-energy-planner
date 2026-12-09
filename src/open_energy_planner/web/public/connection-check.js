@@ -11,8 +11,6 @@ const RESPONSE = {
     no_target: "No active battery target",
 };
 const WATTS_PER_KILOWATT = 1000;
-const TIME_OPTIONS = {hour: "numeric", minute: "2-digit"};
-const clock = value => when(value, TIME_OPTIONS);
 const kilowatts = value => `${money(Math.abs(value) / WATTS_PER_KILOWATT)} kW`;
 
 /** Append untrusted entity labels as text only. */
@@ -109,82 +107,4 @@ export function renderConnectionCheck(connection, names) {
         ...connection.solar.map(solarRow),
         ...connection.batteries.map((battery, index) => batteryRow(battery, connection, names.get(battery.id) || `Battery ${index + 1}`)),
     );
-}
-
-function intervalAt(intervals, time) {
-    return intervals.find(interval => {
-        const start = Date.parse(interval.start);
-        return start <= time && time < start + interval.duration_h * 3600000;
-    });
-}
-
-function nextDischarge(plan, id, now) {
-    return plan.steps?.find(step => Date.parse(step.start) > now && step.devices[id]?.power_w > 0);
-}
-
-/** Explain visible plan intent without attributing solver choices to a single input. */
-function batteryIntent(command, discharge, lowerImportRate) {
-    if (command.mode === "follow_grid_target") return ["Following the grid target", "The battery can adjust its power as household demand and solar production change."];
-    if (command.power_w < 0) return ["Charging the battery", lowerImportRate
-        ? "The plan adds stored energy now. The import rate is lower than at the next planned discharge."
-        : "The plan adds stored energy during this interval for later use."];
-    if (command.power_w > 0) return ["Discharging the battery", "The plan uses stored energy during this interval."];
-    if (discharge) return ["Holding the battery", `The plan keeps stored energy available for the next planned discharge at ${when(discharge.start)}.`];
-    return ["Holding the battery", "The plan schedules zero battery power for this interval."];
-}
-
-function metric(label, value) {
-    const node = textElement("div", "");
-    node.append(textElement("dt", label), textElement("dd", value));
-    return node;
-}
-
-/** Use archived prices for the current interval and the next scheduled discharge. */
-function decisionPrices(plan, battery, checkedAt) {
-    const intervals = plan.input_snapshot?.problem?.intervals || [];
-    const now = Date.parse(checkedAt);
-    const discharge = nextDischarge(plan, battery.id, now);
-    const current = intervalAt(intervals, now)?.buy_price;
-    const later = discharge && intervalAt(intervals, Date.parse(discharge.start))?.buy_price;
-    const metrics = textElement("dl", "", "battery-decision-metrics");
-    const rateUnit = plan.currency ? plan.currency + "/kWh" : "per kWh";
-    if (current != null) metrics.append(metric("Import price now", `${money(current)} ${rateUnit}`));
-    if (later != null) metrics.append(metric("Import price at next discharge", `${money(later)} ${rateUnit}`));
-    if (discharge) metrics.append(metric("Next planned discharge", when(discharge.start)));
-    return {metrics, discharge, lowerImportRate: current != null && later != null && current < later};
-}
-
-/** Assemble the current intent, its supporting prices, and independent observation evidence. */
-function planCard(plan, battery, connection, name) {
-    const {metrics, discharge, lowerImportRate} = decisionPrices(plan, battery, connection.checked_at);
-    const [title, reason] = batteryIntent(battery.command, discharge, lowerImportRate);
-    const card = textElement("article", "", "chart-card battery-decision-card");
-    card.append(textElement("h2", title), textElement("p", `${name}: ${clock(connection.interval.start)}–${clock(connection.interval.end)}`, "muted"), textElement("p", reason), metrics);
-    const details = textElement("details", "");
-    details.append(textElement("summary", "View plan details"), textElement("p", commandText(battery.command)));
-    if (battery.readings.power) details.append(textElement("p", `${readingText(battery.readings.power, "discharge", "charge")}. ${readingTime(battery.readings.power)}`));
-    card.append(details);
-    const foot = textElement("div", "", "connection-evidence battery-decision-footer");
-    const link = textElement("a", "Check Home Assistant connection");
-    link.href = document.body.classList.contains("embedded-workspace")
-        ? "./setup?embedded=1#connection-check" : "./setup#connection-check";
-    foot.append(receipt(connection), responseBadge(battery.response), link);
-    card.append(foot);
-    return card;
-}
-
-/** Only show current command evidence beside the corresponding original plan. */
-export function renderBatteryDecision(plan, connection, names) {
-    const node = get("battery-decision");
-    const open = [...node.querySelectorAll("details")].map(detail => detail.open);
-    const cards = plan && connection?.interval && plan.plan_id === connection.plan_id
-        ? connection.batteries.filter(battery => battery.command).map((battery, index) => planCard(plan, battery, connection, names.get(battery.id) || `Battery ${index + 1}`))
-        : [];
-    cards.forEach((card, index) => {
-        card.querySelector("details").open = open[index];
-    });
-    const unchanged = cards.length === node.children.length
-        && cards.every((card, index) => card.isEqualNode(node.children[index]));
-    if (!unchanged) node.replaceChildren(...cards);
-    node.hidden = cards.length === 0;
 }

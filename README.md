@@ -62,9 +62,7 @@ The saved Zonneplan example shows the rule starting on 1 January 2027. It keeps 
 
 ## Read the plan and verify the response
 
-Above the Optimizer, the app explains the current battery instruction. In this example, the battery charges at a lower import price than at its next planned discharge. The two badges distinguish whether Home Assistant received the plan and whether a fresh battery reading matches the target. Installation shows the same checks alongside the readings and their timestamps. [Read your plan](docs/users/read-your-plan.md) · [Understand the connection check](docs/users/installation.md#check-the-home-assistant-connection)
-
-[![Planning explains why the battery charges now and shows separate badges for receipt and measured response.](docs/assets/planning-battery-decision.png)](docs/assets/planning-battery-decision.png)
+In **Planning**, select a quarter under **Understand this plan** to inspect the rates, energy flows and device commands used in the original plan. In **Installation**, the Home Assistant connection check shows whether Home Assistant received the plan and whether a fresh battery reading matches the target. [Read your plan](docs/users/read-your-plan.md#inspect-an-individual-decision) · [Check the Home Assistant connection](docs/users/installation.md#check-the-home-assistant-connection)
 
 ## Use the integration’s virtual devices
 

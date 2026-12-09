@@ -1,4 +1,3 @@
-import {renderBatteryDecision} from "./connection-check.js";
 import {createSavingsView} from "./savings-view.js";
 // Read-only views never activate an archived plan or reset the reference scenario.
 import {updateCharts} from "./chart_theme.js";
@@ -1639,8 +1638,6 @@ function resetPlanSelection(id) {
         $("price-chart").closest(".chart-wrap").hidden = true;
     }
     renderedPlanId = null;
-    connectionPlan = null;
-    renderBatteryDecision(null, null, new Map());
     planReadPending = false;
     simulationReadPending = false;
     $("overview-status").textContent = id ? "Loading selected plan…" : CONNECTED_MESSAGE;
@@ -2008,9 +2005,6 @@ function installOriginal(plan, id, sourceNamesAtRequest) {
     requirePlanIdentity(plan?.plan_id, id);
     renderSelectedOriginal(plan, id);
     renderedPlanId = id;
-    if (connectionPlan && connectionPlan.plan_id !== id) renderBatteryDecision(null, null, new Map());
-    connectionPlan = plan;
-    void refreshBatteryDecision();
     planSourceNamesGeneration = sourceNamesAtRequest;
     if (requestedPlan === id) requestedPlan = null;
     planReadPending = false;
@@ -2199,7 +2193,6 @@ async function finishPublicationPoll(poll) {
 async function refreshLatestPlan() {
     if (!canPollPlans()) return;
     void readPlanningReadiness();
-    void refreshBatteryDecision();
     planRefreshBusy = true;
     const selector = $("plan-version");
     const poll = {selection: selectionRequest, load: overviewLoadRequest, latest: selector.options[0]?.value || "", priceRead: null};
@@ -2288,26 +2281,6 @@ async function currentPrices(signal) {
     }
 }
 let readinessRequest = 0;
-
-let connectionPlan = null, connectionDecisionRead;
-
-/** Read the current command status independently of charts and retained simulations. */
-async function refreshBatteryDecision() {
-    const plan = connectionPlan;
-    if (!plan || location.hash === "#savings") return;
-    connectionDecisionRead?.abort();
-    const read = new AbortController();
-    connectionDecisionRead = read;
-    let connection;
-    try {
-        const signal = AbortSignal.any([read.signal, AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS)]);
-        ({connection} = await api("v1/connection-check", signal));
-    } catch {
-        connection = null;
-    }
-    if (read.signal.aborted || plan !== connectionPlan || location.hash === "#savings") return;
-    renderBatteryDecision(plan, connection, originalBatteryLabels(plan).batteryLabels);
-}
 
 /** Show live planning progress independently of archived plans and chart errors. */
 async function readPlanningReadiness() {

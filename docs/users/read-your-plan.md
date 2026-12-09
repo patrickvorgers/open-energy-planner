@@ -32,13 +32,6 @@ Charts redraw when their data, visibility, scale or dimensions change. Loading s
 
 For duration and solver-progress questions, use [Planning performance](planning-performance.md). A first solver candidate is not yet an independently checked published plan.
 
-## See the current battery decision
-
-Above **Optimizer**, the current active plan shows whether each battery is charging, discharging, holding or following the grid target. The card includes its command interval, relevant import prices and the next planned discharge when available. Choose **View plan details** for the target and observed power. These details explain what the plan schedules. They do not prove which input caused the optimizer to choose it.
-
-[![Planning shows the current battery instruction with separate acknowledgements of plan receipt and measured response.](../assets/planning-battery-decision.png)](../assets/planning-battery-decision.png)
-
-Plan receipt and measured response are reported separately. Use **Check Home Assistant connection** to see the sensor and its measurement time. The card only appears beside the current active plan. Historical plans continue to show their original charts and evidence. See [check the Home Assistant connection](installation.md#check-the-home-assistant-connection).
 ## Start with the three scenarios
 
 | Chart | Read it as |
