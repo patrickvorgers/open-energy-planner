@@ -926,14 +926,52 @@ def _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved):
     )
 
 
+def _assert_published_buffer_plan(prepared, service, metadata):
+    """Check that the solver plan publishes matching commands and monitor evidence."""
+    from custom_components.open_energy_planner.protocol import Plan
+    from open_energy_planner.optimization.adapters.highs import HighsSolver
+
+    solved = HighsSolver().solve(prepared.problem)
+    assert solved.plan is not None, solved.stop_reason
+    plan = plan_document(prepared, solved, validate(prepared.problem, solved.plan), NOW)
+    commands = [step["devices"][ROOM] for step in plan["steps"] if ROOM in step["devices"]]
+    assert commands and all(
+        command["buffer_mode"]
+        in {
+            "charge_buffer",
+            "use_buffer",
+            "direct_heating",
+        }
+        for command in commands
+    )
+    decoded = Plan.parse(plan, prepared.config_revision)
+    assert {
+        command.buffer_mode
+        for step in decoded.steps
+        for command in step.command.devices
+        if command.device_id == ROOM
+    } == {command["buffer_mode"] for command in commands}
+    (published_room,) = service.document(NOW, metadata, plan)["applications"]
+    assert published_room["actual"]["buffer_temperature_c"] == 48
+    assert {row["mode"] for row in published_room["buffer_plan"]} == {
+        command["buffer_mode"] for command in commands
+    }
+    delivery_targets = [
+        command
+        for step in decoded.steps
+        for command in step.command.devices
+        if command.device_id == ROOM and command.buffer_mode == "use_buffer"
+    ]
+    assert delivery_targets
+    assert all(100 <= command.buffer_delivery_w <= 3000 for command in delivery_targets)
+    _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved)
+
+
 @pytest.mark.parametrize("remove_buffer", [False, True])
 def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(
     service, remove_buffer
 ):
     """Select the actual COP inputs and archive a guarded command through the real planner."""
-    from custom_components.open_energy_planner.protocol import Plan
-    from open_energy_planner.optimization.adapters.highs import HighsSolver
-
     metadata = catalogue()
     metadata["areas"] = [{"id": "room", "name": "Room"}]
     metadata["entities"].extend(
@@ -1008,40 +1046,7 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     prepared = service.prepare(current, demand, NOW, "Europe/Amsterdam")
     (work,) = prepared.problem.thermal_work
     assert (work.buffer.direct_cop, work.buffer.charge_cop) == (4.1, 2.5)
-    solved = HighsSolver().solve(prepared.problem)
-    assert solved.plan is not None, solved.stop_reason
-    plan = plan_document(prepared, solved, validate(prepared.problem, solved.plan), NOW)
-    commands = [step["devices"][ROOM] for step in plan["steps"] if ROOM in step["devices"]]
-    assert commands and all(
-        command["buffer_mode"]
-        in {
-            "charge_buffer",
-            "use_buffer",
-            "direct_heating",
-        }
-        for command in commands
-    )
-    decoded = Plan.parse(plan, prepared.config_revision)
-    assert {
-        command.buffer_mode
-        for step in decoded.steps
-        for command in step.command.devices
-        if command.device_id == ROOM
-    } == {command["buffer_mode"] for command in commands}
-    (published_room,) = service.document(NOW, metadata, plan)["applications"]
-    assert published_room["actual"]["buffer_temperature_c"] == 48
-    assert {row["mode"] for row in published_room["buffer_plan"]} == {
-        command["buffer_mode"] for command in commands
-    }
-    delivery_targets = [
-        command
-        for step in decoded.steps
-        for command in step.command.devices
-        if command.device_id == ROOM and command.buffer_mode == "use_buffer"
-    ]
-    assert delivery_targets
-    assert all(100 <= command.buffer_delivery_w <= 3000 for command in delivery_targets)
-    _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved)
+    _assert_published_buffer_plan(prepared, service, metadata)
     restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert restored.state["applications"][0]["buffer"] == room["buffer"]
     assert restored.fresh_climate(ROOM, NOW) is None

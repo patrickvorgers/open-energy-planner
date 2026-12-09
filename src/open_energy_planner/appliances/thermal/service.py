@@ -127,7 +127,7 @@ class ThermalService:
                 exclusions = {identity: instant(hour) for identity, hour in bindings.items()}
                 recovery_hour = instant(recovery) if recovery is not None else None
                 if recovery_hour and (
-                    recovery_hour.minute or recovery_hour.second or recovery_hour.microsecond
+                    recovery_hour != recovery_hour.replace(minute=0, second=0, microsecond=0)
                 ):
                     raise ValueError("Buffer recovery timestamp is not an hourly boundary")
                 self.room_exclusions = exclusions
