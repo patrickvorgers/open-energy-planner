@@ -867,7 +867,7 @@ def test_energy_boiler_intents_do_not_replace_configuration(thermal_monitor_page
     expect(page.get_by_role("button", name="Add application", exact=True)).to_have_count(0)
     expect(page.locator('[data-field="volume_litres"]')).to_have_count(0)
     expect(
-        page.get_by_role("link", name="Configure electric boilers in Appliances settings")
+        page.get_by_role("link", name="Configure thermal applications in Appliances settings")
     ).to_have_attribute("href", "/appliance-settings/thermal")
     target = page.get_by_label("Comfort target (°C)", exact=True)
     target.fill("47.125")
@@ -1124,3 +1124,37 @@ def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_pa
         "sensor.charge_cop",
     )
     assert (saved["direct_cop"], saved["charge_cop"]) == (3.5, 2.5)
+
+
+def test_buffer_monitor_preserves_plan_disclosure_when_refreshed(thermal_monitor_page):
+    """Show retained mode evidence separately from measured water temperature."""
+    page, state = thermal_monitor_page
+    state["document"]["applications"] = [
+        {
+            "id": "test-buffer",
+            "name": "Living room",
+            "buffer": {"enabled": True},
+            "actual": {"buffer_temperature_c": 48},
+            "buffer_plan": [
+                {"start": "2026-10-26T12:15:00Z", "mode": "charge_buffer", "end_c": 49},
+                {"start": "2026-10-26T12:30:00Z", "mode": "use_buffer", "end_c": 47.5},
+                {"start": "2026-10-26T12:45:00Z", "mode": "direct_heating", "end_c": 47.4},
+            ],
+        }
+    ]
+    refresh = page.get_by_role("button", name="Refresh evidence", exact=True)
+    refresh.click()
+    card = page.locator("#space-heating-buffers article")
+    expect(card.get_by_role("heading")).to_have_text("Living room: Space heating buffer")
+    expect(card.get_by_text("Measured buffer temperature: 48.0 °C")).to_be_visible()
+    card.get_by_text("Planned buffer operation").click()
+    expect(card.get_by_text("Use buffer", exact=False)).to_be_visible()
+    state["document"]["applications"][0]["actual"]["buffer_temperature_c"] = 47
+    refresh.click()
+    expect(card.get_by_text("Measured buffer temperature: 47.0 °C")).to_be_visible()
+    expect(card.get_by_text("Use buffer", exact=False)).to_be_visible()
+    evidence = Path("results/ci")
+    evidence.mkdir(parents=True, exist_ok=True)
+    card.screenshot(
+        path=str(evidence / f"thermal-buffer-monitor-{page.viewport_size['width']}.png")
+    )

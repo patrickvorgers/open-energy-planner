@@ -898,6 +898,7 @@ def test_telemetry_admission_window_does_not_become_a_five_minute_plan_lifetime(
 
 def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(service):
     """Select the actual COP inputs and archive a guarded command through the real planner."""
+    from custom_components.open_energy_planner.protocol import Plan
     from open_energy_planner.optimization.adapters.highs import HighsSolver
 
     metadata = catalogue()
@@ -980,6 +981,18 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
         }
         for command in commands
     )
+    decoded = Plan.parse(plan, prepared.config_revision)
+    assert {
+        command.buffer_mode
+        for step in decoded.steps
+        for command in step.command.devices
+        if command.device_id == ROOM
+    } == {command["buffer_mode"] for command in commands}
+    (published_room,) = service.document(NOW, metadata, plan)["applications"]
+    assert published_room["actual"]["buffer_temperature_c"] == 48
+    assert {row["mode"] for row in published_room["buffer_plan"]} == {
+        command["buffer_mode"] for command in commands
+    }
     restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert restored.state["applications"][0]["buffer"] == room["buffer"]
     assert restored.fresh_climate(ROOM, NOW) is None

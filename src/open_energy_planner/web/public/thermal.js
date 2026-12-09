@@ -54,17 +54,18 @@ function renderBufferEvidence(applications) {
         panel.className = "panel-stack";
         find("thermal-monitor").before(panel);
     }
-    panel.replaceChildren();
+    const expanded = new Set([...panel.querySelectorAll("details[open]")].map(details => details.dataset.application));
     const buffers = applications.filter(application => application.buffer);
     panel.hidden = !buffers.length;
-    for (const application of buffers) panel.append(bufferCard(application));
+    panel.replaceChildren(...buffers.map(application => bufferCard(application, expanded.has(application.id))));
 }
 
-function bufferCard(application) {
+/** Present one buffer's original plan while retaining the user's disclosure state. */
+function bufferCard(application, expanded) {
     const card = node("article");
     card.className = "chart-card";
     const temperature = application.actual?.buffer_temperature_c;
-    card.append(node("h2", application.name + " · Space heating buffer"));
+    card.append(node("h2", application.name + ": Space heating buffer"));
     card.append(node("p", Number.isFinite(temperature) ? "Measured buffer temperature: " + decimal(temperature) + " °C" : "Waiting for a fresh buffer temperature from Home Assistant."));
     const plan = application.buffer_plan || [];
     if (!plan.length) {
@@ -72,10 +73,12 @@ function bufferCard(application) {
         return card;
     }
     const details = node("details");
+    details.dataset.application = application.id;
+    details.open = expanded;
     details.append(node("summary", "Planned buffer operation"));
     const list = node("ul");
     const modes = {charge_buffer: "Charge buffer", use_buffer: "Use buffer", direct_heating: "Direct heating"};
-    for (const row of plan) list.append(node("li", when(row.start) + " · " + modes[row.mode] + " · " + decimal(row.end_c) + " °C"));
+    for (const row of plan) list.append(node("li", when(row.start) + ": " + modes[row.mode] + " (" + decimal(row.end_c) + " °C)"));
     details.append(list);
     card.append(details);
     return card;
