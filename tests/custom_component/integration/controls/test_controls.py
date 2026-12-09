@@ -1810,7 +1810,7 @@ def test_consumer_forecast_projection_is_estimated_and_expires(duration_hours, m
     assert power.native_value == pytest.approx(125 / duration_hours)
     assert energy.native_value == 0.125
     assert power.available and power.extra_state_attributes["estimated"]
-    assert power.device_info["name"] == "Heat pump"
+    assert power.device_info.name == "Heat pump"
     status = ConsumerSensor(coordinator, source, "Heat pump", "status")
     document["result"]["status"] = "history_or_weather_not_ready"
     document["result"]["devices"][0]["status"] = "shadow_waiting_for_decision_evidence"

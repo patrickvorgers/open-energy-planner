@@ -61,10 +61,25 @@ connection during an incomplete update.
 
 ## Marketplace and app-store publication
 
-Home Assistant 2026.11 or newer uses its built-in Marketplace. The repository metadata selects `open_energy_planner.zip` as the integration
-release asset and declares `2026.11.0` as the minimum Home Assistant version.
+The built-in Home Assistant Marketplace reads the root `hacs.json` for the
+selected release. It uses `zip_release` and `filename` to install
+`open_energy_planner.zip` and checks `homeassistant` against the running Core
+version. The app declares the same minimum in `ha_app/config.yaml`.
+See the [Home Assistant 2026.11.0 Marketplace source][marketplace-source].
 Marketplace installs the integration. The app store installs the planner app.
 See the [installation guide](../users/install.md) for both routes.
+
+The supported minimum is **Home Assistant Core 2026.11.0**. Full HA tests and
+provisioning use the same pinned stable Core image and digest, currently
+**2026.12.1**. Checks that select the real HA test lane also run the existing
+HA contracts and connection tests on the exact minimum. Updating the stable
+CI image leaves the production minimum in place. Raise the minimum when a
+required Core or Marketplace API cannot be supported on the current minimum
+and the scope change is approved. Update both installer declarations, the
+minimum CI image and the installation documentation together, then verify the
+new minimum and the current stable release.
+
+[marketplace-source]: https://github.com/home-assistant/core/blob/2026.11.0/homeassistant/components/marketplace/repositories/base.py#L2020-L2055
 
 After every draft asset has been uploaded or verified, `publish_release` publishes
 stable releases to the `ha-app-store` branch in this same repository. Users add
