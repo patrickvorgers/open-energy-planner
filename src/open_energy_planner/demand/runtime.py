@@ -144,6 +144,7 @@ class DemandRuntime:
             self.live_weather_ref(now),
             self.learned_preferred,
             self.consumers.key(),
+            self._blocked_retained_sources(now),
             self.weather_location,
             self.original_weather_revision,
             self.replay_revision,
@@ -322,7 +323,40 @@ class DemandRuntime:
             binding,
             self._recorder_model_version(),
             self.released_history_day is not None,
+            self._blocked_retained_sources(now),
         )
+
+    def _blocked_retained_sources(self, now):
+        """Stop restoring models whose stored Recorder source no longer matches."""
+        if self.history_import.binding_documents is None:
+            return None
+        errors = self.history_issues | self.consumers.failures
+        blocked = {
+            entity
+            for entity, issue in errors.items()
+            if issue
+            in {
+                "history_cache_unreadable",
+                "history_continuity_unavailable",
+                "unsupported_statistics",
+            }
+        }
+        if "household" in blocked:
+            blocked.update(self.configuration.entities)
+        blocked.update(
+            self.history_import.empty_sources(
+                self.configuration.entities, self.pending_histories, self.configuration.version, now
+            )
+        )
+        blocked.update(
+            self.consumers.history_import.empty_sources(
+                (row["entity_id"] for row in self.consumers.selected),
+                self.consumers.histories,
+                digest([self.configuration.version, self.consumers.version]),
+                now,
+            )
+        )
+        return frozenset(blocked)
 
     def _recorder_model_version(self):
         """Use only accepted Recorder evidence to identify a live fit generation."""

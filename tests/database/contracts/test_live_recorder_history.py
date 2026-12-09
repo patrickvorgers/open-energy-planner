@@ -287,6 +287,129 @@ def test_live_release_waits_for_residual_fit_when_both_meters_are_ready(archive)
     assert len(consumers.histories[device].hours) == 3
 
 
+def _hourly_history(entity, hourly_kwh):
+    """Provide constant independent Recorder readings across fourteen days."""
+    first = NOW - timedelta(days=14)
+    return CumulativeHistory(
+        entity,
+        tuple(
+            EnergyEndpoint(first + timedelta(hours=index), index * hourly_kwh)
+            for index in range(14 * 24)
+        ),
+    )
+
+
+def _transfer_consumer(runtime, device_history, now):
+    """Import the selected device through its normal Recorder request and report."""
+    while request := runtime.consumers.request(runtime.configuration, now):
+        report = parse_report(history_report(request, device_history))
+        runtime.consumers.receive(request, report, now=now)
+
+
+def _startup_ev_service(engine, runtime):
+    """Build the normal planning owners for a persistent EV installation."""
+    from open_energy_planner.appliances.cycles.service import ApplianceService
+    from open_energy_planner.appliances.ev.service import EVService
+
+    consumers = runtime.consumers
+    appliances = ApplianceService(SqlDocuments(engine, "planning"), consumers)
+    return EVService(SqlDocuments(engine, "planning"), consumers, appliances)
+
+
+def _assert_connected_ev_plan(runtime, ev, now):
+    """Solve and validate a connected EV request using the newly issued forecast."""
+    from open_energy_planner.installation.model import InstallationProblem
+    from open_energy_planner.installation.validation import validate
+    from open_energy_planner.optimization.adapters.highs import HighsSolver
+    from open_energy_planner.optimization.domain import Interval
+    from open_energy_planner.planning import InputSnapshot
+    from tests.app.ev.support.devices import CAR, POINT, SESSION, observations
+
+    ev.receive(observations(ev, now, soc=78), now, "Europe/Amsterdam")
+    ev.assign(POINT, CAR, SESSION, now)
+    ev.save_request(
+        {
+            "request_id": "00000000-0000-4000-8000-000000000006",
+            "vehicle_id": CAR,
+            "target_soc": 80,
+            "departure": (now + timedelta(hours=2)).isoformat(),
+        },
+        now,
+        "Europe/Amsterdam",
+    )
+    intervals = tuple(
+        Interval(step.start, step.duration_h, 0.2, 0, step.kwh)
+        for step in runtime.forecast.steps[:8]
+    )
+    original = InstallationProblem(intervals, (), (), (), 11000, 11000)
+    snapshot = InputSnapshot(
+        "boundary", "installation", now, "measurements", "demand", "prices", original
+    )
+    prepared = ev.prepare(snapshot, runtime, now, "Europe/Amsterdam")
+    assert ev.issue is None
+    assert prepared.ev_connections == ({"point_id": POINT, "vehicle_id": CAR, "soc": 78},)
+    assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(4)
+    solved = HighsSolver().solve(prepared.problem)
+    validate(prepared.problem, solved.plan)
+    assert sum(flow.ev[0].stored_kwh for flow in solved.plan.flows) == pytest.approx(1.2)
+
+
+def test_restart_projects_measured_components_before_recorder_history_returns(archive):
+    """Project new inputs, solve an EV request, then admit the completed Recorder refresh."""
+    from tests.app.ev.support.devices import catalogue, settings
+
+    runtime, documents = _live_runtime(archive)
+    engine, _ = archive
+    charger = "sensor.charger_energy"
+    runtime.consumers.sync(catalogue())
+    _startup_ev_service(engine, runtime).configure(settings(), catalogue(), NOW)
+    _transfer(runtime, _hourly_history(ENTITY, 3), NOW)
+    device_history = _hourly_history(charger, 1)
+    _transfer_consumer(runtime, device_history, NOW)
+    assert runtime.install(runtime.build(runtime.job(NOW)), NOW)
+    assert runtime.forecast.model == "consumer-composite-v1"
+    assert not list(documents.iter_prefix("history-import-"))
+    assert not list(documents.iter_prefix("consumer-history-cohort-"))
+
+    following = NOW + timedelta(hours=5, minutes=15)
+    restarted = DemandRuntime(DemandStore(documents), live_history=True)
+    restarted.consumers.sync(catalogue())
+    assert restarted.histories == restarted.consumers.histories == {}
+    assert restarted.request(following)["basis"] == "energy_history_range"
+    training = tuple(documents.iter_prefix("active-training-"))
+    assert len(training) == 3
+
+    assert restarted.install(restarted.build(restarted.job(following)), following)
+    assert restarted.forecast.model == "consumer-composite-v1"
+    assert restarted.forecast.issued_at == following
+    result = restarted.consumers.result
+    assert result["separated_entities"] == [charger]
+    assert result["devices"][0]["forecast"]["issued_at"] == following.isoformat()
+    assert result["devices"][0]["forecast"]["steps"][0]["kwh"] == pytest.approx(0.25)
+    assert result["residual"]["steps"][0]["kwh"] == pytest.approx(0.50)
+    assert restarted.forecast.steps[0].kwh == pytest.approx(0.75)
+    assert restarted.request(following)["basis"] == "energy_history_range"
+    assert tuple(documents.iter_prefix("active-training-")) == training
+    _assert_connected_ev_plan(restarted, _startup_ev_service(engine, restarted), following)
+
+    following += timedelta(minutes=5)
+    _transfer(restarted, _hourly_history(ENTITY, 3.5), following)
+    _transfer_consumer(restarted, _hourly_history(charger, 1.5), following)
+    assert restarted.install(restarted.build(restarted.job(following)), following)
+    assert restarted.forecast.steps[0].kwh == pytest.approx(0.875)
+
+    missing = DemandRuntime(DemandStore(documents), live_history=True)
+    missing.consumers.sync(catalogue())
+    pending = missing.consumers.request(missing.configuration, following)
+    empty_range = {**history_report(pending, device_history), "available_start": None}
+    missing.consumers.receive(pending, parse_report(empty_range), now=following)
+    assert missing.consumers.request(missing.configuration, following) is None
+    following += timedelta(minutes=5)
+    assert missing.install(missing.build(missing.job(following)), following)
+    assert missing.forecast.model != "consumer-composite-v1"
+    assert missing.consumers.result["devices"] == []
+
+
 def test_released_consumer_survives_selection_save(archive):
     """Keep retained raw tails and their fit generation when another device is selected."""
     runtime, _documents = _live_runtime(archive)

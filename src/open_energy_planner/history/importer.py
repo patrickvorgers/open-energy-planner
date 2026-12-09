@@ -676,6 +676,16 @@ class HistoryImport:
             )
         return None
 
+    def empty_sources(self, entities, histories, configuration_version, now):
+        """Identify finished sources whose Recorder refresh supplied no usable history."""
+        return {
+            entity
+            for entity in entities
+            if entity not in histories
+            and self.states.get(entity)
+            and self.request(entity, configuration_version, now) is None
+        }
+
     def release_before(self, history, floor, cohort_pointer=None):
         """Trim a fitted history and let its older transient checkpoints expire."""
         if history.hours[0].start >= floor:

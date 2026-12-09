@@ -658,8 +658,13 @@ continue to hold the weather reference for issued predictions.
 
 Demand `active-training-<learner-hash>.json` contains `schema` (1), configuration
 `binding`, HA-local `day`, `input_version`, `models`, boolean `complete` and a
-`checksum` over those fields. The learner identity is the household, residual
-or a consumer source. A replacement uses the same row. The baseline and Ridge
+`checksum` over those fields. Live fits also record a `projection_binding`
+covering the measurement definition, composition boundary and feature policy
+independently of the current Recorder import revision. OEP can use a matching
+fit to issue a new forecast while the raw history is unavailable. Fits without
+that binding remain readable with their exact training binding. The learner
+identity is the household, residual or a consumer source. A replacement uses
+the same row. The baseline and Ridge
 remain available while an optional weather candidate is evaluated. Weather
 model JSON is verified before native loading. A missing native library leaves
 the baseline and Ridge usable. Original forecast and component documents retain
