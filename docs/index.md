@@ -9,7 +9,7 @@ OEP targets Home Assistant 2026.11 or newer. The
 for the integration and the separate planner app repository. Both require a
 published tested release. A separate synthetic demo is optional.
 
-<figure><a href="assets/price-inputs-bonus-ere.png" aria-label="Open the example plan and price inputs at full size"><img src="assets/price-inputs-bonus-ere.png" alt="Planning shows the optimizer and the price tooltip with the spot rate, ordinary import and export rates, ERE-adjusted import and bonus-inclusive export."></a><figcaption>This two-day simulation uses Dutch quarter-hour spot prices and example Zonneplan-style export rules. The selected interval shows the export rate including bonus and the import rate after the estimated ERE credit.</figcaption></figure>
+<figure><a href="assets/planning-example.png" aria-label="Open the example plan and price inputs at full size"><img src="assets/planning-example.png" alt="The Optimizer shows the expected cost, energy flows and five quarter-hour price series, including export with bonus and import with ERE."></a><figcaption>This two-day simulation uses Dutch quarter-hour spot prices and example Zonneplan-style export rules. The Price inputs chart shows the bonus-inclusive export rate and the ERE-adjusted import rate alongside the base rates.</figcaption></figure>
 
 ## Use OEP
 

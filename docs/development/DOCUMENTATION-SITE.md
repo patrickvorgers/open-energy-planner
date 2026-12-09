@@ -150,6 +150,12 @@ uses `test_price_inputs_show_bonus_and_ere_together` in
 captures under `results/ci/connection-check/`. Open the final built guide to
 check the screenshot alongside its source attribution.
 
+Use the same solved example for `planning-example.png` and
+`planning-mobile.png`. Capture the entire Optimizer panel with the tooltip
+closed so the costs, energy chart, Price inputs and both conditional rates
+remain visible. Use the same desktop image in the repository README and on the
+documentation homepage. Keep the tooltip capture in the Planning guide.
+
 ## Static flowcharts
 
 The canonical guides keep fenced Mermaid source so GitHub can render it. The wiki
