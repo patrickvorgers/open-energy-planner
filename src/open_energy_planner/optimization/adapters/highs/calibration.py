@@ -16,12 +16,15 @@ from .recovery import set_time_budget
 
 CALIBRATION_PRIORITY_TOLERANCE = 1e-8
 MIN_HOLD_ENERGY_COEFFICIENT_KWH = 1e-9
+# Keep starts near full charge in the model so rounding cannot exclude a boundary.
+HOLD_REACHABILITY_MARGIN_KWH = 1e-6
 
 
-def _hold_options(context, unit, variables, group_starts):
+def _hold_options(context, unit, variables, group_starts, elapsed, charge_kw):
     """Build feasible full-charge choices keyed by original interval positions.
 
     Each option holds the start and release interval positions and a HiGHS binary.
+    Omit starts that cannot reach full charge even at continuous maximum power.
     Round release up to the next control boundary, including the horizon end.
     """
     hold = timedelta(hours=unit.calibration_hold_hours)
@@ -30,28 +33,28 @@ def _hold_options(context, unit, variables, group_starts):
     boundary_times = [context.intervals[index].start for index in group_starts]
     boundary_times.append(last.start + timedelta(hours=last.duration_h))
     options = []
+    battery = unit.battery
+    required_charge = battery.capacity_kwh - battery.initial_kwh - HOLD_REACHABILITY_MARGIN_KWH
     for group_index, interval_index in enumerate(group_starts):
         release = boundary_times[group_index] + hold
         if release > unit.calibration_due_at:
             break
         if unit.calibration_earliest_at is not None and release < unit.calibration_earliest_at:
             continue
+        if elapsed[interval_index] * charge_kw < required_charge:
+            continue
         release_index = bisect_left(boundary_times, release)
         if release_index == len(boundary_times):
             break
         full = context.native.addBinary()
-        stored = (
-            variables["energy"][interval_index - 1] if interval_index else unit.battery.initial_kwh
-        )
-        context.native.addConstr(stored >= unit.battery.capacity_kwh * full)
+        stored = variables["energy"][interval_index - 1] if interval_index else battery.initial_kwh
+        context.native.addConstr(stored >= battery.capacity_kwh * full)
         options.append((interval_index, boundaries[release_index], full))
     return options
 
 
-def _hold_energy_bounds(context, battery, energy, options):
+def _hold_energy_bounds(context, battery, energy, options, elapsed, charge_kw):
     """Tighten the relaxation with the reachable stored energy for every hold choice."""
-    elapsed = tuple(accumulate((step.duration_h for step in context.intervals), initial=0.0))
-    charge_kw = battery.charge_limit_w / WATTS_PER_KW * battery.charge_efficiency
     discharge_kw = battery.discharge_limit_w / WATTS_PER_KW / battery.discharge_efficiency
     stored_floor = min(battery.minimum_kwh, battery.initial_kwh)
     windows = [(elapsed[start], elapsed[end], choice) for start, end, choice in options]
@@ -110,11 +113,14 @@ def add_calibration_constraints(context, binding, unit, groups):
     discharge = variables["discharge"]
     if unit.calibration_due_at is not None:
         group_starts = tuple(dict.fromkeys(groups))
-        options = _hold_options(context, unit, variables, group_starts)
+        elapsed = tuple(accumulate((step.duration_h for step in context.intervals), initial=0.0))
+        battery = unit.battery
+        charge_kw = battery.charge_limit_w / WATTS_PER_KW * battery.charge_efficiency
+        options = _hold_options(context, unit, variables, group_starts, elapsed, charge_kw)
         scheduled = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(scheduled == sum(flag for _, _, flag in options))
         binding.ports["calibration_starts"] = tuple((start, choice) for start, _, choice in options)
-        _hold_energy_bounds(context, unit.battery, variables["energy"], options)
+        _hold_energy_bounds(context, battery, variables["energy"], options, elapsed, charge_kw)
         releases = _hold_discharge_limits(context, unit, discharge, options, scheduled)
         ends = tuple(step.start + timedelta(hours=step.duration_h) for step in context.intervals)
         boundary = bisect_right(ends, unit.calibration_due_at)

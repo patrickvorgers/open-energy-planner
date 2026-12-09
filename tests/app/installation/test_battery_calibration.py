@@ -981,6 +981,48 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
     assert battery[release_index].discharge_kwh == pytest.approx(1)
 
 
+@pytest.mark.parametrize(
+    ("initial_kwh", "charge_limit_w", "expected_starts"),
+    [
+        (1.2, 4000, (2, 3)),
+        (1.19999999, 4000, (2, 3)),
+        (0, 4000, ()),
+        (2, 0, (0, 2, 3)),
+    ],
+)
+def test_hold_options_require_reachable_full_charge(initial_kwh, charge_limit_w, expected_starts):
+    """Two billing segments share a control quarter that can store exactly 0.8 kWh."""
+    baseline = problem(interval_count=5)
+    first, *following = baseline.intervals
+    intervals = (
+        replace(first, duration_h=0.125, control_group="first"),
+        replace(
+            first,
+            start=first.start + timedelta(minutes=7, seconds=30),
+            duration_h=0.125,
+            control_group="first",
+        ),
+        *following,
+    )
+    unit = baseline.batteries[0]
+    unit = replace(
+        unit,
+        battery=replace(
+            unit.battery,
+            initial_kwh=initial_kwh,
+            charge_limit_w=charge_limit_w,
+            charge_efficiency=0.8,
+        ),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(minutes=45),
+    )
+    inputs = replace(baseline, intervals=intervals, batteries=(unit,))
+    model = HighsSolver().factory.build(inputs)
+    starts = model.context.binding("bat:battery").ports["calibration_starts"]
+    assert tuple(start for start, _ in starts) == expected_starts
+
+
 def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
     """Two fractional hold choices retain the combined energy needed before and during the hold."""
     baseline = problem(interval_count=10)
