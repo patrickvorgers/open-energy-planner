@@ -326,9 +326,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Run HA contracts and connection tests on the supported minimum
+        shell: bash
         run: |
           expected=$(python3 -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')
-          docker build --platform linux/amd64 --build-arg OEP_HA_IMAGE="$OEP_HA_MINIMUM_IMAGE" -f Dockerfile.chain-test -t oep-ha-minimum .
+          {
+            printf 'FROM %s\n' "$OEP_HA_MINIMUM_IMAGE"
+            tail -n +2 Dockerfile.chain-test
+          } | docker build --platform linux/amd64 -f - -t oep-ha-minimum .
           actual=$(docker run --rm --network none oep-ha-minimum -m homeassistant --version)
           echo "Home Assistant Core $actual (supported minimum $expected)"
           test "$actual" = "$expected"

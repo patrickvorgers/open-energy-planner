@@ -33,9 +33,7 @@ def test_ha_framework_and_provisioning_share_the_exact_base_image():
     framework_recipe = (ROOT / "Dockerfile.chain-test").read_text(encoding="utf-8")
     provisioning_recipe = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     framework_image = re.findall(
-        r"^ARG OEP_HA_IMAGE=(ghcr\.io/home-assistant/home-assistant:\S+)$",
-        framework_recipe,
-        re.MULTILINE,
+        r"^FROM (ghcr\.io/home-assistant/home-assistant:\S+)$", framework_recipe, re.MULTILINE
     )
     provisioning_image = re.findall(
         r"^    image: (ghcr\.io/home-assistant/home-assistant:\S+)$",
@@ -43,7 +41,6 @@ def test_ha_framework_and_provisioning_share_the_exact_base_image():
         re.MULTILINE,
     )
     assert len(framework_image) == 1
-    assert "FROM ${OEP_HA_IMAGE}" in framework_recipe.splitlines()
     assert provisioning_image == framework_image
 
 
