@@ -256,6 +256,20 @@ def test_price_inputs_show_bonus_and_ere_together(app_page):
     legend = page.locator("#price-chart-legend")
     expect(legend).to_contain_text("Import rate incl. ERE")
     expect(legend).to_contain_text("Export rate incl. bonus")
+    assert page.locator("#plan-chart").evaluate(
+        """canvas => {
+            const chart = Chart.getChart(canvas);
+            const series = chart.data.datasets;
+            const showsProduction = label => {
+                const index = series.findIndex(dataset => dataset.label === label);
+                return index >= 0 && chart.isDatasetVisible(index)
+                    && series[index].data.some(point => point.y > 0);
+            };
+            const car = series.find(dataset => dataset.label === "Example car: SoC");
+            return showsProduction("Solar production: AC") && showsProduction("Solar production: DC")
+                && car.data.some(point => Math.abs(point.y - 90) < 0.01);
+        }"""
+    )
     selected = select_price_quarter(page.locator("#price-chart"), active=True)
     tooltip = page.locator("#price-chart-tooltip")
     expect(tooltip.locator(".chart-linked-rates").get_by_role("rowheader")).to_have_text(
@@ -280,3 +294,8 @@ def test_price_inputs_show_bonus_and_ere_together(app_page):
     width = page.viewport_size["width"]
     page.screenshot(path=str(directory / f"price-inputs-{width}.png"))
     tooltip.screenshot(path=str(directory / f"price-inputs-detail-{width}.png"))
+    page.keyboard.press("Escape")
+    expect(tooltip).to_be_hidden()
+    page.evaluate("document.activeElement?.blur(); document.fonts.ready")
+    page.locator(".settings-mobilebar").evaluate("header => header.remove()")
+    page.locator(".optimizer-scenario").screenshot(path=str(directory / f"optimizer-{width}.png"))

@@ -84,6 +84,15 @@ visible variation, not empty axes. A configuration example needs coherent filled
 values. A saved configuration is not proof of usable live measurements or physical
 execution. Never present a generated mockup as the implemented interface.
 
+Include a named solar source and a plausible daytime production profile in
+general installation and Planning examples. Show detected solar and its
+recorded measurement in the Home Assistant connection check. Include non-zero
+solar production in the solved Planning chart. If an example has both
+standalone AC and hybrid DC solar, show `Solar production: AC` and
+`Solar production: DC` separately in the legend and with non-zero production
+in the plotted intervals. Use a no-solar example only when the guide
+specifically explains that setup.
+
 The reproducible examples use the existing isolated browser harness:
 
 ```console
@@ -151,10 +160,12 @@ captures under `results/ci/connection-check/`. Open the final built guide to
 check the screenshot alongside its source attribution.
 
 Use the same solved example for `planning-example.png` and
-`planning-mobile.png`. Capture the entire Optimizer panel with the tooltip
-closed so the costs, energy chart, Price inputs and both conditional rates
-remain visible. Use the same desktop image in the repository README and on the
-documentation homepage. Keep the tooltip capture in the Planning guide.
+`planning-mobile.png`. The fixture writes `optimizer-1280.png` and
+`optimizer-390.png` with the tooltip closed so the costs, energy chart, Price
+inputs and both conditional rates remain visible. Use the same desktop image
+in the repository README and on the documentation homepage. Use a 90.0%
+departure target for the example EV and leave enough charging time for the
+solver to reach it. Keep the tooltip capture in the Planning guide.
 
 ## Static flowcharts
 
