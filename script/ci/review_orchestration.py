@@ -73,7 +73,7 @@ CODERABBIT_QUOTA_HEADER = (
     "<!-- This is an auto-generated reply by CodeRabbit -->\n"
 )
 CODERABBIT_PLAN_QUOTA = (
-    r"(?:@[a-zA-Z0-9][a-zA-Z0-9-]{0,38} I’ll check your CodeRabbit review quota\."
+    r"(?:@[a-zA-Z0-9][a-zA-Z0-9-]{0,38} I’ll check your CodeRabbit review (?:quota|limit)\."
     r"(?:\n{5}---\n\n> I couldn't check this conversation for new learnings, "
     r"so no new learning was saved\.)?\n\n)?"
     + re.escape(
@@ -379,7 +379,7 @@ def quota_reply(body, created):
             return "available", None
         return "limited", _quota_retry_time(observed, created)
     # A malformed plan reply must not acquire authority through legacy substring matching.
-    if "Your [plan]" in message or "CodeRabbit review quota" in message:
+    if "Your [plan]" in message or re.search(r"CodeRabbit review (?:quota|limit)", message):
         return "unknown", None
     return _legacy_quota_reply(body, created)
 
