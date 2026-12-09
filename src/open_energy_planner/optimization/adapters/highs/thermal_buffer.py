@@ -3,7 +3,11 @@
 from dataclasses import dataclass
 from math import exp, expm1
 
-from open_energy_planner.appliances.thermal.buffer import BufferFlow, BufferMode
+from open_energy_planner.appliances.thermal.buffer import (
+    BUFFER_MINIMUM_DELIVERY_W,
+    BufferFlow,
+    BufferMode,
+)
 from open_energy_planner.appliances.thermal.model import active_hours
 from open_energy_planner.core.units import SECONDS_PER_MINUTE, WATTS_PER_KW
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
@@ -29,7 +33,7 @@ def _quarter(native, work, controls, start):
         delivery = native.addVariable(lb=0, ub=work.buffer.delivery_w)
         native.addConstr(direct + charge + use <= 1)
         native.addConstr(delivery <= work.buffer.delivery_w * use)
-        native.addConstr(delivery >= 100 * use)
+        native.addConstr(delivery >= BUFFER_MINIMUM_DELIVERY_W * use)
         controls[key] = _Quarter(direct, charge, use, delivery)
     return controls[key]
 

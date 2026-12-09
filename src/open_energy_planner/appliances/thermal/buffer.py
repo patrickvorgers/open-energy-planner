@@ -10,6 +10,7 @@ from open_energy_planner.appliances.thermal.model import (
     number,
 )
 
+BUFFER_MINIMUM_DELIVERY_W = 100
 BUFFER_COP_BOUNDS = (1, 8)
 BUFFER_COP_FIELDS = ("direct_cop", "charge_cop")
 BUFFER_COP_ENTITIES = frozenset(f"{field}_entity" for field in BUFFER_COP_FIELDS)
@@ -63,7 +64,7 @@ class BufferWork:
         if self.minimum_c >= self.maximum_c or self.ambient_c >= self.maximum_c:
             raise ValueError("Invalid buffer temperature limits")
         number(self.capacity_kwh_per_c, *THERMAL_HEAT_CAPACITY_BOUNDS_KWH_PER_C)
-        number(self.delivery_w, 100, 30000)
+        number(self.delivery_w, BUFFER_MINIMUM_DELIVERY_W, 30000)
         number(self.charge_w, 100, 12000)
         for value in (self.direct_cop, self.charge_cop):
             number(value, *BUFFER_COP_BOUNDS)

@@ -462,9 +462,8 @@ def _validate_thermal_command(start, command, row):
     buffer_mode = getattr(command, "buffer_mode", None)
     if ("buffer" in row) != (buffer_mode is not None):
         raise ValueError("Thermal buffer command requires matching execution context")
-    if (buffer_mode == "charge_buffer" and command.power_w != row["heater_w"]) or (
-        buffer_mode == "use_buffer" and command.power_w != 0
-    ):
+    required_power = {"charge_buffer": row["heater_w"], "use_buffer": 0}.get(buffer_mode)
+    if required_power is not None and command.power_w != required_power:
         raise ValueError("Thermal buffer mode and electrical power disagree")
     if (
         (command.power_w or buffer_mode == "use_buffer")

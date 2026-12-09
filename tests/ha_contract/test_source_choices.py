@@ -218,10 +218,23 @@ def test_configured_extra_bindings_are_explicit_and_include_disabled_appliances(
                     "temperature_entity": "water_heater.boiler",
                     "power_entity": "sensor.heater_power",
                 }
-            ]
+            ],
+            "applications": [
+                {
+                    "climate_entity": "climate.living",
+                    "buffer": {
+                        "enabled": False,
+                        "temperature_entity": "sensor.buffer_temperature",
+                        "direct_cop_entity": "sensor.buffer_direct_cop",
+                    },
+                }
+            ],
         },
     ) == [
         "binary_sensor.connected",
+        "climate.living",
+        "sensor.buffer_direct_cop",
+        "sensor.buffer_temperature",
         "sensor.energy",
         "sensor.ev",
         "sensor.grid",

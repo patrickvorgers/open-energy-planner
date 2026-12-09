@@ -613,20 +613,23 @@ def buffer_command(coordinator, identity):
         projected = coordinator.schedule.project(now)
         target = next(row for row in projected.command.devices if row.device_id == identity)
         mode = target.buffer_mode
-        if mode not in ("charge_buffer", "use_buffer", "direct_heating"):
-            return None
-        temperature = reading.get("buffer_temperature_c")
-        if mode != "direct_heating" and temperature is None:
-            return None
-        if mode == "charge_buffer" and (
-            temperature >= buffer["maximum_c"] or reading["temperature_c"] < frozen["target_c"]
-        ):
-            return None
-        if mode == "use_buffer" and temperature < buffer["minimum_c"]:
+        if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
         return mode, buffer["maximum_c"], coordinator.schedule.next_boundary(now)
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
+
+
+def _buffer_mode_allowed(mode, buffer, reading, target_c):
+    """Check the local temperature required for the selected hydraulic mode."""
+    if mode == "direct_heating":
+        return True
+    temperature = reading.get("buffer_temperature_c")
+    if temperature is None:
+        return False
+    if mode == "charge_buffer":
+        return temperature < buffer["maximum_c"] and reading["temperature_c"] >= target_c
+    return mode == "use_buffer" and temperature >= buffer["minimum_c"]
 
 
 def _admitted_room_request(coordinator, binding, frozen, now):

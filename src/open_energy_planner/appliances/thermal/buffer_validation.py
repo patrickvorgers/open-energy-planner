@@ -2,7 +2,7 @@
 
 from math import exp, isfinite
 
-from open_energy_planner.appliances.thermal.buffer import BufferMode
+from open_energy_planner.appliances.thermal.buffer import BUFFER_MINIMUM_DELIVERY_W, BufferMode
 from open_energy_planner.core.units import WATTS_PER_KW
 
 
@@ -67,7 +67,8 @@ def _validate_mode(work, row, active, before, mode, tolerance):
         if (
             abs(row.power_w) > tolerance
             or min(before, result.end_c) < buffer.minimum_c - tolerance
-            or result.delivered_kwh + tolerance < active.duration_hours / 10
+            or result.delivered_kwh + tolerance
+            < BUFFER_MINIMUM_DELIVERY_W * active.duration_hours / WATTS_PER_KW
         ):
             raise ValueError("Buffer cannot supply this interval")
         return 0

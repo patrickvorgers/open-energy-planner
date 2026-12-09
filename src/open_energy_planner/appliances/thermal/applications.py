@@ -71,34 +71,37 @@ def _validate_buffer(application):
     """Keep the buffer subordinate to one independently metered space-heating source."""
     row = application["buffer"]
     sources = application["sources"]
-    if (
-        application["kind"] != ApplicationKind.SPACE_HEATING
-        or len(sources) != 1
-        or not isinstance(row, dict)
-        or set(row) - BUFFER_COP_ENTITIES
-        != {
-            "temperature_entity",
-            "volume_litres",
-            "minimum_c",
-            "maximum_c",
-            "ambient_c",
-            "loss_w_per_c",
-            "delivery_w",
-            "direct_cop",
-            "charge_cop",
-            "enabled",
-        }
-        or not valid_entity(row["temperature_entity"], "sensor")
-        or any(not valid_entity(row[field], "sensor") for field in BUFFER_COP_ENTITIES & row.keys())
-        or type(row["enabled"]) is not bool
-    ):
+    if application["kind"] != ApplicationKind.SPACE_HEATING or len(sources) != 1:
         raise ValueError(INVALID_APPLICATION)
-    if row["enabled"] and not (
-        sources[0]["allow_scheduling"] and sources[0].get("full_load_power_w")
-    ):
+    _validate_buffer_bindings(row)
+    heater_w = sources[0].get("full_load_power_w")
+    if row["enabled"] and not (sources[0]["allow_scheduling"] and heater_w):
         raise ValueError("Enable heating scheduling and enter full-load power first")
     number(row["volume_litres"], *THERMAL_CONFIGURATION_BOUNDS["volume_litres"])
-    configured_buffer(row, row["minimum_c"], sources[0].get("full_load_power_w", 100))
+    configured_buffer(row, row["minimum_c"], heater_w or 100)
+
+
+def _validate_buffer_bindings(row):
+    """Require the complete physical configuration and optional sensor identities."""
+    required = {
+        "temperature_entity",
+        "volume_litres",
+        "minimum_c",
+        "maximum_c",
+        "ambient_c",
+        "loss_w_per_c",
+        "delivery_w",
+        "direct_cop",
+        "charge_cop",
+        "enabled",
+    }
+    if not isinstance(row, dict) or set(row) - BUFFER_COP_ENTITIES != required:
+        raise ValueError(INVALID_APPLICATION)
+    entities = ({"temperature_entity"} | BUFFER_COP_ENTITIES) & row.keys()
+    if any(not valid_entity(row[field], "sensor") for field in entities):
+        raise ValueError(INVALID_APPLICATION)
+    if type(row["enabled"]) is not bool:
+        raise ValueError(INVALID_APPLICATION)
 
 
 def _validate_identity(identity, seen):
