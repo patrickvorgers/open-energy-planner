@@ -313,11 +313,52 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  ha-minimum:
+    needs: prepare
+    if: needs.prepare.result == 'success' && contains(fromJSON(needs.prepare.outputs.matrix).include.*.lane, 'ha')
+    name: Home Assistant minimum compatibility (AMD64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OEP_HA_MINIMUM_IMAGE: ghcr.io/home-assistant/home-assistant:2026.11.0@sha256:c6c1ca9931036bf3a2c4cc088d8db25dfea3b33935a5ecc83c40349462e2f69e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run HA contracts and connection tests on the supported minimum
+        shell: bash
+        run: |
+          expected=$(python3 -c 'import json; print(json.load(open("hacs.json"))["homeassistant"])')
+          {
+            printf 'FROM %s\n' "$OEP_HA_MINIMUM_IMAGE"
+            tail -n +2 Dockerfile.chain-test
+          } | docker build --platform linux/amd64 -f - -t oep-ha-minimum .
+          actual=$(docker run --rm --network none oep-ha-minimum -m homeassistant --version)
+          echo "Home Assistant Core $actual (supported minimum $expected)"
+          test "$actual" = "$expected"
+          mkdir -p results/ci
+          network="oep-ha-minimum-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker network create --internal "$network"
+          trap 'docker network rm "$network"' EXIT
+          for suite in ha-contracts ha-connection; do
+            docker run --rm --network "$network" -v "$PWD/results/ci:/workspace/results/ci" oep-ha-minimum -m script.ci.pytest_suites "$suite"
+          done
+      - name: Preserve minimum-version test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ha-minimum-reports-amd64
+          path: results/ci/*.xml
+          if-no-files-found: warn
+          retention-days: 14
+
   quality:
-    needs: [candidate, prepare, tests]
+    needs: [candidate, prepare, tests, ha-minimum]
     if: >-
       !cancelled() && needs.candidate.outputs.reuse != 'true' &&
-      needs.prepare.result == 'success' && needs.tests.result == 'success'
+      needs.prepare.result == 'success' && needs.tests.result == 'success' &&
+      (needs.ha-minimum.result == 'success' ||
+       !contains(fromJSON(needs.prepare.outputs.matrix).include.*.lane, 'ha'))
     name: Quality and integration (AMD64)
     runs-on: ubuntu-24.04
     timeout-minutes: 15

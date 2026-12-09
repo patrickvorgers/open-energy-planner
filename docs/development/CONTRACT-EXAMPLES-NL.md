@@ -86,8 +86,8 @@ lists 0.0880 EUR/kWh before VAT for the first 10,000 kWh per year. That is about
 0.1065 EUR/kWh including VAT. The example applies VAT once and uses the example purchase fee of 0.02 EUR/kWh including VAT.
 At a market price of 0.10 EUR/kWh, the import price is 0.24748 EUR/kWh before display
 rounding. The annual tax reduction of EUR 628.69 and local network charges stay
-outside the marginal rates. Apply energy tax to all grid import from 2027 when
-netting ends. Keep the previous dated rule for terms through 2026.
+outside the marginal rates. The example uses the gross import tariff from 2027,
+when netting ends. Keep the previous dated rule for terms through 2026.
 
 ```json
 {
@@ -138,6 +138,26 @@ OEP counts all grid export towards the cap. The example uses the selected De Bil
 reference for daylight. Its battery protection applies to every battery in the plan. Actual
 enforcement belongs to the inverter or HA automation. Use the signed contract
 and supplier settlement for billing.
+
+### Home battery energy tax correction
+
+The example uses the gross import tariff. A separate supplier correction may
+apply to electricity imported from the grid, stored in a home battery and
+later exported. A flat export bonus would also credit unrelated exports,
+including solar generation.
+[Zonneplan method](https://www.zonneplan.nl/thuisbatterij/zonneplan-methode).
+
+OEP could support this correction using Home Assistant quarter-hour history
+for grid import and export and battery charge and discharge. Check that the
+meter boundaries and data quality match the supplier's requirements. Use measured
+history to estimate the correction and establish the eligible starting stock
+for planning. The supplier performs the official settlement.
+
+Implementation is deferred until the supplier's calculation rules and enough
+worked settlement examples are available to verify them. Confirm how the rules
+treat mixed solar and grid charging, battery losses, missing intervals and
+settlement period boundaries. Validate the estimate in Savings against those
+examples before using the correction to optimize future plans.
 
 ## NextEnergy Zonnebonus
 
