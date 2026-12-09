@@ -75,6 +75,28 @@ def pointer(documents):
     return pointers[0]
 
 
+def test_retained_projection_requires_original_measurement_and_model_policy(
+    demand_store, configuration, fit_counts
+):
+    """A retained model can predict without raw rows but cannot follow a changed input binding."""
+    documents = demand_store.documents
+    expected = daily_models(
+        documents, configuration, samples_before(NOW), NOW, recorder_version="original-recorder"
+    )
+    reopened = SqlDocuments(documents.engine, "demand")
+    assert daily_models(reopened, configuration, (), NOW, retained_only=True) == expected
+
+    changed_meter = replace(configuration, terms=(EnergyTerm("sensor.changed", 1),))
+    assert daily_models(reopened, changed_meter, (), NOW, retained_only=True) == {}
+    assert (
+        daily_models(reopened, configuration, (), NOW, retained_only=True, boundary="other") == {}
+    )
+    assert (
+        daily_models(reopened, configuration, (), NOW, retained_only=True, learner="missing") == {}
+    )
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+
+
 def test_same_day_weather_and_quarters_refresh_predictions_without_fitting(
     demand_store, configuration, fit_counts
 ):

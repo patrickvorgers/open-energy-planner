@@ -24,6 +24,7 @@ MODEL_DOCUMENT_SCHEMA = 1
 MODEL_DOCUMENT_FIELDS = frozenset(
     {"schema", "binding", "day", "input_version", "models", "checksum", "complete"}
 )
+PROJECTION_BINDING = "projection_binding"
 MAX_PROFILE_CELLS = DAYS_PER_WEEK * HOURS_PER_DAY
 _LOGGER = logging.getLogger(__name__)
 _TRAINING_LOGS = WeakKeyDictionary()
@@ -139,7 +140,7 @@ def _has_training_document_header(state):
     """Identify the active receipt format before reading or hashing its contents."""
     return (
         isinstance(state, dict)
-        and set(state) == MODEL_DOCUMENT_FIELDS
+        and state.keys() - {PROJECTION_BINDING} == MODEL_DOCUMENT_FIELDS
         and type(state["schema"]) is int
         and state["schema"] == MODEL_DOCUMENT_SCHEMA
         and type(state["complete"]) is bool
@@ -158,7 +159,7 @@ def _validate_training_document(state):
         raise ValueError(message)
 
 
-def _read(documents, target, binding):
+def _read(documents, target, binding, *, binding_field="binding"):
     """Read the checked active training receipt for the learner's current binding."""
     if documents is None:
         return {}
@@ -167,7 +168,26 @@ def _read(documents, target, binding):
     except FileNotFoundError:
         return {}
     _validate_training_document(state)
-    return state if state["binding"] == binding else {}
+    return state if state.get(binding_field) == binding else {}
+
+
+def needs_retained_fit(entities, histories, blocked_sources):
+    """Restore only while a live source cohort is missing and still trusted."""
+    return (
+        blocked_sources is not None
+        and bool(entities)
+        and not blocked_sources.intersection(entities)
+        and not set(entities).issubset(history.entity_id for history in histories)
+    )
+
+
+def _restore_projection(documents, target, binding, configuration, now):
+    """Use a retained fit only if it can prove its current measurement boundary."""
+    try:
+        state = _read(documents, target, binding, binding_field=PROJECTION_BINDING)
+        return _restore_accepted_models(documents, state, configuration, now)
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return {}
 
 
 def _restore_optional_weather(documents, state, configuration, now):
@@ -243,6 +263,7 @@ def daily_models(
     raise_on_transient_failure=False,
     recorder_version=None,
     reuse_accepted=False,
+    retained_only=False,
     on_complete=None,
 ):
     """Reuse daily baseline and learned models while new weather still refreshes predictions.
@@ -266,10 +287,15 @@ def daily_models(
         weather_sensitive,
         use_weather_model,
     ]
-    if recorder_version is not None:
-        binding_inputs.append(recorder_version)
-    binding = digest(binding_inputs)
+    projection_binding = digest(binding_inputs)
     target = "active-training-" + digest(learner) + ".json"
+    if retained_only:
+        return _restore_projection(documents, target, projection_binding, configuration, now)
+    binding = (
+        digest([*binding_inputs, recorder_version])
+        if recorder_version is not None
+        else projection_binding
+    )
     state = _read(documents, target, binding)
     previous = _restore_accepted_models(documents, state, configuration, now)
     complete = state.get("complete", False)
@@ -307,7 +333,9 @@ def daily_models(
     if failed:
         return {**previous, **models}
     if documents is not None:
-        _store_daily_fit(documents, target, binding, day, input_version, models, complete)
+        _store_daily_fit(
+            documents, target, binding, day, input_version, models, complete, projection_binding
+        )
         return _notify_complete(models, complete, on_complete, learner)
     return models
 
@@ -319,11 +347,14 @@ def _notify_complete(models, complete, on_complete, learner):
     return models
 
 
-def _store_daily_fit(documents, target, binding, day, input_version, models, complete):
+def _store_daily_fit(
+    documents, target, binding, day, input_version, models, complete, projection_binding
+):
     """Publish the fit receipt atomically with the parameters it admits."""
     body = {
         "schema": MODEL_DOCUMENT_SCHEMA,
         "binding": binding,
+        PROJECTION_BINDING: projection_binding,
         "day": day,
         "input_version": input_version,
         "models": {kind: _parameters(model) for kind, model in models.items()},

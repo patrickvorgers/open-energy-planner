@@ -11,6 +11,10 @@ from script.ci.check_commit_signatures import GitHub, VerificationError, identit
 from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
 
 REQUEST_CI_LABEL = "ci: run"
+OWNER_REVIEW_REPOSITORY = "patrickvorgers/open-energy-planner"
+OWNER_REVIEW_REPOSITORY_ID = 1444075572
+OWNER_REVIEW_ACCOUNT_ID = 10108665
+OWNER_REVIEW_WORKFLOW = ".github/workflows/review-state.yaml"
 CHECKS_PER_PAGE = 100
 MAX_CHECK_PAGES = 10
 GITHUB_ACTIONS_APP_ID = 15368
@@ -685,6 +689,61 @@ def require_automated_review(checks, repository=None, number=None, head=None, cl
     )
 
 
+def _owner_review_run(run, title, base):
+    """Match the exact audited dispatch on the trusted main revision."""
+    if not isinstance(run, dict) or type(run.get("run_attempt")) is not int:
+        return False
+    expected_fields = {
+        "display_title": title,
+        "path": OWNER_REVIEW_WORKFLOW,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "head_sha": base,
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+    }
+    if any(run.get(key) != value for key, value in expected_fields.items()):
+        return False
+    return all(
+        isinstance(run.get(key), dict) and run[key].get("id") == expected_id
+        for key, expected_id in (
+            ("actor", OWNER_REVIEW_ACCOUNT_ID),
+            ("triggering_actor", OWNER_REVIEW_ACCOUNT_ID),
+            ("head_repository", OWNER_REVIEW_REPOSITORY_ID),
+            ("repository", OWNER_REVIEW_REPOSITORY_ID),
+        )
+    )
+
+
+def _owner_review_exception(repository, number, head, base, client):
+    """Read the authorization from GitHub Actions. PR comments and labels cannot grant it."""
+    if repository != OWNER_REVIEW_REPOSITORY:
+        return None
+    title = f"Owner review exception for PR {number} at {sha(head)} on {sha(base)}"
+    runs = client.get(
+        f"repos/{repository}/actions/workflows/review-state.yaml/runs"
+        f"?event=workflow_dispatch&branch=main&head_sha={base}&status=success&per_page=50"
+    ).get("workflow_runs")
+    if not isinstance(runs, list):
+        raise VerificationError("Owner review exception evidence is unavailable")
+    for run in runs:
+        if _owner_review_run(run, title, base) and _has_evidence_id(run):
+            return run["id"]
+    return None
+
+
+def require_review_evidence(checks, repository, number, head, base, client):
+    """Use a provider review or the repository owner's audited exact-revision exception."""
+    try:
+        require_automated_review(checks, repository, number, head, client)
+    except VerificationError:
+        run_id = _owner_review_exception(repository, number, head, base, client)
+        if run_id is None:
+            raise
+        print(f"Verified owner review exception from Actions run {run_id}.")
+
+
 def _require_candidate_request(event):
     """Allow only an ordinary Ready event or a deliberate labeled retry."""
     action = event.get("action")
@@ -730,7 +789,7 @@ def check(event, repository, client):
     require_prerequisites(checks)
     reviewed = current.get("user", {}).get("login") != "dependabot[bot]"
     if reviewed:
-        require_automated_review(checks, repository, number, head, client)
+        require_review_evidence(checks, repository, number, head, base, client)
     require_resolved_threads(repository, number, client)
     require_clear_formal_reviews(repository, number, head, base, client)
     ready_at = accepted = None
@@ -786,7 +845,7 @@ def main():
                 output.write("parked=true\n")
             print("Ready candidate parked for updated RepoWise evidence or a newer manual request.")
             return 0
-        print(f"Reviewed candidate admitted: {head}, base: {event['pull_request']['base']['sha']}")
+        print(f"Candidate admitted: {head}, base: {event['pull_request']['base']['sha']}")
     return 0
 
 

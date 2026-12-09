@@ -658,8 +658,13 @@ continue to hold the weather reference for issued predictions.
 
 Demand `active-training-<learner-hash>.json` contains `schema` (1), configuration
 `binding`, HA-local `day`, `input_version`, `models`, boolean `complete` and a
-`checksum` over those fields. The learner identity is the household, residual
-or a consumer source. A replacement uses the same row. The baseline and Ridge
+`checksum` over those fields. Live fits also record a `projection_binding`
+covering the measurement definition, composition boundary and feature policy
+independently of the current Recorder import revision. OEP can use a matching
+fit to issue a new forecast while the raw history is unavailable. Fits without
+that binding remain readable with their exact training binding. The learner
+identity is the household, residual or a consumer source. A replacement uses
+the same row. The baseline and Ridge
 remain available while an optional weather candidate is evaluated. Weather
 model JSON is verified before native loading. A missing native library leaves
 the baseline and Ridge usable. Original forecast and component documents retain
@@ -938,8 +943,12 @@ HTTP requests and native fitting run outside the write lock.
 
 In live Home Assistant mode, solar, household demand and individual consumer
 learning use a transient working archive for the Recorder import documents
-listed above. The app persists only `history-source-binding-<cohort-hash>.json`
+listed above. The app persists `history-source-binding-<cohort-hash>.json`
 with `metadata_id`, `source` and the original `unit` for meter continuity.
+For household and consumer sources, JSON `true` at
+`history-projection-blocked-<cohort-hash>.json` records negative Recorder
+evidence. The marker survives restart and is removed after a complete usable
+refresh of that source. It contains no measurements.
 The cohort hash still distinguishes an explicitly configured learning start.
 During upgrade the importer can read the legacy manifest for source identity
 without reading any archived hourly values. Legacy rows remain readable for
