@@ -14,6 +14,7 @@ from tests.frontend.browser.helpers import (
     discover,
     edit_price_rule,
     finish,
+    fit_desktop_sidebar_for_capture,
     installation_area,
     read_settings,
 )
@@ -50,6 +51,7 @@ def capture(page, name, selector=None):
                     "(bar, previous) => bar.style.visibility = previous", visibility
                 )
     else:
+        fit_desktop_sidebar_for_capture(page)
         page.screenshot(path=path, full_page=True)
 
 
@@ -295,6 +297,15 @@ def _fill_documented_export_bonus(page):
     return monthly_hours
 
 
+def _documented_supplier_example(heading):
+    """Use the maintained contract fragment for a named supplier."""
+    catalogue = (
+        Path(__file__).resolve().parents[3] / "docs/development/CONTRACT-EXAMPLES-NL.md"
+    ).read_text(encoding="utf-8")
+    section = catalogue.split(f"## {heading}\n", 1)[1]
+    return json.loads(section.split("```json\n", 1)[1].split("```", 1)[0])
+
+
 def _assert_saved_budget_example_matches_documentation(page, url, monthly_hours):
     """Read the real saved export bonus and compare its fields to the maintained example."""
     saved = page.request.get(
@@ -311,11 +322,7 @@ def _assert_saved_budget_example_matches_documentation(page, url, monthly_hours)
     assert bonus["monthly_schedule"] == [
         {"start_time": start, "end_time": end} for _, start, end in monthly_hours
     ]
-    catalogue = (
-        Path(__file__).resolve().parents[3] / "docs/development/CONTRACT-EXAMPLES-NL.md"
-    ).read_text(encoding="utf-8")
-    budget_example = catalogue.split("## Budget Energie ZonneBonus\n", 1)[1]
-    fragment = json.loads(budget_example.split("```json\n", 1)[1].split("```", 1)[0])
+    fragment = _documented_supplier_example("Budget Energie ZonneBonus")
     assert fragment["export_formula"] == saved["periods"][1]["export_formula"]
     for field, value in fragment["bonuses"][0].items():
         if field not in {"rule_id", "effective_from"}:
@@ -354,6 +361,58 @@ def test_documentation_contract_explains_actual_formula_preview(app_page):
         expect(summary).to_contain_text(expected)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     capture(page, "contract-rule")
+
+
+def test_documentation_zonneplan_contract_shows_daylight_bonus(app_page):
+    """Save the documented Zonneplan rule and capture the actual Contract screen."""
+    page, url = app_page
+    example = _documented_supplier_example("Zonneplan Zonnebonus")
+    bonus = example["bonuses"][0]
+    place = bonus["daylight_location"]
+    start = bonus["effective_from"][:10]
+    page.clock.set_fixed_time(START)
+    page.route(
+        "**/v1/locations/search?q=De%20Bilt",
+        lambda route: route.fulfill(json={"places": [place]}),
+    )
+    discover(page, url)
+    authenticate(page, url, "/contract")
+    edit_price_rule(page)
+    page.get_by_label("Contract starts", exact=True).fill(start)
+    page.get_by_label("Price rule starts", exact=True).fill(start)
+    page.get_by_label("Import formula", exact=True).fill(example["import_formula"])
+    page.get_by_label("Export formula", exact=True).fill(example["export_formula"])
+    page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
+    page.get_by_label("Extra export rate", exact=True).fill(bonus["rate_formula"])
+    page.get_by_label("Annual export cap (kWh)", exact=True).fill(str(bonus["cap_kwh"]))
+    page.get_by_label("Annual reset", exact=True).select_option("calendar_year")
+    page.get_by_label("Paid window", exact=True).select_option("daylight")
+    page.get_by_role("button", name="Change location", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Change location", exact=True)
+    dialog.get_by_role("searchbox", name="Search for a place").fill(place["name"])
+    dialog.get_by_role("button", name=place["name"], exact=True).click()
+    page.get_by_role(
+        "checkbox", name="Prevent battery export during paid window", exact=True
+    ).check()
+    page.get_by_role("button", name="Save contract", exact=True).click()
+    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+
+    saved = page.request.get(
+        url + "/v1/contracts", headers={"Authorization": "Bearer " + TOKEN}
+    ).json()
+    assert saved["periods"][0]["export_formula"] == example["export_formula"]
+    for field in (
+        "rate_formula",
+        "cap_kwh",
+        "prevent_battery_export",
+        "window",
+        "daylight_location",
+    ):
+        assert saved["bonuses"][0][field] == bonus[field], field
+    summary = page.locator("#contract-summary")
+    expect(summary).to_contain_text(place["name"])
+    expect(summary).to_contain_text("7,500.00 kWh")
+    capture(page, "contract-zonneplan")
 
 
 def test_documentation_quality_shows_complete_nonconstant_hourly_comparison(app_page):

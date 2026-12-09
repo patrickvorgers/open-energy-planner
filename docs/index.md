@@ -9,7 +9,7 @@ OEP targets Home Assistant 2026.11 or newer. The
 for the integration and the separate planner app repository. Both require a
 published tested release. A separate synthetic demo is optional.
 
-<figure><a href="assets/planning-example.png" aria-label="Open the populated example plan at full size"><img src="assets/planning-example.png" alt="The actual Planning page with a populated synthetic day showing household demand, solar production and battery charging and discharging."></a><figcaption>Follow the energy through a complete example day. These are synthetic inputs in the actual app, not physical execution or measured savings.</figcaption></figure>
+<figure><a href="assets/planning-example.png" aria-label="Open the example plan and price inputs at full size"><img src="assets/planning-example.png" alt="The Optimizer shows separate AC and DC solar production, an EV charging to 90 percent, and the bonus and ERE price series."></a><figcaption>This two-day simulation shows AC and DC solar production separately and an EV charging to 90.0%. The Price inputs chart shows the bonus-inclusive export rate and the ERE-adjusted import rate alongside the base rates.</figcaption></figure>
 
 ## Use OEP
 

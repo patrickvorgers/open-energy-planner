@@ -84,6 +84,15 @@ visible variation, not empty axes. A configuration example needs coherent filled
 values. A saved configuration is not proof of usable live measurements or physical
 execution. Never present a generated mockup as the implemented interface.
 
+Include a named solar source and a plausible daytime production profile in
+general installation and Planning examples. Show detected solar and its
+recorded measurement in the Home Assistant connection check. Include non-zero
+solar production in the solved Planning chart. If an example has both
+standalone AC and hybrid DC solar, show `Solar production: AC` and
+`Solar production: DC` separately in the legend and with non-zero production
+in the plotted intervals. Use a no-solar example only when the guide
+specifically explains that setup.
+
 The reproducible examples use the existing isolated browser harness:
 
 ```console
@@ -106,6 +115,11 @@ data, framing and absence of credentials or personal information. Existing guide
 captions identify the examples as synthetic. Refresh affected images when a UI
 change makes the prose or screenshot disagree. Do not copy a CI delivery receipt
 or private installation capture into the site.
+
+For a full desktop app screenshot, fit the browser viewport to the content and
+the entire fixed sidebar before capturing. Check that the selected menu item,
+the destinations below it and the footer are visible. A component-only crop
+can omit the menu completely.
 
 Rebuild the site after copying images. Open the actual rendered article and
 verify the images load and remain readable. Keep their original aspect ratio.
@@ -149,6 +163,21 @@ uses `test_price_inputs_show_bonus_and_ere_together` in
 `tests/frontend/browser/test_ere_planning.py`. It writes desktop and mobile
 captures under `results/ci/connection-check/`. Open the final built guide to
 check the screenshot alongside its source attribution.
+
+Use the same solved example for `planning-example.png` and
+`planning-mobile.png`. The fixture writes `optimizer-1280.png` and
+`optimizer-390.png` with the tooltip closed so the costs, energy chart, Price
+inputs and both conditional rates remain visible. Use one home battery
+in these introductory figures so the state-of-charge lines remain easy to
+follow. Use the same desktop image in the repository README and on the
+documentation homepage. Use a 90.0%
+departure target for the example EV and leave enough charging time for the
+solver to reach it. Keep the tooltip capture in the Planning guide.
+
+For the README contract card, use `contract-zonneplan-1280.png` from
+`test_documentation_zonneplan_contract_shows_daylight_bonus`. It reads and
+saves the dated Zonneplan example from the worked contract guide. The chart
+example uses the terms in effect for its November 2026 intervals.
 
 ## Static flowcharts
 

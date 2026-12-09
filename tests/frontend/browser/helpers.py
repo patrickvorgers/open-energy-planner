@@ -13,6 +13,20 @@ SAVINGS_BROWSER_TIME_ZONE = "America/New_York"
 MOBILE_CHART_LEGEND_BREAKPOINT_PX = 640
 
 
+def fit_desktop_sidebar_for_capture(page):
+    """Keep the complete fixed navigation in full-page documentation captures."""
+    sidebar = page.locator(".sidebar")
+    if not sidebar.is_visible():
+        return
+    viewport = page.viewport_size
+    height = sidebar.evaluate(
+        "navigation => Math.max(document.documentElement.scrollHeight, navigation.scrollHeight)"
+    )
+    if height > viewport["height"]:
+        page.set_viewport_size({"width": viewport["width"], "height": height})
+    assert sidebar.evaluate("navigation => navigation.scrollHeight <= navigation.clientHeight")
+
+
 def discover_boiler_sources(page, url):
     """Provide an unassigned Energy device with its explicit power link before adding a boiler."""
     body = discover(page, url)

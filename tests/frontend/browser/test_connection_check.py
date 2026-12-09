@@ -12,6 +12,7 @@ from tests.frontend.browser.helpers import (
     TOKEN,
     connect,
     finish,
+    fit_desktop_sidebar_for_capture,
     grid,
     installation_area,
     read_settings,
@@ -19,17 +20,17 @@ from tests.frontend.browser.helpers import (
 from tests.frontend.browser.test_installation import _discovered_installation_devices
 
 
-def _evidence(plan_id, *, response, acknowledged):
+def _evidence(plan_id, *, response, acknowledged, interval_start=START):
     """Keep simulated normalized readings and receipt independent at the API boundary."""
-    now = START + timedelta(minutes=5)
+    now = interval_start + timedelta(minutes=5)
     return {
         "connection": {
             "plan_id": plan_id,
             "acknowledged": acknowledged,
             "checked_at": now.isoformat(),
             "interval": {
-                "start": START.isoformat(),
-                "end": (START + timedelta(minutes=15)).isoformat(),
+                "start": interval_start.isoformat(),
+                "end": (interval_start + timedelta(minutes=15)).isoformat(),
             },
             "grid": [
                 {
@@ -75,6 +76,7 @@ def _capture(page, filename, locator=None):
     path = str(directory / f"{filename}-{page.viewport_size['width']}.png")
     if locator is None:
         page.evaluate("window.scrollTo(0, 0)")
+        fit_desktop_sidebar_for_capture(page)
         page.screenshot(path=path, full_page=True)
     else:
         locator.screenshot(
@@ -87,9 +89,22 @@ def test_installation_keeps_home_assistant_facts_above_connection_check(app_page
     """A read-only check shows acknowledgement without claiming physical execution."""
     page, url = app_page
     page.route("**/v1/notifications", lambda route: route.fulfill(json={"notifications": []}))
-    _discovered_installation_devices(page, url, "battery", 1)
+    catalogue = _discovered_installation_devices(page, url, "battery", 1)
+    suggestions = catalogue["suggestions"]
+    suggestions["solar"] = True
+    suggestions["solar_sources"] = ["sensor.roof"]
+    suggestions["solar_configurations"] = [
+        {"entity_id": "sensor.roof", "providers": [], "issue": "solar_configuration_not_available"}
+    ]
+    suggestions["terms"].append({"entity_id": "sensor.roof", "sign": 1})
+    assert page.request.post(
+        url + "/v1/ha/catalogue", headers={"Authorization": "Bearer " + TOKEN}, data=catalogue
+    ).ok
     connect(page)
     grid(page)
+    solar = page.locator("#solar-rows > fieldset").first
+    solar.get_by_label("Panel capacity (kWp)", exact=True).fill("5")
+    solar.get_by_label("Inverter AC rating (kW)", exact=True).fill("4")
     page.get_by_role("button", name="Continue", exact=True).click()
     battery = page.locator("#battery-rows > fieldset").first
     battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
@@ -97,7 +112,13 @@ def test_installation_keeps_home_assistant_facts_above_connection_check(app_page
     battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
     finish(page)
     settings = read_settings(page, url)["installation"]["batteries"][0]
-    evidence = _evidence("active", response="unverified", acknowledged=True)
+    daylight = START + timedelta(hours=12)
+    evidence = _evidence(
+        "active", response="unverified", acknowledged=True, interval_start=daylight
+    )
+    evidence["connection"]["solar"] = [
+        {"entity": "sensor.roof", "reading": {"value": 2.4, "at": daylight.isoformat()}}
+    ]
     battery_evidence = evidence["connection"]["batteries"][0]
     battery_evidence["id"] = settings["device_id"]
     battery_evidence["readings"]["soc"]["entity"] = settings["soc_entity"]
@@ -109,12 +130,13 @@ def test_installation_keeps_home_assistant_facts_above_connection_check(app_page
         **fresh_power,
         "value": None,
         "status": "stale",
-        "at": (START - timedelta(minutes=7)).isoformat(),
+        "at": (daylight - timedelta(minutes=7)).isoformat(),
     }
     page.route("**/v1/connection-check", lambda route: route.fulfill(json=evidence))
     installation_area(page, -1)
     check = page.get_by_role("region", name="Home Assistant connection check")
     expect(page.get_by_text("Energy configuration", exact=True)).to_be_visible()
+    expect(check.get_by_text("2.40 kWh", exact=True)).to_be_visible()
     expect(check.get_by_text("Plan received by Home Assistant", exact=True)).to_be_visible()
     expect(check.get_by_text("Execution unverified", exact=True)).to_be_visible()
     _capture(page, "installation")

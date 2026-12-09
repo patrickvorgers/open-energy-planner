@@ -35,10 +35,10 @@ def _device_problem(original, ere, *, daylight_charging=False):
         "example-point",
         "example-car",
         START + timedelta(hours=10 if daylight_charging else 18),
-        START + timedelta(hours=14 if daylight_charging else 32),
+        START + timedelta(hours=16 if daylight_charging else 32),
         60,
         40,
-        50,
+        90 if daylight_charging else 50,
         2300,
         7000,
         "variable",
@@ -194,7 +194,7 @@ def _zonneplan_tariff(interval, market, version):
 
 def seed(directory, *, ere=False, zonneplan=False):
     """Preserve full solar/household variation and independently validate the solved flexible plan."""
-    seed_household(directory)
+    seed_household(directory, mixed_solar=zonneplan)
     repository = SqlPlanRepository(directory)
     try:
         original = repository.state["plan"]

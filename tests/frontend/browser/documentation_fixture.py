@@ -24,17 +24,15 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRep
 START = datetime(2026, 11, 4, tzinfo=UTC)
 
 
-def _teaching_interval(start, hours, two_batteries):
+def _teaching_interval(start, hours, evening_load_kw, mixed_solar):
     """Use the original independent physical curve and market price for one interval."""
     hour = start.hour + start.minute / 60
     solar_kw = 4 * max(0, sin(pi * (hour - 7) / 10)) if 7 < hour < 17 else 0
-    load_kw = 2.2 if 7 <= hour < 9 else 2.7 if 17 <= hour < 21 else 0.45
+    load_kw = 2.2 if 7 <= hour < 9 else evening_load_kw if 17 <= hour < 21 else 0.45
     market = 0.32 if 17 <= hour < 21 else 0.02 if hour < 6 else 0.08
     sources = (("roof", solar_kw * hours),)
-    if two_batteries:
+    if mixed_solar:
         sources = (("roof", solar_kw * hours * 0.6), ("shed", solar_kw * hours * 0.4))
-        if 17 <= hour < 21:
-            load_kw = 1.35
     return Interval(
         start,
         hours,
@@ -46,11 +44,12 @@ def _teaching_interval(start, hours, two_batteries):
     ), market
 
 
-def _teaching_household_timeline(schedule, two_batteries):
+def _teaching_household_timeline(schedule, two_batteries, mixed_solar):
     """Keep every synthetic physical interval paired with its frozen original tariff."""
     intervals, tariffs = [], []
+    evening_load_kw = 1.35 if two_batteries else 2.7
     for start, hours in planning_grid(START, align=False):
-        interval, market = _teaching_interval(start, hours, two_batteries)
+        interval, market = _teaching_interval(start, hours, evening_load_kw, mixed_solar)
         intervals.append(interval)
         tariffs.append(
             TariffEvidence(
@@ -70,7 +69,7 @@ def _teaching_household_timeline(schedule, two_batteries):
     return tuple(intervals), tuple(tariffs)
 
 
-def _teaching_installation_problem(intervals, two_batteries, grid_follow):
+def _teaching_installation_problem(intervals, two_batteries, grid_follow, mixed_solar):
     """Build the same installation topology, reserve and terminal value for the example."""
     batteries = (
         BatteryState(
@@ -87,6 +86,7 @@ def _teaching_installation_problem(intervals, two_batteries, grid_follow):
             BatteryState("battery", "hybrid", Battery(10, 4, 1, 1500, 1500, 0.95, 0.95)),
             BatteryState("battery-2", "hybrid", Battery(8, 5, 1, 1500, 1500, 0.95, 0.95)),
         )
+    if mixed_solar:
         inverters += (SolarInverter("solar", 2000, 0.96, False),)
         pv_units += (PVUnit("shed", "solar", False),)
     problem = InstallationProblem(
@@ -114,7 +114,12 @@ def _teaching_installation_problem(intervals, two_batteries, grid_follow):
 
 @lru_cache(maxsize=5)
 def _validated_example(
-    two_batteries=False, *, grid_follow=True, calibration=False, connected_vehicle=False
+    two_batteries=False,
+    *,
+    grid_follow=True,
+    calibration=False,
+    connected_vehicle=False,
+    mixed_solar=False,
 ):
     """Solve and independently validate the fixed teaching example once per process.
 
@@ -135,8 +140,9 @@ def _validated_example(
             ),
         ),
     )
-    intervals, tariffs = _teaching_household_timeline(schedule, two_batteries)
-    problem = _teaching_installation_problem(intervals, two_batteries, grid_follow)
+    mixed_solar = mixed_solar or two_batteries
+    intervals, tariffs = _teaching_household_timeline(schedule, two_batteries, mixed_solar)
+    problem = _teaching_installation_problem(intervals, two_batteries, grid_follow, mixed_solar)
     if calibration:
         battery, *other_batteries = problem.batteries
         calibrated = replace(
@@ -189,10 +195,14 @@ def seed(
     include_inactive_plan=False,
     calibration=False,
     connected_vehicle=False,
+    mixed_solar=False,
 ):
     """Copy the validated example into a fresh store, optionally with an inactive historical plan."""
     document, schedule = _validated_example(
-        two_batteries, calibration=calibration, connected_vehicle=connected_vehicle
+        two_batteries,
+        calibration=calibration,
+        connected_vehicle=connected_vehicle,
+        mixed_solar=mixed_solar,
     )
     repository = SqlPlanRepository(directory)
     try:
