@@ -1,0 +1,577 @@
+"""Durable thermal intent and fresh telemetry, separate from physical Home Assistant control."""
+
+from collections import Counter
+from copy import deepcopy
+from dataclasses import asdict, replace
+from datetime import timedelta
+from logging import getLogger
+from zoneinfo import ZoneInfo
+
+from open_energy_planner.appliances.thermal.applications import (
+    UNKNOWN_MODE,
+    ApplicationKind,
+    application_documents,
+    application_meters,
+    attribute_history,
+    forecast_selection,
+    shared_sources,
+    validate_choices,
+    validate_shape,
+)
+from open_energy_planner.appliances.thermal.configuration import (
+    named_applications,
+    validate_boiler_bindings,
+    validate_boiler_settings,
+    validate_store_choices,
+)
+from open_energy_planner.appliances.thermal.evidence import (
+    actual_boiler,
+    planned_boiler,
+    room_status,
+)
+from open_energy_planner.appliances.thermal.model import (
+    MAX_THERMAL_CLOCK_SKEW_SECONDS,
+    TEMPERATURE_MAX_AGE_SECONDS,
+)
+from open_energy_planner.appliances.thermal.planning import (
+    DispatchWindow,
+    boiler_work,
+    dispatch_ready,
+    refine,
+)
+from open_energy_planner.appliances.thermal.room import (
+    RoomForecast,
+    fit_room,
+    room_work,
+)
+from open_energy_planner.appliances.thermal.telemetry import (
+    MAX_SOURCE_MODE_SAMPLES,
+    SOURCE_MODE_HISTORY_DAYS,
+    admit_boiler_readings,
+    admit_climate,
+    fresh_reading,
+    instant,
+    restore_room_history,
+    room_history_after,
+    room_history_document,
+    room_history_id,
+    source_mode_options,
+    updated_mode_history,
+)
+from open_energy_planner.demand.calculation.model import digest
+from open_energy_planner.home_assistant.names import source_name
+from open_energy_planner.installation.model import InstallationProblem
+
+LOGGER = getLogger(__name__)
+STATE_KEY = "thermal-state.json"
+SOURCE_MODES_KEY = "thermal-source-modes.json"
+ROOM_HISTORY_KEY = "space-heating-history.json"
+ROOM_TARGET_ECHO_TOLERANCE_C = 0.01
+
+
+class ThermalService:
+    """Own versioned heat-store configuration and unpersisted current observations."""
+
+    def __init__(self, documents, consumers, appliances, ev):
+        """Restore settings conservatively. Restart never restores telemetry as current evidence."""
+        self.documents, self.consumers, self.appliances, self.ev = (
+            documents,
+            consumers,
+            appliances,
+            ev,
+        )
+        self.state = {"stores": []}
+        self.issue = None
+        self.configuration_unreadable = False
+        self.readings, self.active_ids = {}, ()
+        self.climate_readings = {}
+        self.active_rooms = ()
+        self.echoed_targets = {}
+        self.room_history = {}
+        self.captured_at = None
+        self.source_modes = {}
+        self.source_mode_history = {}
+        self._restore_room_history()
+        self._restore_configuration()
+        self._restore_source_modes()
+
+    def _restore_room_history(self):
+        """Load retained calibration evidence independently of current observations."""
+        try:
+            if self.documents.exists(ROOM_HISTORY_KEY):
+                self.room_history = self.restore_room_history(self.documents.read(ROOM_HISTORY_KEY))
+        except (OSError, TypeError, ValueError, OverflowError):
+            LOGGER.warning("Space heating history unreadable. Rebuilding from new observations")
+
+    def _restore_configuration(self):
+        """Keep settings fail-closed if a saved document cannot be validated."""
+        try:
+            if self.documents.exists(STATE_KEY):
+                candidate = self.documents.read(STATE_KEY)
+                self._shape(candidate)
+                self.state = candidate
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            self.configuration_unreadable = True
+            self.issue = "Thermal configuration unreadable. Control is unavailable"
+
+    def _restore_source_modes(self):
+        """Restore attribution evidence only, without restoring a current reported mode."""
+        try:
+            if not self.documents.exists(SOURCE_MODES_KEY):
+                return
+            history = self.documents.read(SOURCE_MODES_KEY)
+        except (OSError, ValueError, TypeError):
+            LOGGER.warning(
+                "Thermal mode history could not be read. Past attribution is unavailable. "
+                "New source mode reports will rebuild it"
+            )
+            return
+        if isinstance(history, dict) and all(isinstance(rows, list) for rows in history.values()):
+            self.source_mode_history = history
+
+    def report_mode(self, meter, application_id, now):
+        """Commit observed mode without changing thermal permission or scheduling intent."""
+        if not isinstance(meter, str):
+            raise TypeError(UNKNOWN_MODE)
+        source = shared_sources(application_documents(self.state, {})).get(meter)
+        if source is None or not self._admitted_source_mode(source, application_id):
+            raise ValueError(UNKNOWN_MODE)
+        mode = {"application_id": application_id, "observed_at": now.isoformat()}
+        history = updated_mode_history(self.source_mode_history, meter, mode, now)
+        self.documents.write(SOURCE_MODES_KEY, history)
+        self.source_mode_history = history
+        self.source_modes = {**self.source_modes, meter: mode}
+
+    @staticmethod
+    def _admitted_source_mode(source, application_id):
+        """Allow unknown mode or a configured application for this physical meter."""
+        return application_id is None or application_id in source_mode_options(source)
+
+    def mode_attribution(self, sources, now):
+        """Summarize metered energy separately from forecasting and current mode reporting."""
+        result = {}
+        start = now - timedelta(days=SOURCE_MODE_HISTORY_DAYS)
+        validity = timedelta(seconds=TEMPERATURE_MAX_AGE_SECONDS)
+        for meter, source in sources.items():
+            if (history := self.consumers.histories.get(meter)) is None:
+                continue
+            samples = self.source_mode_history.get(meter, ())
+            result[meter] = attribute_history(
+                history,
+                samples,
+                source_mode_options(source),
+                start,
+                validity,
+                limit_to_retained=len(samples) >= MAX_SOURCE_MODE_SAMPLES,
+            )
+        return result
+
+    @property
+    def configuration_version(self):
+        """Version immutable settings independently of ordinary temperature updates."""
+        return digest(self.state)
+
+    @property
+    def revision(self):
+        """Withdraw commands when settings or the admitted device set changes."""
+        if self.active_rooms:
+            return digest(
+                [
+                    self.configuration_version,
+                    self.active_ids,
+                    [
+                        (identity, self.climate_readings.get(identity, {}).get("target_c"))
+                        for identity in self.active_rooms
+                    ],
+                ]
+            )
+        return digest([self.configuration_version, self.active_ids])
+
+    @property
+    def meters(self):
+        """Return the Energy identities reserved by applications and configured water heaters."""
+        return application_meters(self.state) | {
+            row["energy_entity"] for row in self.state["stores"]
+        }
+
+    @property
+    def occupied_meters(self):
+        """Return Energy meters already assigned to EV charging or a shiftable cycle."""
+        return {row["energy_entity"] for row in self.ev.state["points"]} | {
+            entity
+            for entity, row in self.appliances.state["devices"].items()
+            if row.get("shiftable")
+        }
+
+    @staticmethod
+    def _shape(configuration):
+        """Validate durable physical settings without needing an online HA catalogue."""
+        if not isinstance(configuration, dict) or set(configuration) not in (
+            {"stores"},
+            {"stores", "applications"},
+        ):
+            raise ValueError("Specify thermal stores")
+        validate_shape(configuration.get("applications", []))
+        stores = configuration["stores"]
+        if not isinstance(stores, list):
+            raise TypeError("Expected thermal stores")
+        for row in stores:
+            validate_boiler_settings(row)
+            validate_boiler_bindings(row)
+        for field in ("id", "energy_entity", "temperature_entity", "power_entity"):
+            if len({row[field] for row in stores}) != len(stores):
+                raise ValueError("Thermal devices and measurement bindings must be unique")
+        if {row["id"] for row in stores} & {
+            row["id"] for row in configuration.get("applications", [])
+        }:
+            raise ValueError("Thermal devices and measurement bindings must be unique")
+
+    def configure(self, configuration, catalogue):
+        """Validate HA-owned bindings and disjoint energy ownership before any configuration write."""
+        if self.configuration_unreadable:
+            raise ValueError(
+                "Thermal configuration unreadable. Restore the saved database before editing"
+            )
+        self._shape(configuration)
+        catalogue = catalogue or {}
+        validate_choices(configuration, self.state, catalogue)
+        configuration = named_applications(configuration, catalogue)
+        used = self.occupied_meters
+        validate_store_choices(configuration["stores"], catalogue, used)
+        selected = forecast_selection(configuration, self.state, self.consumers, used)
+        self.commit(configuration, selected)
+
+    def commit(self, configuration, selected=None):
+        """Archive settings and optional forecast membership before installing either in memory."""
+        checked = deepcopy(configuration)
+        before = shared_sources(application_documents(self.state, {}))
+        after = shared_sources(application_documents(checked, {}))
+        current_modes = {
+            meter: mode
+            for meter, mode in self.source_modes.items()
+            if meter in before
+            and meter in after
+            and {option["id"] for option in before[meter]["options"]}
+            == {option["id"] for option in after[meter]["options"]}
+        }
+        transaction = (
+            self.documents.transaction()
+            if selected is None
+            else self.consumers.saving_selection(
+                tuple(selected), self.consumers.version, self.documents
+            )
+        )
+        with transaction:
+            self.documents.write("thermal-state-" + digest(checked) + ".json", checked)
+            self.documents.write(STATE_KEY, checked)
+        self.state, self.issue = checked, None
+        self.configuration_unreadable = False
+        self.readings, self.active_ids = {}, ()
+        self.climate_readings = {}
+        self.active_rooms = ()
+        self.echoed_targets = {}
+        self.captured_at = None
+        self.source_modes = current_modes
+
+    def receive(self, body, now, plan=None):
+        """Admit a complete bounded HA report. Missing or stale values never become zero."""
+        if not isinstance(body, dict) or set(body) - {"climate"} != {
+            "configuration_version",
+            "at",
+            "readings",
+        }:
+            raise ValueError("Invalid thermal observations")
+        if body["configuration_version"] != self.configuration_version:
+            raise ValueError("Thermal settings changed. Refresh observations")
+        reported = instant(body["at"])
+        if (
+            not -MAX_THERMAL_CLOCK_SKEW_SECONDS
+            <= (now - reported).total_seconds()
+            < TEMPERATURE_MAX_AGE_SECONDS
+        ):
+            raise ValueError("Thermal report expired")
+        if self.captured_at is not None and reported < self.captured_at:
+            raise ValueError("Thermal capture went backwards")
+        admitted = admit_boiler_readings(
+            body["readings"], {row["id"] for row in self.state["stores"]}, reported, body["at"]
+        )
+        climate = self.receive_climate(body.get("climate", []), reported)
+        self.record_room_history(climate, reported)
+        self.discard_echoed_targets(climate, plan)
+        self.readings, self.climate_readings = admitted, climate
+        self.captured_at = reported
+
+    def receive_climate(self, rows, captured):
+        """Admit current thermostat values from the configured room bindings."""
+        return admit_climate(self.state.get("applications", []), rows, captured)
+
+    def discard_echoed_targets(self, climate, plan):
+        """Withhold repeated preheat when an automation feeds a virtual target into its reference."""
+        settings = (plan or {}).get("thermal_context", {}).get("devices", [])
+        produced = {
+            item["id"]: item["target_c"] + item["maximum_preheat_c"]
+            for item in settings
+            if item.get("kind") == "space_heating"
+        }
+        for identity, reading in tuple(climate.items()):
+            measured = reading["target_c"]
+            if any(
+                target is not None and abs(target - measured) < ROOM_TARGET_ECHO_TOLERANCE_C
+                for target in (produced.get(identity), self.echoed_targets.get(identity))
+            ):
+                self.echoed_targets[identity] = measured
+                climate.pop(identity)
+            else:
+                self.echoed_targets.pop(identity, None)
+
+    restore_room_history = staticmethod(restore_room_history)
+
+    room_history_id = staticmethod(room_history_id)
+
+    def record_room_history(self, readings, captured):
+        """Persist a new UTC-hour room sample before replacing live history."""
+        history = room_history_after(
+            self.room_history, self.state.get("applications", []), readings, captured
+        )
+        if history is not None:
+            self.documents.write(ROOM_HISTORY_KEY, room_history_document(history))
+            self.room_history = history
+
+    def fresh_climate(self, identity, now):
+        """Read only current reported temperatures and setpoints for control admission."""
+        return fresh_reading(self.climate_readings.get(identity), now)
+
+    def space_heating_status(self, application, now):
+        """Explain forecast-only operation and expose the effective cap from a fresh HA target."""
+        if application["kind"] != ApplicationKind.SPACE_HEATING:
+            return {}
+        return room_status(
+            application,
+            self.fresh_climate(application["id"], now),
+            application["id"] in self.active_rooms,
+        )
+
+    def readiness_issue(self, row, now):
+        """Explain the same physical and ownership admission rule used by the planner and UI."""
+        available = {row["entity_id"] for row in self.consumers.options}
+        if row["energy_entity"] not in available:
+            return (
+                "Energy consumer missing. Configure this electricity meter in Home Assistant Energy"
+            )
+        if row["energy_entity"] in self.occupied_meters:
+            return "This electricity meter is already controlled by an EV or appliance"
+        reading = self.readings.get(row["id"])
+        if (
+            not reading
+            or not 0
+            <= (now - instant(reading["captured_at"])).total_seconds()
+            < TEMPERATURE_MAX_AGE_SECONDS
+        ):
+            return "Fresh temperature and power required"
+        if reading["temperature_c"] > row["maximum_c"]:
+            return "Measured temperature exceeds the maximum planning temperature"
+        return None
+
+    def eligible(self, now):
+        """Require enabled, disjoint Energy membership and fresh physical readings."""
+        return [
+            row
+            for row in self.state["stores"]
+            if row["enabled"] and self.readiness_issue(row, now) is None
+        ]
+
+    def _exclusive_room_meters(self, applications):
+        """Select Energy meters with a single Thermal binding and no other owner."""
+        options = {row["entity_id"] for row in self.consumers.options}
+        bindings = Counter(
+            source["energy_entity"] for app in applications for source in app["sources"]
+        )
+        reserved = self.occupied_meters | {row["energy_entity"] for row in self.state["stores"]}
+        return {meter for meter in options - reserved if bindings[meter] == 1}
+
+    def room_candidates(self, problem, demand, now, ready):
+        """Admit a single identified heater per room, with an exclusive physical meter."""
+        if (
+            not isinstance(problem, InstallationProblem)
+            or not getattr(demand, "live_weather_until", None)
+            or now >= demand.live_weather_until
+        ):
+            return (), {}
+        applications = self.state.get("applications", [])
+        exclusive_meters = self._exclusive_room_meters(applications)
+        outdoor = {row.start: row.celsius for row in demand.live_temperatures}
+        forecast = None
+        candidates = []
+        for configured_application in applications:
+            candidate = self._room_candidate(configured_application, exclusive_meters, demand, now)
+            if candidate is None:
+                continue
+            if forecast is None:
+                forecast = RoomForecast(outdoor, refine(problem, ready).intervals, now, ready)
+            application, reading, model, _meter = candidate
+            if room_work(application, reading, model, forecast):
+                candidates.append(candidate)
+        return tuple(candidates), outdoor
+
+    def _room_candidate(self, application, exclusive_meters, demand, now):
+        """Require exclusive scheduled heating and fresh climate evidence before learning a room."""
+        if application["kind"] != ApplicationKind.SPACE_HEATING or len(application["sources"]) != 1:
+            return None
+        source = application["sources"][0]
+        meter = source["energy_entity"]
+        if not source["allow_scheduling"] or meter not in exclusive_meters:
+            return None
+        reading = self.fresh_climate(application["id"], now)
+        if not reading or not reading.get("heat_mode"):
+            return None
+        model = fit_room(
+            self.room_history.get(self.room_history_id(application), {}),
+            demand.temperatures,
+            self.consumers.histories.get(meter),
+            now,
+            full_load_power_w=source.get("full_load_power_w"),
+        )
+        return (application, reading, model, meter) if model else None
+
+    def prepare(self, snapshot, demand, now, timezone):
+        """Replace controlled baselines once, then attach refined heat and frozen provenance."""
+        rows = self.eligible(now)
+        ready = dispatch_ready(now)
+        rooms, weather = self.room_candidates(snapshot.problem, demand, now, ready)
+        entities = {row["energy_entity"] for row in rows} | {row[3] for row in rooms}
+        windows = self._replacement_windows(snapshot.problem, rooms, ready)
+        prepared = self.ev.prepare(
+            snapshot, demand, now, timezone, excluded_entities=entities, replacement_windows=windows
+        )
+        if not self._has_thermal_baseline(prepared, entities):
+            if entities:
+                self.issue = "Thermal component forecast unavailable. Retaining household baseline"
+                prepared = self.ev.prepare(snapshot, demand, now, timezone)
+            self.active_ids = self.active_rooms = ()
+            return replace(prepared, thermal_revision=self.revision)
+        self.active_ids = tuple(row["id"] for row in rows)
+        self.active_rooms = tuple(app["id"] for app, *_ in rooms)
+        if not entities:
+            return replace(prepared, thermal_revision=self.revision)
+        self.issue = None
+        problem = refine(prepared.problem, ready)
+        window = DispatchWindow(problem.intervals, now, ready, ZoneInfo(timezone))
+        assembled = self._assemble_thermal_work(rows, rooms, weather, window)
+        if assembled is None:
+            # Keep the full forecast if refinement cannot preserve the calibrated load.
+            self.active_ids = self.active_rooms = ()
+            return replace(
+                self.ev.prepare(snapshot, demand, now, timezone), thermal_revision=self.revision
+            )
+        return self._attach_thermal_work(prepared, problem, assembled)
+
+    def _attach_thermal_work(self, prepared, problem, assembled):
+        """Attach the admitted heat work and its frozen evidence to the same revision."""
+        works, evidence = assembled
+        return replace(
+            prepared,
+            problem=replace(problem, thermal_work=tuple(works)),
+            thermal_revision=self.revision,
+            thermal_evidence=tuple(evidence),
+        )
+
+    @staticmethod
+    def _replacement_windows(problem, rooms, ready):
+        """Limit each room's replaced household demand to its actual planned availability."""
+        if not rooms:
+            return ()
+        final = problem.intervals[-1]
+        end = final.start + timedelta(hours=final.duration_h)
+        return tuple((room[3], ready, end) for room in rooms)
+
+    @staticmethod
+    def _has_thermal_baseline(prepared, entities):
+        """Require an installation problem and evidence for any excluded Energy source."""
+        return isinstance(prepared.problem, InstallationProblem) and (
+            not entities or bool(prepared.appliance_evidence)
+        )
+
+    def _assemble_thermal_work(self, rows, rooms, weather, window):
+        """Build thermal work and matching provenance in the same device order.
+
+        Return None if any admitted room cannot use the refined replacement
+        intervals. The caller then restores the full household baseline.
+        """
+        works = [boiler_work(row, self.readings[row["id"]], window, window.zone) for row in rows]
+        evidence = [
+            {
+                "configuration": deepcopy(row),
+                "reading": deepcopy(self.readings[row["id"]]),
+                "demand_source": "configured_heat_draw_profile",
+            }
+            for row in rows
+        ]
+        forecast = RoomForecast(weather, window.intervals, window.now, window.ready)
+        for app, reading, model, meter in rooms:
+            work = room_work(app, reading, model, forecast)
+            if work is None:
+                return None
+            works.append(work)
+            evidence.append(
+                {
+                    "configuration": {
+                        "id": app["id"],
+                        "kind": "space_heating",
+                        "energy_entity": meter,
+                        "climate_entity": app["climate_entity"],
+                        "heater_w": model.heater_w,
+                        "target_c": reading["target_c"],
+                        "maximum_preheat_c": app["maximum_preheat_c"],
+                        "ready_at": window.ready.isoformat(),
+                    },
+                    "reading": deepcopy(reading),
+                    "demand_source": "calibrated_room",
+                    "model": asdict(model),
+                }
+            )
+        return works, evidence
+
+    def document(self, now, catalogue=None, plan=None):
+        """Project settings, actuals and original planned temperatures without claiming execution."""
+        catalogue = catalogue or {}
+        devices = self._boiler_documents(now, catalogue, plan)
+        applications = application_documents(deepcopy(self.state), catalogue)
+        sources = shared_sources(applications)
+        for application in applications:
+            application.update(self.space_heating_status(application, now))
+        return {
+            "configuration": deepcopy(self.state),
+            "configuration_version": self.configuration_version,
+            "revision": self.revision,
+            "devices": devices,
+            "applications": applications,
+            "shared_sources": sources,
+            "source_modes": self._current_source_modes(sources, now),
+            "issue": self.issue,
+        }
+
+    def _boiler_documents(self, now, catalogue, plan):
+        """Build each store's stable projection with separately sourced actual and planned evidence."""
+        metadata = {row["entity_id"]: row for row in catalogue.get("entities", [])}
+        revision = self.revision
+        return [
+            {
+                **deepcopy(row),
+                "name": source_name(metadata.get(row["energy_entity"], {}), "Thermal storage"),
+                "actual": actual_boiler(self.readings.get(row["id"]), now),
+                "issue": self.readiness_issue(row, now),
+                **planned_boiler(plan, revision, row["id"]),
+            }
+            for row in self.state["stores"]
+        ]
+
+    def _current_source_modes(self, sources, now):
+        """Return only fresh reported modes that still match the active bindings."""
+        return {
+            meter: self.source_modes[meter]
+            for meter, source in sources.items()
+            if meter in self.source_modes
+            and self.source_modes[meter]["application_id"] in source_mode_options(source)
+            and (now - instant(self.source_modes[meter]["observed_at"])).total_seconds()
+            < TEMPERATURE_MAX_AGE_SECONDS
+        }

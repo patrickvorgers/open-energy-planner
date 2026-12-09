@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "revision": "dc6f521c209d2d3ac3aaf82b2ee395d97e28e399",
+  "build": "1546.1",
+  "release_tag": "v0.2.0",
+  "source_state": "commit",
+  "artifacts": {
+    "open_energy_planner.zip": "5fddfcabb0b527691a93e55065a89adeb599d364ab14b4ee55ce27f5917ab8f7",
+    "ha-app-repository.tar.gz": "93ad5abd3f63609e080f319d328649775ad58fad95a330b2772020ad3c260ebf"
+  },
+  "native_haos_acceptance": "not_recorded"
+}

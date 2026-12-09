@@ -1,0 +1,221 @@
+let notifications;
+const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
+
+/** Join concurrent public metadata reads within one same-origin workspace. */
+export async function sessionResponse(base, signal) {
+    signal?.throwIfAborted();
+    const baseUrl = new URL(base, location.href);
+    const url = new URL("setup/session", baseUrl).href;
+    const owner = sessionOwner(baseUrl.href);
+    const pending = activeSessionRead(owner, url);
+    return awaitSessionResponse(owner, pending, signal);
+}
+
+/** Share only with the parent that owns this exact workspace document and API base. */
+function sessionOwner(baseUrl) {
+    try {
+        if (parent !== window) {
+            const owner = parent.document;
+            const frame = owner.getElementById("workspace-content");
+            if (frame?.contentWindow === window) {
+                const parentBase = owner.querySelector('meta[name="oep-api-base"]').content;
+                if (new URL(parentBase, parent.location.href).href === baseUrl) return owner;
+            }
+        }
+    } catch { /* Standalone and cross-origin frames own their separate requests. */ }
+    return document;
+}
+
+/** Start a fresh read when the existing request cannot serve this URL or deadline. */
+function activeSessionRead(owner, url) {
+    const pending = owner.oepSessionRequest;
+    if (pending && pending.url === url && pending.expiresAt > Date.now()) return pending;
+
+    const current = {url, expiresAt: Date.now() + SESSION_READ_TIMEOUT_MILLISECONDS};
+    const deadline = AbortSignal.timeout(SESSION_READ_TIMEOUT_MILLISECONDS);
+    current.promise = fetch(url, {cache: "no-store", redirect: "error", signal: deadline})
+        .catch(error => { throw deadline.aborted ? sessionTimeout() : error; })
+        .finally(() => clearSessionRead(owner, current));
+    owner.oepSessionRequest = current;
+    return current;
+}
+
+/** Forget only the exact settled or expired request, including after child replacement. */
+function clearSessionRead(owner, pending) {
+    if (owner.oepSessionRequest === pending) delete owner.oepSessionRequest;
+}
+
+/** Describe a shared read that can no longer produce current metadata. */
+function sessionTimeout() {
+    return new DOMException("Session read timed out", "TimeoutError");
+}
+
+/** Give each live caller its own cancellation and the remaining shared deadline. */
+async function awaitSessionResponse(owner, pending, signal) {
+    let timer, abort;
+    try {
+        const response = await new Promise((resolve, reject) => {
+            abort = () => reject(signal.reason);
+            // A discarded child can leave its shared fetch promise unsettled.
+            timer = setTimeout(() => {
+                clearSessionRead(owner, pending);
+                reject(sessionTimeout());
+            }, Math.max(0, pending.expiresAt - Date.now()));
+            signal?.addEventListener("abort", abort, {once: true});
+            pending.promise.then(resolve, reject);
+        });
+        return response.clone();
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+    }
+}
+
+/** Dismiss the shared mobile menu, including interactions originating in the content document. */
+export function closeSettingsNavigation(focus = false) {
+    const sidebar = document.querySelector(".sidebar");
+    if (!sidebar?.classList.contains("settings-menu-open")) return;
+    const toggle = document.querySelector('[aria-controls="settings-navigation"]');
+    sidebar.classList.remove("settings-menu-open");
+    toggle?.setAttribute("aria-expanded", "false");
+    if (focus) toggle?.focus();
+}
+
+/** Create the existing mobile menu controls for the installed sidebar. */
+function createMobileMenu() {
+    const sidebar = document.querySelector(".sidebar");
+    const mobileBar = document.createElement("div"), name = document.createElement("strong"), toggle = document.createElement("button");
+    mobileBar.className = "settings-mobilebar"; name.textContent = "Open Energy Planner";
+    toggle.type = "button"; toggle.className = "secondary"; toggle.textContent = "Menu";
+    sidebar.id = "settings-navigation"; toggle.setAttribute("aria-controls", sidebar.id); toggle.setAttribute("aria-expanded", "false");
+    mobileBar.append(name, toggle); document.body.prepend(mobileBar);
+    return {sidebar, mobileBar, toggle};
+}
+
+/** Dismiss navigation after a link or an interaction outside the mobile controls. */
+function handleMobileLink({sidebar, mobileBar, toggle, viewport}, target) {
+    if (sidebar.contains(target) && target.closest("a")) {
+        closeSettingsNavigation();
+        if (viewport.matches) toggle.focus();
+    } else if (!sidebar.contains(target) && !mobileBar.contains(target)) {
+        closeSettingsNavigation();
+    }
+}
+
+/** Close outside overflow disclosures without moving focus. */
+function closeOutsideDisclosures(target) {
+    for (const menu of document.querySelectorAll(".settings-more[open]")) {
+        if (!menu.contains(target)) menu.open = false;
+    }
+}
+
+/** Close active disclosures before returning focus to a dismissed sidebar's Menu. */
+function closeMenusWithEscape(sidebar, toggle) {
+    for (const menu of document.querySelectorAll(".settings-more[open]")) {
+        menu.open = false;
+        menu.querySelector("summary").focus();
+    }
+    if (sidebar.classList.contains("settings-menu-open")) {
+        closeSettingsNavigation();
+        toggle.focus();
+    }
+}
+
+/** Keep sidebar visibility and focus aligned with menu and document events. */
+function bindMobileMenu({sidebar, mobileBar, toggle}) {
+    const viewport = window.matchMedia("(max-width: 640px)");
+    const controls = {sidebar, mobileBar, toggle, viewport};
+    toggle.onclick = () => {
+        const open = sidebar.classList.toggle("settings-menu-open");
+        toggle.setAttribute("aria-expanded", String(open));
+    };
+    viewport.addEventListener("change", event => { if (!event.matches) closeSettingsNavigation(); });
+    document.addEventListener("click", event => {
+        handleMobileLink(controls, event.target);
+        closeOutsideDisclosures(event.target);
+    });
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape") closeMenusWithEscape(sidebar, toggle);
+    });
+}
+
+/** Reflect the latest available build identity in the existing navigation warning. */
+function renderIntegrationVersion(status, detail, info) {
+    const mismatch = info?.status === "mismatch";
+    const integration = info?.integration;
+    const version = integration
+        ? (integration.version || "Unknown") + ": Build: " + (integration.build || "Development")
+        : null;
+    status.hidden = !mismatch;
+    if (detail) {
+        detail.hidden = !mismatch || !integration;
+        detail.textContent = version ? "Integration version: " + version : "";
+    }
+    status.title = version ? "Last observed integration: " + version : "No recent integration contact";
+}
+
+/** Clear only the warning when a current version read cannot be completed. */
+function hideIntegrationVersion(status, detail) {
+    status.hidden = true;
+    status.removeAttribute("title");
+    if (detail) detail.hidden = true;
+}
+
+/** Bind shared settings navigation once after the sidebar markup exists.
+ * Insert a mobile Menu bar and register document click and keydown listeners.
+ * Keep aria-controls and aria-expanded synchronized with sidebar visibility.
+ * Outside clicks dismiss navigation and open overflow disclosures. Escape closes
+ * disclosures first, then closes an open sidebar and restores focus to Menu.
+ * Leaving the mobile viewport clears its open state without moving focus.
+ * Leave page-specific editing and persistence to their existing owners.
+ */
+export function bindSettingsActions() {
+    let lastSession;
+    let pendingToken = "";
+    // A quick standalone connection can precede the optional module's submit listener.
+    const captureConnection = event => {
+        if (["connect", "overview-connect", "contract-connect"].includes(event.target.id)) pendingToken = event.target.querySelector('input[type="password"]')?.value || "";
+    };
+    document.addEventListener("submit", captureConnection, true);
+    const versionStatus = document.getElementById("integration-version-status");
+    const integrationDetail = document.getElementById("integration-version-detail");
+    const versionRefreshMilliseconds = 15000;
+    /** Show only a current version/build mismatch, clearing stale warnings after a failed read. */
+    async function refreshVersion() {
+        if (!versionStatus) return;
+        try {
+            const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+            const response = await sessionResponse(base);
+            if (!response.ok) throw new Error("Version status unavailable");
+            const session = await response.json();
+            lastSession = session;
+            await notifications?.refreshNotifications(session);
+            renderIntegrationVersion(versionStatus, integrationDetail, session.build_info);
+        } catch {
+            await notifications?.refreshNotifications();
+            hideIntegrationVersion(versionStatus, integrationDetail);
+        } finally { setTimeout(refreshVersion, versionRefreshMilliseconds); }
+    }
+    refreshVersion();
+    const controls = createMobileMenu();
+    import("./notifications.js").then(module => {
+        notifications = module;
+        module.bindNotifications(pendingToken);
+        pendingToken = "";
+        document.removeEventListener("submit", captureConnection, true);
+        module.refreshNotifications(lastSession);
+    }).catch(() => {
+        pendingToken = "";
+        document.removeEventListener("submit", captureConnection, true);
+        const status = document.createElement("p");
+        status.setAttribute("role", "status");
+        status.textContent = "Notifications could not be loaded. Reload this page to retry.";
+        controls.sidebar.append(status);
+        document.oepNotificationState = {payload: {notifications: []}, warning: status.textContent};
+        try {
+            const frame = parent !== window && parent.document.getElementById("workspace-content");
+            if (frame?.contentWindow === window) frame.dispatchEvent(new CustomEvent("oep-notifications", {detail: {source: document, ...document.oepNotificationState}}));
+        } catch { /* A standalone document keeps its recovery advice in its own navigation. */ }
+    });
+    bindMobileMenu(controls);
+}

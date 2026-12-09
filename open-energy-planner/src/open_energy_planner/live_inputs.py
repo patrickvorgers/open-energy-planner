@@ -1,0 +1,414 @@
+"""Coordinate selected observations and independent future inputs before planning."""
+
+import asyncio
+import logging
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from functools import cached_property
+from typing import Protocol
+
+from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
+from open_energy_planner.home_assistant.observations import (
+    BasisSource,
+    InputsUnavailable,
+    PlanningBasis,
+    SnapshotAssembler,
+    SourceConfiguration,
+)
+
+from .home_assistant.observed_trajectory import trajectory_deviates
+from .optimization.domain import Strategy
+from .planning import InputSnapshot, PlanningCoordinator
+from .planning_policy import FINE_INTERVAL_MINUTES
+
+REPLAN_BOUNDARY_MINUTES = 5
+BOUNDARY_START_WINDOW = timedelta(minutes=1)
+BOUNDARY_RETRY_REASONS = (
+    "stale_input",
+    "input_expired_during_solve",
+    "publication_inputs_expired",
+    EV_CONTROL_DEFERRED,
+    *EV_FALLBACK_REASONS,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _clock_boundary(now, minutes):
+    """Return the most recent UTC clock boundary at the given minute spacing."""
+    now = now.astimezone(UTC)
+    return now.replace(minute=now.minute // minutes * minutes, second=0, microsecond=0)
+
+
+class ObservationState(Protocol):
+    """Define persistence operations required for current-input invalidation and source changes."""
+
+    def invalidate_plan(self) -> None:
+        """Revoke the active plan pointer while retaining immutable archived plans."""
+        ...
+
+    def store_sources(self, configuration: SourceConfiguration) -> None:
+        """Atomically persist source replacement and invalidate the active plan pointer."""
+        ...
+
+
+@dataclass(frozen=True)
+class _PreparedObservation:
+    """Keep the original capture time, planning basis and prepared snapshot together."""
+
+    now: datetime
+    basis: PlanningBasis
+    snapshot: InputSnapshot
+
+    @cached_property
+    def versions(self):
+        """Identify every input that can request a new planning round."""
+        return (
+            self.basis.config_revision,
+            self.basis.forecast_version,
+            self.basis.price_version,
+            self.snapshot.appliance_revision,
+            self.snapshot.ev_revision,
+            self.snapshot.thermal_revision,
+        )
+
+
+class LiveInputs:
+    """Keep current observations and one pending replan flag until the next admitted round.
+
+    Archived plans retain exact input evidence. Pending deviations do not replace
+    the active calculation or retain an obsolete intermediate snapshot.
+    """
+
+    def __init__(
+        self,
+        planner: PlanningCoordinator,
+        repository: ObservationState,
+        basis_source: BasisSource | None = None,
+        clock=None,
+        *,
+        ev=None,
+    ):
+        """Coordinate current reports with a nonblocking future-input source and optional test clock."""
+        self.planner, self.repository, self.basis_source = planner, repository, basis_source
+        self.ev = ev
+        self.clock = clock or (lambda: datetime.now(UTC))
+        self.assembler = SnapshotAssembler()
+        self.configuration = None
+        self.report = None
+        self.current_snapshot = None
+        self.last_submission = None
+        self.last_basis = None
+        self.replan_requested = False
+        self.configuration_issue = lambda: None
+        self.requested_strategy = lambda: Strategy.COST
+        self.strategy_issue = lambda: None
+        self.prepare_snapshot = lambda snapshot, now: snapshot
+        self.command_authority_changed = lambda: None
+
+    @property
+    def prioritizing_first_plan(self):
+        """Report whether a submitted first calculation still owns the planner."""
+        return self.planner.busy and not self.planner.first_round_finished
+
+    def invalidate(self, reason):
+        """Revoke the current planning generation and persisted publication with a readiness reason."""
+        self.current_snapshot = None
+        if self.last_submission is not None:
+            self.replan_requested = True
+        self.planner.invalidate(reason)
+        self.repository.invalidate_plan()
+        self.command_authority_changed()
+
+    def configure(self, configuration):
+        # Do not install an unacknowledged revision or invalidate a still-valid plan
+        # when the adapter cannot commit the complete replacement.
+        """Persist source replacement before installing its revision and clearing old observations."""
+        self.repository.store_sources(configuration)
+        self.install_configuration(configuration)
+
+    def install_configuration(self, configuration):
+        """Install roles derived from already durable settings, without a second competing settings write."""
+        self.configuration = configuration
+        self.report = None
+        self.current_snapshot = None
+        self.last_basis = None
+        self.replan_requested = True
+        self.planner.invalidate("waiting_for_measurements")
+        self.repository.invalidate_plan()
+        self.command_authority_changed()
+        _LOGGER.info(
+            "Measurement configuration loaded (%d selected inputs). Waiting for a fresh Home Assistant capture before planning.",
+            len(configuration.bindings),
+        )
+
+    def receive(self, report):
+        """Accept a strictly newer capture and refresh readiness. Reject reordered reports."""
+        self._accept_report(report)
+        self.refresh()
+
+    async def receive_async(self, report):
+        """Accept a capture under the caller-held state lock and prepare it off-loop."""
+        self._accept_report(report)
+        await self.refresh_async()
+
+    def _accept_report(self, report):
+        """Reject reordered reports before replacing the current capture."""
+        if self.report is not None and report.captured_at <= self.report.captured_at:
+            raise ValueError("Observation reports must advance capture time")
+        first_capture = self.report is None
+        self.report = report
+        if first_capture:
+            _LOGGER.info(
+                "Home Assistant observation stream received (%d readings). Checking planning prerequisites.",
+                len(report.readings),
+            )
+
+    def refresh(self, *, force=False):
+        """Validate every capture and latch material changes for the scheduler."""
+        self._install(self._prepare(self._capture()), force=force)
+
+    async def run(self, lock, *, sleep=asyncio.sleep):
+        """Drive the live schedule independently of API traffic and provider polling."""
+        interval = timedelta(minutes=REPLAN_BOUNDARY_MINUTES)
+        boundary = self.clock()
+        while True:
+            boundary = (
+                _clock_boundary(max(boundary, self.clock()), REPLAN_BOUNDARY_MINUTES) + interval
+            )
+            now = await self._wait_until(boundary, sleep)
+            if self._periodic_round_due(now, boundary):
+                self.replan_requested = True
+            boundary = _clock_boundary(now, REPLAN_BOUNDARY_MINUTES)
+            if self.replan_requested and not self.planner.busy:
+                await self._refresh_at_boundary(lock, boundary)
+
+    async def _wait_until(self, boundary, sleep):
+        """Wait for the captured UTC boundary without assuming one sleep reaches it."""
+        while (now := self.clock()) < boundary:
+            await sleep((boundary - now).total_seconds())
+        return now
+
+    def _periodic_round_due(self, now, boundary):
+        """Latch quarter-hour rounds and retry eligible expired or deferred inputs."""
+        return (
+            _clock_boundary(now, FINE_INTERVAL_MINUTES) >= boundary
+            or self.planner.reason in BOUNDARY_RETRY_REASONS
+        )
+
+    async def _refresh_at_boundary(self, lock, boundary):
+        """Prepare only inside the admitted clock window after acquiring the app lock."""
+        async with lock:
+            if self.clock() >= boundary + BOUNDARY_START_WINDOW:
+                return
+            try:
+                await self.refresh_async(boundary=boundary)
+            except Exception:
+                _LOGGER.exception("Planning boundary refresh failed")
+
+    async def refresh_async(self, *, force=False, boundary=None):
+        """Prepare off-loop, draining cancellation before releasing the caller-held state lock.
+
+        Coordinator mutation and submission remain on the event loop. The state
+        lock protects the domain services borrowed by the preparation worker.
+        """
+        captured = self._capture()
+        worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
+        cancellation = None
+        while True:
+            try:
+                prepared = await asyncio.shield(worker)
+                break
+            except asyncio.CancelledError as error:
+                if worker.cancelled():
+                    raise
+                cancellation = error
+        if not self.planner.closed and (boundary is None or cancellation is None):
+            self._install(prepared, force=force, boundary=boundary)
+        if cancellation is not None:
+            raise cancellation
+
+    def _capture(self):
+        """Capture coherent nonblocking source views before yielding the event loop.
+
+        Price caches publish outside the application state lock. Their versions,
+        values and expiry must therefore be read on their owning loop, before
+        appliance preparation borrows the resulting immutable snapshot.
+        """
+        now = self.clock()
+        try:
+            issue = self.strategy_issue() or self.configuration_issue()
+            if issue:
+                raise InputsUnavailable(issue)
+            if self.configuration is None:
+                raise InputsUnavailable("sources_not_configured")
+            if self.report is None:
+                raise InputsUnavailable("waiting_for_measurements")
+            self.assembler.expiry(self.configuration, self.report, now)
+            basis = (
+                self.basis_source.current(self.configuration, now, report=self.report)
+                if self.basis_source
+                else None
+            )
+            snapshot = self.assembler.build(self.configuration, self.report, basis, now)
+            snapshot = replace(snapshot, strategy=self.requested_strategy())
+        except InputsUnavailable as error:
+            return error
+        return now, basis, snapshot
+
+    def _prepare(self, captured):
+        """Prepare appliances on the worker without reading event-loop-owned source caches.
+
+        The async caller retains the application state lock because appliance
+        services can update their readiness issues. Return an InputsUnavailable
+        value on missing prerequisites, otherwise a (now, basis, snapshot) tuple.
+        """
+        if isinstance(captured, InputsUnavailable):
+            return captured
+        now, basis, snapshot = captured
+        try:
+            prepared = self.prepare_snapshot(snapshot, now)
+            if self.ev is not None and self.ev.issue:
+                raise InputsUnavailable(self.ev.issue)
+            return now, basis, prepared
+        except InputsUnavailable as error:
+            return error
+
+    def _install(self, prepared, *, force, boundary=None):
+        """Recheck freshness and install completed preparation on the coordinator's thread."""
+        if isinstance(prepared, InputsUnavailable):
+            self.invalidate(str(prepared))
+            return
+        observation = _PreparedObservation(*prepared)
+        current = self._revalidate(observation.basis)
+        if current is None:
+            return
+        now, snapshot = observation.now, observation.snapshot
+        versions = observation.versions
+        self.current_snapshot = snapshot
+        elapsed = (now - self.last_submission).total_seconds() if self.last_submission else None
+        changes = self._ev_changes(snapshot, now)
+        regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
+        self.replan_requested = self._replan_needed(observation, regular, force, changes)
+        if not self._submission_due(force, boundary, current):
+            return
+        _, new_ev_sessions, stale_id = changes
+        reason = self._submission_reason(regular, force, new_ev_sessions, versions)
+        self._submit_prepared(observation, reason, elapsed)
+        if self.ev is not None:
+            self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
+            self.ev.accept_execution_deviations(now)
+
+    def _revalidate(self, basis):
+        """Check observation and forecast expiry again before installing completed preparation."""
+        try:
+            current = self.clock()
+            self.assembler.expiry(self.configuration, self.report, current)
+            if current >= basis.valid_until:
+                raise InputsUnavailable("forecast_or_prices_invalid")
+        except InputsUnavailable as error:
+            self.invalidate(str(error))
+            return None
+        return current
+
+    def _replan_needed(self, observation, regular, force, changes):
+        """Keep pending work and request a new round for admitted input or execution changes."""
+        if self.replan_requested or regular or force:
+            return True
+        ev_deviation, new_ev_sessions, _ = changes
+        return (
+            observation.versions != self.last_basis
+            or bool(new_ev_sessions)
+            or ev_deviation
+            or self.deviated(observation.snapshot, observation.now)
+        )
+
+    def _ev_changes(self, snapshot, now):
+        """Read EV departures from published execution and sessions unclaimed by an active round."""
+        published = getattr(self.planner, "published", None)
+        ev_deviation = bool(
+            self.ev is not None
+            and self.ev.execution_deviated(published[1] if published else {}, now)
+        )
+        active = getattr(self.planner, "active", None)
+        stale = active if getattr(self.planner, "reason", None) == "stale_input" else None
+        stale_id = stale.snapshot_id if stale is not None else None
+        new_ev_sessions = (
+            self.ev.unsubmitted_sessions(snapshot.problem, stale_id) if self.ev is not None else {}
+        )
+        return ev_deviation, new_ev_sessions, stale_id
+
+    def _submission_due(self, force, boundary, current):
+        """Admit idle first/forced rounds or pending work inside the current clock window."""
+        if boundary is None:
+            scheduled = self.last_submission is None
+        else:
+            scheduled = current < boundary + BOUNDARY_START_WINDOW and self.replan_requested
+        return not self.planner.busy and (force or scheduled)
+
+    def _submission_reason(self, regular, force, new_ev_sessions, versions):
+        """Describe the admitted round using the existing precedence for overlapping causes."""
+        changed = (
+            ", ".join(
+                label
+                for label, previous, current in zip(
+                    (
+                        "configuration",
+                        "demand/solar forecasts",
+                        "market prices",
+                        "appliance requests",
+                        "EV charging",
+                        "thermal storage",
+                    ),
+                    self.last_basis,
+                    versions,
+                    strict=True,
+                )
+                if previous != current
+            )
+            if self.last_basis is not None
+            else ""
+        )
+        if regular:
+            return "a new quarter-hour started"
+        if force:
+            return "an explicit settings or user request"
+        if self.last_submission is None:
+            return "all required inputs are ready"
+        if new_ev_sessions:
+            return "a new EV session is ready to plan"
+        if changed:
+            return f"updated {changed}"
+        return "pending measurement or publication updates"
+
+    def _submit_prepared(self, observation, reason, elapsed):
+        """Log and latch the exact prepared evidence before handing it to the coordinator."""
+        snapshot, versions = observation.snapshot, observation.versions
+        _LOGGER.info(
+            "Planning requested: %s. %s",
+            reason,
+            f"Previous round was {elapsed:.0f} seconds ago."
+            if elapsed is not None
+            else "This is the first ready request.",
+        )
+        _LOGGER.debug(
+            "Planning input snapshot %s. Measurement version: %s. Future input versions: %s.",
+            snapshot.snapshot_id,
+            snapshot.measurement_version,
+            versions,
+        )
+        self.last_submission, self.last_basis = observation.now, versions
+        self.replan_requested = False
+        self.planner.submit(snapshot)
+
+    def deviated(self, snapshot, now):
+        """Compare grid power and device state with the active published trajectory.
+
+        A 1 kW grid difference, five percentage points of battery or EV capacity,
+        or a 2 °C temperature difference requests a throttled round. Expected
+        storage is interpolated within the active interval.
+        """
+        published = getattr(self.planner, "published", None)
+        if not published:
+            return False
+        return trajectory_deviates(published, snapshot, self.report, now)

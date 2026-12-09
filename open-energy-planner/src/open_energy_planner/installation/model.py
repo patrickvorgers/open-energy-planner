@@ -1,0 +1,603 @@
+"""Immutable installation settings and solver-neutral multi-inverter planning contracts."""
+
+import re
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta
+
+from open_energy_planner.appliances.cycles.model import ApplianceWork
+from open_energy_planner.appliances.ev.model import EVFlow, EVWork
+from open_energy_planner.appliances.thermal.model import (
+    ThermalFlow,
+    ThermalWork,
+)
+from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR
+from open_energy_planner.solar.calculation.model import SolarInverter, identity, number, version
+
+from ..appliances.ev.ere import BookingCredit
+from ..optimization.domain import Battery, Costs, Interval, nonnegative
+from ..optimization.export_bonus import ExportBonus
+from .calibration import (
+    DEFAULT_CALIBRATION_HOLD_HOURS,
+    DEFAULT_CALIBRATION_INTERVAL_DAYS,
+    MAX_CALIBRATION_HOLD_HOURS,
+    MAX_CALIBRATION_INTERVAL_DAYS,
+    MIN_CALIBRATION_HOLD_HOURS,
+)
+from .valuation import TerminalValuation
+
+DEFAULT_MINIMUM_SOC_PERCENT = 10
+DEFAULT_CELL_EFFICIENCY = 0.95
+MIN_POSITIVE_BATTERY_SETTING = 1e-06
+MAX_BATTERY_NUMERIC_SETTING = 1000000.0
+MAX_DEVICE_POWER_W = 10000000.0
+MAX_EXPORT_BONUSES = 8
+
+
+def _aware_datetime(value):
+    """Recognize timestamps that can be compared on the installation timeline."""
+    return isinstance(value, datetime) and value.utcoffset() is not None
+
+
+def _is_sensor_entity(entity):
+    """Recognize the exact sensor ID form used for explicit measurement bindings."""
+    return isinstance(entity, str) and re.fullmatch(r"sensor\.[a-z0-9_]+", entity) is not None
+
+
+def _omit_default_battery_settings(battery):
+    """Keep the persisted shape and identity of settings predating optional capabilities."""
+    if battery["energy_entity"] is None:
+        del battery["energy_entity"]
+    if battery["charge_energy_entity"] is None:
+        del battery["charge_energy_entity"]
+    if not battery["can_follow_grid"]:
+        del battery["can_follow_grid"]
+    if not battery["recover_reserve"]:
+        del battery["recover_reserve"]
+    if (
+        not battery["calibration_enabled"]
+        and battery["calibration_interval_days"] == DEFAULT_CALIBRATION_INTERVAL_DAYS
+        and battery["calibration_hold_hours"] == DEFAULT_CALIBRATION_HOLD_HOURS
+    ):
+        del battery["calibration_enabled"]
+        del battery["calibration_interval_days"]
+        del battery["calibration_hold_hours"]
+
+
+@dataclass(frozen=True)
+class InstalledBattery:
+    """Define terminal ratings, sensors and converter connection for one battery.
+
+    Energies are kWh. Wear is contract currency per internal kWh discharged.
+    """
+
+    device_id: str
+    inverter_id: str
+    soc_entity: str
+    power_entity: str
+    capacity_kwh: float
+    charge_limit_w: float
+    discharge_limit_w: float
+    minimum_soc: float = DEFAULT_MINIMUM_SOC_PERCENT
+    charge_efficiency: float = DEFAULT_CELL_EFFICIENCY
+    discharge_efficiency: float = DEFAULT_CELL_EFFICIENCY
+    wear_cost_per_kwh: float = 0
+    power_inverted: bool = False
+    dc_efficiency: float = 1
+    can_follow_grid: bool = False
+    energy_entity: str | None = None
+    charge_energy_entity: str | None = None
+    recover_reserve: bool = False
+    calibration_enabled: bool = False
+    calibration_interval_days: int = DEFAULT_CALIBRATION_INTERVAL_DAYS
+    calibration_hold_hours: float = DEFAULT_CALIBRATION_HOLD_HOURS
+
+    def __post_init__(self):
+        """Validate finite terminal ratings and keep investment-related wear disabled by default."""
+        identity(self.device_id)
+        identity(self.inverter_id)
+        self._validate_measurement_bindings()
+        self._normalize_ratings()
+        if type(self.power_inverted) is not bool:
+            raise TypeError("Power inversion must be boolean")
+        if type(self.can_follow_grid) is not bool:
+            raise TypeError("Grid-following permission must be boolean")
+        if type(self.recover_reserve) is not bool:
+            raise TypeError("Reserve recovery must be boolean")
+        self._validate_calibration()
+        self.state(self.minimum_soc)
+
+    def _validate_measurement_bindings(self):
+        """Require distinct Energy meter roles and actual sensor bindings."""
+        for energy_entity in (self.energy_entity, self.charge_energy_entity):
+            if energy_entity is not None and not _is_sensor_entity(energy_entity):
+                raise ValueError("Battery Energy association requires a sensor")
+        if (
+            self.charge_energy_entity is not None
+            and self.charge_energy_entity == self.energy_entity
+        ):
+            raise ValueError("Battery charge and discharge meters must differ")
+        for entity in (self.soc_entity, self.power_entity):
+            if not _is_sensor_entity(entity):
+                raise ValueError("Battery measurements require sensors")
+
+    def _normalize_ratings(self):
+        """Keep terminal limits, efficiencies and reserve finite in their original units."""
+        number(self.minimum_soc, 0, FULL_SOC_PERCENT)
+        for name, lower, upper in (
+            ("capacity_kwh", MIN_POSITIVE_BATTERY_SETTING, MAX_BATTERY_NUMERIC_SETTING),
+            ("charge_limit_w", 0, MAX_DEVICE_POWER_W),
+            ("discharge_limit_w", 0, MAX_DEVICE_POWER_W),
+            ("charge_efficiency", MIN_POSITIVE_BATTERY_SETTING, 1),
+            ("discharge_efficiency", MIN_POSITIVE_BATTERY_SETTING, 1),
+            ("wear_cost_per_kwh", 0, MAX_BATTERY_NUMERIC_SETTING),
+            ("minimum_soc", 0, FULL_SOC_PERCENT),
+            ("dc_efficiency", MIN_POSITIVE_BATTERY_SETTING, 1),
+        ):
+            number(getattr(self, name), lower, upper)
+            object.__setattr__(self, name, float(getattr(self, name)))
+
+    def _validate_calibration(self):
+        """Check the optional schedule and ensure an enabled battery can charge."""
+        if type(self.calibration_enabled) is not bool:
+            raise TypeError("Calibration permission must be boolean")
+        if (
+            type(self.calibration_interval_days) is not int
+            or not 1 <= self.calibration_interval_days <= MAX_CALIBRATION_INTERVAL_DAYS
+        ):
+            raise ValueError("Calibration interval must be between 1 and 180 whole days")
+        number(self.calibration_hold_hours, MIN_CALIBRATION_HOLD_HOURS, MAX_CALIBRATION_HOLD_HOURS)
+        object.__setattr__(self, "calibration_hold_hours", float(self.calibration_hold_hours))
+        if self.calibration_enabled and not self.charge_limit_w:
+            raise ValueError("Calibration requires charging capability")
+
+    def state(self, soc):
+        """Retain measured energy below reserve. The model forbids further discharge and owns recovery timing."""
+        number(soc, 0, FULL_SOC_PERCENT)
+        return Battery(
+            self.capacity_kwh,
+            self.capacity_kwh * soc / FULL_SOC_PERCENT,
+            self.capacity_kwh * self.minimum_soc / FULL_SOC_PERCENT,
+            self.charge_limit_w,
+            self.discharge_limit_w,
+            self.charge_efficiency,
+            self.discharge_efficiency,
+            self.wear_cost_per_kwh,
+            self.recover_reserve,
+        )
+
+
+@dataclass(frozen=True)
+class Installation:
+    """One grid with optional independent batteries. PV definitions remain owned by solar configuration."""
+
+    grid_power_entity: str
+    import_limit_w: float
+    export_limit_w: float
+    inverters: tuple[SolarInverter, ...] = ()
+    batteries: tuple[InstalledBattery, ...] = ()
+    grid_power_inverted: bool = False
+    grid_export_entity: str | None = None
+    additional_grid_power_entities: tuple[str, ...] = ()
+    additional_grid_export_entities: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        """Reject ambiguous shared converters, duplicated sensors and invented connection limits."""
+        number(self.import_limit_w, 0, MAX_DEVICE_POWER_W)
+        number(self.export_limit_w, 0, MAX_DEVICE_POWER_W)
+        object.__setattr__(self, "import_limit_w", float(self.import_limit_w))
+        object.__setattr__(self, "export_limit_w", float(self.export_limit_w))
+        if not isinstance(self.grid_power_entity, str) or not self.grid_power_entity.startswith(
+            "sensor."
+        ):
+            raise ValueError("Grid power sensor required")
+        if type(self.grid_power_inverted) is not bool:
+            raise TypeError("Grid inversion must be boolean")
+        if not isinstance(self.inverters, tuple) or not isinstance(self.batteries, tuple):
+            raise TypeError("Installation collections must be immutable")
+        inverter_ids = {inverter.inverter_id for inverter in self.inverters}
+        if len(inverter_ids) != len(self.inverters) or len(
+            {battery_item.device_id for battery_item in self.batteries}
+        ) != len(self.batteries):
+            raise ValueError("Duplicate installation identity")
+        self._validate_measurement_roles(inverter_ids)
+
+    def _validate_measurement_roles(self, inverter_ids):
+        """Join grid and battery measurements after the topology identities are known."""
+        entities = self._grid_measurement_entities()
+        for battery in self.batteries:
+            if battery.inverter_id not in inverter_ids:
+                raise ValueError("Battery inverter reference missing")
+            entities.extend((battery.soc_entity, battery.power_entity))
+        if len(set(entities)) != len(entities):
+            raise ValueError("Measurement roles must be disjoint")
+
+    def _grid_measurement_entities(self):
+        """Validate the remaining grid bindings and return the distinct roles to compare."""
+        if not isinstance(self.additional_grid_power_entities, tuple):
+            raise TypeError("Invalid additional grid power sensors")
+        if not all(map(_is_sensor_entity, self.additional_grid_power_entities)):
+            raise ValueError("Grid measurements require sensors")
+        if not isinstance(self.additional_grid_export_entities, tuple) or not all(
+            map(_is_sensor_entity, self.additional_grid_export_entities)
+        ):
+            raise ValueError("Invalid additional grid export sensors")
+        export_meter = self._grid_export_meter()
+        entities = [
+            self.grid_power_entity,
+            *self.additional_grid_power_entities,
+            *self.additional_grid_export_entities,
+        ]
+        if export_meter is not None:
+            entities.append(export_meter)
+        return entities
+
+    def _grid_export_meter(self):
+        """Require a primary cumulative energy sensor when export meters are configured."""
+        entity = self.grid_export_entity
+        if entity is None:
+            if self.additional_grid_export_entities:
+                raise ValueError("Grid export requires its first cumulative meter")
+        elif not _is_sensor_entity(entity):
+            raise ValueError("Grid export requires an energy sensor")
+        return entity
+
+    @property
+    def version(self):
+        """Bind measurements, settings and plans to the exact installation definition."""
+        return version(self.record())
+
+    def record(self):
+        """Keep existing immutable configuration hashes unchanged when the new capability is absent."""
+        data = asdict(self)
+        data["additional_grid_power_entities"] = list(self.additional_grid_power_entities)
+        data["additional_grid_export_entities"] = list(self.additional_grid_export_entities)
+        if not data["additional_grid_export_entities"]:
+            data.pop("additional_grid_export_entities")
+        if not data["additional_grid_power_entities"]:
+            data.pop("additional_grid_power_entities")
+        for battery in data["batteries"]:
+            _omit_default_battery_settings(battery)
+        return data
+
+
+@dataclass(frozen=True)
+class PVUnit:
+    """One source's control permission and converter, separate from its interval DC forecast."""
+
+    source_id: str
+    inverter_id: str
+    can_curtail: bool
+
+    def __post_init__(self):
+        """Require stable source/converter IDs and an explicit boolean control permission."""
+        identity(self.source_id)
+        identity(self.inverter_id)
+        if type(self.can_curtail) is not bool:
+            raise TypeError("Curtailment permission must be boolean")
+
+
+@dataclass(frozen=True)
+class BatteryState:
+    """Bind independent battery state to one physical inverter without aggregating SoC."""
+
+    device_id: str
+    inverter_id: str
+    battery: Battery
+    dc_efficiency: float = 1
+    can_follow_grid: bool = False
+    calibration_charge: bool = False
+    calibration_hold_until: datetime | None = None
+    calibration_hold_hours: float | None = None
+    calibration_due_at: datetime | None = None
+    calibration_earliest_at: datetime | None = None
+
+    def __post_init__(self):
+        """Keep each battery's measured state typed and independently identified."""
+        identity(self.device_id)
+        identity(self.inverter_id)
+        if not isinstance(self.battery, Battery):
+            raise TypeError("Validated battery state required")
+        number(self.dc_efficiency, MIN_POSITIVE_BATTERY_SETTING, 1)
+        if type(self.can_follow_grid) is not bool:
+            raise TypeError("Grid-following permission must be boolean")
+        self._validate_calibration()
+
+    def _validate_calibration(self):
+        """Check frozen calibration state and keep both completion bounds aware."""
+        if type(self.calibration_charge) is not bool:
+            raise TypeError("Calibration charge must be boolean")
+        if self.calibration_hold_until is not None and not _aware_datetime(
+            self.calibration_hold_until
+        ):
+            raise ValueError("Calibration hold requires an aware deadline")
+        if self.calibration_hold_hours is not None:
+            number(
+                self.calibration_hold_hours, MIN_CALIBRATION_HOLD_HOURS, MAX_CALIBRATION_HOLD_HOURS
+            )
+        for bound in (self.calibration_due_at, self.calibration_earliest_at):
+            if bound is not None and not _aware_datetime(bound):
+                raise ValueError("Calibration completion bounds require aware times")
+        self._validate_calibration_window()
+
+    def _validate_calibration_window(self):
+        """Check that the configured charging window can complete in chronological order."""
+        due = self.calibration_due_at
+        earliest = self.calibration_earliest_at
+        if due is not None and (not self.calibration_charge or self.calibration_hold_hours is None):
+            raise ValueError("Scheduled calibration requires a charging window and duration")
+        if earliest is not None and (due is None or earliest > due):
+            raise ValueError("Calibration requires an ordered completion window")
+
+
+def shared_inverter_ids(batteries, pv_sources):
+    """Return the converters connected to both battery storage and PV."""
+    return {battery.inverter_id for battery in batteries} & {
+        source.inverter_id for source in pv_sources
+    }
+
+
+def _validate_device_work(
+    work: tuple, work_type: type, identity_fields: tuple[str, ...], error_message: str
+) -> None:
+    """Require a typed immutable collection with each dispatch identity used only once."""
+    if not isinstance(work, tuple) or any(not isinstance(item, work_type) for item in work):
+        raise ValueError(error_message)
+    for field in identity_fields:
+        if len({getattr(item, field) for item in work}) != len(work):
+            raise ValueError(error_message)
+
+
+@dataclass(frozen=True)
+class InstallationProblem:
+    """A common AC bus with local DC buses. Every converter and battery retains its own hard limits."""
+
+    intervals: tuple[Interval, ...]
+    inverters: tuple[SolarInverter, ...]
+    batteries: tuple[BatteryState, ...]
+    pv_sources: tuple[PVUnit, ...]
+    grid_import_limit_w: float
+    grid_export_limit_w: float
+    export_bonuses: tuple[ExportBonus, ...] = ()
+    terminal_valuations: tuple[TerminalValuation, ...] = ()
+    appliances: tuple[ApplianceWork, ...] = ()
+    ev_work: tuple[EVWork, ...] = ()
+    reserve_checkpoints: tuple[datetime, ...] = ()
+    thermal_work: tuple[ThermalWork, ...] = ()
+    ere_credits: tuple[BookingCredit, ...] = ()
+
+    def __post_init__(self):
+        """Validate immutable installation structure, limits and aligned billing inputs.
+
+        Intervals form a nonempty tuple contiguous in absolute time. Interval and
+        physical value objects are assumed to have passed their own validation.
+        Grid import/export limits are finite nonnegative watts. Export bonuses
+        form a tuple bounded by MAX_EXPORT_BONUSES, containing ExportBonus rules
+        with unique IDs and one rate per interval. Each rule owns validation of
+        its caps, periods and initial export counter.
+
+        Physical collections are tuples with unique inverter identities, resolved
+        inverter references and unambiguous battery/PV command IDs. Every interval
+        supplies exactly the declared PV source quantities. Shared PV/battery
+        converters require hybrid capability. Work tuples enforce their respective
+        type and identity constraints, including interval-aligned thermal
+        demand. Reserve checkpoints are unique ordered timezone-aware interval
+        ends. Optional terminal valuations match all batteries, configured reserves
+        and usable capacity. Validation builds no native model or persistent state.
+
+        Raises:
+            ValueError: Interval coverage, grid bounds, bonus shape/alignment/IDs,
+                work collections, reserve checkpoints, physical links, PV quantities
+                or terminal valuation coverage/bounds violate these contracts.
+            TypeError: Physical collections or terminal valuations are not tuples,
+                a terminal valuation has the wrong type, or a grid limit is not numeric.
+        """
+        if not isinstance(self.intervals, tuple) or not self.intervals:
+            raise ValueError("At least one immutable interval is required")
+        self._validate_export_bonuses()
+        self._validate_time_and_grid_limits()
+        self._validate_work()
+        self._validate_topology()
+
+    def _validate_export_bonuses(self):
+        """Keep immutable bonus rules unique and aligned to the billing intervals."""
+        if (
+            not isinstance(self.export_bonuses, tuple)
+            or len(self.export_bonuses) > MAX_EXPORT_BONUSES
+        ):
+            raise ValueError("At most eight immutable export bonus rules are supported")
+        if any(
+            not isinstance(rule, ExportBonus) or len(rule.rates) != len(self.intervals)
+            for rule in self.export_bonuses
+        ):
+            raise ValueError("Export bonuses require aligned billing segments")
+        if len({rule.rule_id for rule in self.export_bonuses}) != len(self.export_bonuses):
+            raise ValueError("Duplicate export bonus rule")
+
+    def _validate_time_and_grid_limits(self):
+        """Require contiguous time coverage and finite nonnegative grid limits in watts."""
+        for left, right in zip(self.intervals[:-1], self.intervals[1:], strict=True):
+            if left.start + timedelta(hours=left.duration_h) != right.start:
+                raise ValueError("Intervals must be contiguous in absolute time")
+        for name in ("grid_import_limit_w", "grid_export_limit_w"):
+            nonnegative(name, getattr(self, name))
+
+    def _validate_topology(self):
+        """Validate converter membership before checking battery and PV relationships."""
+        if not all(
+            isinstance(values, tuple)
+            for values in (self.inverters, self.batteries, self.pv_sources)
+        ):
+            raise TypeError("Physical collections must be immutable")
+        inverter_ids = {inverter.inverter_id for inverter in self.inverters}
+        if len(inverter_ids) != len(self.inverters) or any(
+            connected_device.inverter_id not in inverter_ids
+            for connected_device in (*self.batteries, *self.pv_sources)
+        ):
+            raise ValueError("Invalid physical inverter links")
+        battery_states = {state.device_id: state for state in self.batteries}
+        if len(battery_states) != len(self.batteries):
+            raise ValueError("Duplicate battery state")
+        self._validate_terminal_valuations(battery_states)
+        self._validate_pv_sources(battery_states.keys())
+        self._validate_shared_inverters()
+
+    def _validate_terminal_valuations(self, battery_states):
+        """Match optional terminal curves by battery identity, reserve and usable capacity."""
+        curves = self._immutable_terminal_valuations()
+        if not curves:
+            return
+        error_message = "Terminal valuations must match all batteries and reserves"
+        if (
+            len(curves) != len(battery_states)
+            or {curve.device_id for curve in curves} != battery_states.keys()
+        ):
+            raise ValueError(error_message)
+        for curve in curves:
+            battery = battery_states[curve.device_id].battery
+            if (
+                curve.reserve_kwh != battery.minimum_kwh
+                or curve.usable_kwh > battery.capacity_kwh - battery.minimum_kwh
+            ):
+                raise ValueError(error_message)
+
+    def _immutable_terminal_valuations(self):
+        """Admit only immutable terminal curve records before matching physical batteries."""
+        curves = self.terminal_valuations
+        if not isinstance(curves, tuple):
+            raise TypeError("Immutable terminal valuations required")
+        if not all(isinstance(curve, TerminalValuation) for curve in curves):
+            raise TypeError("Immutable terminal valuations required")
+        return curves
+
+    def _validate_pv_sources(self, battery_ids):
+        """Keep command identities distinct and require every declared PV quantity per interval."""
+        source_ids = {source.source_id for source in self.pv_sources}
+        if len(source_ids) != len(self.pv_sources) or source_ids & battery_ids:
+            raise ValueError("Ambiguous command identities")
+        for step in self.intervals:
+            if set(dict(step.pv_sources)) != source_ids or len(step.pv_sources) != len(source_ids):
+                raise ValueError("Per-source PV quantities required")
+
+    def _validate_shared_inverters(self):
+        """Require hybrid capability where PV and batteries share an inverter."""
+        shared = shared_inverter_ids(self.batteries, self.pv_sources)
+        if any(
+            not inverter.hybrid and inverter.inverter_id in shared for inverter in self.inverters
+        ):
+            raise ValueError("PV and battery sharing requires a hybrid inverter")
+
+    def _validate_work(self):
+        """Validate device work uniqueness and reserve checkpoints against the original intervals."""
+        interval_ends = {step.start + timedelta(hours=step.duration_h) for step in self.intervals}
+        self._validate_thermal_work()
+        self._validate_reserve_checkpoints(interval_ends)
+        _validate_device_work(
+            self.ev_work,
+            EVWork,
+            ("session_id", "point_id", "vehicle_id"),
+            "Invalid or multiply connected EV work",
+        )
+        _validate_device_work(
+            self.appliances,
+            ApplianceWork,
+            ("task_id", "entity_id"),
+            "Invalid or overlapping appliance work",
+        )
+
+    def _validate_thermal_work(self):
+        """Require one work item per heat store and interval-aligned demand and ambient data."""
+        error_message = "Invalid thermal storage work"
+        _validate_device_work(self.thermal_work, ThermalWork, ("device_id",), error_message)
+        interval_count = len(self.intervals)
+        if any(len(work.demand_kwh) != interval_count for work in self.thermal_work):
+            raise ValueError(error_message)
+        if any(
+            work.ambient_profile_c and len(work.ambient_profile_c) != interval_count
+            for work in self.thermal_work
+        ):
+            raise ValueError(error_message)
+
+    def _validate_reserve_checkpoints(self, interval_ends):
+        """Keep only unique ordered aware reserve checkpoints at interval ends."""
+        error_message = "Invalid original reserve checkpoints"
+        if not isinstance(self.reserve_checkpoints, tuple) or any(
+            not _aware_datetime(checkpoint) or checkpoint not in interval_ends
+            for checkpoint in self.reserve_checkpoints
+        ):
+            raise ValueError(error_message)
+        if tuple(sorted(set(self.reserve_checkpoints))) != self.reserve_checkpoints:
+            raise ValueError(error_message)
+
+
+@dataclass(frozen=True)
+class BatteryFlow:
+    """Charge/discharge at the DC battery terminals and final internal stored energy, all in kWh."""
+
+    device_id: str
+    charge_kwh: float
+    discharge_kwh: float
+    end_kwh: float
+
+
+@dataclass(frozen=True)
+class InverterFlow:
+    """AC import/export at one converter. Clipping is physical saturation rather than a curtailment command."""
+
+    inverter_id: str
+    import_kwh: float
+    export_kwh: float
+    clipping: bool
+
+
+@dataclass(frozen=True)
+class PVFlow:
+    """A source's used DC energy and explicit on/off command permission outcome."""
+
+    source_id: str
+    used_kwh: float
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class InstallationFlow:
+    """One AC-balanced interval with per-device physical evidence."""
+
+    grid_import: float
+    grid_export: float
+    batteries: tuple[BatteryFlow, ...]
+    inverters: tuple[InverterFlow, ...]
+    solar: tuple[PVFlow, ...]
+    ev: tuple[EVFlow, ...] = ()
+    thermal: tuple[ThermalFlow, ...] = ()
+
+
+@dataclass(frozen=True)
+class InstallationPlan:
+    """Retain physical outcomes and independently checkable financial totals.
+
+    For scheduled batteries, calibration_starts=None lets legacy candidates infer
+    holds from their flows. An empty tuple means the solver selected no holds.
+    Otherwise each pair gives a battery ID and a zero-based control start
+    index into the problem's intervals.
+    """
+
+    flows: tuple[InstallationFlow, ...]
+    costs: Costs
+    export_bonus_results: tuple = ()
+    appliance_starts: tuple[tuple[str, object], ...] = ()
+    ere_timing: tuple[tuple[str, str], ...] = ()
+    calibration_starts: tuple[tuple[str, int], ...] | None = None
+
+
+def slice_interval(step, start, end):
+    """Scale every forecast energy at the interval's declared mean rate when billing/time boundaries split it."""
+    duration = (end - start).total_seconds() / SECONDS_PER_HOUR
+    fraction = duration / step.duration_h
+    return replace(
+        step,
+        start=start,
+        duration_h=duration,
+        load_kwh=step.load_kwh * fraction,
+        pv_kwh=step.pv_kwh * fraction,
+        pv_sources=tuple((key, value * fraction) for key, value in step.pv_sources),
+    )

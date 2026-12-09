@@ -1,0 +1,965 @@
+"""Application planning use case: immutable inputs, independent checks, publication gate."""
+
+import asyncio
+import hashlib
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime, timedelta
+from math import isfinite
+from time import monotonic
+from typing import Protocol
+
+from open_energy_planner.appliances.ev.fallback import (
+    EV_CONTROL_DEFERRED,
+    EV_SERVICE_UNPROVEN,
+    EVFallbackAttempt,
+    uncontrolled_snapshot,
+)
+from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE
+from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.optimization.calculation.consumption import (
+    CONSUMPTION_PRIORITY_TOLERANCE_KWH,
+    CONSUMPTION_VALIDATION_TOLERANCE_KWH,
+    evaluate_consumption,
+)
+
+from .installation.model import InstallationProblem
+from .installation.validation import DEFAULT_VALIDATION_TOLERANCE, validate
+from .optimization.domain import SolveResult, Status, Strategy
+from .runtime.diagnostics.logging import failure_trace, owned_validation_message
+from .runtime.diagnostics.planning_notifications import explain_planning_problem
+
+_LOGGER = logging.getLogger(__name__)
+
+# Fixed reasons from independent installation/EV/thermal validation and command mapping.
+VALIDATION_MESSAGES = (
+    "Controlled household components overlap",
+    "Household component balance differs",
+    "Household component coverage missing",
+    "Household component identities overlap",
+    "Household component replacement differs",
+    "AC conservation",
+    "Appliance start identities",
+    "Appliance time window",
+    "Aware appliance start",
+    "Battery calibration discharge requires a complete planned hold",
+    "Battery calibration forbids active discharge",
+    "Battery identities",
+    "Battery reserve",
+    "Battery terminal bounds",
+    "Bonus result shape",
+    "Bonus settlement",
+    "Calibration charge must follow its whole-watt request until full",
+    "Clipping requires saturated AC output",
+    "Clipping requires saturated storage acceptance",
+    "Committed appliance disappeared",
+    "Committed appliance start changed",
+    "Control group command changed",
+    "Converter bounds",
+    "DC conservation",
+    "Disabled PV produces",
+    "EV AC energy",
+    "EV command group",
+    "EV conversion energy",
+    "EV finite nonnegative charge",
+    "EV fixed power",
+    "EV identities",
+    "EV interrupted command group",
+    "EV minimum power",
+    "EV multiple partial stops",
+    "EV partial stop",
+    "EV power limit",
+    "EV target overcharge",
+    "EV time window",
+    "Financial totals",
+    "Finite battery energy",
+    "Fractional device command",
+    "Grid bound",
+    "Grid direction",
+    "Installation plan shape",
+    "Inverter identities",
+    "Missing bonus evidence",
+    "PV and battery command identities collide",
+    "PV available energy",
+    "PV control permission",
+    "PV identities",
+    "Stored energy conservation",
+    "Thermal AC energy",
+    "Thermal command identity collides with another device",
+    "Thermal finite physical evidence",
+    "Thermal fixed heater power",
+    "Thermal heat balance",
+    "Thermal heating before readiness",
+    "Thermal heating before state admission",
+    "Thermal identities",
+    "Thermal physical bounds",
+    "Thermal physical shortfall",
+    "Thermal quarter control",
+    "Thermal refined control interval",
+    "Thermal unmet draw before state admission",
+    "Thermal unmet draw requires exhausted heat",
+    "Undeclared PV clipping",
+    "Whole-watt calibration charge limit",
+    "Whole-watt command",
+)
+
+
+def encode(value):
+    """Encode aware snapshot datetimes as ISO strings. Reject unsupported JSON values."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    raise TypeError(f"Unsupported snapshot value: {type(value).__name__}")
+
+
+@dataclass(frozen=True)
+class InputSnapshot:
+    """Freeze physical inputs, strategy, source versions and evidence for one round.
+
+    ``maximum_input_age_s`` bounds measurement admission during calculation.
+    ``future_valid_until`` is an optional timezone-aware instant (not necessarily
+    UTC) that independently limits published command validity to actual forecast
+    or provider expiry. When None, plan end and ``command_deadline`` determine
+    that bound. It does not extend measurement admission age.
+    """
+
+    snapshot_id: str
+    config_revision: str
+    measured_at: datetime
+    measurement_version: str
+    forecast_version: str
+    price_version: str
+    problem: InstallationProblem
+    strategy: str = "minimize cost"
+    maximum_input_age_s: float = SECONDS_PER_MINUTE
+    source: str = "synthetic"
+    measurement_evidence: tuple = ()
+    source_configuration: tuple = ()
+    measurement_issues: tuple = ()
+    contract_version: str | None = None
+    tariff_evidence: tuple = ()
+    bonus_evidence: tuple = ()
+    site_location: SiteLocation | None = None
+    demand_evidence: tuple = ()
+    solar_evidence: tuple = ()
+    future_valid_until: datetime | None = None
+    appliance_revision: str | None = None
+    appliance_evidence: tuple = ()
+    load_components: tuple = ()
+    ev_revision: str | None = None
+    ev_evidence: tuple = ()
+    ev_connections: tuple = ()
+    ev_power_bounds: tuple[tuple[str, float], ...] = ()
+    thermal_revision: str | None = None
+    thermal_evidence: tuple = ()
+
+    def __post_init__(self):
+        """Require explicit versions, aware time, a domain problem and a positive age bound."""
+        if self.future_valid_until is not None and self.future_valid_until.utcoffset() is None:
+            raise ValueError("Future input expiry requires a timezone")
+        if self.measured_at.utcoffset() is None:
+            raise ValueError("Snapshot timestamp requires a timezone")
+        self._validate_version_references()
+        if not isinstance(self.problem, InstallationProblem) or not isinstance(
+            self.problem.intervals, tuple
+        ):
+            raise ValueError("A frozen installation input snapshot is required")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
+        if not isfinite(self.maximum_input_age_s) or self.maximum_input_age_s <= 0:
+            raise ValueError("Snapshot age bound must be finite and positive")
+
+    def _validate_version_references(self):
+        """Keep all required input versions explicit before solving."""
+        for revision in (
+            self.snapshot_id,
+            self.config_revision,
+            self.measurement_version,
+            self.forecast_version,
+            self.price_version,
+        ):
+            if not isinstance(revision, str) or not revision:
+                raise ValueError("Snapshot version references must be explicit")
+
+    def record(self):
+        """Return a detached JSON-compatible representation without mutating the original snapshot."""
+        return json.loads(json.dumps(asdict(self), default=encode, allow_nan=False))
+
+    @property
+    def digest(self):
+        """Hash the canonical snapshot record to identify its exact planning inputs."""
+        body = json.dumps(self.record(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(body.encode()).hexdigest()
+
+    def current_at(self, now):
+        """Require fresh measurements and a live candidate's first transfer interval still usable.
+
+        Later steps assume the first planned energy transfer occurred. Reject a live
+        candidate that finishes after that interval, without shortening an already
+        accepted plan's command validity to its first step.
+        """
+        first = self.problem.intervals[0]
+        return 0 <= (now - self.measured_at).total_seconds() < self.maximum_input_age_s and (
+            self.source != "home_assistant" or now < first.start + timedelta(hours=first.duration_h)
+        )
+
+
+class Solver(Protocol):
+    """Define asynchronous solving without leaking native solver objects into orchestration."""
+
+    async def solve(self, problem: InstallationProblem, *, strategy=Strategy.COST) -> SolveResult:
+        """Solve asynchronously using the requested strategy, defaulting to cost.
+
+        Non-cost implementations must accept the strategy keyword. The service
+        omits it on the cost path to retain existing cost-only test adapters.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class PlanningOutcome:
+    """Pair a complete validated wire document, if any, with an explicit calculation reason.
+
+    ``result`` retains the solver outcome for calculation history. It is None
+    when no solver ran or no result returned. It can remain present after a
+    candidate is rejected or its inputs expire, while ``document`` is None.
+    """
+
+    document: dict | None
+    reason: str
+    result: SolveResult | None = None
+    fallback_snapshot: InputSnapshot | None = None
+    ev_fallback_attempt: EVFallbackAttempt | None = None
+
+    @property
+    def timeout_phase(self):
+        """Return the worker's last known timeout phase when it reported progress."""
+        progress = self.result.timeout_progress if self.result else None
+        return progress.phase if progress else None
+
+
+class CommandMapper:
+    """Project independently checked installation flows into per-device command proposals."""
+
+    def build(self, snapshot, result, costs, generated_at):
+        """Delegate validated installation flows to a schema-3 command document.
+
+        The caller owns independent physical and financial validation. After checking
+        the installation input type, this method delegates conversion and envelope
+        construction to ``installation.commands.plan_document``. Fixed battery targets
+        convert kWh over interval hours to terminal DC watts, positive for discharge
+        and negative for charging. They must be whole watts, while grid following
+        has no fixed target. PV permissions and EV/thermal consumption commands are
+        mapped by that same delegate. Validity is bounded by the plan horizon,
+        publication deadline and available future-input expiry.
+
+        This creates a new document and plan UUID without changing the inputs,
+        persisting state or executing physical equipment.
+
+        Args:
+            snapshot: InputSnapshot containing the InstallationProblem and frozen
+                configuration, measurement, forecast and tariff evidence.
+            result: SolveResult containing a non-None InstallationPlan that has
+                already passed independent physical and financial validation.
+            costs: Independently recomputed Costs in the contract currency, retained
+                separately from physical energy and power quantities.
+            generated_at: Timezone-aware publication time for the document and its
+                bounded command deadline.
+
+        Returns:
+            A new plain schema-3 dictionary with typed per-device command proposals,
+            original input evidence, strategy and independently recomputed costs.
+
+        Raises:
+            TypeError: The snapshot does not contain an InstallationProblem.
+            ValueError: Delegated conversion finds a fractional fixed battery target,
+                mismatched interval/device counts or colliding command identities.
+        """
+        if not isinstance(snapshot.problem, InstallationProblem):
+            raise TypeError("Device commands require an installation problem")
+        from .installation.commands import plan_document
+
+        return plan_document(snapshot, result, costs, generated_at)
+
+
+_HINT_INTERVAL_FIELDS = ("load_kwh", "pv_kwh", "buy_price", "sell_price")
+
+
+def _indexed_hint_intervals(intervals):
+    """Index the current physical and price inputs by each exact solver slot."""
+    return {
+        (interval.start, interval.duration_h): (
+            index,
+            tuple(getattr(interval, key) for key in _HINT_INTERVAL_FIELDS),
+            dict(interval.pv_sources),
+        )
+        for index, interval in enumerate(intervals)
+    }
+
+
+def _matching_battery_directions(snapshot, original, flows):
+    """Match complete solver intervals, never compacted commands or stored energy."""
+    current = _indexed_hint_intervals(snapshot.problem.intervals)
+    devices = {unit.device_id for unit in snapshot.problem.batteries}
+    hints = {}
+    for interval, flow in zip(original["problem"]["intervals"], flows, strict=True):
+        index = _matching_hint_index(current, interval)
+        if index is None:
+            continue
+        for battery in flow["batteries"]:
+            hint = _battery_direction(battery, devices)
+            if hint is not None:
+                identity, direction = hint
+                hints[index, identity] = direction
+    return tuple((index, identity, direction) for (index, identity), direction in hints.items())
+
+
+def _matching_hint_index(current, interval):
+    """Use a past slot only when its timing, rates, load and PV inputs exactly match."""
+    start = datetime.fromisoformat(interval["start"])
+    match = current.get((start, interval["duration_h"]))
+    if match is None or match[1:] != (
+        tuple(interval[key] for key in _HINT_INTERVAL_FIELDS),
+        dict(interval["pv_sources"]),
+    ):
+        return None
+    return match[0]
+
+
+def _battery_direction(battery, devices):
+    """Accept an unambiguous flow direction for a current device."""
+    identity = battery["device_id"]
+    charge, discharge = battery["charge_kwh"], battery["discharge_kwh"]
+    if identity not in devices or not all(isfinite(value) for value in (charge, discharge)):
+        return None
+    if min(charge, discharge) < 0:
+        return None
+    charging = charge > DEFAULT_VALIDATION_TOLERANCE
+    discharging = discharge > DEFAULT_VALIDATION_TOLERANCE
+    return (identity, int(charging)) if charging != discharging else None
+
+
+def _eligible_hint_plan(snapshot, plan):
+    """Require the current live source and an eligible, compatible published plan."""
+    return (
+        snapshot.source == "home_assistant"
+        and isinstance(plan, dict)
+        and plan.get("solution_status") in (Status.OPTIMAL, Status.FEASIBLE)
+        and plan.get("config_revision") == snapshot.config_revision
+        and plan.get("strategy") == snapshot.strategy
+        and not plan.get("ev_control_deferred")
+    )
+
+
+def _published_battery_directions(snapshot, plan, now):
+    """Read optional battery-direction hints only from compatible published live evidence."""
+    if not _eligible_hint_plan(snapshot, plan):
+        return ()
+    try:
+        valid_until = datetime.fromisoformat(plan["valid_until"])
+        original = plan["input_snapshot"]
+        if valid_until <= now or original["source"] != snapshot.source:
+            return ()
+        revisions = ("contract_version", "ev_revision", "appliance_revision", "thermal_revision")
+        if any(original[key] != getattr(snapshot, key) for key in revisions):
+            return ()
+        return _matching_battery_directions(snapshot, original, plan["expected_flows"])
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+        return ()
+
+
+class PlanningService:
+    """Calculate and independently validate complete candidates before wire projection."""
+
+    def __init__(self, solver: Solver, *, validator=None, clock=None, published_plan=None):
+        """Bind a domain solver, independent validator and optional deterministic test clock."""
+        self.solver = solver
+        self.published_plan = published_plan
+        self.validator = validator if validator is not None else validate
+        self.clock = clock or (lambda: datetime.now(UTC))
+
+    async def _solve(self, snapshot, now):
+        """Return the chosen result with the exact fallback input if the worker used it."""
+        directions = (
+            _published_battery_directions(snapshot, self.published_plan(), now)
+            if self.published_plan is not None
+            else ()
+        )
+        hints = {"battery_directions": directions} if directions else {}
+        solve_with_fallback = getattr(self.solver, "solve_with_ev_fallback", None)
+        if solve_with_fallback and snapshot.ev_power_bounds:
+            fallback = await asyncio.to_thread(uncontrolled_snapshot, snapshot)
+            if fallback is not None:
+                return await self._solve_ev(snapshot, fallback, solve_with_fallback, hints)
+        if snapshot.strategy == Strategy.COST:
+            return await self.solver.solve(snapshot.problem, **hints), None, None, None
+        return (
+            await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION, **hints),
+            None,
+            None,
+            None,
+        )
+
+    async def _solve_ev(self, snapshot, fallback, solve, hints):
+        """Check the speculative candidate before selection and carry its independent evidence."""
+        checked = None
+
+        async def check(result):
+            """Reject unusable base evidence without delaying or replacing a controlled result."""
+            nonlocal checked
+            try:
+                checked = await self._check_candidate(fallback, result)
+            except ValueError:
+                return False
+            return checked is not None
+
+        result, attempt = await solve(
+            snapshot.problem,
+            fallback.problem,
+            strategy=snapshot.strategy,
+            check_fallback=check,
+            **hints,
+        )
+        if attempt and attempt.used:
+            return result, fallback, attempt, checked
+        return result, None, attempt, None
+
+    async def calculate(self, snapshot: InputSnapshot) -> PlanningOutcome:
+        """Reject stale/unsupported input and invalid candidates before returning a full document.
+
+        Recheck input age after solving and validation. Consumption requires a
+        proved primary optimum. A feasible financial result is not cost optimal.
+        """
+        if snapshot.strategy not in tuple(Strategy):
+            return PlanningOutcome(None, "unsupported_strategy")
+        now = self.clock()
+        if not snapshot.current_at(now):
+            return PlanningOutcome(None, "stale_input")
+        result = None
+        fallback = attempt = None
+        try:
+            result, fallback, attempt, checked = await self._solve(snapshot, now)
+            outcome = await self._validate_and_map(fallback or snapshot, result, attempt, checked)
+            return replace(outcome, ev_fallback_attempt=attempt)
+        except ValueError as error:
+            _LOGGER.warning(
+                "Calculated plan failed validation (%s). No partial plan will be published. Check the input and solver diagnostics.",
+                owned_validation_message(error, VALIDATION_MESSAGES)
+                or "unrecognized candidate data",
+            )
+            _LOGGER.debug(
+                "Rejected planning candidate diagnostics (%s).\n%s",
+                type(error).__name__,
+                failure_trace(error),
+            )
+        except (TypeError, RuntimeError, IndexError, KeyError):
+            _LOGGER.exception(
+                "Plan calculation failed unexpectedly. No partial plan will be published. Check the solver diagnostics."
+            )
+        return PlanningOutcome(
+            None,
+            EV_SERVICE_UNPROVEN if fallback is not None else "candidate_rejected",
+            result,
+            ev_fallback_attempt=attempt,
+        )
+
+    async def _check_candidate(self, snapshot, result):
+        """Independently verify physics, costs and the optional consumption optimum."""
+        if not _candidate_available(result):
+            return None
+        costs = await asyncio.to_thread(self.validator, snapshot.problem, result.plan)
+        metrics = await asyncio.to_thread(evaluate_consumption, snapshot.problem, result.plan)
+        if snapshot.strategy == Strategy.CONSUMPTION and _consumption_proof_rejected(
+            result, metrics
+        ):
+            return None
+        return costs, metrics
+
+    async def _validate_and_map(self, snapshot, result, attempt, checked):
+        """Project the selected candidate using current command validity and verified costs."""
+        if not _candidate_available(result):
+            return PlanningOutcome(None, result.stop_reason, result)
+        evidence = checked or await self._check_candidate(snapshot, result)
+        if evidence is None:
+            return PlanningOutcome(None, "consumption_objective_rejected", result)
+        costs, metrics = evidence
+        document = await self._map_current_candidate(snapshot, result, costs)
+        if document is None:
+            return PlanningOutcome(None, "input_expired_during_solve", result)
+        if snapshot.strategy == Strategy.CONSUMPTION:
+            document["consumption_objective"] = {
+                **asdict(metrics),
+                "corrected_import_kwh": metrics.corrected_import_kwh,
+                "proven_optimum_kwh": result.consumption_optimum_kwh,
+                "tolerance_kwh": CONSUMPTION_PRIORITY_TOLERANCE_KWH,
+                "terminal_method": "initial_stock_grid_replacement",
+            }
+        if attempt is not None and attempt.used:
+            document["ev_control_deferred"] = True
+            document["ev_fallback_reason"] = attempt.primary_reason
+            return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, snapshot)
+        return PlanningOutcome(document, "validated", result)
+
+    async def _map_current_candidate(self, snapshot, result, costs):
+        """Only project commands while the independently validated inputs remain current."""
+        now = self.clock()
+        if not snapshot.current_at(now):
+            return None
+        document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
+        return document if snapshot.current_at(self.clock()) else None
+
+
+def _candidate_available(result):
+    """Require a solver-success status and the physical candidate it attests to."""
+    return result.status in (Status.OPTIMAL, Status.FEASIBLE) and result.plan is not None
+
+
+def _consumption_proof_rejected(result, metrics):
+    """Check the independent corrected import against the proved consumption objective."""
+    optimum = result.consumption_optimum_kwh
+    return (
+        optimum is None
+        or not isfinite(optimum)
+        or optimum < 0
+        or abs(metrics.corrected_import_kwh - optimum)
+        > CONSUMPTION_PRIORITY_TOLERANCE_KWH + CONSUMPTION_VALIDATION_TOLERANCE_KWH
+    )
+
+
+class PublicationSuperseded(Exception):
+    """Publication revalidation rejected inputs that changed or expired after calculation."""
+
+
+def battery_dispatch_available(document, original, current):
+    """Check remaining valid dispatch against measured storage, without treating forecast drift as a fault.
+
+    Use validated internal-energy changes, including losses, only until command expiry.
+    Later horizon steps will be reconsidered by subsequent rounds. Physical protection
+    and fast grid-following remain owned by HA and equipment.
+    """
+    before = {
+        battery_item.device_id: battery_item.battery.initial_kwh
+        for battery_item in original.problem.batteries
+    }
+    batteries = {
+        battery_item.device_id: battery_item.battery for battery_item in current.problem.batteries
+    }
+    if before.keys() != batteries.keys():
+        return False
+    energy = {key: battery.initial_kwh for key, battery in batteries.items()}
+    until = datetime.fromisoformat(document["valid_until"])
+    for interval, flow in zip(original.problem.intervals, document["expected_flows"], strict=True):
+        start, end = interval.start, interval.start + timedelta(hours=interval.duration_h)
+        if start >= until:
+            break
+        fraction = (
+            max(0, (min(end, until) - max(start, current.measured_at)).total_seconds())
+            / (end - start).total_seconds()
+        )
+        ends = {
+            battery_item["device_id"]: battery_item["end_kwh"] for battery_item in flow["batteries"]
+        }
+        for key, battery in batteries.items():
+            floor = min(battery.minimum_kwh, energy[key])
+            energy[key] += (ends[key] - before[key]) * fraction
+            if (
+                not floor - DEFAULT_VALIDATION_TOLERANCE
+                <= energy[key]
+                <= battery.capacity_kwh + DEFAULT_VALIDATION_TOLERANCE
+            ):
+                return False
+        before = ends
+    return True
+
+
+def _ev_dispatch_rejection(document, original_problem, original_ev, current):
+    """Check remaining authorized EV charge against current session capacity.
+
+    Prorate each interval's stored kWh to its overlap with the window from the
+    current measurement to plan expiry. Reject missing sessions with
+    `ev_session_unavailable` and insufficient room with `ev_capacity_unavailable`.
+    Return None if all sessions can accept the remaining charge.
+    """
+    current_ev = {work.session_id: work for work in getattr(current.problem, "ev_work", ())}
+    until = datetime.fromisoformat(document["valid_until"])
+    for work in original_ev:
+        fresh = current_ev.get(work.session_id)
+        if fresh is None:
+            return "ev_session_unavailable"
+        charge = sum(
+            row["stored_kwh"]
+            * max(
+                0,
+                (
+                    min(interval.start + timedelta(hours=interval.duration_h), until)
+                    - max(interval.start, current.measured_at)
+                ).total_seconds(),
+            )
+            / timedelta(hours=interval.duration_h).total_seconds()
+            for interval, flow in zip(
+                original_problem.intervals, document["expected_flows"], strict=True
+            )
+            for row in flow.get("ev", [])
+            if row["session_id"] == work.session_id
+        )
+        if (
+            charge
+            > fresh.capacity_kwh * (FULL_SOC_PERCENT - fresh.initial_soc) / FULL_SOC_PERCENT
+            + DEFAULT_VALIDATION_TOLERANCE
+        ):
+            return "ev_capacity_unavailable"
+    return None
+
+
+def _planning_work_changed(original, current, original_ev):
+    """Compare frozen dispatch work, including passive EV reserves when present."""
+    return (
+        original.appliance_revision != current.appliance_revision
+        or (
+            (original_ev or original.ev_power_bounds)
+            and original.ev_revision != current.ev_revision
+        )
+        or original.thermal_revision != current.thermal_revision
+        or type(original.problem) is not type(current.problem)
+    )
+
+
+def _publication_window_rejection(document, now, original, current):
+    """Bind a candidate to its exact snapshot before testing unexpired dispatch."""
+    if document["input_snapshot_id"] != original.snapshot_id:
+        return "candidate_input_mismatch"
+    if not original.current_at(now) or not current.current_at(now):
+        return "publication_inputs_expired"
+    if not battery_dispatch_available(document, original, current):
+        return "battery_dispatch_unavailable"
+    if any(
+        not work.initially_heating and work.ready_at <= now
+        for work in getattr(original.problem, "thermal_work", ())
+    ):
+        return "thermal_dispatch_window_elapsed"
+    return None
+
+
+class PlanningCoordinator:
+    """Finish valid calculations while coalescing ordinary updates into the next round.
+
+    ``block_reason`` retains the current blocker during recovery calculation.
+    ``blocked_since`` is the aware start of the current process-local blocked episode.
+    It remains set while calculating and clears only after successful publication.
+    It is None before the first blocker and resets with the process.
+    """
+
+    def __init__(
+        self,
+        service: PlanningService,
+        publish: Callable[[dict], Awaitable[None]],
+        *,
+        clock=None,
+        explain=None,
+        record_calculation=None,
+    ):
+        """Create a coordinator with an async publication callback.
+
+        ``clock`` supplies timezone-aware instants for diagnostic elapsed seconds.
+        It defaults to the current UTC time. Injected clocks must remain aware.
+        ``explain`` supplies module-owned diagnostic text without changing admission.
+        ``record_calculation`` is awaited once per attempted round in the finally
+        block after publication disposition, as ``(snapshot, outcome, started,
+        finished, reason)``. The timestamps are aware instants. ``outcome`` is
+        None if calculation did not return. ``reason`` is ``published``, an
+        outcome or supersession reason, or ``planning_error``. Callback exceptions
+        are logged and contained. A slow callback delays the next round, so the
+        callback must enqueue optional persistence rather than wait for storage.
+        """
+        self.service, self.publish = service, publish
+        self.clock = clock or (lambda: datetime.now(UTC))
+        self.explain = explain or explain_planning_problem
+        self.record_calculation = record_calculation
+        self.events = None
+        self.latest = None
+        self.active = None
+        self.published = None
+        self.task = None
+        self.first_round_finished = False
+        self.timeout_phase = None
+        self.closed = False
+        self.status, self.reason = "not_ready", None
+        self.blocked_since = None
+        self.block_reason = None
+        self.block_text = None
+
+    def _set_status(self, status, reason=None):
+        """Overwrite status and reason, logging changed blockers once.
+
+        The first blocker starts an episode. Later reasons retain that start.
+        Calculating keeps the episode open. Only ready logs elapsed seconds and
+        clears it after successful publication. Diagnostic state is not persisted.
+        """
+        now = self.clock()
+        text = None
+        if status in {"not_ready", "failed"} and reason:
+            text = self._retain_blocker(reason, now)
+        elif status == "ready" and self.block_reason:
+            self._clear_blocker(now)
+        self.status, self.reason = status, reason
+        if self.events and status != "calculating":
+            self._report_availability(status, reason, text)
+
+    def _retain_blocker(self, reason, now):
+        """Keep the episode's first instant and use the latest known explanation for this reason."""
+        evidence = self.explain(reason)
+        previous = self.block_reason
+        if evidence is not None or reason != previous:
+            self.block_text = evidence
+        text = self.block_text or explain_planning_problem(reason)
+        if reason == previous:
+            return text
+        self.blocked_since = self.blocked_since or now
+        _LOGGER.info(
+            "Planning blocked: %s (previous: %s). %s Action: %s",
+            reason,
+            previous or "none",
+            text.message,
+            text.action_label,
+        )
+        self.block_reason = reason
+        return text
+
+    def _clear_blocker(self, now):
+        """Close the retained blocker episode after a successful publication."""
+        _LOGGER.info(
+            "Planning resumed after %.1f seconds. Previous blocker: %s",
+            max(0, (now - self.blocked_since).total_seconds()),
+            self.block_reason,
+        )
+        self.block_reason = self.blocked_since = self.block_text = None
+
+    def _report_availability(self, status, reason, text):
+        """Project the coordinator's status and safe explanation to the activity stream."""
+        from .activities.events import Health
+
+        if status == "ready":
+            health = Health.AVAILABLE
+            default = "A validated plan is available."
+        else:
+            health = Health.UNKNOWN
+            default = (
+                "Waiting for a validated plan. Existing commands retain their original validity."
+            )
+            if status == "not_ready" and reason:
+                health = Health.UNAVAILABLE
+            elif status == "failed":
+                health = Health.DEGRADED
+        self.events.availability("planning", health, text.message if text is not None else default)
+
+    @property
+    def busy(self):
+        """Report whether a submitted round is running or still being recorded."""
+        return self.task is not None and not self.task.done()
+
+    def submit(self, snapshot: InputSnapshot):
+        """Replace the latest requested snapshot and start a worker task only when needed."""
+        if self.closed:
+            raise RuntimeError("Planning coordinator is closed")
+        self.latest = snapshot
+        if not self.busy:
+            self.task = asyncio.create_task(self._run())
+
+    def invalidate(self, reason):
+        """Revoke the current generation and keep the supplied not-ready reason authoritative."""
+        self.latest = None
+        self.published = None
+        self._set_status("not_ready", reason)
+
+    def publication_rejection(self, document, now, current):
+        """Keep snapshot evidence and reject hard changes or infeasible unexpired dispatch only."""
+        original = self.active
+        if original is None or current is None or self.closed:
+            return "inputs_unavailable"
+        if (
+            original.config_revision != current.config_revision
+            or original.strategy != current.strategy
+        ):
+            return "configuration_changed"
+        original_ev = getattr(original.problem, "ev_work", ())
+        if _planning_work_changed(original, current, original_ev):
+            return "planning_work_changed"
+        reason = _publication_window_rejection(document, now, original, current)
+        if reason is not None:
+            return reason
+        return _ev_dispatch_rejection(document, original.problem, original_ev, current)
+
+    async def _run(self):
+        """Drain coalesced inputs until the active round settles or the coordinator closes."""
+        while not self.closed and self.latest is not None:
+            if await self._run_round(self.latest):
+                return
+
+    async def _run_round(self, snapshot):
+        """Complete and audit one attempt. Return whether the coordinator should stop draining."""
+        self.active = snapshot
+        self.timeout_phase = None
+        self._set_status("calculating")
+        started = monotonic()
+        calculation_started = self.clock()
+        outcome = None
+        calculation_reason = "planning_error"
+        superseded = False
+        activity = None
+        _LOGGER.debug(
+            "Planning calculation started. Snapshot: %s. Strategy: %s. Intervals: %d.",
+            snapshot.snapshot_id,
+            snapshot.strategy,
+            len(snapshot.problem.intervals),
+        )
+        try:
+            activity = await self._begin_round_activity(snapshot)
+            outcome = await self.service.calculate(snapshot)
+            calculation_reason = outcome.reason
+            calculation_reason, stop = await self._apply_calculated_outcome(
+                snapshot, outcome, started
+            )
+            if stop is not None:
+                return stop
+        except PublicationSuperseded as error:
+            superseded = True
+            calculation_reason = str(error) or "inputs_changed"
+            self._discard_superseded_round(snapshot, error)
+        except asyncio.CancelledError:
+            calculation_reason = "interrupted"
+            raise
+        except Exception:
+            calculation_reason = "planning_error"
+            _LOGGER.exception("Planning round failed. No partial plan published")
+            if not self.closed and snapshot is self.latest:
+                self._set_status("failed", "planning_error")
+        finally:
+            self.first_round_finished = True
+            await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
+            await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
+        return snapshot is self.latest
+
+    async def _apply_calculated_outcome(self, snapshot, outcome, started):
+        """Publish a validated document or retain failure for the owning snapshot.
+
+        Return the audit reason and an explicit drain decision only when the
+        outcome already determines it. Otherwise re-evaluate after auditing.
+        """
+        if self.closed:
+            return outcome.reason, True
+        if outcome.document is None:
+            if snapshot is not self.latest:
+                return outcome.reason, False
+            self.timeout_phase = outcome.timeout_phase
+            self._set_status("failed", outcome.reason or "no_usable_plan")
+            return outcome.reason, None
+        await self._publish_round(snapshot, outcome, started)
+        if self.closed or self.latest is None:
+            return "published", False
+        self._set_status("ready", outcome.reason)
+        return "published", None
+
+    def _discard_superseded_round(self, snapshot, error):
+        """Clear authority only if the discarded candidate still owns the latest input."""
+        _LOGGER.info(
+            "Plan discarded before publication (%s). No partial plan was activated. %s",
+            str(error) or "inputs_changed",
+            "Rechecking the latest inputs."
+            if snapshot is not self.latest and self.latest is not None
+            else "Waiting for the next valid input refresh.",
+        )
+        if snapshot is self.latest:
+            self.invalidate(str(error) or "publication_inputs_expired")
+
+    async def _begin_round_activity(self, snapshot):
+        """Start optional progress reporting with the captured calculation horizon."""
+        if not self.events:
+            return None
+        intervals = snapshot.problem.intervals
+        context = (
+            {
+                "start": intervals[0].start.isoformat(),
+                "end": (
+                    intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
+                ).isoformat(),
+            }
+            if intervals
+            else None
+        )
+        return await self.events.start(
+            "planning", "planning", "Calculate energy plan", context=context
+        )
+
+    async def _publish_round(self, snapshot, outcome, started):
+        """Validate the exact candidate basis and publish only after the current authority check."""
+        self.active = outcome.fallback_snapshot or snapshot
+        reason = self.publication_rejection(outcome.document, self.service.clock(), self.latest)
+        if reason:
+            raise PublicationSuperseded(reason)
+        await self.publish(outcome.document)
+        self.published = (self.active, outcome.document)
+        _LOGGER.info(
+            "Plan published in %.2f seconds. Strategy: %s. Validated forecast intervals: %d.",
+            monotonic() - started,
+            snapshot.strategy,
+            len(snapshot.problem.intervals),
+        )
+        _LOGGER.debug(
+            "Published plan %s from input snapshot %s. Valid until %s.",
+            outcome.document.get("plan_id"),
+            snapshot.snapshot_id,
+            outcome.document.get("valid_until"),
+        )
+
+    async def _finish_round_activity(self, activity, outcome, calculation_reason, superseded):
+        """Finish active progress reporting in publication, interruption and shutdown precedence."""
+        if not activity:
+            return
+
+        from .activities.events import Outcome
+
+        published = calculation_reason == "published"
+        if published:
+            state = Outcome.COMPLETED
+        elif calculation_reason == "interrupted":
+            state = Outcome.INTERRUPTED
+        elif self.closed:
+            state = Outcome.CANCELLED
+        elif superseded:
+            state = Outcome.SKIPPED
+        else:
+            state = Outcome.FAILED
+        await self.events.finish(
+            activity,
+            state,
+            "A validated plan was published."
+            if published
+            else "No plan was activated. Existing commands retain their original validity.",
+            usable=published,
+            context={
+                "plan_id": outcome.document.get("plan_id"),
+                "plan_generated_at": outcome.document.get("generated_at"),
+                "plan_strategy": outcome.document.get("strategy"),
+            }
+            if published
+            else None,
+        )
+
+    async def _record_round(self, snapshot, outcome, calculation_started, calculation_reason):
+        """Record the final attempt after activity completion, containing audit writer failures."""
+        if self.record_calculation is not None:
+            try:
+                await self.record_calculation(
+                    snapshot, outcome, calculation_started, self.clock(), calculation_reason
+                )
+            except Exception:
+                _LOGGER.exception("Calculation history unavailable. Planning is unaffected")
+
+    async def wait(self):
+        """Wait for the current coordinator task when a round has been started."""
+        if self.task:
+            await self.task
+
+    async def close(self):
+        """Prevent further submission and await completion without publishing a closed result."""
+        self.closed = True
+        await self.wait()

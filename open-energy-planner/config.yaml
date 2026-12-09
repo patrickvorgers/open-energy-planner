@@ -14,8 +14,12 @@
   "timeout": 300,
   "ingress": true,
   "ingress_port": 8099,
-  "ports": {"8100/tcp": 61531},
-  "ports_description": {"8100/tcp": "Read-only MCP for your local network"},
+  "ports": {
+    "8100/tcp": 61531
+  },
+  "ports_description": {
+    "8100/tcp": "Read-only MCP for your local network"
+  },
   "panel_admin": true,
   "panel_icon": "mdi:solar-power",
   "homeassistant_api": true,
