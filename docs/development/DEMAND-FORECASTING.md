@@ -150,9 +150,17 @@ The live importer retains only the working cohort and the last accepted cohort
 in memory. A complete replacement may accept changed sums from the same
 Recorder identity. A new accepted evidence version permits a new model fit,
 including on the same local calendar day. A changed meter identity cannot
-silently replace the original. After restart, the configured learners request data from Home Assistant as
-their current fit or comparison requires it. Existing archived evidence is still readable through the
-legacy archive representation.
+silently replace the original. After restart, a saved household, residual or
+device fit can issue a fresh forecast while Recorder imports run. The fit must
+match the current measurements, separation boundary and feature policy.
+An empty or incompatible Recorder source cannot use the saved fit. This
+decision survives restarts and remains in effect until a complete usable
+refresh of that source. The usual
+planning checks still require current coverage and compatible device separation.
+Once the source cohorts are available, the regular daily fit and comparison
+process uses the completed measured hours. A fit without a projection binding
+must wait for the usual Recorder refresh. Its next stored fit enables early
+projection on later restarts.
 
 Demand history parsing, archive work and configuration history restoration run
 off the event loop. The async caller keeps the shared application lock through

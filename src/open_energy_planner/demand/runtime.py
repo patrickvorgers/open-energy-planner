@@ -52,6 +52,7 @@ class DemandRuntime:
         self.history_import = HistoryImport(
             HistoryArchive(store.documents),
             live=live_history,
+            protect_projection=True,
         )
         self.history_retry_after = {}
         self.released_history_day = None
@@ -144,6 +145,7 @@ class DemandRuntime:
             self.live_weather_ref(now),
             self.learned_preferred,
             self.consumers.key(),
+            self._blocked_retained_sources(),
             self.weather_location,
             self.original_weather_revision,
             self.replay_revision,
@@ -219,10 +221,13 @@ class DemandRuntime:
         """Retain accepted evidence while a failed meter backs off and independent meters proceed."""
         if self.request(now) != pending:
             raise ValueError("Demand history request changed")
-        self.history_issues[pending["entity_id"]] = error
-        self.history_retry_after[pending["entity_id"]] = now + timedelta(
-            minutes=HISTORY_RETRY_MINUTES
-        )
+        entity = pending["entity_id"]
+        if error == "unsupported_statistics":
+            self.history_import.set_projection_blocked(entity)
+        if entity in self.history_import.projection_blocked and entity not in self.histories:
+            self.forecast = self.candidate = self.baseline = None
+        self.history_issues[entity] = error
+        self.history_retry_after[entity] = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
 
     def weather(self, temperatures):
         """Install typed weather. Source receipt/version interpretation stays in the weather adapter."""
@@ -322,6 +327,30 @@ class DemandRuntime:
             binding,
             self._recorder_model_version(),
             self.released_history_day is not None,
+            self._blocked_retained_sources(),
+        )
+
+    def _blocked_retained_sources(self):
+        """Stop restoring models whose stored Recorder source no longer matches."""
+        if self.history_import.binding_documents is None:
+            return None
+        errors = self.history_issues | self.consumers.failures
+        blocked = {
+            entity
+            for entity, issue in errors.items()
+            if issue
+            in {
+                "history_cache_unreadable",
+                "history_continuity_unavailable",
+                "unsupported_statistics",
+            }
+        }
+        if "household" in blocked:
+            blocked.update(self.configuration.entities)
+        return frozenset(
+            blocked
+            | self.history_import.projection_blocked
+            | self.consumers.history_import.projection_blocked
         )
 
     def _recorder_model_version(self):
