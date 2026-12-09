@@ -15,8 +15,6 @@ Open Energy Planner (OEP) is a local home energy management system (HEMS) for Ho
 
 [![The Optimizer shows expected costs, separate AC and DC solar production, an EV charging to 90 percent and the bonus and ERE price series.](docs/assets/planning-example.png)](docs/assets/planning-example.png)
 
-*The two-day simulation shows AC and DC solar production separately and an EV charging to 90.0%. It uses Dutch quarter-hour spot prices and example Zonneplan-style export rules. Price inputs shows the bonus-inclusive export rate and the ERE-adjusted import rate alongside the base rates. Click any screenshot to inspect it at full size.*
-
 ## Start with the data you already have
 
 | What you already have or need | How OEP uses it | What you can do with it |
