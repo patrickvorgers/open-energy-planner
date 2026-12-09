@@ -167,6 +167,11 @@ in the repository README and on the documentation homepage. Use a 90.0%
 departure target for the example EV and leave enough charging time for the
 solver to reach it. Keep the tooltip capture in the Planning guide.
 
+For the README contract card, use `contract-zonneplan-1280.png` from
+`test_documentation_zonneplan_contract_shows_daylight_bonus`. It reads and
+saves the dated Zonneplan example from the worked contract guide. The chart
+example uses the terms in effect for its November 2026 intervals.
+
 ## Static flowcharts
 
 The canonical guides keep fenced Mermaid source so GitHub can render it. The wiki
