@@ -496,3 +496,179 @@ def test_snapshot_logging_uses_fixed_objection_message_without_external_review_i
         "No review or PR state was changed.\n"
     )
     assert not summary.exists()
+
+
+OWNER_REPOSITORY = "patrickvorgers/open-energy-planner"
+OWNER_ACCOUNT = 10108665
+OWNER_REPOSITORY_ID = 1444075572
+OWNER_WORKFLOW_PATH = ".github/workflows/review-state.yaml"
+
+
+def owner_run():
+    """Represent the GitHub metadata of a successful run after an owner dispatch."""
+    return {
+        "id": 725,
+        "display_title": f"Owner review exception for PR 12 at {HEAD} on {BASE}",
+        "path": OWNER_WORKFLOW_PATH,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "head_sha": BASE,
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+        "actor": {"id": OWNER_ACCOUNT},
+        "triggering_actor": {"id": OWNER_ACCOUNT},
+        "head_repository": {"id": OWNER_REPOSITORY_ID},
+        "repository": {"id": OWNER_REPOSITORY_ID},
+    }
+
+
+class OwnerEvidence(FormalEvidence):
+    """Serve the existing exact-revision proof through the actual upstream repository path."""
+
+    def __init__(self, candidate, runs, pages=None):
+        """Remove provider completion and supply independently configured Actions evidence."""
+        event, current, checks = candidate
+        event["repository"]["full_name"] = OWNER_REPOSITORY
+        current["base"].update(ref="main", repo={"full_name": OWNER_REPOSITORY})
+        checks[2]["conclusion"] = "failure"
+        super().__init__(current, checks, pages)
+        self.runs = runs
+        self.actions_reads = []
+        self.unresolved = False
+
+    def get(self, path):
+        """Return the authoritative workflow runs only for the exact expected query."""
+        if "/actions/" in path:
+            expected = (
+                f"repos/{OWNER_REPOSITORY}/actions/workflows/review-state.yaml/runs"
+                f"?event=workflow_dispatch&branch=main&head_sha={BASE}&status=success&per_page=50"
+            )
+            assert path == expected
+            self.actions_reads.append(path)
+            return {"workflow_runs": deepcopy(self.runs)}
+        return super().get(path.replace(OWNER_REPOSITORY, REPOSITORY, 1))
+
+    def get_list(self, path):
+        """Reuse the existing RepoWise and file inventory fixtures without a provider result."""
+        return super().get_list(path.replace(OWNER_REPOSITORY, REPOSITORY, 1))
+
+    def post(self, path, payload):
+        """Expose a pending inline finding independently of the available run evidence."""
+        response = super().post(path, payload)
+        if self.unresolved and "reviewThreads" in payload["query"]:
+            response["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"] = [
+                {"isResolved": False}
+            ]
+        return response
+
+
+def test_owner_run_authorizes_both_gates(candidate, capsys):
+    """The successful exact owner dispatch is accepted on ordinary Ready and final checks."""
+    event, _, _ = candidate
+    client = OwnerEvidence(candidate, [owner_run()])
+    assert admit_candidate(event, OWNER_REPOSITORY, client) == HEAD
+    review_state.check(OWNER_REPOSITORY, 12, HEAD, BASE, client)
+    assert len(client.actions_reads) == 2
+    assert "Actions run 725" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("actor", {"id": 99}),
+        ("triggering_actor", {"id": 99}),
+        ("run_attempt", 2),
+        ("head_repository", {"id": 99}),
+        ("repository", {"id": 99}),
+        ("head_branch", "feature"),
+        ("head_sha", "3" * 40),
+        ("event", "pull_request"),
+        ("path", ".github/workflows/other.yaml"),
+        ("status", "in_progress"),
+        ("conclusion", "failure"),
+        ("display_title", f"Owner review exception for PR 13 at {HEAD} on {BASE}"),
+        ("display_title", f"Owner review exception for PR 12 at {'3' * 40} on {BASE}"),
+        ("display_title", f"Owner review exception for PR 12 at {HEAD} on {'3' * 40}"),
+        ("display_title", "Formal review state (trusted main)"),
+    ],
+)
+def test_candidate_rejects_mismatched_owner_run(candidate, field, value):
+    """A similar run or owner-authored PR comment cannot authorize another candidate."""
+    event, _, _ = candidate
+    client = OwnerEvidence(candidate, [{**owner_run(), field: value}])
+    client.comments.append(
+        {"id": 882, "body": owner_run()["display_title"], "user": {"id": OWNER_ACCOUNT}}
+    )
+    with pytest.raises(VerificationError, match="No completed current-head"):
+        admit_candidate(event, OWNER_REPOSITORY, client)
+
+
+@pytest.mark.parametrize("blocked", ["objection", "thread", "repowise", "codeql", "inventory"])
+def test_candidate_keeps_non_provider_gates_with_owner_run(candidate, blocked):
+    """A genuine owner exception cannot stand in for formal clearance or other evidence."""
+    event, current, checks = candidate
+    reviews = [{"id": "PRR_99", "state": "CHANGES_REQUESTED"}] if blocked == "objection" else []
+    client = OwnerEvidence(candidate, [owner_run()], [review_page(reviews)])
+    if blocked == "thread":
+        client.unresolved = True
+    if blocked == "repowise":
+        client.repowise.clear()
+    if blocked == "codeql":
+        checks[3]["conclusion"] = "failure"
+    if blocked == "inventory":
+        current["changed_files"] = 151
+    with pytest.raises(VerificationError):
+        admit_candidate(event, OWNER_REPOSITORY, client)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "actor",
+        "sender",
+        "rerun",
+        "foreign",
+        "other_workflow",
+        "new_main",
+        "number",
+        "reason",
+        "objection",
+        "thread",
+        "repowise",
+    ],
+)
+def test_issue_owner_exception_only_from_trusted_original_dispatch(
+    candidate, monkeypatch, tmp_path, fault
+):
+    """Only the fixed owner can issue an exception, and issuance retains the non-provider checks."""
+    reviews = [{"id": "PRR_99", "state": "CHANGES_REQUESTED"}] if fault == "objection" else []
+    client = OwnerEvidence(candidate, [], [review_page(reviews)])
+    if fault == "thread":
+        client.unresolved = True
+    if fault == "repowise":
+        client.repowise.clear()
+    summary = _configure_formal_snapshot_event(monkeypatch, tmp_path, OWNER_REPOSITORY, None)
+    event_path = tmp_path / "event.json"
+    event = json.loads(event_path.read_text())
+    event["sender"] = {"id": 99 if fault == "sender" else OWNER_ACCOUNT}
+    event["repository"]["id"] = 99 if fault == "foreign" else OWNER_REPOSITORY_ID
+    event["inputs"]["owner_review_exception_reason"] = (
+        " " if fault == "reason" else "Quota exceeded <in provider>"
+    )
+    if fault == "number":
+        event["inputs"]["pull_request"] = "012"
+    event_path.write_text(json.dumps(event))
+    monkeypatch.setenv("GITHUB_ACTOR_ID", "99" if fault == "actor" else str(OWNER_ACCOUNT))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if fault == "rerun" else "1")
+    monkeypatch.setenv("GITHUB_SHA", "3" * 40 if fault == "new_main" else BASE)
+    workflow = ".github/workflows/other.yaml" if fault == "other_workflow" else OWNER_WORKFLOW_PATH
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{OWNER_REPOSITORY}/{workflow}@refs/heads/main")
+    monkeypatch.setattr(review_state, "GitHub", lambda _token: client)
+    assert review_state.main() == (1 if fault else 0)
+    assert summary.exists() is (fault is None)
+    if fault is None:
+        assert "Owner review exception" in summary.read_text()
+        assert "Quota exceeded &lt;in provider&gt;" in summary.read_text()
+        assert not client.actions_reads

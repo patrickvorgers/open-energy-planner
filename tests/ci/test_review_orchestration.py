@@ -3158,6 +3158,12 @@ def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, 
         (NEW_PLAN_QUOTA.format(minutes=30), 30),
         (acknowledged_plan_quota("More reviews will be available in 19 minutes."), 19),
         (
+            acknowledged_plan_quota("More reviews will be available in 34 minutes.").replace(
+                "review quota.", "review limit."
+            ),
+            34,
+        ),
+        (
             acknowledged_plan_quota(
                 "More reviews will be available in 16 minutes.", learning_note=QUOTA_LEARNING_NOTE
             ),
@@ -3214,6 +3220,10 @@ def test_acknowledged_coderabbit_plan_availability_starts_one_review():
         ),
         acknowledged_plan_quota("Reviews are available now.") + "\n\nReview findings follow.",
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
+        acknowledged_plan_quota("Reviews are available now.")
+        .split("\n\nYour [plan]", 1)[0]
+        .replace("review quota.", "review limit.")
+        + "\n\nRate limit exceeded",
     ],
 )
 def test_unrecognized_coderabbit_plan_acknowledgement_cannot_select_review(answer):
