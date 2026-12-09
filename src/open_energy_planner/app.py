@@ -69,6 +69,7 @@ from .optimization.storage import StrategyStore
 from .optimization.strategy_api import register as register_strategy
 from .prices.api import register as register_prices
 from .prices.daily import DailyPrices
+from .runtime.connection_check import register_connection_check
 from .runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
@@ -879,6 +880,7 @@ def _register_planning_endpoints(
     )
     app.on_startup.append(lifecycle.startup)
     app.cleanup_ctx.append(lifecycle.cleanup)
+    register_connection_check(app, repository, live)
     app.router.add_get("/v1/planning-readiness", lifecycle.display_readiness)
     app.router.add_post("/v1/replan", replan)
 

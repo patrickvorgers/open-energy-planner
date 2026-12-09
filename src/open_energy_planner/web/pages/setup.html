@@ -43,6 +43,10 @@
 
 
 <button id="reload" type="button" class="secondary">Refresh Home Assistant data</button><button id="installation-strategy-shortcut" type="button" class="secondary">Planning strategy</button><button id="installation-sources-shortcut" type="button" class="secondary">Price sources</button></section>
+<section class="chart-card connection-check" id="connection-check" aria-labelledby="connection-check-heading" hidden>
+<header><div><h2 id="connection-check-heading">Home Assistant connection check</h2><p class="muted">Reads meters, current targets and measured feedback. Sends no commands.</p></div><button id="run-connection-check" type="button">Run connection check</button></header>
+<p id="connection-check-status" role="status"></p><div id="connection-check-rows"></div>
+</section>
 <section class="installation-editor chart-card" data-step="0"><h2>Connection and household</h2>
 <p>Confirm the physical connection limits. Energy sources and direction come from Home Assistant.</p>
 <div class="settings-fields">

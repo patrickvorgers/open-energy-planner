@@ -134,6 +134,8 @@ The target horizon is 48 hours in quarter-hour decisions when inputs cover it. P
 
 The app sends the current plan to the integration, which publishes targets, modes and permissions on its virtual devices. For example, a battery automation reads **Control mode** first. In `fixed_power`, the battery’s **Power target** gives signed DC watts. In `follow_grid_target`, that sensor reports `unknown` with `applicable: false`, and the automation follows the Grid device’s target. The integration creates these entities and updates them as your configuration changes, so you can select them directly in Home Assistant without creating template sensors. See the [virtual device and sensor guide](docs/users/virtual-device-sensors.md).
 
+The current plan explains scheduled battery actions above the Optimizer chart. The Home Assistant connection check shows plan receipt and measured response separately. See [the battery decision example](docs/users/read-your-plan.md#see-the-current-battery-decision) and [the connection check](docs/users/installation.md#check-the-home-assistant-connection).
+
 Your own Home Assistant automations or local controllers translate the plan into physical actions and enforce equipment safety. An accepted command confirms receipt. Missing measurements remain unknown and expired commands become unavailable.
 
 ## Get your first plan
