@@ -48,6 +48,20 @@ class DocumentationSiteTests(unittest.TestCase):
             (hooks.ROOT / "docs/development/SAVINGS.md").read_text(encoding="utf-8"),
         )
 
+    def test_homepage_and_readme_show_the_same_planning_screenshot(self):
+        """Publish the same lead Planning example on GitHub and the documentation site."""
+        readme = (hooks.ROOT / "README.md").read_text(encoding="utf-8")
+        homepage = self.files.get_file_from_path("docs/index.md").content_string
+        readme_image = re.search(r"!\[[^\]]+\]\((docs/assets/[^)]+\.png)\)", readme)
+        homepage_image = re.search(
+            r'<figure>.*?<img src="(assets/[^"]+\.png)"', homepage, re.DOTALL
+        )
+        self.assertIsNotNone(readme_image)
+        self.assertIsNotNone(homepage_image)
+        asset = "docs/" + homepage_image[1]
+        self.assertEqual(asset, readme_image[1])
+        self.assertIsNotNone(self.files.get_file_from_path(asset))
+
     def test_user_navigation_covers_user_guides_without_technical_detours(self):
         """New user guides stay reachable within their audience's navigation group."""
         navigation = next(group["Use OEP"] for group in self.config.nav if "Use OEP" in group)
