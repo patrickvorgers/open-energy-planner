@@ -24,17 +24,15 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRep
 START = datetime(2026, 11, 4, tzinfo=UTC)
 
 
-def _teaching_interval(start, hours, two_batteries, mixed_solar):
+def _teaching_interval(start, hours, evening_load_kw, mixed_solar):
     """Use the original independent physical curve and market price for one interval."""
     hour = start.hour + start.minute / 60
     solar_kw = 4 * max(0, sin(pi * (hour - 7) / 10)) if 7 < hour < 17 else 0
-    load_kw = 2.2 if 7 <= hour < 9 else 2.7 if 17 <= hour < 21 else 0.45
+    load_kw = 2.2 if 7 <= hour < 9 else evening_load_kw if 17 <= hour < 21 else 0.45
     market = 0.32 if 17 <= hour < 21 else 0.02 if hour < 6 else 0.08
     sources = (("roof", solar_kw * hours),)
     if mixed_solar:
         sources = (("roof", solar_kw * hours * 0.6), ("shed", solar_kw * hours * 0.4))
-    if two_batteries and 17 <= hour < 21:
-        load_kw = 1.35
     return Interval(
         start,
         hours,
@@ -49,8 +47,9 @@ def _teaching_interval(start, hours, two_batteries, mixed_solar):
 def _teaching_household_timeline(schedule, two_batteries, mixed_solar):
     """Keep every synthetic physical interval paired with its frozen original tariff."""
     intervals, tariffs = [], []
+    evening_load_kw = 1.35 if two_batteries else 2.7
     for start, hours in planning_grid(START, align=False):
-        interval, market = _teaching_interval(start, hours, two_batteries, mixed_solar)
+        interval, market = _teaching_interval(start, hours, evening_load_kw, mixed_solar)
         intervals.append(interval)
         tariffs.append(
             TariffEvidence(
