@@ -98,6 +98,7 @@ class ThermalService:
         self.echoed_targets = {}
         self.room_history = {}
         self.room_exclusions = {}
+        self.room_exclusion_recovery_hour = None
         self.captured_at = None
         self.source_modes = {}
         self.source_mode_history = {}
@@ -123,12 +124,9 @@ class ThermalService:
                     for identity, hour in self.documents.read(ROOM_EXCLUSIONS_KEY).items()
                 }
         except (AttributeError, OSError, TypeError, ValueError, OverflowError):
-            hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-            self.room_exclusions = {
-                self.room_history_id(application): hour
-                for application in self.state.get("applications", [])
-                if application["kind"] == ApplicationKind.SPACE_HEATING
-            }
+            self.room_exclusion_recovery_hour = datetime.now(UTC).replace(
+                minute=0, second=0, microsecond=0
+            )
             LOGGER.warning("Buffer transition hours unreadable. Skipping the current room sample")
 
     def _restore_configuration(self):
@@ -387,6 +385,9 @@ class ThermalService:
 
     def record_room_history(self, readings, captured):
         """Persist a new UTC-hour room sample before replacing live history."""
+        recovery = self.room_exclusion_recovery_hour
+        if recovery is not None and captured < recovery + timedelta(hours=1):
+            return
         history = room_history_after(
             self.room_history,
             self.state.get("applications", []),

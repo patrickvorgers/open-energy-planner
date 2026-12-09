@@ -1099,6 +1099,7 @@ def test_buffer_transition_excludes_the_overlap_even_after_restart(service, monk
             {"entity_id": METER, "device_class": "energy", "unit": "kWh"},
             {"entity_id": "climate.room"},
             {"entity_id": "sensor.buffer_water", "device_class": "temperature", "unit": "°C"},
+            {"entity_id": "climate.annex"},
         ]
     )
     metadata["suggestions"]["consumers"].append({"entity_id": METER, "upstream": None})
@@ -1157,10 +1158,15 @@ def test_buffer_transition_excludes_the_overlap_even_after_restart(service, monk
     capture(restored, following)
     assert set(restored.room_history[binding]) == {prior, following}
 
+    room["climate_entity"] = "climate.annex"
+    restored.configure(config, metadata)
     restored.documents.write(module.ROOM_EXCLUSIONS_KEY, {"broken": []})
     recovered = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert recovered.room_history == restored.room_history
-    assert recovered.room_exclusions[binding] == NOW
+    room["climate_entity"] = "climate.room"
+    recovered.configure(config, metadata)
+    capture(recovered, NOW + timedelta(minutes=1))
+    assert set(recovered.room_history[binding]) == {prior, following}
 
     restored.documents.write(module.ROOM_HISTORY_KEY, {})
     first_sample = ThermalService(
