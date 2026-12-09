@@ -6,7 +6,7 @@
 
 **Turn the Home Assistant Energy dashboard you already use into a plan for what to run next.**
 
-Open Energy Planner (OEP) is a local home energy management system (HEMS) for Home Assistant. It starts with the meters, devices and energy history you already have. Add your contract and equipment limits to see when to charge a battery or an EV, heat stored water or run a ready appliance.
+Open Energy Planner (OEP) is a local home energy management system (HEMS) for Home Assistant. It starts with the meters, devices and energy history you already have. Add your contract and equipment limits to see when to charge a battery or an EV, heat a room or hot water, or run a ready appliance.
 
 **[Set up your first plan](docs/users/first-plan.md)** · [Try the standalone demo](docs/users/demo.md) · [Install in Home Assistant](docs/users/install.md) · [Open the user guide](https://patrickvorgers.github.io/open-energy-planner/)
 
@@ -47,7 +47,8 @@ OEP combines household and device demand, available solar and electricity tariff
 | Use your home battery | Schedule charge and discharge around solar, demand and tariffs. OEP models separate or shared hybrid inverters, AC/DC routes, reserves, conversion losses and battery wear. Compare the optimizer with ordinary battery self-consumption and a without-battery baseline using the same inputs. |
 | Run a dishwasher or another supported cycle appliance | Confirm it is ready, set a deadline and let OEP place the complete cycle using its learned or configured energy profile. [Schedule a cycle](docs/users/appliances.md#schedule-a-complete-appliance-cycle) |
 | Charge an electric car | Configure the car, charge point, charging limits and efficiencies. Set a departure time and charge target, then follow the session in EV charging. For eligible Dutch installations, include your estimated net ERE credit. [Set up EV charging](docs/users/appliances.md#prepare-ev-charging) |
-| Manage heating or hot water | Use weather-sensitive device forecasts and configure supported thermal applications. For a controllable thermal store, plan heating within its configured temperature, power and readiness limits. [Configure thermal applications](docs/users/appliances.md#configure-thermal-applications) |
+| Heat a Home Assistant area | Link the area to its heat source, such as a heat pump. OEP forecasts electricity use from the meter history and outdoor temperature. With one separately metered heat source, a reference thermostat and scheduling enabled, OEP can plan room heating and preheating within your configured limit. [Configure space heating](docs/users/appliances.md#configure-thermal-applications) |
+| Heat domestic hot water | Set up a named hot-water application. For a supported electric boiler, OEP can plan when to heat the tank within its configured temperature, power and readiness limits. [Configure thermal storage](docs/users/appliances.md#prepare-thermal-storage) |
 
 [![Appliance planning shows a learned dishwasher energy estimate, a finish-by time and the Appliance is ready action.](docs/assets/appliance-request.png)](docs/assets/appliance-request.png)
 
