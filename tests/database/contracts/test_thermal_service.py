@@ -1168,6 +1168,16 @@ def test_buffer_transition_excludes_the_overlap_even_after_restart(service, monk
     capture(recovered, NOW + timedelta(minutes=1))
     assert set(recovered.room_history[binding]) == {prior, following}
 
+    room["climate_entity"] = "climate.annex"
+    room["buffer"]["enabled"] = True
+    recovered.configure(config, metadata)
+    room["climate_entity"] = "climate.room"
+    room["buffer"]["enabled"] = False
+    recovered.configure(config, metadata)
+    repaired = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
+    capture(repaired, NOW + timedelta(minutes=1))
+    assert set(repaired.room_history[binding]) == {prior, following}
+
     restored.documents.write(module.ROOM_HISTORY_KEY, {})
     first_sample = ThermalService(
         service.documents, service.consumers, service.appliances, service.ev

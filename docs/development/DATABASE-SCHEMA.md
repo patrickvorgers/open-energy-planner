@@ -1030,8 +1030,9 @@ existing application and source identity once buffer planning starts. It records
 the direct-heating binding fingerprint and calibration timestamp. Indoor
 samples during enabled buffer operation are excluded from direct-heating calibration.
 `space-heating-buffer-hour-exclusions.json` retains the latest affected UTC hour
-per room binding. A transition removes the overlapping indoor sample atomically
-with the saved settings and prevents re-admitting that boundary after restart.
+per room binding and an optional binding-independent recovery hour. A transition
+removes the overlapping indoor sample atomically with the saved settings.
+Replacing a damaged ledger keeps the recovery hour across a restart.
 Plan evidence freezes the configuration and any admitted COP values.
 The optional `buffer` data on original work and interval flows preserves
 solver assumptions, planned mode, stored temperature and delivered heat.

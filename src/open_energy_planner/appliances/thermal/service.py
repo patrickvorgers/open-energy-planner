@@ -119,11 +119,14 @@ class ThermalService:
         """Keep valid historical samples even if the latest transition ledger is unavailable."""
         try:
             if self.documents.exists(ROOM_EXCLUSIONS_KEY):
-                self.room_exclusions = {
-                    identity: instant(hour)
-                    for identity, hour in self.documents.read(ROOM_EXCLUSIONS_KEY).items()
+                document = self.documents.read(ROOM_EXCLUSIONS_KEY)
+                exclusions = {
+                    identity: instant(hour) for identity, hour in document["bindings"].items()
                 }
-        except (AttributeError, OSError, TypeError, ValueError, OverflowError):
+                recovery = document["recovery_hour"]
+                self.room_exclusion_recovery_hour = instant(recovery) if recovery else None
+                self.room_exclusions = exclusions
+        except (AttributeError, KeyError, OSError, TypeError, ValueError, OverflowError):
             self.room_exclusion_recovery_hour = datetime.now(UTC).replace(
                 minute=0, second=0, microsecond=0
             )
@@ -306,9 +309,15 @@ class ThermalService:
             self.documents.write(STATE_KEY, checked)
             if exclusions_changed:
                 self.documents.write(ROOM_HISTORY_KEY, room_history_document(history))
+                recovery = self.room_exclusion_recovery_hour
                 self.documents.write(
                     ROOM_EXCLUSIONS_KEY,
-                    {identity: hour.isoformat() for identity, hour in exclusions.items()},
+                    {
+                        "bindings": {
+                            identity: hour.isoformat() for identity, hour in exclusions.items()
+                        },
+                        "recovery_hour": recovery.isoformat() if recovery else None,
+                    },
                 )
         self.room_history, self.room_exclusions = history, exclusions
         self.state, self.issue = checked, None
