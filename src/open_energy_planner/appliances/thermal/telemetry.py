@@ -7,8 +7,9 @@ from open_energy_planner.appliances.thermal.applications import (
     MAXIMUM_SPACE_TEMPERATURE_C,
     ApplicationKind,
 )
-from open_energy_planner.appliances.thermal.buffer import BUFFER_COP_BOUNDS, BUFFER_COP_FIELDS
+from open_energy_planner.appliances.thermal.buffer import BUFFER_COP_FIELDS
 from open_energy_planner.appliances.thermal.model import (
+    BUFFER_COP_BOUNDS,
     MAX_THERMAL_CLOCK_SKEW_SECONDS,
     TEMPERATURE_MAX_AGE_SECONDS,
     THERMAL_CONFIGURATION_BOUNDS,

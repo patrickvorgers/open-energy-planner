@@ -112,6 +112,21 @@ def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, 
     )
 
 
+@pytest.mark.parametrize("with_buffer", [False, True])
+def test_replay_restores_thermal_work_with_or_without_a_buffer(tmp_path, with_buffer):
+    """Ordinary and coupled thermal work both resolve their nested runtime types."""
+    from open_energy_planner.appliances.thermal.model import BufferWork
+    from tests.app.thermal.test_thermal_solver import problem, work
+
+    buffer = BufferWork(40, 35, 55, 1, 15, 0, 3000, 2000, 3, 3) if with_buffer else None
+    original = problem(work(3, buffer=buffer))
+    (tmp_path / CAPTURE_ARM).touch()
+    options = SolveOptions(120, Strategy.COST)
+    result = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
+    FailedSolveCapture(tmp_path).store((original, options, 125), result)
+    assert read_capture(tmp_path / CAPTURE_FILE) == (ReplayInput(original, options, 125), None)
+
+
 def test_replay_rejects_mismatched_build_and_oversized_input(tmp_path):
     """Refuse capture files outside the app identity and size boundary before solving."""
     path = tmp_path / CAPTURE_FILE

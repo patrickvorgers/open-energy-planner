@@ -2,7 +2,7 @@
 
 from math import exp, isfinite
 
-from open_energy_planner.appliances.thermal.buffer import BUFFER_MINIMUM_DELIVERY_W, BufferMode
+from open_energy_planner.appliances.thermal.model import BUFFER_MINIMUM_DELIVERY_W, BufferMode
 from open_energy_planner.core.units import WATTS_PER_KW
 
 
@@ -48,7 +48,7 @@ def validate_buffer_interval(work, row, active, before_room, before_buffer, tole
     )
     if abs(expected_buffer - result.end_c) * buffer.capacity_kwh_per_c > tolerance:
         raise ValueError("Buffer heat balance")
-    return _temperature(
+    expected_room = _temperature(
         before_room,
         work.ambient_for(active.index),
         work.capacity_kwh_per_c,
@@ -56,6 +56,17 @@ def validate_buffer_interval(work, row, active, before_room, before_buffer, tole
         hours,
         room_heat,
     )
+    if mode is BufferMode.CHARGE and min(before_room, expected_room) < work.minimum_c - tolerance:
+        raise ValueError("Buffer charging would take the room below its target")
+    return expected_room
+
+
+def validate_idle_buffer(result, temperature, tolerance):
+    """Inactive intervals carry only the unchanged buffer state and zero delivery."""
+    if result is None or result.mode != BufferMode.DIRECT:
+        raise ValueError("Buffer mode before state admission")
+    if not abs(result.end_c - temperature) <= tolerance or result.delivered_kwh != 0:
+        raise ValueError("Buffer physical evidence before state admission")
 
 
 def _validate_mode(work, row, active, before, mode, tolerance):

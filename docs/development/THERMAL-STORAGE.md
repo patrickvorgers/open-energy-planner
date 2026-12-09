@@ -263,7 +263,9 @@ comfort and protection remain the responsibility of the physical controls.
 
 A buffer is an optional binding on one scheduled space heating application. Its configuration
 is stored with the application in the existing thermal document. The qualified direct-room model
-is retained before buffer operation can affect the measurements used for fitting.
+is retained before buffer operation can affect the measurements used for fitting. A correction
+to the existing heat source's full-load input updates the dispatch power without training on
+mixed buffer and direct operation.
 
 Home Assistant supplies the thermostat, a fresh buffer temperature and optional unitless
 mode-specific COP readings. The planner uses each valid COP from its current capture and
@@ -272,7 +274,9 @@ reproducible from the archived configuration and original capture.
 
 The solver shares one mutually exclusive mode across each control quarter. It models the
 buffer as a single thermal mass with standing losses and a capped thermal delivery rate. It
-counts compressor input once. Heat supplied from the buffer is converted to equivalent direct
+counts compressor input once. Charging keeps the room at or above its heating target
+throughout each billing segment. Valid direct commands publish the compressor power,
+including zero while the compressor is requested to stay idle. Heat supplied from the buffer is converted to equivalent direct
 electrical input for the existing room model. Independent validation replays both temperatures
 and rejects delivery below the usable temperature. The counterfactual keeps ordinary direct
 thermostat operation.

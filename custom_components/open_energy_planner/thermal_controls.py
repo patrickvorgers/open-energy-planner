@@ -37,10 +37,11 @@ class BufferTarget(PlannerEntity, SensorEntity):
     planning_group = "thermal"
 
     def __init__(self, coordinator, row, key):
-        """Bind three readonly attributes to the app-owned heating device identity."""
+        """Bind read-only attributes to the app-owned heating device identity."""
         label = {
             "buffer_mode": "Requested operating mode",
             "buffer_target": "Requested buffer temperature",
+            "buffer_power": "Requested heat pump power",
             "buffer_valid_until": "Buffer plan valid until",
         }[key]
         super().__init__(coordinator, "thermal_" + row["id"], key, label)
@@ -49,6 +50,9 @@ class BufferTarget(PlannerEntity, SensorEntity):
         if key == "buffer_target":
             self._attr_device_class = SensorDeviceClass.TEMPERATURE
             self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+        elif key == "buffer_power":
+            self._attr_device_class = SensorDeviceClass.POWER
+            self._attr_native_unit_of_measurement = UnitOfPower.WATT
         elif key == "buffer_valid_until":
             self._attr_device_class = SensorDeviceClass.TIMESTAMP
 
@@ -58,7 +62,9 @@ class BufferTarget(PlannerEntity, SensorEntity):
         current = buffer_command(self.coordinator, self.identity)
         if current is None:
             return None
-        mode, limit, until = current
+        mode, power, limit, until = current
+        if self.key == "buffer_power":
+            return power
         if self.key == "buffer_mode":
             return mode
         if self.key == "buffer_valid_until":

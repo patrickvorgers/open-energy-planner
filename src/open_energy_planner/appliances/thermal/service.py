@@ -457,7 +457,9 @@ class ThermalService:
                 number(cached.holdout_error_c, 0, MAXIMUM_HOLDOUT_ERROR_C)
             except (OSError, KeyError, TypeError, ValueError):
                 return None
-            return cached if cached.heater_w == power else None
+            # Loss and gain per electrical kWh describe the same room and heat source.
+            # A corrected full-load input changes the dispatch limit without refitting mixed history.
+            return replace(cached, heater_w=power) if power else None
         model = fit_room(
             self.room_history.get(self.room_history_id(application), {}),
             demand.temperatures,

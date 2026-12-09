@@ -3,12 +3,12 @@
 from dataclasses import dataclass
 from math import exp, expm1
 
-from open_energy_planner.appliances.thermal.buffer import (
+from open_energy_planner.appliances.thermal.model import (
     BUFFER_MINIMUM_DELIVERY_W,
     BufferFlow,
     BufferMode,
+    active_hours,
 )
-from open_energy_planner.appliances.thermal.model import active_hours
 from open_energy_planner.core.units import SECONDS_PER_MINUTE, WATTS_PER_KW
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
 
@@ -70,8 +70,12 @@ def declare_buffer(context, binding, work, intervals):
                 charge_heat - delivered,
             )
         )
-        # A cold buffer cannot authorize delivery even if the room needs heat.
+        # Quarter controls must remain executable at both ends of each segment.
         if not isinstance(control.use, int):
+            native.addConstr(room[index] + work.maximum_c * (1 - control.charge) >= work.minimum_c)
+            native.addConstr(
+                previous_room + work.maximum_c * (1 - control.charge) >= work.minimum_c
+            )
             native.addConstr(
                 water[index] + buffer.maximum_c * (1 - control.use) >= buffer.minimum_c
             )

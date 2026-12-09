@@ -54,10 +54,17 @@ function renderBufferEvidence(applications) {
         panel.className = "panel-stack";
         find("thermal-monitor").before(panel);
     }
+    const focused = document.activeElement;
+    const owner = focused.matches("summary") && panel.contains(focused)
+        ? focused.parentElement.dataset.application : null;
     const expanded = new Set([...panel.querySelectorAll("details[open]")].map(details => details.dataset.application));
     const buffers = applications.filter(application => application.buffer);
     panel.hidden = !buffers.length;
     panel.replaceChildren(...buffers.map(application => bufferCard(application, expanded.has(application.id))));
+    if (owner) {
+        const replacement = [...panel.querySelectorAll("details")].find(details => details.dataset.application === owner);
+        replacement?.querySelector("summary")?.focus({preventScroll: true});
+    }
 }
 
 /** Present one buffer's original plan while retaining the user's disclosure state. */

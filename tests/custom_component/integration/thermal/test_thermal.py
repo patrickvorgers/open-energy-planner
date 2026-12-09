@@ -1272,7 +1272,7 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
                     "ready_at": now.isoformat(),
                 }
             ]
-            target = SimpleNamespace(device_id="room", buffer_mode="use_buffer")
+            target = SimpleNamespace(device_id="room", buffer_mode="use_buffer", power_w=0)
             data.schedule.project = lambda instant: SimpleNamespace(
                 command=SimpleNamespace(devices=[target]) if instant < boundary else None
             )
@@ -1292,6 +1292,7 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             mode = BufferTarget(data, room, "buffer_mode")
             maximum = BufferTarget(data, room, "buffer_target")
             expiry = BufferTarget(data, room, "buffer_valid_until")
+            power = BufferTarget(data, room, "buffer_power")
             water(42)
             assert mode.native_value == "use_buffer"
             assert expiry.native_value == boundary
@@ -1304,12 +1305,16 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             assert not mode.available
             target.buffer_mode = "direct_heating"
             assert mode.native_value == "direct_heating"
+            assert power.available and power.native_value == 0
+            target.power_w = 1000
+            assert power.native_value == 1000
             with patch(
                 "custom_components.open_energy_planner.thermal.dt_util.utcnow",
                 return_value=boundary,
             ):
                 assert not mode.available
                 assert not expiry.available
+                assert not power.available
         finally:
             await hass.async_stop()
 

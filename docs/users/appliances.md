@@ -104,9 +104,11 @@ reported more than five minutes before the integration captured it.
 
 Open Energy Planner chooses one mode at a time. **Charge buffer** uses the heat pump to store
 heat. **Use buffer** supplies the room circuit from the store. **Direct heating** leaves the
-heat pump and ordinary thermostat responsible for room heating. In your Home Assistant
-automation, use the buffer mode, charging temperature ceiling, and validity deadline from
-the virtual space heating device. Return to ordinary thermostat operation when permission
+heat pump on the room circuit. For direct heating, the requested heat pump power tells your
+automation whether the compressor is requested. A zero-watt request means it should stay off
+while the plan is valid, subject to your local equipment and comfort protections. In Home
+Assistant, use the buffer mode, requested heat pump power, charging temperature ceiling and
+validity deadline from the virtual space heating device. Return to ordinary thermostat operation when permission
 expires or becomes unavailable. Put the valve, pump, compressor, flow-temperature and
 equipment interlocks in Home Assistant or the installation controller.
 

@@ -996,3 +996,10 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert restored.state["applications"][0]["buffer"] == room["buffer"]
     assert restored.fresh_climate(ROOM, NOW) is None
+
+    room["sources"][0]["full_load_power_w"] = 1200
+    restored.configure(config, metadata)
+    restored.receive({**incoming, "configuration_version": restored.configuration_version}, NOW)
+    changed = restored.prepare(current, demand, NOW, "Europe/Amsterdam")
+    (updated_work,) = changed.problem.thermal_work
+    assert (updated_work.heater_w, updated_work.buffer.charge_w) == (1200, 1200)

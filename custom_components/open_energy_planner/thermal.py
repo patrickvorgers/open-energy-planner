@@ -615,7 +615,7 @@ def buffer_command(coordinator, identity):
         mode = target.buffer_mode
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
-        return mode, buffer["maximum_c"], coordinator.schedule.next_boundary(now)
+        return mode, target.power_w, buffer["maximum_c"], coordinator.schedule.next_boundary(now)
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
 
@@ -805,7 +805,12 @@ def register_entities(coordinator, async_add_entities, platform):
                     (row["id"], key): (row, BufferTarget)
                     for row in getattr(coordinator, "thermal", {}).get("climate_bindings", [])
                     if "buffer" in row
-                    for key in ("buffer_mode", "buffer_target", "buffer_valid_until")
+                    for key in (
+                        "buffer_mode",
+                        "buffer_power",
+                        "buffer_target",
+                        "buffer_valid_until",
+                    )
                 }
             )
         if platform == "binary_sensor":

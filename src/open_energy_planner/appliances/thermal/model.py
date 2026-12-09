@@ -2,14 +2,11 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import StrEnum
 from math import isfinite
-from typing import TYPE_CHECKING
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR, SECONDS_PER_MINUTE
 from open_energy_planner.optimization.domain import DEFAULT_SOLVER_TIME_LIMIT_SECONDS
-
-if TYPE_CHECKING:
-    from open_energy_planner.appliances.thermal.buffer import BufferFlow, BufferWork
 
 MAX_THERMAL_STORE_ID_LENGTH = 64
 MAX_THERMAL_ENTITY_ID_LENGTH = 127
@@ -30,6 +27,8 @@ TEMPERATURE_MAX_AGE_SECONDS = 300
 THERMAL_DISPATCH_LEAD_SECONDS = DEFAULT_SOLVER_TIME_LIMIT_SECONDS + SECONDS_PER_MINUTE
 THERMAL_RUNNING_POWER_FRACTION = 0.5
 WATER_KWH_PER_LITRE_C = 4.186 / 3600
+BUFFER_MINIMUM_DELIVERY_W = 100
+BUFFER_COP_BOUNDS = (1, 8)
 
 
 def number(value, lower, upper):
@@ -37,6 +36,52 @@ def number(value, lower, upper):
     if type(value) not in (int, float) or not isfinite(value) or not lower <= value <= upper:
         raise ValueError("Invalid thermal physical quantity")
     return float(value)
+
+
+class BufferMode(StrEnum):
+    """Commands the installation can translate into its local hydraulic controls."""
+
+    DIRECT = "direct_heating"
+    CHARGE = "charge_buffer"
+    USE = "use_buffer"
+
+
+@dataclass(frozen=True)
+class BufferWork:
+    """A lumped store attached to one calibrated room and its existing heat pump."""
+
+    initial_c: float
+    minimum_c: float
+    maximum_c: float
+    capacity_kwh_per_c: float
+    ambient_c: float
+    loss_w_per_c: float
+    delivery_w: float
+    charge_w: float
+    direct_cop: float
+    charge_cop: float
+
+    def __post_init__(self):
+        """Bound each coefficient independently before creating a solver problem."""
+        for field in ("minimum_c", "maximum_c", "ambient_c", "loss_w_per_c"):
+            number(getattr(self, field), *THERMAL_CONFIGURATION_BOUNDS[field])
+        number(self.initial_c, 0, self.maximum_c)
+        if self.minimum_c >= self.maximum_c or self.ambient_c >= self.maximum_c:
+            raise ValueError("Invalid buffer temperature limits")
+        number(self.capacity_kwh_per_c, *THERMAL_HEAT_CAPACITY_BOUNDS_KWH_PER_C)
+        number(self.delivery_w, BUFFER_MINIMUM_DELIVERY_W, 30000)
+        number(self.charge_w, 100, 12000)
+        for value in (self.direct_cop, self.charge_cop):
+            number(value, *BUFFER_COP_BOUNDS)
+
+
+@dataclass(frozen=True)
+class BufferFlow:
+    """Record the selected mode and measured units needed for independent validation."""
+
+    mode: BufferMode
+    end_c: float
+    delivered_kwh: float
 
 
 @dataclass(frozen=True)
@@ -66,7 +111,7 @@ class ThermalWork:
     state_at: datetime | None = None
     initially_heating: bool = False
     ambient_profile_c: tuple[float, ...] = ()
-    buffer: "BufferWork | None" = None
+    buffer: BufferWork | None = None
 
     def __post_init__(self):
         """Require bounded physical quantities and an immutable nonnegative demand forecast."""
@@ -137,7 +182,7 @@ class ThermalFlow:
     shortfall_kwh: float
     power_w: float
     unmet_draw_kwh: float = 0
-    buffer: "BufferFlow | None" = None
+    buffer: BufferFlow | None = None
 
 
 def active_hours(work, step):

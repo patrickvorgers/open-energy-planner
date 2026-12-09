@@ -4,7 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import exp, isfinite
 
-from open_energy_planner.appliances.thermal.buffer_validation import validate_buffer_interval
+from open_energy_planner.appliances.thermal.buffer_validation import (
+    validate_buffer_interval,
+    validate_idle_buffer,
+)
 from open_energy_planner.core.units import SECONDS_PER_HOUR, SECONDS_PER_MINUTE, WATTS_PER_KW
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
 
@@ -70,6 +73,8 @@ def validate(problem, plan, tolerance):
                     abs(row.unmet_draw_kwh) <= tolerance,
                     "Thermal unmet draw before state admission",
                 )
+                if work.buffer is not None:
+                    validate_idle_buffer(row.buffer, buffers[identity], tolerance)
                 expected_temperature = previous[identity]
             _require(
                 abs(row.ac_kwh - row.power_w * duration_hours / WATTS_PER_KW) <= tolerance,
