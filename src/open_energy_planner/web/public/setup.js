@@ -6,6 +6,7 @@ import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
 import {sourceRefresh} from "./source-refresh.js";
+import {showEnergySetupHelp} from "./energy-setup.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
 const $ = (id) => document.getElementById(id);
@@ -914,18 +915,6 @@ function refreshSourceLabels(entities) {
     }
 }
 
-/** Report the Energy fields which must be completed in Home Assistant. */
-function missingEnergyFields(hints) {
-    const missing = [];
-    if (hints.grid_power_entities && !hints.grid_power_entities.length) missing.push("net grid power");
-    for (const battery of hints.batteries) {
-        for (const key of ["soc_entity", "power_entity", "capacity_kwh", "charge_energy_entity"]) {
-            if (Object.hasOwn(battery, "capacity_kwh") && battery[key] == null) missing.push(`${battery.energy_entity}: ${key.replaceAll("_", " ")}`);
-        }
-    }
-    return missing;
-}
-
 /** Apply the read-only grid sensor selections from the accepted Energy catalogue. */
 function loadGridSensorFields(hints) {
     for (const [id, kind, selected] of [
@@ -1032,6 +1021,9 @@ async function load(refresh = false, discard = false, signal) {
 
 /** Show the confirmed editor or keep discovery retrying while the catalogue is unavailable. */
 function applyInstallationCatalogue(catalogue, discard) {
+    const energyHelp = $("energy-setup-help");
+    energyHelp.hidden = true;
+    $("reload").hidden = false;
     const waiting = waitingForCatalogue(catalogue);
     if (waiting) {
         $("connect").hidden = true;
@@ -1043,10 +1035,18 @@ function applyInstallationCatalogue(catalogue, discard) {
         );
         return;
     }
+    const energyProblem = showEnergySetupHelp(energyHelp, catalogue.data, ingressSession);
+    if (energyProblem) {
+        $("connect").hidden = true;
+        $("reload").hidden = true;
+        clearTimeout(discoveryTimer);
+        showUnavailableInstallation(energyProblem, discard);
+        return;
+    }
     loadConfirmedInstallation(catalogue, discard);
 }
 
-/** Explain why the Energy source catalogue cannot yet be used. */
+/** Explain why the Home Assistant source catalogue cannot yet be read. */
 function waitingForCatalogue(catalogue) {
     if (!catalogue.data || catalogue.stale) {
         return "Waiting for Home Assistant. Install the Open Energy Planner integration from Home Assistant Marketplace. For a standalone installation, approve the matching connection request here. Check local discovery networking if no request appears.";
@@ -1054,12 +1054,7 @@ function waitingForCatalogue(catalogue) {
     if (catalogue.refresh_pending) {
         return "Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings.";
     }
-    const energyStatus = catalogue.data.suggestions.energy_status;
-    if (energyStatus === "ready") return null;
-    if (energyStatus === "missing") {
-        return "Configure the Home Assistant Energy dashboard first: Settings > Dashboards > Energy. Add grid import and any solar, grid export and battery charge/discharge meters.";
-    }
-    return "The Home Assistant Energy dashboard is incomplete or unsupported. Check all energy meters and units, include grid export when solar or storage is present, and use a complete electricity balance (up to 16 meter channels).";
+    return null;
 }
 
 /** Hide an unusable editor while keeping the setup and strategy areas available. */
@@ -1078,14 +1073,6 @@ function loadConfirmedInstallation(catalogue, discard) {
     $("solar-rows").replaceChildren();
     $("battery-rows").replaceChildren();
     const hints = catalogue.data.suggestions;
-    const missing = missingEnergyFields(hints);
-    if (missing.length) {
-        showUnavailableInstallation(
-            `Complete Settings > Dashboards > Energy in Home Assistant: ${missing.join(": ")}: These settings are read-only here. Refresh after correcting them.`,
-            discard,
-        );
-        return;
-    }
     loadConnectionFields(catalogue, hints);
     const membershipChanged = loadDetectedDevices(hints);
     $("connect").hidden = true;
@@ -1222,6 +1209,7 @@ async function refreshInstallation(discard) {
     showStep(step);
 }
 $("reload").onclick = () => refreshInstallation(false);
+$("energy-setup-refresh").onclick = $("reload").onclick;
 $("discard-installation").onclick = () => refreshInstallation(true);
 $("back").onclick = () => {
     if (!busy) showStep(step - 1);

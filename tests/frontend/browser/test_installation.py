@@ -1162,8 +1162,13 @@ def test_missing_energy_capacity_directs_user_to_home_assistant(app_page):
     assert response.ok
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#status")).to_contain_text("Settings > Dashboards > Energy")
-    expect(page.locator("#status")).to_contain_text("capacity kwh")
+    help_panel = page.get_by_role("region", name="Home Assistant Energy settings")
+    expect(help_panel.get_by_role("listitem")).to_have_text(
+        "discharge0: Battery capacity (enter usable kWh manually)"
+    )
+    expect(help_panel.get_by_role("link")).to_have_attribute(
+        "href", "https://my.home-assistant.io/redirect/config_energy/"
+    )
     expect(page.get_by_role("button", name="Continue", exact=True)).to_be_disabled()
     assert read_settings(page, url)["installation"] is None
     discover(page, url, devices=True)
@@ -1696,13 +1701,19 @@ def test_app_requires_complete_energy_dashboard_and_recovers(app_page, status):
     discover(page, url, status=status)
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#status")).to_contain_text("Energy dashboard")
+    message = "Add grid import" if status == "missing" else "Check meter selections and units"
+    expect(page.locator("#status")).to_contain_text(message)
+    help_panel = page.get_by_role("region", name="Home Assistant Energy settings")
+    expect(help_panel.get_by_role("link")).to_have_attribute(
+        "href", "https://my.home-assistant.io/redirect/config_energy/"
+    )
     expect(page.get_by_role("button", name="Continue", exact=True)).to_be_disabled()
     discover(page, url)
     page.get_by_role("button", name="Refresh Home Assistant data").click()
     expect(page.locator("#status")).to_contain_text("Refreshing Home Assistant configuration")
     discover(page, url)  # The connected integration answers the explicit refresh request.
     expect(page.locator("#progress")).to_have_text("Stage 1 of 5", timeout=10000)
+    expect(help_panel).to_be_hidden()
 
 
 def test_history_prefills_known_inputs_and_sensor_dropdowns_are_typed(app_page):

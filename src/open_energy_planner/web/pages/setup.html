@@ -22,6 +22,14 @@
                 ><button>Connect</button>
             </form>
             <p id="status" role="status" aria-label="Installation status" aria-live="polite"></p>
+            <section id="energy-setup-help" class="chart-card" aria-label="Home Assistant Energy settings" hidden>
+                <ul id="energy-setup-fields" hidden></ul>
+                <p id="energy-setup-directions"></p>
+                <div class="settings-actions">
+                    <a id="energy-setup-link" href="https://my.home-assistant.io/redirect/config_energy/" target="_blank" rel="noopener noreferrer">Open Home Assistant Energy settings</a>
+                    <button id="energy-setup-refresh" type="button" class="secondary">Refresh Home Assistant data</button>
+                </div>
+            </section>
 
 
 <div id="installation-shell" hidden>
