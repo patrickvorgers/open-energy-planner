@@ -19,6 +19,7 @@ let token = "", ingressSession = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
+const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative"];
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
 let strategyRequestVersion = 0;
 let strategyPendingRequest = null;
@@ -27,7 +28,7 @@ let pendingSolarSources = [];
 /** Capture only persisted installation fields, including values hidden by display formatting. */
 function installationControlValues(controls) {
     return [...controls]
-        .filter(control => control.id !== "strategy" && !control.hasAttribute("data-view-control") && ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName))
+        .filter(control => !control.hasAttribute("data-strategy-setting") && !control.hasAttribute("data-view-control") && ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName))
         .map(control => [
             control.id || control.name || control.dataset.field || "",
             control.type,
@@ -51,9 +52,9 @@ const installationValues = () => [
 /** Imported Energy members need confirmation even when their prefilled controls have not changed. */
 const installationDirty = () => installationReady && (pendingSolarSources.length > 0 || JSON.stringify(installationValues()) !== installationBaseline);
 // Keep category snapshots precise so pending navigation consent cannot discard a newer draft.
-const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", save: "save", discard: "discard-installation", status: "installation-save-state", canSave: () => step === 5 ? priceSettings.dirty : step === 4 ? requestedStrategy !== null && $("strategy").value !== requestedStrategy : !layout.wizard || step === 3, read: () => [
+const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", save: "save", discard: "discard-installation", status: "installation-save-state", canSave: () => step === 5 ? priceSettings.dirty : step === 4 ? hasEditedStrategy() : !layout.wizard || step === 3, read: () => [
     ...(installationDirty() ? [["installation", installationValues(), pendingSolarSources]] : []),
-    ...(requestedStrategy !== null && $("strategy").value !== requestedStrategy ? [["strategy", $("strategy").value]] : []),
+    ...(hasEditedStrategy() ? [["strategy", strategyValues()]] : []),
     ...(priceSettings.dirty ? [["price-sources", priceSettings.values]] : []),
 ]});
 const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); });
@@ -1197,7 +1198,7 @@ function discardPreferenceDraft() {
         return true;
     }
     if (step === 4) {
-        $("strategy").value = requestedStrategy;
+        setStrategyValues(requestedStrategy);
         layout.editing = false;
         saveState.update("Planning strategy edits cancelled. Installation draft retained.");
         layout.sync();
@@ -1216,7 +1217,7 @@ async function refreshInstallation(discard) {
     }
     await saveState.refresh(() => load(!discard, discard), {discard});
     for (const id of ["grid", "export-energy", "grid-invert"]) $(id).disabled = true;
-    $("strategy").disabled = requestedStrategy === null;
+    setStrategyAvailability(requestedStrategy === null);
     showStep(step);
 }
 $("reload").onclick = () => refreshInstallation(false);
@@ -1293,19 +1294,49 @@ async function savePricePreferences() {
     } finally { refreshPriceSources(); }
 }
 
-/** Compare the draft strategy with its last confirmed server value. */
-function hasEditedStrategy() {
-    return requestedStrategy !== null && $("strategy").value !== requestedStrategy;
+/** Store draft text so an empty input remains distinct from zero. */
+function strategyValues() {
+    return strategyControlIds.map(id => $(id).value);
 }
 
-/** Submit an edited preference using its last confirmed compare-and-set baseline. */
+function setStrategyValues(values) {
+    strategyControlIds.forEach((id, index) => { $(id).value = values?.[index] ?? ""; });
+}
+
+function setStrategyAvailability(unavailable) {
+    for (const id of strategyControlIds) layout.controls.set($(id), unavailable);
+}
+
+function hasEditedStrategy() {
+    return requestedStrategy !== null
+        && strategyValues().some((value, index) => value !== requestedStrategy[index]);
+}
+
+function toleranceValues(values) {
+    return {absolute: Number(values[1]), relative_percent: Number(values[2])};
+}
+
+function validStrategyDraft() {
+    const invalid = strategyControlIds.slice(1).map($).find(input => !input.validity.valid);
+    if (!invalid) return true;
+    $("strategy-advanced").open = true;
+    invalid.reportValidity();
+    return false;
+}
+
+/** Submit both tolerances and the goal against the same saved baseline. */
 async function saveEditedStrategy() {
-    await api("/v1/strategy", "PUT", {strategy: $("strategy").value, expected_strategy: requestedStrategy});
+    const draft = strategyValues(), baseline = requestedStrategy;
+    await api("/v1/strategy", "PUT", {
+        strategy: draft[0], expected_strategy: baseline[0],
+        financial_tolerance: toleranceValues(draft),
+        expected_financial_tolerance: toleranceValues(baseline),
+    });
     await loadStrategy();
 }
 
 $("save").onclick = async () => {
-    if (!canSaveSettings()) return;
+    if (!canSaveSettings() || (step !== 5 && hasEditedStrategy() && !validStrategyDraft())) return;
     ++configurationGeneration;
     busy = true;
     saveState.begin();
@@ -1329,7 +1360,7 @@ $("save").onclick = async () => {
     } finally {
         busy = false;
         saveState.end();
-        $("strategy").disabled = requestedStrategy === null;
+        setStrategyAvailability(requestedStrategy === null);
         showStep(step);
     }
 };
@@ -1362,9 +1393,8 @@ async function refreshStrategy(updateChoice = false, signal) {
         if (updateChoice) {
             // A failed explicit reload cannot certify the old compare-and-set baseline.
             requestedStrategy = null;
-            $("strategy").value = "";
-            layout.controls.set($("strategy"), true);
-            $("strategy").disabled = true;
+            setStrategyValues(null);
+            setStrategyAvailability(true);
             layout.sync();
         }
         $("strategy-settings").hidden = false;
@@ -1375,7 +1405,7 @@ async function refreshStrategy(updateChoice = false, signal) {
 /** Synchronize saved intent only on initial load, explicit reload or successful save. */
 async function loadStrategy(updateChoice = true, signal) {
     const requestVersion = ++strategyRequestVersion;
-    const selected = $("strategy").value, baseline = requestedStrategy;
+    const selected = strategyValues(), baseline = requestedStrategy;
     const pending = api("/v1/strategy", "GET", undefined, signal);
     strategyPendingRequest = pending;
     let state;
@@ -1390,15 +1420,16 @@ async function loadStrategy(updateChoice = true, signal) {
 
 /** Apply a current strategy response without taking ownership from an intervening edit. */
 function applyStrategyRead(state, updateChoice, selected, baseline) {
-    const stillOwnsChoice = selected === $("strategy").value && baseline === requestedStrategy;
+    const stillOwnsChoice = baseline === requestedStrategy
+        && strategyValues().every((value, index) => value === selected[index]);
     if (requestedStrategy === null || (updateChoice && stillOwnsChoice)) {
-        requestedStrategy = state.requested;
-        $("strategy").value = state.requested;
+        const {absolute, relative_percent} = state.financial_tolerance;
+        setStrategyValues([state.requested, absolute, relative_percent]);
+        requestedStrategy = strategyValues();
     }
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
-    layout.controls.set($("strategy"), false);
-    if (!saveState.busy) $("strategy").disabled = false;
+    setStrategyAvailability(false);
     if (!saveState.ready) saveState.loaded();
     saveState.update();
     layout.sync();

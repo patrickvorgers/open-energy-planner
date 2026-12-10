@@ -2051,7 +2051,13 @@ def test_installation_is_usable_before_strategy_preference_arrives(app_page):
     expect(page.locator("#strategy")).to_have_value("")
     expect(page.locator("#strategy")).to_be_disabled()
     for route in pending:
-        route.fulfill(json={"requested": "minimize cost", "issue": None})
+        route.fulfill(
+            json={
+                "requested": "minimize cost",
+                "issue": None,
+                "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+            }
+        )
     page.unroute("**/v1/strategy")
     page.get_by_role("button", name="Home Assistant", exact=True).click()
     page.get_by_role("button", name="Planning strategy", exact=True).click()
@@ -2125,6 +2131,8 @@ def _assert_recovered_strategy_baseline(page, url, headers, physical_before):
     assert saved_request.value.post_data_json == {
         "strategy": "minimize cost",
         "expected_strategy": "minimize consumption",
+        "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+        "expected_financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
     }
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert (
@@ -2290,7 +2298,13 @@ def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
             strategy_pending.append(route)
             page.evaluate("window.explicitPreferenceHeld = true")
         else:
-            route.fulfill(json={"requested": saved_goal, "issue": None})
+            route.fulfill(
+                json={
+                    "requested": saved_goal,
+                    "issue": None,
+                    "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                }
+            )
 
     page.route("**/v1/strategy", preference_response)
     with page.expect_request("**/v1/strategy"):
@@ -2307,7 +2321,13 @@ def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
     price_pending[0].fulfill(json=prices)
     expect(page.locator("#price-market")).to_contain_text("overlap-test")
     expect(page.locator("#strategy")).to_be_disabled()
-    strategy_pending[0].fulfill(json={"requested": saved_goal, "issue": None})
+    strategy_pending[0].fulfill(
+        json={
+            "requested": saved_goal,
+            "issue": None,
+            "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+        }
+    )
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     expect(page.locator("#strategy")).to_have_value(saved_goal)
 
@@ -2327,6 +2347,8 @@ def _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal):
     assert saved_request.value.post_data_json == {
         "strategy": next_goal,
         "expected_strategy": saved_goal,
+        "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+        "expected_financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
     }
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == next_goal
@@ -2392,7 +2414,13 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
             pending.append(route)
             page.evaluate("window.savedPreferenceReadHeld = true")
         else:
-            route.fulfill(json={"requested": "minimize consumption", "issue": None})
+            route.fulfill(
+                json={
+                    "requested": "minimize consumption",
+                    "issue": None,
+                    "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                }
+            )
 
     page.route("**/v1/strategy", hold_explicit_preference)
     with page.expect_request(
@@ -2404,13 +2432,20 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     page.clock.fast_forward(5100)
     expect(page.locator("#status")).to_contain_text("Waiting for Home Assistant")
     expect(page.locator("#strategy")).to_be_disabled()
-    pending[0].fulfill(json={"requested": "minimize consumption", "issue": None})
+    pending[0].fulfill(
+        json={
+            "requested": "minimize consumption",
+            "issue": None,
+            "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+        }
+    )
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     expect(page.locator("#strategy")).to_have_value("minimize consumption")
     headers = {"Authorization": f"Bearer {TOKEN}"}
     assert page.request.get(url + "/v1/strategy", headers=headers).json() == {
         "requested": "minimize consumption",
         "issue": None,
+        "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
     }
     page.unroute("**/v1/strategy")
     edit_strategy(page)
@@ -2422,6 +2457,8 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     assert saved_request.value.post_data_json == {
         "strategy": "minimize cost",
         "expected_strategy": "minimize consumption",
+        "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+        "expected_financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
     }
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert (

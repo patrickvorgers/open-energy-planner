@@ -16,6 +16,7 @@ from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import (
+    DEFAULT_FINANCIAL_TOLERANCE,
     SolveOptions,
     SolvePhase,
     SolveProgress,
@@ -163,9 +164,11 @@ class FutureSource:
 class Solver:
     """Adapt real whole-watt HiGHS arithmetic to the asynchronous app-test port."""
 
-    async def solve(self, problem, *, strategy=Strategy.COST):
+    async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
         """Solve the supplied immutable problem with production whole-watt constraints."""
-        return HighsSolver().solve(problem, SolveOptions(strategy=strategy))
+        return HighsSolver().solve(
+            problem, SolveOptions(strategy=strategy, financial_tolerance=financial_tolerance)
+        )
 
 
 @asynccontextmanager
@@ -280,7 +283,7 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
             original = (await wait_ready(session, url, polls=1000))["plan"]
             original_record = read_plan(tmp_path, original["plan_id"])
             assert original_record["expected_flows"][1]["batteries"][0]["discharge_kwh"] > 0
-            assert native_calls == [()]
+            assert native_calls == [((), DEFAULT_FINANCIAL_TOLERANCE)]
 
             current += timedelta(minutes=15)
             await send(session, url, state["measurement_config"], now=current, soc=0)
@@ -292,7 +295,10 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
                     if updated and updated["plan_id"] != original["plan_id"]:
                         break
                     await asyncio.sleep(0.01)
-            assert native_calls == [(), (((0, "battery", 0),),)]
+            assert native_calls == [
+                ((), DEFAULT_FINANCIAL_TOLERANCE),
+                (((0, "battery", 0),), DEFAULT_FINANCIAL_TOLERANCE),
+            ]
             assert read_plan(tmp_path, original["plan_id"]) == original_record
             record = read_plan(tmp_path, updated["plan_id"])
             assert record["expected_flows"][0]["batteries"][0]["discharge_kwh"] == 0
@@ -357,12 +363,14 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
         class DelayedSolver(Solver):
             """Pause only consumption rounds, leaving the baseline plan available."""
 
-            async def solve(self, problem, *, strategy=Strategy.COST):
+            async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
                 """Wait for explicit release before solving the newly requested objective."""
                 if strategy == Strategy.CONSUMPTION:
                     entered.set()
                     await asyncio.wait_for(gate.wait(), 5)
-                return await super().solve(problem, strategy=strategy)
+                return await super().solve(
+                    problem, strategy=strategy, financial_tolerance=financial_tolerance
+                )
 
         async with running_app(tmp_path, FutureSource(), solver=DelayedSolver()) as (session, url):
             state = await configure(session, url)
@@ -380,7 +388,11 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
                 status = await response.json()
             await asyncio.wait_for(entered.wait(), 5)
             assert status["requested"] == "minimize consumption"
-            assert status == {"requested": "minimize consumption", "issue": None}
+            assert status == {
+                "requested": "minimize consumption",
+                "issue": None,
+                "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+            }
             async with session.get(url + "/v1/snapshot") as response:
                 assert (await response.json())["plan"] == plan
             async with session.put(
@@ -396,13 +408,21 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
             assert read_plan(tmp_path, plan["plan_id"]) == original_record
             async with session.get(url + "/v1/strategy") as response:
                 status = await response.json()
-            assert status == {"requested": "minimize consumption", "issue": None}
+            assert status == {
+                "requested": "minimize consumption",
+                "issue": None,
+                "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+            }
             async with session.post(
                 url + "/v1/ack", json={"plan_id": replacement["plan"]["plan_id"]}
             ) as response:
                 assert response.status == 200
             async with session.get(url + "/v1/strategy") as response:
-                assert await response.json() == {"requested": "minimize consumption", "issue": None}
+                assert await response.json() == {
+                    "requested": "minimize consumption",
+                    "issue": None,
+                    "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                }
 
     asyncio.run(scenario())
 
@@ -541,11 +561,11 @@ def test_publication_checks_new_soc_even_without_a_queued_round(
             solve, build = Solver.solve, CommandMapper.build
             mapped = []
 
-            async def delayed_solve(solver, problem):
+            async def delayed_solve(solver, problem, **options):
                 """Keep input delivery possible during the active calculation."""
                 started.set()
                 await release.wait()
-                return await solve(solver, problem)
+                return await solve(solver, problem, **options)
 
             def observe_mapping(mapper, *args):
                 """Retain candidate identities to distinguish rejected and persisted documents."""
@@ -773,10 +793,12 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
 
             attempts = 0
 
-            async def solve(self, problem, *, strategy=Strategy.COST):
+            async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
                 self.attempts += 1
                 if self.attempts == 2:
-                    return await super().solve(problem, strategy=strategy)
+                    return await super().solve(
+                        problem, strategy=strategy, financial_tolerance=financial_tolerance
+                    )
                 if self.attempts > 2:
                     return SolveResult(
                         Status.NO_CANDIDATE, None, "consumption_time_limit", 0.1, 120, None
@@ -889,10 +911,12 @@ def test_forecast_workers_prioritize_first_calculation_only_when_coverage_exists
     class HeldSolver(Solver):
         """Hold the real coordinator round open while the two clocks attempt refreshes."""
 
-        async def solve(self, problem, *, strategy=Strategy.COST):
+        async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
             entered.set()
             await release.wait()
-            return await super().solve(problem, strategy=strategy)
+            return await super().solve(
+                problem, strategy=strategy, financial_tolerance=financial_tolerance
+            )
 
     monkeypatch.setattr(app, "FORECAST_WORKER_POLL_SECONDS", 0.02)
     monkeypatch.setattr(solar_api, "SOLAR_WORKER_POLL_SECONDS", 0.02)

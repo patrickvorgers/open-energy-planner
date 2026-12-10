@@ -106,13 +106,25 @@
                 <h2>Planning strategy</h2>
                 <dl id="installation-strategy-value" class="settings-summary"></dl>
                 <label for="strategy">Optimization goal</label>
-                <select id="strategy" form="wizard" aria-describedby="strategy-help" disabled>
+                <select id="strategy" data-strategy-setting form="wizard" aria-describedby="strategy-help" disabled>
                     <option value="" disabled selected>Loading planning preference…</option>
                     <option value="minimize cost">Minimize cost</option>
                     <option value="minimize consumption">Minimize consumption</option>
                 </select>
                 <p id="strategy-explanation" class="installation-note"></p>
                 <details><summary>Compare optimization goals</summary><small id="strategy-help">Minimize cost chooses the lowest expected economic cost. Minimize consumption first reduces grid import plus the grid energy needed to replace depleted starting battery stock. It then chooses the lowest cost among equivalent plans. Export does not offset import. Mandatory reserve recovery comes first for both strategies.</small></details>
+                <details id="strategy-advanced">
+                    <summary>Advanced</summary>
+                    <p id="strategy-tolerance-help">The solver can finish the financial search once the most it could still save fits within the larger of these two tolerances. It applies them after proving higher-priority goals.</p>
+                    <dl id="strategy-tolerance-values" class="settings-summary"></dl>
+                    <div id="strategy-tolerance-editor" hidden>
+                        <label for="strategy-absolute">Absolute cost tolerance (plan currency)</label>
+                        <input id="strategy-absolute" data-strategy-setting type="number" min="0" step="any" inputmode="decimal" form="wizard" aria-describedby="strategy-tolerance-help" required disabled>
+                        <label for="strategy-relative">Relative cost tolerance (%)</label>
+                        <input id="strategy-relative" data-strategy-setting type="number" min="0" max="100" step="any" inputmode="decimal" form="wizard" aria-describedby="strategy-tolerance-help" required disabled>
+                    </div>
+                    <small>With €0.25 and 0.5%, a €35 plan can finish with up to €0.25 left to save. For a €100 plan, the tolerance is €0.50.</small>
+                </details>
                 <p id="strategy-status" class="installation-note" role="status" aria-label="Strategy status" aria-live="polite"></p>
             </section>
 </section>

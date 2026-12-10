@@ -444,6 +444,13 @@ export class InstallationLayout {
         strategyValue.hidden = this.editing;
         strategyValue.replaceChildren();
         summaryFact(strategyValue, "Optimization goal", find("strategy").selectedOptions[0]?.textContent || "Unavailable");
+        const toleranceValues = find("strategy-tolerance-values");
+        toleranceValues.hidden = this.editing;
+        toleranceValues.replaceChildren();
+        const absolute = find("strategy-absolute"), relative = find("strategy-relative");
+        summaryFact(toleranceValues, "Absolute cost tolerance", absolute.value || "Unavailable");
+        summaryFact(toleranceValues, "Relative cost tolerance", relative.value ? `${relative.value}%` : "Unavailable");
+        find("strategy-tolerance-editor").hidden = !this.editing;
         find("strategy-explanation").textContent = find("strategy").value === "minimize consumption"
             ? "Reduce grid import plus the grid energy needed to replace depleted starting battery stock."
             : find("strategy").value === "minimize cost" ? "Choose the plan with the lowest expected economic cost."

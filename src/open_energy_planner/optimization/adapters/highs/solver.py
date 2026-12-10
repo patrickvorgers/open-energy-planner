@@ -188,13 +188,23 @@ def _prove_priorities(model, problem, options, deadline, observer):
     return None, (status, issue)
 
 
-def _prepare_financial_search(native, started, deadline, observer):
+def _prepare_financial_search(native, started, deadline, observer, tolerance=None):
     """Switch to financial precision and telemetry only within the remaining whole-round budget."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return None
-    if native.setOptionValue("mip_rel_gap", FINANCIAL_MIP_RELATIVE_GAP) != highspy.HighsStatus.kOk:
-        raise ValueError("Rejected financial optimality tolerance")
+    gaps = (
+        ("mip_abs_gap", tolerance.absolute if tolerance is not None else 0.0),
+        (
+            "mip_rel_gap",
+            tolerance.relative_percent / 100
+            if tolerance is not None
+            else FINANCIAL_MIP_RELATIVE_GAP,
+        ),
+    )
+    for option, gap in gaps:
+        if native.setOptionValue(option, gap) != highspy.HighsStatus.kOk:
+            raise ValueError("Rejected financial optimality tolerance")
     set_time_budget(native, remaining)
     financial_started = perf_counter() - started
     progress = FinancialProgress(
@@ -300,7 +310,7 @@ class HighsSolver:
         consumption_* stop reason. consumption_optimum_kwh is present only with
         proved primary evidence. FEASIBLE means the financial tie-breaker stopped
         with a candidate, not that either priority was silently relaxed.
-        Only the final financial stage allows a 0.5 percent relative MIP gap.
+        Only the final financial stage uses the configured objective gap.
         Retain the native dual bound even when that tolerance reports optimal.
         """
         started, build_seconds, solve_seconds = perf_counter(), 0.0, 0.0
@@ -319,7 +329,9 @@ class HighsSolver:
                 return SolveResult(
                     status, None, reason, build_seconds, perf_counter() - solving, None
                 )
-            financial = _prepare_financial_search(native, started, deadline, observer)
+            financial = _prepare_financial_search(
+                native, started, deadline, observer, options.financial_tolerance
+            )
             if financial is None:
                 return proved_plan_at_deadline(
                     model, build_seconds, solving, consumption_optimum, observer

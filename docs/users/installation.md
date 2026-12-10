@@ -115,6 +115,19 @@ Progress and the last completed time live in the active database and survive res
 
 Select **Planning strategy** in the installation area selector. The saved **Optimization goal** row shows **Minimize cost** or **Minimize consumption**. Open **Compare optimization goals** for the full explanation, then use **Edit installation** to change the choice.
 
+Open **Advanced** to view the absolute and relative cost tolerances. Use **Edit installation** to change them. The default values are **0.25** in your plan currency and **0.5%**. The financial search can finish once the most it could still save is within the larger of these two amounts. The percentage uses the magnitude of the current best plan's cost, so it also works for plans with net revenue.
+
+For example, with these defaults and a plan in euros:
+
+| Best plan cost so far | Maximum remaining improvement |
+| --- | --- |
+| €35 | €0.25 |
+| €100 | €0.50 |
+| €0 | €0.25 |
+| −€100 (net revenue) | €0.50 |
+
+The tolerances apply after the planner proves higher-priority goals. Larger values can let the financial search finish sooner. Set both to zero to ask for a provably best financial result within the existing time limit. Saved changes apply from the next calculation.
+
 [![Saved optimization goal and its explanation in Installation settings.](../assets/optimization-goal.png)](../assets/optimization-goal.png)
 
 *The saved goal applies to the next replacement plan.*

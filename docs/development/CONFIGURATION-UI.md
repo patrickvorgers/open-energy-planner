@@ -369,7 +369,7 @@ Home Assistant discovery, pairing and refresh retain their existing workflows.
 Unavailable or incomplete Energy configuration prevents advancing the wizard.
 Strategy remains available from the Home Assistant stage while discovery is
 pending. Its explicit edit and compare-and-set persistence remain independent
-from installation setup. Planning strategy saves write only strategy in both
+from installation setup. Planning strategy saves write only the optimization goal and financial tolerances in both
 first-run and maintenance mode, retaining any unsaved installation draft.
 Only Review can persist first-run installation
 settings. Cancel in that auxiliary view discards only the strategy edit. Back to

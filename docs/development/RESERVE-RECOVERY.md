@@ -127,17 +127,20 @@ The HTTP API and HA synchronization remain asynchronous. Tune further only
 using measured construction/solve times, termination reasons and candidate
 validation on representative hardware.
 
-The final financial stage permits a relative MIP gap of 0.005 (0.5 percent).
-Recovery, appliance service, EV service and minimum-consumption priorities keep
-their existing precision. The financial tolerance is applied only after these
-stages finish. The native dual bound is retained. An optimal status means
-optimal within configured tolerances, not necessarily an exact best objective.
-The relative gap compares the incumbent objective with the best bound using
-the absolute incumbent as denominator. Near zero it may offer little stopping
-relief. It concerns modeled cost, including wear and terminal battery value,
-not a guarantee on a future energy bill. The 120-second ceiling still applies.
-A financial timeout can retain an independently validated feasible candidate
-without claiming the 0.5-percent bound. Without a candidate, or with an unproved
+The Home Assistant planner uses the absolute and relative cost tolerances in
+**Installation → Planning strategy → Advanced**. The HiGHS financial stage can
+stop when the incumbent objective minus the native dual bound is within
+`max(absolute, relative_percent / 100 × abs(incumbent))`. The defaults are
+0.25 in the plan currency and 0.5%. Direct solves without a preference retain
+the original 0 absolute and 0.5% relative gap. The worker applies the same
+saved tolerances to the controlled solve and its EV-free fallback.
+
+Recovery, appliance service, EV service, calibration and minimum-consumption
+priorities keep their existing precision. The no-ERE timing comparison uses
+both gaps at zero. An optimal result certifies the configured tolerance on the
+modeled cost, which includes wear and terminal battery value. The 120-second
+ceiling still applies. A financial timeout can retain an independently
+validated feasible candidate without certifying the tolerance. Without a candidate, or with an unproved
 priority, no new plan is published. Existing plan validity is not extended.
 
 HiGHS 1.15.1's [MIP timer is local to each run](https://github.com/ERGO-Code/HiGHS/blob/v1.15.1/highs/mip/HighsMipSolver.cpp#L88-L94),

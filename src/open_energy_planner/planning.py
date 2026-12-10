@@ -27,7 +27,7 @@ from open_energy_planner.optimization.calculation.consumption import (
 
 from .installation.model import InstallationProblem
 from .installation.validation import DEFAULT_VALIDATION_TOLERANCE, validate
-from .optimization.domain import SolveResult, Status, Strategy
+from .optimization.domain import FinancialTolerance, SolveResult, Status, Strategy
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import explain_planning_problem
 
@@ -153,6 +153,7 @@ class InputSnapshot:
     ev_power_bounds: tuple[tuple[str, float], ...] = ()
     thermal_revision: str | None = None
     thermal_evidence: tuple = ()
+    financial_tolerance: FinancialTolerance | None = None
 
     def __post_init__(self):
         """Require explicit versions, aware time, a domain problem and a positive age bound."""
@@ -182,7 +183,10 @@ class InputSnapshot:
 
     def record(self):
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
-        return json.loads(json.dumps(asdict(self), default=encode, allow_nan=False))
+        record = asdict(self)
+        if self.financial_tolerance is None:
+            record.pop("financial_tolerance")
+        return json.loads(json.dumps(record, default=encode, allow_nan=False))
 
     @property
     def digest(self):
@@ -385,6 +389,8 @@ class PlanningService:
             else ()
         )
         hints = {"battery_directions": directions} if directions else {}
+        if snapshot.financial_tolerance is not None:
+            hints["financial_tolerance"] = snapshot.financial_tolerance
         solve_with_fallback = getattr(self.solver, "solve_with_ev_fallback", None)
         if solve_with_fallback and snapshot.ev_power_bounds:
             fallback = await asyncio.to_thread(uncontrolled_snapshot, snapshot)

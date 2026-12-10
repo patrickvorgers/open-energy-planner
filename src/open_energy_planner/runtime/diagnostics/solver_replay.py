@@ -114,6 +114,8 @@ def _restore(value, expected):
     if origin is tuple:
         return _restore_tuple(value, arguments)
     if is_dataclass(expected):
+        if expected is SolveOptions:
+            value = {"financial_tolerance": None, **value}
         hints = get_type_hints(expected) | REPLAY_FIELD_TYPES.get(expected, {})
         return expected(
             **{
@@ -169,6 +171,7 @@ async def replay(inputs):
         inputs.problem,
         strategy=inputs.options.strategy,
         battery_directions=inputs.options.battery_directions,
+        financial_tolerance=inputs.options.financial_tolerance,
     )
     if result.plan is not None:
         await asyncio.to_thread(validate, inputs.problem, result.plan)

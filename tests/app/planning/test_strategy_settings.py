@@ -7,7 +7,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from open_energy_planner.optimization.domain import Strategy
+from open_energy_planner.optimization.domain import DEFAULT_FINANCIAL_TOLERANCE, Strategy
 from open_energy_planner.optimization.strategy_api import register
 
 
@@ -18,13 +18,17 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
     async def scenario():
         """Exercise HTTP validation and persistence with only the settings dependencies."""
         saved = []
-        store = SimpleNamespace(current=Strategy.COST, issue=issue)
+        store = SimpleNamespace(
+            current=Strategy.COST, issue=issue, financial_tolerance=DEFAULT_FINANCIAL_TOLERANCE
+        )
 
-        def save(candidate):
+        def save(candidate, *, tolerance=None):
             """Record the persisted preference and clear the configuration issue."""
             saved.append(candidate)
             store.current = candidate
             store.issue = None
+            if tolerance is not None:
+                store.financial_tolerance = tolerance
 
         store.save = save
 
@@ -37,13 +41,22 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
         async with TestClient(TestServer(app)) as client:
             response = await client.get("/v1/strategy")
             assert response.status == 200
-            assert await response.json() == {"requested": "minimize cost", "issue": issue}
+            initial = await response.json()
+            assert initial == {
+                "requested": "minimize cost",
+                "issue": issue,
+                "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+            }
             response = await client.put(
                 "/v1/strategy",
                 json={"strategy": "minimize consumption", "expected_strategy": "minimize cost"},
             )
             assert response.status == 200
-            assert await response.json() == {"requested": "minimize consumption", "issue": None}
+            assert await response.json() == {
+                **initial,
+                "requested": "minimize consumption",
+                "issue": None,
+            }
             assert saved == [Strategy.CONSUMPTION]
             response = await client.put(
                 "/v1/strategy",
@@ -51,5 +64,28 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
             )
             assert response.status == 409
             assert saved == [Strategy.CONSUMPTION]
+            update = {
+                "strategy": "minimize consumption",
+                "expected_strategy": "minimize consumption",
+                "financial_tolerance": {"absolute": 0, "relative_percent": 2},
+                "expected_financial_tolerance": initial["financial_tolerance"],
+            }
+            response = await client.put("/v1/strategy", json=update)
+            assert response.status == 200
+            assert (await response.json())["financial_tolerance"] == update["financial_tolerance"]
+            assert (await client.put("/v1/strategy", json=update)).status == 409
+            for invalid in (
+                {"absolute": -1, "relative_percent": 0},
+                {"absolute": True, "relative_percent": 0},
+                {"absolute": 1, "relative_percent": 101},
+                {"absolute": 1, "relative_percent": "0.5"},
+                {"absolute": 1},
+            ):
+                assert (
+                    await client.put(
+                        "/v1/strategy", json={**update, "financial_tolerance": invalid}
+                    )
+                ).status == 400
+            assert saved == [Strategy.CONSUMPTION, Strategy.CONSUMPTION]
 
     asyncio.run(scenario())

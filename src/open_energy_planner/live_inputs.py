@@ -102,6 +102,7 @@ class LiveInputs:
         self.replan_requested = False
         self.configuration_issue = lambda: None
         self.requested_strategy = lambda: Strategy.COST
+        self.financial_tolerance = lambda: None
         self.strategy_issue = lambda: None
         self.prepare_snapshot = lambda snapshot, now: snapshot
         self.command_authority_changed = lambda: None
@@ -251,7 +252,11 @@ class LiveInputs:
                 else None
             )
             snapshot = self.assembler.build(self.configuration, self.report, basis, now)
-            snapshot = replace(snapshot, strategy=self.requested_strategy())
+            snapshot = replace(
+                snapshot,
+                strategy=self.requested_strategy(),
+                financial_tolerance=self.financial_tolerance(),
+            )
         except InputsUnavailable as error:
             return error
         return now, basis, snapshot
