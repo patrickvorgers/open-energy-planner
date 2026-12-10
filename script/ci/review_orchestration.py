@@ -23,6 +23,7 @@ from script.ci.check_ci_candidate import (
     codex_review_state,
     current_checks,
     greptile_completed_check,
+    kody_completed_check,
     latest_check,
     provider_comment,
     require_automated_review,
@@ -1356,20 +1357,21 @@ def _advance_terminal_provider(step, checks, comments):
     if target is not None:
         _advance_documented_fallback(step, target, comments)
         return
-    if _waiting_for_greptile_publication(step, checks):
+    if _waiting_for_provider_publication(step, checks):
         return
     raise VerificationError(
         "Provider ended without substantive completion. Inspect its result and findings"
     )
 
 
-def _waiting_for_greptile_publication(step, checks):
-    """Leave time for a successful Greptile check to publish its verified review."""
-    return (
-        step.state["phase"] == "greptile"
-        and greptile_completed_check(checks)
-        and step.age("sent") <= REVIEW_TIMEOUT
-    )
+def _waiting_for_provider_publication(step, checks):
+    """Let successful checks receive their authentic publication within the review deadline."""
+    if step.age("sent") > REVIEW_TIMEOUT:
+        return False
+    phase = step.state["phase"]
+    if phase == "greptile":
+        return greptile_completed_check(checks) is not None
+    return phase == "kody" and kody_completed_check(checks) is not None
 
 
 def _advance_documented_fallback(step, target, comments):

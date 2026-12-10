@@ -581,9 +581,15 @@ already in Draft can instead use Ready for review after the same assessment.
 
 Kody-ai can satisfy the same latest-head automated-review prerequisite as CodeRabbit.
 The candidate workflow validates `Kody Code Review` from GitHub App `413034`
-(`kody-ai`). It requires a completed successful check with the provider's
-`Code Review Complete` title and successful review-publication summary. Starting,
-skipped, warning, failed, unknown and older-head results do not qualify. The
+(`kody-ai`). It requires a completed successful check for the current PR head
+and evidence of publication. The original `Code Review Complete` check can attest
+publication through its summary. Other successful checks, including `Kody review
+passed · Human approval required`, use the machine-readable completion marker
+from the authenticated Kody bot within that check's run. Changes to the visible
+success wording and the bot's explanatory prose do not affect that proof. A
+successful check can wait for its publication within the existing review
+deadline. Verify findings and retain the normal human approval and merge rules. Starting,
+skipped, warning, failed, ambiguous and older-head results do not qualify. The
 latest substantive Kody attempt supersedes earlier Kody evidence on that head.
 An existing automatic-disabled Kody skip does not prevent an explicit orchestrated
 request. It remains metadata only and never supplies substantive review evidence.

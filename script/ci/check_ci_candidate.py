@@ -20,6 +20,15 @@ MAX_CHECK_PAGES = 10
 GITHUB_ACTIONS_APP_ID = 15368
 CODERABBIT_APP_ID = 347564
 KODY_APP_ID = 413034
+KODY_BOT_ID = 148880201
+KODY_COMPLETION_MARKER = (
+    r"(?m)^<!-- kody-codereview-completed-([0-9]{13})-[A-Za-z0-9_-]{1,64} -->\r?\n"
+    r"<!-- kody-codereview -->(?:[\r\n\t ]|&#8203;|\u200b)*\Z"
+)
+KODY_INCOMPLETE_TITLE = (
+    r"\b(?:warnings?|skipped|failed|starting|pending|cancelled|canceled|neutral|"
+    r"in\s+progress|timed\s+out)\b"
+)
 GREPTILE_APP_ID = 867647
 GREPTILE_BOT_ID = 165735046
 CODEX_APP_ID = 1144995
@@ -649,19 +658,61 @@ def greptile_review_summary(comments, repository, head):
     )
 
 
-def _kody_review_completed(checks):
-    """Recognize Kody's reported substantive review completion."""
+def kody_completed_check(checks):
+    """Find an authentic successful conclusion and exclude explicitly incomplete results."""
     latest = latest_check(checks, "Kody Code Review", KODY_APP_ID)
-    if latest and latest.get("status") == "completed" and latest.get("conclusion") == "success":
-        output = latest.get("output")
-        if (
-            isinstance(output, dict)
-            and output.get("title") == "Code Review Complete"
-            and output.get("summary")
-            == "Review finished successfully. Suggestions (if any) were posted as PR/file comments."
-        ):
-            return True
-    return False
+    if not latest or latest.get("status") != "completed" or latest.get("conclusion") != "success":
+        return None
+    output = latest.get("output")
+    title = output.get("title") if isinstance(output, dict) else None
+    if (
+        isinstance(title, str)
+        and title.strip()
+        and not re.search(KODY_INCOMPLETE_TITLE, title, re.IGNORECASE)
+    ):
+        return latest
+    return None
+
+
+def _legacy_kody_completion(review):
+    """Keep the original authenticated check whose summary itself attests publication."""
+    output = review["output"]
+    return (
+        output.get("title") == "Code Review Complete"
+        and output.get("summary")
+        == "Review finished successfully. Suggestions (if any) were posted as PR/file comments."
+    )
+
+
+def _kody_completion_published(review, comments):
+    """Match one machine receipt to the authenticated exact-head check's time window."""
+    try:
+        started = int(_ready_timestamp(review.get("started_at")).timestamp()) * 1000
+        completed = int(_ready_timestamp(review.get("completed_at")).timestamp()) * 1000
+    except VerificationError:
+        return False
+    if started > completed:
+        return False
+    receipts = [
+        issued
+        for row in comments
+        if provider_comment(row, "kody-ai[bot]", KODY_BOT_ID, KODY_APP_ID)
+        for issued in re.findall(KODY_COMPLETION_MARKER, row["body"])
+        # GitHub truncates check timestamps to seconds. The receipt includes milliseconds.
+        if started <= int(issued) < completed + 1000
+    ]
+    return len(receipts) == 1
+
+
+def _review_from_publication(checks, comments, repository, head):
+    """Match provider-specific completed publications independently of CodeRabbit."""
+    kody = kody_completed_check(checks)
+    if kody is not None and _kody_completion_published(kody, comments):
+        return True
+    if greptile_completed_check(checks) and greptile_review_summary(comments, repository, head):
+        return True
+    codex = codex_review_state(comments, head)
+    return codex is not None and codex.get("status") == "completed"
 
 
 def require_automated_review(checks, repository=None, number=None, head=None, client=None):
@@ -675,14 +726,12 @@ def require_automated_review(checks, repository=None, number=None, head=None, cl
         return
     except VerificationError as error:
         coderabbit_error = str(error)
-    if _kody_review_completed(checks):
+    kody = kody_completed_check(checks)
+    if kody is not None and _legacy_kody_completion(kody):
         return
     if client is not None:
         comments = review_comments(repository, number, client)
-        if greptile_completed_check(checks) and greptile_review_summary(comments, repository, head):
-            return
-        codex = codex_review_state(comments, head)
-        if codex and codex.get("status") == "completed":
+        if _review_from_publication(checks, comments, repository, head):
             return
     raise VerificationError(
         f"No completed current-head CodeRabbit or Kody-ai review, nor Greptile or Codex. CodeRabbit: {coderabbit_error}"
