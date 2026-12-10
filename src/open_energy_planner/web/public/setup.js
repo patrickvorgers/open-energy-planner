@@ -6,8 +6,8 @@ import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
 import {sourceRefresh} from "./source-refresh.js";
-import {showEnergySetupHelp} from "./energy-setup.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
+import {showEnergySetupHelp} from "./energy-setup.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
 const $ = (id) => document.getElementById(id);
 const MAX_PANEL_NAME_LENGTH = 200;

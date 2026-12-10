@@ -10,6 +10,11 @@ const BATTERY_FIELDS = {
     soc_entity: "Battery state of charge sensor (%)",
     capacity_kwh: "Battery capacity (enter usable kWh manually)",
 };
+const ENERGY_PROBLEMS = {
+    missing: "Set up the Electricity section in Home Assistant Energy. Add grid import and any solar, grid export and battery meters you use.",
+    incomplete: "The electricity balance is incomplete or unsupported. Check meter selections and units. Include grid export when solar or batteries are present. Use up to 16 meter channels.",
+    ready: "Complete the missing Home Assistant Energy settings.",
+};
 
 /** Reuse the official My link when the app cannot see the host Home Assistant. */
 function homeAssistantVersion(ingress) {
@@ -29,21 +34,25 @@ function supportsBatteryEditor(version) {
     return year > BATTERY_EDITOR_YEAR || (year === BATTERY_EDITOR_YEAR && month >= BATTERY_EDITOR_MONTH);
 }
 
-/** Explain missing fields by Energy source without guessing about an incomplete balance. */
+/** Report missing settings together under the name of the affected battery. */
+function missingBatteryFields(battery, entities) {
+    if (!Object.hasOwn(battery, "capacity_kwh")) return [];
+    const fields = Object.entries(BATTERY_FIELDS)
+        .filter(([key]) => battery[key] == null)
+        .map(([, label]) => label);
+    if (!fields.length) return [];
+    const entity = battery.energy_entity;
+    const name = sourceName(entities.find(row => row.entity_id === entity), entity);
+    return [{name, battery: entity, fields}];
+}
+
+/** Give specific grid guidance only when the electricity balance is known. */
 function missingEnergyFields(hints, entities) {
-    const missing = [];
-    if (hints.grid_power_entities && !hints.grid_power_entities.length && hints.energy_status === "ready") {
-        missing.push({name: "Electricity grid", fields: ["Net grid power sensor"]});
+    const batteries = hints.batteries.flatMap(battery => missingBatteryFields(battery, entities));
+    if (hints.energy_status === "ready" && hints.grid_power_entities?.length === 0) {
+        return [{name: "Electricity grid", fields: ["Net grid power sensor"]}, ...batteries];
     }
-    for (const battery of hints.batteries) {
-        if (!Object.hasOwn(battery, "capacity_kwh")) continue;
-        const fields = Object.keys(BATTERY_FIELDS).filter(key => battery[key] == null);
-        if (!fields.length) continue;
-        const entity = battery.energy_entity;
-        const metadata = entities.find(row => row.entity_id === entity);
-        missing.push({name: sourceName(metadata, entity), battery: entity, fields: fields.map(key => BATTERY_FIELDS[key])});
-    }
-    return missing;
+    return batteries;
 }
 
 /** Render the fields reported for one source and link to its editor when available. */
@@ -60,22 +69,25 @@ function energySourceItem(source, directEditor) {
     return item;
 }
 
-/** Show recovery only for Energy configuration, using the accepted source catalogue. */
-export function showEnergySetupHelp(panel, catalogue, ingress) {
-    const {suggestions, entities} = catalogue;
-    const {energy_status: energyStatus} = suggestions;
-    const missing = missingEnergyFields(suggestions, entities);
-    if (energyStatus === "ready" && !missing.length) return null;
-    const version = homeAssistantVersion(ingress);
+/** Keep the same Energy settings and refresh controls for every report. */
+function renderEnergySetupHelp(panel, missing, version) {
+    const directEditor = supportsBatteryEditor(version);
     const sourceList = panel.querySelector("ul");
-    sourceList.replaceChildren(...missing.map(source => energySourceItem(source, supportsBatteryEditor(version))));
+    sourceList.replaceChildren(...missing.map(source => energySourceItem(source, directEditor)));
     sourceList.hidden = !missing.length;
     panel.querySelector("a[id]").href = version ? ENERGY_SETTINGS : MY_ENERGY_SETTINGS;
     panel.querySelector("p").textContent = missing.some(source => source.battery)
         ? "Review the listed batteries under Home battery storage. Save in Home Assistant, then refresh here."
         : "Save your Energy settings in Home Assistant, then refresh here.";
     panel.hidden = false;
-    if (energyStatus === "missing") return "Set up the Electricity section in Home Assistant Energy. Add grid import and any solar, grid export and battery meters you use.";
-    if (energyStatus === "incomplete") return "The electricity balance is incomplete or unsupported. Check meter selections and units. Include grid export when solar or batteries are present. Use up to 16 meter channels.";
-    return "Complete the missing Home Assistant Energy settings.";
+}
+
+/** Show recovery only for Energy configuration, using the accepted source catalogue. */
+export function showEnergySetupHelp(panel, catalogue, ingress) {
+    const {suggestions, entities} = catalogue;
+    const {energy_status: energyStatus} = suggestions;
+    const missing = missingEnergyFields(suggestions, entities);
+    if (energyStatus === "ready" && !missing.length) return null;
+    renderEnergySetupHelp(panel, missing, homeAssistantVersion(ingress));
+    return ENERGY_PROBLEMS[energyStatus];
 }
