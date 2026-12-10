@@ -109,13 +109,37 @@ def test_battery_history_is_optional_when_recorder_fails(monkeypatch, caplog):
     hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}))
     failure = SQLAlchemyError("Private synthetic meter details")
 
-    async def failed_read(*_args):
-        """Raise through the scheduled Recorder read."""
+    def failed_read(*_args, **_kwargs):
+        """Raise from the native Recorder API."""
         raise failure
 
-    recorder = SimpleNamespace(async_add_executor_job=failed_read)
+    async def execute(reader, *args):
+        """Run the synchronous Recorder job in this fixture."""
+        return reader(*args)
+
+    recorder = SimpleNamespace(async_add_executor_job=execute)
     monkeypatch.setattr(recorder_history, "get_instance", lambda _hass: recorder)
+    monkeypatch.setattr(recorder_history, "get_metadata", failed_read)
     with caplog.at_level(logging.DEBUG, logger=recorder_history.__name__):
         assert asyncio.run(battery_setup_history(hass, [BATTERY])) == {}
     assert "Optional battery efficiency history unavailable (SQLAlchemyError)" in caplog.text
     assert "Private synthetic meter details" not in caplog.text
+
+
+def test_unexpected_battery_history_processing_failure_stays_visible(monkeypatch):
+    """Catch the optional platform read without masking an app processing error."""
+    hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}))
+
+    async def execute(reader, *args):
+        """Run the synchronous Recorder job in this fixture."""
+        return reader(*args)
+
+    def failed_processing(*_args):
+        """Model a mistake in processing observations outside the native read."""
+        raise TypeError("Synthetic processing failure")
+
+    recorder = SimpleNamespace(async_add_executor_job=execute)
+    monkeypatch.setattr(recorder_history, "get_instance", lambda _hass: recorder)
+    monkeypatch.setattr(recorder_history, "_battery_rows", failed_processing)
+    with pytest.raises(TypeError, match="Synthetic processing failure"):
+        asyncio.run(battery_setup_history(hass, [BATTERY]))

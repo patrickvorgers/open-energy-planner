@@ -24,10 +24,28 @@ def _readings(rows, field):
     }
 
 
+def _read_recorder(reader, *args, **kwargs):
+    """Keep failures from the native Recorder call separate from our processing."""
+    try:
+        return reader(*args, **kwargs)
+    except Exception as error:
+        evidence = (
+            RuntimeError,
+            RuntimeError("Optional battery Recorder history is unavailable"),
+            error.__traceback__,
+        )
+        _LOGGER.debug(
+            "Optional battery efficiency history unavailable (%s).",
+            type(error).__name__,
+            exc_info=evidence,
+        )
+        return {}
+
+
 def _battery_rows(hass, meters, start, end):
     """Read only explicitly paired Energy meters and their configured SoC sensor."""
     charge, discharge, soc = meters
-    metadata = get_metadata(hass, statistic_ids=set(meters))
+    metadata = _read_recorder(get_metadata, hass, statistic_ids=set(meters))
     if soc not in metadata or metadata[soc][1]["unit_of_measurement"] != "%":
         return []
     if not all(
@@ -37,10 +55,19 @@ def _battery_rows(hass, meters, start, end):
         for meter in (charge, discharge)
     ):
         return []
-    energy = statistics_during_period(
-        hass, start, end, {charge, discharge}, "hour", {"energy": "kWh"}, {"state"}
+    energy = _read_recorder(
+        statistics_during_period,
+        hass,
+        start,
+        end,
+        {charge, discharge},
+        "hour",
+        {"energy": "kWh"},
+        {"state"},
     )
-    percentage = statistics_during_period(hass, start, end, {soc}, "hour", None, {"mean"})
+    percentage = _read_recorder(
+        statistics_during_period, hass, start, end, {soc}, "hour", None, {"mean"}
+    )
     counts_in = _readings(energy.get(charge, []), "state")
     counts_out = _readings(energy.get(discharge, []), "state")
     levels = _readings(percentage.get(soc, []), "mean")
@@ -72,18 +99,13 @@ async def battery_setup_history(hass, batteries):
     end = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
     try:
         read = get_instance(hass).async_add_executor_job(_read_history, hass, batteries, end)
+    except (KeyError, RuntimeError) as error:
+        _LOGGER.debug(
+            "Could not schedule optional battery efficiency history (%s).", type(error).__name__
+        )
+        return {}
+    try:
         return await asyncio.wait_for(read, 15)
     except TimeoutError:
         _LOGGER.debug("Optional battery efficiency history timed out.")
-    except Exception as error:
-        evidence = (
-            RuntimeError,
-            RuntimeError("Optional battery Recorder history is unavailable"),
-            error.__traceback__,
-        )
-        _LOGGER.debug(
-            "Optional battery efficiency history unavailable (%s).",
-            type(error).__name__,
-            exc_info=evidence,
-        )
-    return {}
+        return {}
