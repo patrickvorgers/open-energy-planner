@@ -32,7 +32,7 @@ function bindWorkspaceCenter() {
     frame.addEventListener("oep-notifications", event => {
         if (event.detail.source !== frame.contentDocument) return;
         source = event.detail.source;
-        renderCenter(event.detail.payload, event.detail.warning);
+        renderCenter(event.detail.payload, event.detail.warning, event.detail.timezone);
     });
 
     /** Recover a display update delivered before this optional shell module was ready. */
@@ -40,7 +40,7 @@ function bindWorkspaceCenter() {
         const content = frame.contentDocument, state = content?.oepNotificationState;
         if (state) {
             source = content;
-            renderCenter(state.payload, state.warning);
+            renderCenter(state.payload, state.warning, state.timezone);
             return;
         }
         if (source === content || content?.querySelector(".workspace-main")) return;
@@ -188,20 +188,21 @@ function recoveryTarget(notice) {
 
 /** Project only display data to the owning shell. The authenticated token stays in the content page. */
 function presentCenter(payload, warning = "") {
-    document.oepNotificationState = {payload, warning};
-    if (hostFrame) hostFrame.dispatchEvent(new CustomEvent("oep-notifications", {detail: {source: document, payload, warning}}));
-    else renderCenter(payload, warning);
+    const state = {payload, warning, timezone: metadata.timezone};
+    document.oepNotificationState = state;
+    if (hostFrame) hostFrame.dispatchEvent(new CustomEvent("oep-notifications", {detail: {source: document, ...state}}));
+    else renderCenter(payload, warning, state.timezone);
 }
 
 /** Retain popup state across unchanged reads and hide both the bell and list after confirmed recovery. */
-function renderCenter(payload, warning = "") {
-    const signature = JSON.stringify([payload, warning]);
+function renderCenter(payload, warning = "", timezone) {
+    const signature = JSON.stringify([payload, warning, timezone]);
     if (signature === centerSignature) return;
     centerSignature = signature;
     renderCenterStatus(payload.notifications.length, warning);
     const focusedItem = centerItems.contains(document.activeElement);
     centerItems.replaceChildren();
-    for (const notice of payload.notifications) centerItems.append(renderCenterItem(notice));
+    for (const notice of payload.notifications) centerItems.append(renderCenterItem(notice, timezone));
     if (center.hidden) popup.hidePopover();
     else if (focusedItem) popup.querySelector("button").focus();
 }
@@ -215,7 +216,7 @@ function renderCenterStatus(count, warning) {
     centerWarning.textContent = warning;
 }
 
-function renderCenterItem(notice) {
+function renderCenterItem(notice, timezone) {
     const item = document.createElement("li"), target = recoveryTarget(notice);
     const title = document.createElement(target ? "a" : "strong");
     if (target) {
@@ -224,7 +225,7 @@ function renderCenterItem(notice) {
     }
     appendNoticeHeading(item, notice, title);
     appendExplanation(item, notice.message);
-    if (notice.expired_at) appendNoticeTime(item, "Expired at", notice.expired_at);
+    if (notice.expired_at) appendNoticeTime(item, "Expired at", notice.expired_at, timezone);
     return item;
 }
 
@@ -341,11 +342,11 @@ function renderPageNotice(notice) {
     return article;
 }
 
-function appendNoticeTime(container, label, timestamp) {
+function appendNoticeTime(container, label, timestamp, timezone = metadata.timezone) {
     const time = document.createElement("p");
     time.className = "notification-since";
-    const formatted = metadata.timezone
-        ? when(timestamp, {}, metadata.timezone)
+    const formatted = timezone
+        ? when(timestamp, {}, timezone)
         : when(timestamp, {}, "UTC") + " UTC";
     time.textContent = label + ": " + formatted;
     container.append(time);
