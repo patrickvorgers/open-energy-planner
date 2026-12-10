@@ -6,6 +6,9 @@
     "http",
     "recorder"
   ],
+  "categories": [
+    "energy"
+  ],
   "codeowners": [
     "@patrickvorgers"
   ],
