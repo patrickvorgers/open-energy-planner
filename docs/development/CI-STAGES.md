@@ -316,11 +316,13 @@ base and progress in an **OEP review** PR comment. It applies this order:
 
 Only observed provider output formats are parsed. A CodeRabbit plan reply can
 include an account acknowledgement ending in `review quota.`, `review limit.`
-or `review rate limit.`. The optional quoted notice that no learning was saved
-can be separated from the acknowledgement by three or four blank lines. The
-complete reply must still match a known quota format. The availability sentence
-determines whether to request CodeRabbit or enter the configured fallback. Any other Greptile quota or failure text requires
-inspection. An unknown failure, skip, warning, missing publication or local
+or `review rate limit.`. The optional learning section may contain a
+no-learning notice or a closed **Learnings added** panel with variable content.
+Only the final official plan sentence determines availability or a retry
+interval. Quoted plan text inside the panel cannot select a review provider.
+Incomplete panels, duplicate status lines outside the panel and extra content
+after the status leave the reply unverified. Any other Greptile quota or failure
+text requires inspection. An unknown failure, skip, warning, missing publication or local
 two-hour deadline never proves that provider work ended. Do not start an
 overlapping fallback.
 
