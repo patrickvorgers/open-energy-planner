@@ -107,6 +107,23 @@ def test_efficiency_review_and_manual_override(app_page):
     assert response.ok, f"Empty battery evidence refresh failed (HTTP {response.status})"
     assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
 
+    meter = body["suggestions"]["batteries"][0]["energy_entity"]
+    body["battery_history"] = [{"meter": meter, "rows": _synthetic_battery_history()}]
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Battery evidence reseed failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"]
+    del body["battery_history"]
+
+    ready = body["suggestions"]
+    body["suggestions"] = {**ready, "energy_status": "incomplete", "terms": []}
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Incomplete Energy refresh failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
+    body["suggestions"] = ready
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Restored Energy refresh failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
+
     page.reload()
     connect(page)
     installation_area(page, 2, edit=True)
@@ -161,3 +178,19 @@ def test_refresh_updates_the_estimate_on_the_other_battery(app_page):
     expect(second.get_by_role("button", name="Use DC estimate")).to_be_visible()
     expect(second.locator(".battery-efficiency")).to_contain_text("年")
     expect(second.get_by_label("Charge efficiency (%)", exact=True)).to_have_value("96.4")
+
+    # Changing another battery or reordering suggestions retains the proven meter.
+    del body["battery_history"]
+    batteries = body["suggestions"]["batteries"]
+    meter = batteries[1]["energy_entity"]
+    batteries[0]["capacity_kwh"] = 12
+    batteries.reverse()
+    body["suggestions"]["terms"].reverse()
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Battery reorder refresh failed (HTTP {response.status})"
+    retained = page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"]
+    assert set(retained) == {meter}
+    batteries[0]["capacity_kwh"] = 12
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Battery capacity refresh failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}

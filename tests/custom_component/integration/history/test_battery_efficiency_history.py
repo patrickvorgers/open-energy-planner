@@ -223,3 +223,16 @@ def test_battery_query_slot_survives_timeout(monkeypatch):
         assert len(calls) == 2
 
     asyncio.run(scenario())
+
+
+def test_incomplete_dashboard_cannot_request_battery_observations(monkeypatch):
+    """An omitted invalid battery can hide a shared meter from the eligible battery list."""
+    from custom_components.open_energy_planner import setup_history
+
+    async def unexpected_read(*_args):
+        """Detect any battery Recorder work for incomplete Energy authority."""
+        pytest.fail("Incomplete Energy dashboard scheduled a battery history query")
+
+    monkeypatch.setattr(setup_history, "battery_setup_history", unexpected_read)
+    hints = {"energy_status": "incomplete", "terms": [], "batteries": [BATTERY]}
+    assert asyncio.run(setup_history.setup_histories(None, hints, enabled=True)) == {"history": []}
