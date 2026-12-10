@@ -516,6 +516,63 @@ def test_readiness_timeout_preserves_the_last_transient_cause(monkeypatch):
     assert caught.value.__cause__ is error
 
 
+@pytest.mark.parametrize("container_state", ("exited", "running", "restarting", None))
+def test_platform_startup_distinguishes_stopped_supervisor_from_transient_api_loss(
+    monkeypatch, container_state
+):
+    """Stop only on a confirmed container exit and preserve ordinary startup retries."""
+    supervisor_version = platform_images.platform_pin("supervisor")[1]
+    core_version = platform_images.platform_pin("core")[1]
+    api_failure = RuntimeError("Local Supervisor API lost its route")
+    startup_calls = []
+    sleeps = []
+
+    def supervisor_cli(*arguments):
+        """Lose the API after Core reports its pinned version, then recover on retry."""
+        if arguments == ("supervisor", "info"):
+            return {"version": supervisor_version}
+        if arguments == ("supervisor", "options", "--auto-update=false"):
+            return {}
+        if arguments == ("core", "info"):
+            return {"version": core_version}
+        assert arguments == ("info",)
+        startup_calls.append(arguments)
+        if len(startup_calls) == 1:
+            raise api_failure
+        return {"state": "running"}
+
+    def inspect(arguments, **options):
+        """Return Docker's state or a failed inspection during container replacement."""
+        assert arguments == [
+            *provision_supervisor.DOCKER,
+            "inspect",
+            "--format",
+            "{{.State.Status}}",
+            "hassio_supervisor",
+        ]
+        assert options["check"]
+        if container_state is None:
+            raise subprocess.CalledProcessError(1, arguments)
+        return subprocess.CompletedProcess(arguments, 0, stdout=container_state + "\n")
+
+    monkeypatch.setattr(provision_supervisor, "prepare_core_image", lambda: None)
+    monkeypatch.setattr(provision_supervisor, "start_supervisor", lambda: None)
+    monkeypatch.setattr(provision_supervisor, "require_platform_images", lambda: None)
+    monkeypatch.setattr(provision_supervisor, "ha", supervisor_cli)
+    monkeypatch.setattr(provision_supervisor.subprocess, "run", inspect)
+    monkeypatch.setattr(provision_supervisor, "sleep", sleeps.append)
+
+    if container_state == "exited":
+        with pytest.raises(RuntimeError, match="Private Supervisor container stopped") as failure:
+            provision_supervisor._start_platform()
+        assert failure.value.__cause__ is api_failure
+        assert sleeps == []
+    else:
+        provision_supervisor._start_platform()
+        assert len(startup_calls) == 2
+        assert sleeps == [provision_supervisor.POLL_SECONDS]
+
+
 def test_host_launcher_bounds_docker_identity_query_and_does_not_provision_after_timeout(
     monkeypatch,
 ):
