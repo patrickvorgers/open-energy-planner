@@ -30,9 +30,9 @@ BATTERY = {
 }
 
 
-def _import_statistics(hass, entity, unit, field, points, start):
+def _import_statistics(hass, entity, unit, points, start):
     """Provide Recorder-native hourly state or mean statistics in explicit units."""
-    is_energy = field == "state"
+    is_energy = unit != "%"
     async_import_statistics(
         hass,
         {
@@ -67,7 +67,6 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate(age_days):
                 hass,
                 BATTERY["charge_energy_entity"],
                 "Wh",
-                "state",
                 [10000, 10000, 15000, 15000, 15000, 20000, 20000, 20000],
                 start,
             )
@@ -75,7 +74,6 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate(age_days):
                 hass,
                 BATTERY["energy_entity"],
                 "kWh",
-                "state",
                 [5, 5, 5, 9.8, 9.8, 9.8, 14.6, 14.6],
                 start,
             )
@@ -83,16 +81,13 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate(age_days):
                 hass,
                 BATTERY["soc_entity"],
                 "%",
-                "mean",
                 [20, 20, 50, 20, 20, 50, 20, 20],
                 start,
             )
             recent = now - timedelta(hours=12)
-            _import_statistics(
-                hass, BATTERY["charge_energy_entity"], "Wh", "state", [20000] * 8, recent
-            )
-            _import_statistics(hass, BATTERY["energy_entity"], "kWh", "state", [14.6] * 8, recent)
-            _import_statistics(hass, BATTERY["soc_entity"], "%", "mean", [20] * 8, recent)
+            _import_statistics(hass, BATTERY["charge_energy_entity"], "Wh", [20000] * 8, recent)
+            _import_statistics(hass, BATTERY["energy_entity"], "kWh", [14.6] * 8, recent)
+            _import_statistics(hass, BATTERY["soc_entity"], "%", [20] * 8, recent)
             await get_instance(hass).async_block_till_done()
             history = await battery_setup_history(hass, [BATTERY])
             estimates = battery_efficiency_estimates(history, [BATTERY], now)

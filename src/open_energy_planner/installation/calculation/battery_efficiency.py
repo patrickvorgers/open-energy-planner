@@ -58,16 +58,23 @@ def _cycles(run, minimum_charge):
             opening += 1
         if end[2] - anchors[opening][2] < minimum_charge:
             continue
-        for start in anchors[opening:closing]:
-            charge, discharge = end[2] - start[2], end[3] - start[3]
-            if (
-                charge >= minimum_charge
-                and 0 < discharge <= 1.02 * charge
-                and abs(start[1] - end[1]) <= SOC_TOLERANCE
-            ):
-                yield start[0], end[0], charge, discharge
-                opening = closing
-                break
+        match = _matched_cycle(anchors[opening:closing], end, minimum_charge)
+        if match is not None:
+            yield match
+            opening = closing
+
+
+def _matched_cycle(starts, end, minimum_charge):
+    """Find the earliest physically consistent start for this closing anchor."""
+    for start in starts:
+        charge, discharge = end[2] - start[2], end[3] - start[3]
+        if (
+            charge >= minimum_charge
+            and 0 < discharge <= 1.02 * charge
+            and abs(start[1] - end[1]) <= SOC_TOLERANCE
+        ):
+            return start[0], end[0], charge, discharge
+    return None
 
 
 def _estimate(rows, capacity, now):

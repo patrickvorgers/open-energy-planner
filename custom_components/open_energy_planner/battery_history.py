@@ -26,19 +26,25 @@ def _readings(rows, field):
     }
 
 
-def _battery_rows(hass, meters, start, end):
-    """Read only explicitly paired Energy meters and their configured SoC sensor."""
+def _supports_battery_statistics(metadata, meters):
+    """Require cumulative energy counters and a percentage SoC channel."""
     charge, discharge, soc = meters
-    metadata = get_metadata(hass, statistic_ids=set(meters))
     if soc not in metadata or metadata[soc][1]["unit_of_measurement"] != "%":
-        return []
-    if not all(
+        return False
+    return all(
         meter in metadata
         and metadata[meter][1]["has_sum"]
         and metadata[meter][1]["unit_of_measurement"] in ("Wh", "kWh", "MWh")
         for meter in (charge, discharge)
-    ):
+    )
+
+
+def _battery_rows(hass, meters, start, end):
+    """Read only explicitly paired Energy meters and their configured SoC sensor."""
+    metadata = get_metadata(hass, statistic_ids=set(meters))
+    if not _supports_battery_statistics(metadata, meters):
         return []
+    charge, discharge, soc = meters
     energy = statistics_during_period(
         hass, start, end, {charge, discharge}, "hour", {"energy": "kWh"}, {"state"}
     )
