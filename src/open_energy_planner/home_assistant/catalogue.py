@@ -426,6 +426,15 @@ def _validate_energy_owned_battery(battery, hint):
         )
 
 
+def _public_catalogue(body):
+    """Keep the received metadata object unless it contains transient battery evidence."""
+    if "battery_history" not in body:
+        return body
+    metadata = body.copy()
+    del metadata["battery_history"]
+    return metadata
+
+
 class HACatalogue:
     """Keep bounded metadata and compact setup statistics in memory, separate from forecast training evidence."""
 
@@ -459,7 +468,7 @@ class HACatalogue:
         validate_configuration_suggestions(
             hints.get("solar_configurations", []), hints["solar_sources"]
         )
-        self.value = {key: value for key, value in body.items() if key != "battery_history"}
+        self.value = _public_catalogue(body)
         self.updated = now
         self.battery_efficiencies = efficiencies
         self.confirmed = now
