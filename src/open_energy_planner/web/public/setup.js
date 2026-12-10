@@ -542,7 +542,8 @@ function addBatteryConverterFields(node, inverterId, own) {
 function currentBatteryEfficiency(node) {
     const selected = key => node.querySelector(`[data-key="${key}"]`)?.value;
     const meter = selected("energy_entity");
-    const source = config.catalogue?.data?.suggestions?.batteries.find(item => item.energy_entity === meter);
+    const batteries = config.catalogue?.data?.suggestions?.batteries;
+    const source = meter && batteries?.find(item => item.energy_entity === meter);
     if (!source || source.charge_energy_entity !== selected("charge_energy_entity")
         || source.soc_entity !== selected("soc_entity")) return undefined;
     return config.catalogue.stale ? undefined : config.battery_efficiencies?.[meter];

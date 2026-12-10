@@ -66,7 +66,7 @@ def test_efficiency_review_and_manual_override(app_page):
         meter = body["suggestions"]["batteries"][0]["energy_entity"]
         body["battery_history"] = [{"meter": meter, "rows": _synthetic_battery_history()}]
         response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
-        assert response.ok, response.text()
+        assert response.ok, f"Battery history catalogue upload failed (HTTP {response.status})"
         route.fulfill(json={"pending": False, "failed": False})
 
     page.route("**/v1/ha/catalogue/refresh", publish_history)
@@ -81,24 +81,36 @@ def test_efficiency_review_and_manual_override(app_page):
 
     editor.get_by_role("button", name="Use DC estimate").click()
     expect(charge).to_have_value("98.0")
-    discharge.fill("97.64321")
+    discharge.fill("0.00015")
     finish(page)
     saved = read_settings(page, url)["installation"]["batteries"][0]
     assert saved["charge_efficiency"] == pytest.approx(0.98)
-    assert saved["discharge_efficiency"] == pytest.approx(0.9764321)
+    assert saved["discharge_efficiency"] == pytest.approx(0.0000015)
+    state = page.request.get(url + "/v1/setup", headers=header).json()
+    assert "battery_history" not in state["catalogue"]["data"]
+    estimate = state["battery_efficiencies"]
+    assert estimate
+
+    del body["battery_history"]
+    body["entities"][0]["name"] = "Renamed synthetic meter"
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Battery metadata refresh failed (HTTP {response.status})"
     assert (
-        page.request.get(url + "/v1/setup", headers=header)
-        .json()["catalogue"]["data"]
-        .get("battery_history")
-        is None
+        page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"]
+        == estimate
     )
+
+    body["battery_history"] = []
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Empty battery evidence refresh failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
 
     page.reload()
     connect(page)
     installation_area(page, 2, edit=True)
-    expect(discharge).to_have_value("97.6")
+    expect(discharge).to_have_value("0.00015")
     discharge.focus()
-    expect(discharge).to_have_value("97.64321")
+    expect(discharge).to_have_value("0.00015")
 
 
 def test_refresh_updates_the_estimate_on_the_other_battery(app_page):
@@ -127,7 +139,7 @@ def test_refresh_updates_the_estimate_on_the_other_battery(app_page):
             }
         ]
         response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
-        assert response.ok, response.text()
+        assert response.ok, f"Battery history catalogue upload failed (HTTP {response.status})"
         route.fulfill(json={"pending": False, "failed": False})
 
     page.route("**/v1/ha/catalogue/refresh", publish_history)

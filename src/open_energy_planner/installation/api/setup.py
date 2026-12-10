@@ -18,7 +18,7 @@ from open_energy_planner.installation.api import catalogue as installation_catal
 from open_energy_planner.installation.api import places, warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.model import InstallationProblem, PVUnit, shared_inverter_ids
-from open_energy_planner.installation.storage import document, parse, sources
+from open_energy_planner.installation.storage import document, parse_edit, sources
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.optimization.domain import Interval
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
@@ -184,12 +184,13 @@ def register(
     def settings_view():
         """Project definitions, current discovery metadata and bounded estimate under the setup lock."""
         data = catalogue.value
+        now = datetime.now(UTC)
         country = data.get("country") if data else None
         return {
             "mode": "home_assistant" if live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
             **setup_definitions(),
-            "catalogue": catalogue.current(datetime.now(UTC)),
+            "catalogue": catalogue.current(now),
             "market_area_options": COUNTRY_BIDDING_AREA_OPTIONS.get(country, ()),
             "market_area_hint": COUNTRY_BIDDING_AREA_HINTS.get(country),
             "devices": catalogue.devices(
@@ -198,7 +199,7 @@ def register(
             "annual_estimate": annual_estimate(data["suggestions"]["terms"], data["history"])
             if data
             else None,
-            "battery_efficiencies": catalogue.battery_efficiencies,
+            "battery_efficiencies": catalogue.current_battery_efficiencies(now),
         }
 
     def setup_definitions():
@@ -246,7 +247,8 @@ def register(
         if set(body) != {"installation", "solar", "demand"}:
             raise ValueError("Complete setup required")
         check_versions(body, required=save)
-        physical, pv = parse(body["installation"]), parse_solar(body["solar"])
+        physical = parse_edit(body["installation"], installation.current)
+        pv = parse_solar(body["solar"])
         validate_configuration_dates(pv, now)
         catalogue.validate_panel_settings(pv, solar.store.current, now)
         catalogue.validate_membership("installation", physical)

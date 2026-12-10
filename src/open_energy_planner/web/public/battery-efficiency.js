@@ -6,7 +6,7 @@ export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh})
     section.className = "battery-efficiency";
     const heading = document.createElement("h3");
     heading.textContent = "Battery efficiency";
-    const options = {type: "number", min: "0.001", max: "100", required: true};
+    const options = {type: "number", min: "0.0001", max: "100", required: true};
     const charge = field(section, "Charge efficiency (%)", "charge_efficiency_percent",
         efficiencyPercent(old.charge_efficiency), options);
     const discharge = field(section, "Discharge efficiency (%)", "discharge_efficiency_percent",

@@ -29,9 +29,8 @@ async def setup_histories(hass, suggestions, *, enabled):
     if not enabled:
         return {"history": []}
     summary = {"history": await setup_history(hass, suggestions["terms"])}
-    batteries = await battery_setup_history(hass, suggestions["batteries"])
-    if batteries:
-        summary["battery_history"] = batteries
+    if suggestions["batteries"]:
+        summary["battery_history"] = await battery_setup_history(hass, suggestions["batteries"])
     return summary
 
 

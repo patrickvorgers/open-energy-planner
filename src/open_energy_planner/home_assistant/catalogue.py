@@ -17,6 +17,7 @@ from open_energy_planner.home_assistant.solar_panels import validate_panel_setti
 from open_energy_planner.home_assistant.source_choices import SourceChoices
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.calculation.battery_efficiency import (
+    LOOKBACK_DAYS,
     battery_efficiency_estimates,
 )
 from open_energy_planner.solar.wire import validate_configuration_suggestions
@@ -462,9 +463,7 @@ class HACatalogue:
         hints = body["suggestions"]
         _validate_energy_hints(hints, body["timezone"])
         annual_estimate(hints["terms"], body["history"])
-        efficiencies = battery_efficiency_estimates(
-            body.get("battery_history", []), hints["batteries"], now
-        )
+        efficiencies = self._accept_battery_evidence(body, hints["batteries"], now)
         validate_configuration_suggestions(
             hints.get("solar_configurations", []), hints["solar_sources"]
         )
@@ -478,6 +477,23 @@ class HACatalogue:
         self.requested = None
         self._refresh_started = None
         self.refresh_failed = False
+
+    def _accept_battery_evidence(self, body, batteries, now):
+        """Replace explicit observations and retain only estimates with unchanged bindings."""
+        if "battery_history" in body:
+            return battery_efficiency_estimates(body["battery_history"], batteries, now)
+        if self.value is not None and self.value["suggestions"]["batteries"] == batteries:
+            return self.current_battery_efficiencies(now)
+        return {}
+
+    def current_battery_efficiencies(self, now):
+        """Expose only summaries whose original evidence is still within the review window."""
+        cutoff = now - timedelta(days=LOOKBACK_DAYS)
+        return {
+            meter: summary
+            for meter, summary in self.battery_efficiencies.items()
+            if datetime.fromisoformat(summary["start"]) >= cutoff
+        }
 
     def confirm(self, revision, now):
         """Confirm an unchanged published revision without relabelling its original publication time.

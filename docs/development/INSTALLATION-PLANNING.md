@@ -100,7 +100,10 @@ For a new standalone battery, the editor initially suggests its largest terminal
 power rating as the AC converter rating and uses 96% converter efficiency.
 The battery's separate charge and discharge efficiencies start at 98% each.
 Confirm the AC rating and converter efficiency, then edit the battery
-efficiencies or apply a supported estimate in the editor before saving.
+efficiencies or apply a supported estimate in the editor before saving. Setup
+API requests that omit the coefficients use those defaults for new batteries
+and preserve saved coefficients for existing batteries. Prior stored documents
+with omitted coefficients retain their original 95% interpretation.
 
 The integration suggests Energy dashboard meters and only unambiguous matching
 power/SoC sensors from the same registered HA device. It does not change Energy
@@ -174,6 +177,9 @@ evidence at gaps and counter resets. It estimates a DC round-trip efficiency fro
 nonoverlapping periods whose boundary hours have SoC ranges that together
 fit within the stability tolerance. Missing minima or maxima cannot prove a stable
 boundary. A timed-out query retains its Recorder slot until its worker finishes.
+Metadata-only refreshes retain eligible app summaries for unchanged battery
+bindings. They do not resend raw observations. Explicit captures can clear the
+summaries when no usable evidence remains.
 The estimated directional efficiencies are the square root of the round-trip
 value. The browser receives a summary only. The observations stay transient.
 

@@ -111,3 +111,37 @@ def test_efficiency_rejects_excess_chunks_and_batteries():
     history = [{**chunk, "meter": battery["energy_entity"]} for battery in batteries]
     with pytest.raises(ValueError, match="Invalid battery history"):
         battery_efficiency_estimates(history, batteries, NOW)
+
+
+def test_new_battery_defaults_without_revaluing_legacy_settings():
+    """Use 98% for new API batteries and retain historical or explicitly saved values."""
+    from open_energy_planner.installation.storage import parse, parse_edit
+
+    body = {
+        "grid_power_entity": "sensor.grid",
+        "import_limit_w": 5000,
+        "export_limit_w": 5000,
+        "inverters": [{"inverter_id": "test-inverter", "ac_limit_w": 2000, "efficiency": 0.96}],
+        "batteries": [
+            {
+                "device_id": "test-battery",
+                "inverter_id": "test-inverter",
+                "soc_entity": "sensor.soc",
+                "power_entity": "sensor.power",
+                "capacity_kwh": 10,
+                "charge_limit_w": 1000,
+                "discharge_limit_w": 1000,
+            }
+        ],
+    }
+    legacy = parse(body)
+    assert legacy.batteries[0].charge_efficiency == legacy.batteries[0].discharge_efficiency == 0.95
+    created = parse_edit(body, None)
+    assert (
+        created.batteries[0].charge_efficiency == created.batteries[0].discharge_efficiency == 0.98
+    )
+    assert parse_edit(body, legacy) == legacy
+    body["batteries"][0]["charge_efficiency"] = 0.93
+    edited = parse_edit(body, created)
+    assert edited.batteries[0].charge_efficiency == 0.93
+    assert edited.batteries[0].discharge_efficiency == 0.98
