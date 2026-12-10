@@ -1265,7 +1265,9 @@ function acceptSavedInstallation(result) {
 /** Validate the selected area before taking ownership of the draft and its saved versions. */
 function canSaveSettings() {
     if (busy || !layout.editing) return false;
-    if (step === 4 || step === 5) return true;
+    if (step === 5) return true;
+    if (hasEditedStrategy() && !validStrategyDraft()) return false;
+    if (step === 4) return true;
     if (layout.wizard && step !== 3) return false;
     return validateVisible(0);
 }
@@ -1319,6 +1321,11 @@ function toleranceValues(values) {
 function validStrategyDraft() {
     const invalid = strategyControlIds.slice(1).map($).find(input => !input.validity.valid);
     if (!invalid) return true;
+    if (step !== 4) {
+        showStep(4);
+        layout.editing = true;
+        layout.sync();
+    }
     $("strategy-advanced").open = true;
     invalid.reportValidity();
     return false;
@@ -1336,7 +1343,7 @@ async function saveEditedStrategy() {
 }
 
 $("save").onclick = async () => {
-    if (!canSaveSettings() || (step !== 5 && hasEditedStrategy() && !validStrategyDraft())) return;
+    if (!canSaveSettings()) return;
     ++configurationGeneration;
     busy = true;
     saveState.begin();

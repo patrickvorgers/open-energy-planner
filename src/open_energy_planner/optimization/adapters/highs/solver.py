@@ -21,6 +21,7 @@ from open_energy_planner.optimization.adapters.highs.recovery import (
     set_time_budget,
 )
 from open_energy_planner.optimization.domain import (
+    FinancialTolerance,
     ReserveProofProgress,
     SolveOptions,
     SolvePhase,
@@ -38,7 +39,7 @@ NATIVE_OPTIONS = {
     "primal_feasibility_tolerance": 1e-8,
     "mip_feasibility_tolerance": 1e-8,
 }
-FINANCIAL_MIP_RELATIVE_GAP = 0.005
+LEGACY_FINANCIAL_TOLERANCE = FinancialTolerance(0, 0.5)
 
 
 @dataclass(frozen=True)
@@ -193,16 +194,11 @@ def _prepare_financial_search(native, started, deadline, observer, tolerance=Non
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return None
-    gaps = (
-        ("mip_abs_gap", tolerance.absolute if tolerance is not None else 0.0),
-        (
-            "mip_rel_gap",
-            tolerance.relative_percent / 100
-            if tolerance is not None
-            else FINANCIAL_MIP_RELATIVE_GAP,
-        ),
-    )
-    for option, gap in gaps:
+    tolerance = tolerance if tolerance is not None else LEGACY_FINANCIAL_TOLERANCE
+    for option, gap in (
+        ("mip_abs_gap", tolerance.absolute),
+        ("mip_rel_gap", tolerance.relative_percent / 100),
+    ):
         if native.setOptionValue(option, gap) != highspy.HighsStatus.kOk:
             raise ValueError("Rejected financial optimality tolerance")
     set_time_budget(native, remaining)
