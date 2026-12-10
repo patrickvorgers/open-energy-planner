@@ -704,6 +704,17 @@ def _kody_completion_published(review, comments):
     return len(receipts) == 1
 
 
+def _review_from_publication(checks, comments, repository, head):
+    """Match provider-specific completed publications independently of CodeRabbit."""
+    kody = kody_completed_check(checks)
+    if kody is not None and _kody_completion_published(kody, comments):
+        return True
+    if greptile_completed_check(checks) and greptile_review_summary(comments, repository, head):
+        return True
+    codex = codex_review_state(comments, head)
+    return codex is not None and codex.get("status") == "completed"
+
+
 def require_automated_review(checks, repository=None, number=None, head=None, client=None):
     """Accept published current-head review evidence from an authenticated provider.
 
@@ -720,12 +731,7 @@ def require_automated_review(checks, repository=None, number=None, head=None, cl
         return
     if client is not None:
         comments = review_comments(repository, number, client)
-        if kody is not None and _kody_completion_published(kody, comments):
-            return
-        if greptile_completed_check(checks) and greptile_review_summary(comments, repository, head):
-            return
-        codex = codex_review_state(comments, head)
-        if codex and codex.get("status") == "completed":
+        if _review_from_publication(checks, comments, repository, head):
             return
     raise VerificationError(
         f"No completed current-head CodeRabbit or Kody-ai review, nor Greptile or Codex. CodeRabbit: {coderabbit_error}"

@@ -995,6 +995,9 @@ def test_kody_accepts_stable_publication_with_changed_success_text(
         "future",
         "duplicates",
         "quoted-marker",
+        "missing-time",
+        "reversed-times",
+        "missing-title",
         "pending",
         "warnings",
         "old-head",
@@ -1017,6 +1020,12 @@ def test_kody_flexible_publication_gate_still_fails_closed(kody_publication, fau
         client.comments.append({**receipt, "id": 457})
     elif fault == "quoted-marker":
         receipt["body"] = "```markdown\n" + receipt["body"] + "\n```"
+    elif fault == "missing-time":
+        review.pop("started_at")
+    elif fault == "reversed-times":
+        review["started_at"] = "2026-12-10T15:47:25Z"
+    elif fault == "missing-title":
+        review["output"].pop("title")
     elif fault == "pending":
         review.update(status="in_progress", conclusion=None)
     elif fault == "warnings":
