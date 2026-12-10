@@ -89,6 +89,7 @@ def test_financial_telemetry_begins_only_after_proved_reserve(monkeypatch, toler
     native_run, subscribe = highspy.Highs.run, FinancialProgress.subscribe
 
     def gaps(native):
+        """Read the native absolute and relative gaps in order at a solver-stage boundary."""
         return tuple(native.getOptionValue(option)[1] for option in ("mip_abs_gap", "mip_rel_gap"))
 
     def run(native):

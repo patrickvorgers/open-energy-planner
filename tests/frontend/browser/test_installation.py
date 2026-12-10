@@ -2407,38 +2407,26 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     pending = []
 
     def hold_explicit_preference(route):
-        """Hold the save confirmation read while the real discovery timer issues background reads."""
-        if route.request.method != "GET":
-            route.continue_()
-        elif not pending:
-            pending.append(route)
-            page.evaluate("window.savedPreferenceReadHeld = true")
+        """Commit the real PUT and hold delivery while discovery refreshes its own settings."""
+        if route.request.method == "PUT":
+            pending.append((route, route.fetch()))
+            page.evaluate("window.savedPreferenceResponseHeld = true")
         else:
-            route.fulfill(
-                json={
-                    "requested": "minimize consumption",
-                    "issue": None,
-                    "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
-                }
-            )
+            route.abort()
 
     page.route("**/v1/strategy", hold_explicit_preference)
     with page.expect_request(
-        lambda request: request.url.endswith("/v1/strategy") and request.method == "GET"
+        lambda request: request.url.endswith("/v1/strategy") and request.method == "PUT"
     ):
         page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    page.wait_for_function("() => window.savedPreferenceReadHeld === true")
+    page.wait_for_function("() => window.savedPreferenceResponseHeld === true")
     expect(page.locator("#installation-save-state")).to_contain_text("Saving changes")
     page.clock.fast_forward(5100)
     expect(page.locator("#status")).to_contain_text("Waiting for Home Assistant")
     expect(page.locator("#strategy")).to_be_disabled()
-    pending[0].fulfill(
-        json={
-            "requested": "minimize consumption",
-            "issue": None,
-            "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
-        }
-    )
+    route, response = pending[0]
+    assert response.ok
+    route.fulfill(response=response)
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     expect(page.locator("#strategy")).to_have_value("minimize consumption")
     headers = {"Authorization": f"Bearer {TOKEN}"}
