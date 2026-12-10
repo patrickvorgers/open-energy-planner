@@ -1,4 +1,4 @@
-import {money, when, percentage, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
+import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
@@ -20,6 +20,7 @@ let token = "", ingressSession = false,
     busy = false,
     discoveryTimer;
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative"];
+const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
 let strategyRequestVersion = 0;
 let strategyPendingRequest = null;
@@ -1302,11 +1303,18 @@ async function savePricePreferences() {
 
 /** Store draft text so an empty input remains distinct from zero. */
 function strategyValues() {
-    return [...strategyControlIds.map(id => $(id).value), $("strategy-confirm-tolerance").checked];
+    return [
+        $("strategy").value,
+        $("strategy-absolute").value,
+        $("strategy-relative").dataset.precisePercentage,
+        $("strategy-confirm-tolerance").checked,
+    ];
 }
 
 function setStrategyValues(values) {
-    strategyControlIds.forEach((id, index) => { $(id).value = values?.[index] ?? ""; });
+    $("strategy").value = values?.[0] ?? "";
+    $("strategy-absolute").value = values?.[1] ?? "";
+    setRelativeTolerance(values?.[2]);
     $("strategy-confirm-tolerance").checked = false;
 }
 

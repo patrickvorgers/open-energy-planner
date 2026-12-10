@@ -1,4 +1,4 @@
-import {configuredRate, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
+import {configuredRate, money, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {azimuthLabel} from "./solar-geometry.js";
 
@@ -21,12 +21,12 @@ function summaryFact(list, title, value) {
 const summaryFormatters = {minimum_soc: percentage, wear_cost_per_kwh: configuredRate};
 
 /** Distinguish a nonzero tolerance below display precision from a disabled tolerance. */
-function relativeToleranceLabel(value) {
+function toleranceLabel(value, displayStep, format) {
     if (value === "") return "Unavailable";
-    const amount = Number(value), displayStep = 0.1;
+    const amount = Number(value);
     return amount > 0 && amount < displayStep
-        ? `Less than ${percentage(displayStep)}`
-        : percentage(amount);
+        ? `Less than ${format(displayStep)}`
+        : format(amount);
 }
 const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy"]);
 const excludedSummaryKeys = new Set(["panel_name", "inverter_id"]);
@@ -464,11 +464,11 @@ export class InstallationLayout {
     #syncToleranceSummary() {
         const values = find("strategy-tolerance-values");
         const absolute = find("strategy-absolute").value;
-        const relative = find("strategy-relative").value;
+        const relative = find("strategy-relative").dataset.precisePercentage;
         values.hidden = this.editing;
         values.replaceChildren();
-        summaryFact(values, "Absolute cost tolerance", absolute || "Unavailable");
-        summaryFact(values, "Relative cost tolerance", relativeToleranceLabel(relative));
+        summaryFact(values, "Absolute cost tolerance", toleranceLabel(absolute, 0.01, money));
+        summaryFact(values, "Relative cost tolerance", toleranceLabel(relative, 0.1, percentage));
         find("strategy-tolerance-editor").hidden = !this.editing;
     }
 

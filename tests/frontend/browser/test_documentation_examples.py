@@ -264,23 +264,33 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     relative.fill("1.2")
     capture(page, "financial-tolerances-edit", "#installation-shell")
     page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.4", "1.2%"])
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.40", "1.2%"])
     page.reload()
     connect(page)
     installation_area(page, 4)
     if not advanced.evaluate("(details) => details.open"):
         advanced.locator("summary").click()
-    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.4", "1.2%"])
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.40", "1.2%"])
     page.get_by_role("button", name="Edit installation", exact=True).click()
     relative.fill("1")
     page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.4", "1.0%"])
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.40", "1.0%"])
     page.get_by_role("button", name="Edit installation", exact=True).click()
+    expect(relative).to_have_value("1.0")
+    relative.focus()
+    expect(relative).to_have_value("1")
+    absolute.fill("0.004")
     relative.fill("0.04")
     page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.4", "Less than 0.1%"])
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(
+        ["Less than 0.01", "Less than 0.1%"]
+    )
     page.get_by_role("button", name="Edit installation", exact=True).click()
+    expect(absolute).to_have_value("0.004")
+    expect(relative).to_have_value("0.0")
+    relative.focus()
     expect(relative).to_have_value("0.04")
+    expect(page.get_by_role("button", name="Save planning strategy", exact=True)).to_be_disabled()
 
 
 def _save_documented_supplier_base_tariff(page, url):
