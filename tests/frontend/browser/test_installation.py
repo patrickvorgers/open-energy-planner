@@ -2218,8 +2218,8 @@ def test_slow_initial_preference_survives_repeated_discovery(app_page):
 
 
 @pytest.mark.parametrize("action", ["save", "reload"])
-def test_explicit_preference_read_supersedes_pending_background_read(app_page, action):
-    """A held passive request cannot delay a new explicit baseline or overwrite it when finally released."""
+def test_explicit_preference_response_supersedes_pending_background_read(app_page, action):
+    """A held read cannot delay a save or reload or overwrite the confirmed baseline."""
     page, url = app_page
     page.clock.install()
     discover(page, url)
@@ -2254,8 +2254,9 @@ def test_explicit_preference_read_supersedes_pending_background_read(app_page, a
     page.route("**/v1/setup?refresh=1", lambda route: route.fulfill(json=physical_before))
     page.clock.fast_forward(31000)
     page.wait_for_function("() => window.backgroundPreferenceHeld === true")
+    method = "PUT" if action == "save" else "GET"
     with page.expect_response(
-        lambda response: response.url.endswith("/v1/strategy") and response.request.method == "GET"
+        lambda response: response.url.endswith("/v1/strategy") and response.request.method == method
     ):
         page.get_by_role(
             "button",

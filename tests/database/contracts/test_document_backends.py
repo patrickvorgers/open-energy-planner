@@ -811,6 +811,8 @@ def test_strategy_persists_on_active_backend(archive, monkeypatch):
     store = StrategyStore(documents)
     assert store.current == Strategy.COST
     assert store.financial_tolerance == DEFAULT_FINANCIAL_TOLERANCE
+    store.save(Strategy.COST)
+    assert not documents.exists("financial-tolerance.json")
     tolerance = FinancialTolerance(0.75, 1)
     store.save(Strategy.CONSUMPTION, tolerance=tolerance)
     restored = StrategyStore(SqlDocuments(engine, "planning"))
@@ -823,6 +825,7 @@ def test_strategy_persists_on_active_backend(archive, monkeypatch):
     write = documents.write
 
     def fail_tolerance_write(name, payload):
+        """Fail the tolerance write after delegating the successful strategy write."""
         if name == "financial-tolerance.json":
             raise OSError("Simulated storage error")
         write(name, payload)
@@ -833,6 +836,43 @@ def test_strategy_persists_on_active_backend(archive, monkeypatch):
     assert documents.read("current.json") == Strategy.CONSUMPTION.value
     assert store.current == Strategy.CONSUMPTION
     assert store.financial_tolerance == tolerance
+
+
+@pytest.mark.parametrize("repair", ["restore", "replace"])
+def test_goal_only_save_preserves_unreadable_financial_tolerance(archive, monkeypatch, repair):
+    """Retain the saved tolerance and fault until storage recovers or the user replaces it."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "planning")
+    name = "financial-tolerance.json"
+    custom = {"absolute": 0.75, "relative_percent": 1}
+    documents.write(name, custom)
+    read = documents.read
+
+    def unavailable(key):
+        """Simulate a read failure for the tolerance document only."""
+        if key == name:
+            raise OSError("Temporary preference read failure")
+        return read(key)
+
+    monkeypatch.setattr(documents, "read", unavailable)
+    store = StrategyStore(documents)
+    assert store.financial_tolerance == DEFAULT_FINANCIAL_TOLERANCE
+    store.save(Strategy.CONSUMPTION)
+    assert store.current == Strategy.CONSUMPTION
+    assert store.issue == "strategy_configuration_unreadable"
+    assert read(name) == custom
+
+    if repair == "restore":
+        monkeypatch.setattr(documents, "read", read)
+        store.save(Strategy.CONSUMPTION)
+        assert store.financial_tolerance == FinancialTolerance(**custom)
+        assert read(name) == custom
+    else:
+        replacement = FinancialTolerance(0.1, 0)
+        store.save(Strategy.CONSUMPTION, tolerance=replacement)
+        assert store.financial_tolerance == replacement
+        assert read(name) == {"absolute": 0.1, "relative_percent": 0}
+    assert store.issue is None
 
 
 @pytest.mark.parametrize("namespace,store_type,value", CASES, ids=[row[0] for row in CASES])
