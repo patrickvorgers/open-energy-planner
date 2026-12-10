@@ -75,18 +75,20 @@ CODERABBIT_QUOTA_HEADER = (
 )
 CODERABBIT_QUOTA_SUBJECT = r"CodeRabbit review (?:quota|(?:rate )?limit)"
 CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
-    rf"@[a-zA-Z0-9][a-zA-Z0-9-]{{0,38}} I’ll check your {CODERABBIT_QUOTA_SUBJECT}\."
+    r"@[a-zA-Z0-9][a-zA-Z0-9-]{0,38} I[’']ll (?:check|verify|look up) "
+    r"[a-zA-Z0-9][a-zA-Z0-9 ,’'-]{0,159}\."
 )
 CODERABBIT_NO_LEARNING = (
     "> I couldn't check this conversation for new learnings, so no new learning was saved."
 )
 CODERABBIT_LEARNING_HEADER = "<details>\n<summary>Learnings added</summary>\n"
-CODERABBIT_PLAN_QUOTA = (
-    re.escape(
-        "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
-        "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
-    )
-    + r"(?:Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\.)"
+CODERABBIT_PLAN_INTRO = (
+    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
+    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+)
+CODERABBIT_MODERN_STATUS_PHRASE = r"Reviews are available now|More reviews will be available in"
+CODERABBIT_QUOTA_STATUS = (
+    r"Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\."
 )
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
@@ -402,7 +404,11 @@ def _quota_plan_prefix(prefix):
     if not prefix:
         return True
     acknowledgement, _, note = prefix.partition("\n")
-    if re.fullmatch(CODERABBIT_QUOTA_ACKNOWLEDGEMENT, acknowledgement) is None:
+    if re.fullmatch(CODERABBIT_QUOTA_ACKNOWLEDGEMENT, acknowledgement) is None or re.search(
+        rf"{CODERABBIT_MODERN_STATUS_PHRASE}|rate limit exceeded|you're currently rate limited",
+        acknowledgement,
+        re.IGNORECASE,
+    ):
         return False
     note = note.strip("\n")
     if not note:
@@ -419,12 +425,15 @@ def quota_reply(body, created):
     body = body.replace("\r\n", "\n")
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
     if message == body:
-        if CODERABBIT_LEARNING_HEADER in message:
+        if (
+            CODERABBIT_LEARNING_HEADER in message
+            or "<!-- coderabbit-ai-generated:v1 -->" in message
+        ):
             return "unknown", None
         return _legacy_quota_reply(body, created)
     prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
-    observed = re.fullmatch(CODERABBIT_PLAN_QUOTA, conclusion)
-    if observed is not None and _quota_plan_prefix(prefix):
+    observed = re.fullmatch(CODERABBIT_QUOTA_STATUS, conclusion.removeprefix(CODERABBIT_PLAN_INTRO))
+    if observed is not None and _quota_plan_prefix(prefix.strip("\n")):
         if observed[1] is None:
             return "available", None
         return "limited", _quota_retry_time(observed, created)
@@ -433,6 +442,7 @@ def quota_reply(body, created):
         "Your [plan]" in message
         or "<summary>Learnings added</summary>" in message
         or re.search(CODERABBIT_QUOTA_SUBJECT, message)
+        or re.search(CODERABBIT_MODERN_STATUS_PHRASE, message, re.IGNORECASE)
     ):
         return "unknown", None
     return _legacy_quota_reply(body, created)
