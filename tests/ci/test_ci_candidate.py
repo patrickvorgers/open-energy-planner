@@ -934,6 +934,96 @@ def kody_candidate(candidate):
     return event, current, checks
 
 
+@pytest.fixture
+def kody_publication(kody_candidate):
+    """Use the observed check and provider receipt without requiring its commentary prose."""
+    event, current, checks = kody_candidate
+    review = checks[2]
+    review.update(
+        started_at="2026-12-10T15:46:26Z",
+        completed_at="2026-12-10T15:47:24Z",
+        output={
+            "title": "Kody review passed · Human approval required",
+            "summary": "Automatic approval is disabled.",
+        },
+    )
+    client = Evidence(current, checks)
+    client.comments.append(
+        {
+            "id": 456,
+            "user": {"type": "Bot", "login": "kody-ai[bot]", "id": 148880201},
+            "performed_via_github_app": {"id": 413034},
+            "body": (
+                "# Kody Review Complete\nNo issues were found.\n\n"
+                "<!-- kody-codereview-completed-1796917641931-evidence -->\n"
+                "<!-- kody-codereview -->"
+            ),
+        }
+    )
+    return event, client, review
+
+
+@pytest.mark.parametrize("gate", ["candidate", "review-state"])
+@pytest.mark.parametrize("reworded", [False, True])
+def test_kody_accepts_stable_publication_with_changed_success_text(
+    kody_publication, gate, reworded
+):
+    """Use the same genuine receipt for candidate and formal review evidence."""
+    event, client, review = kody_publication
+    if reworded:
+        review["output"] = {
+            "title": "Review finished successfully!",
+            "summary": "Approval is manual.",
+        }
+        client.comments[0]["body"] = client.comments[0]["body"].replace(
+            "# Kody Review Complete\nNo issues were found.", "Review finished."
+        )
+    if gate == "review-state":
+        client.current["base"].update(ref="main", repo={"full_name": REPOSITORY})
+        assert review_state.check(REPOSITORY, 12, HEAD, BASE, client) is None
+    else:
+        assert check(event, REPOSITORY, client) == HEAD
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "forged-bot",
+        "wrong-app",
+        "stale",
+        "future",
+        "duplicates",
+        "pending",
+        "warnings",
+        "old-head",
+    ],
+)
+def test_kody_flexible_publication_gate_still_fails_closed(kody_publication, fault):
+    """Reject missing, stale, ambiguous or unauthentic proof and warning checks."""
+    event, client, review = kody_publication
+    receipt = client.comments[0]
+    if fault == "missing":
+        client.comments.clear()
+    elif fault == "forged-bot":
+        receipt["user"]["id"] = 99
+    elif fault == "wrong-app":
+        receipt["performed_via_github_app"]["id"] = 99
+    elif fault in {"stale", "future"}:
+        when = {"stale": "1796917500000", "future": "1796917800000"}[fault]
+        receipt["body"] = receipt["body"].replace("1796917641931", when)
+    elif fault == "duplicates":
+        client.comments.append({**receipt, "id": 457})
+    elif fault == "pending":
+        review.update(status="in_progress", conclusion=None)
+    elif fault == "warnings":
+        review["output"]["title"] = "Review completed with warnings"
+    else:
+        review["head_sha"] = "3" * 40
+    with pytest.raises(VerificationError):
+        check(event, REPOSITORY, client)
+
+
 def test_kody_review_alone_admits_candidate(kody_candidate):
     """A substantive Kody review satisfies the same current-head admission as CodeRabbit."""
     event, current, checks = kody_candidate

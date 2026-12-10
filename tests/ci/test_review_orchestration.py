@@ -477,6 +477,41 @@ def test_confirmed_quota_selects_kody_and_findings_do_not_trigger_a_fallback():
     assert not any("convertPullRequestToDraft" in str(call) for call in client.calls)
 
 
+def test_kody_manual_approval_wording_completes_the_ordinary_review_request():
+    """Recognize the genuine completed check without publishing a duplicate provider command."""
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(LIMITED)
+    client.run()
+    client.greptile_timeout()
+    client.kody_result(title="Kody review passed · Human approval required")
+    check = client.checks[-1]
+    check.update(
+        started_at=NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        completed_at=(NOW + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        output={
+            "title": "Kody review passed · Human approval required",
+            "summary": "Automatic approval is disabled.",
+        },
+    )
+    client.run(minutes=1)
+    assert client.state()["phase"] == "kody"
+    issued = int(NOW.timestamp()) * 1000 + 1000
+    receipt = client.comment(
+        f"# Kody Review Complete\n<!-- kody-codereview-completed-{issued}-evidence -->",
+        "kody-ai[bot]",
+    )
+    receipt["user"]["id"] = 148880201
+    receipt["performed_via_github_app"] = {"id": 413034}
+    client.run(minutes=2)
+    assert client.state()["phase"] == "complete"
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@greptileai review this draft",
+        "@kody start-review",
+    ]
+
+
 def test_kody_technical_failure_requests_one_final_codex_review():
     """A terminal Kody failure advances once to the authorized account-linked GitHub review."""
     client = GitHubEvidence()
