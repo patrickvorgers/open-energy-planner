@@ -1,5 +1,4 @@
 {
-  "title": "Open Energy Planner",
   "entity": {
     "sensor": {
       "ev_status": {
@@ -154,7 +153,11 @@
   },
   "config_subentries": {
     "planning_group": {
-      "title": "Planning group",
+      "entry_type": "Planning group",
+      "initiate_flow": {
+        "user": "Add planning group"
+      },
+      "step": {},
       "abort": {
         "managed_by_app": "Groups follow the devices configured in the app. Add or remove devices in Settings > Installation or Settings > Appliances. Membership updates automatically."
       }
