@@ -21,13 +21,12 @@ GITHUB_ACTIONS_APP_ID = 15368
 CODERABBIT_APP_ID = 347564
 KODY_APP_ID = 413034
 KODY_BOT_ID = 148880201
-KODY_COMPLETION_MARKER = re.compile(
+KODY_COMPLETION_MARKER = (
     r"(?m)^<!-- kody-codereview-completed-([0-9]{13})-[A-Za-z0-9_-]{1,64} -->\r?$"
 )
-KODY_INCOMPLETE_TITLE = re.compile(
+KODY_INCOMPLETE_TITLE = (
     r"\b(?:warnings?|skipped|failed|starting|pending|cancelled|canceled|neutral|"
-    r"in\s+progress|timed\s+out)\b",
-    re.IGNORECASE,
+    r"in\s+progress|timed\s+out)\b"
 )
 GREPTILE_APP_ID = 867647
 GREPTILE_BOT_ID = 165735046
@@ -665,7 +664,11 @@ def kody_completed_check(checks):
         return None
     output = latest.get("output")
     title = output.get("title") if isinstance(output, dict) else None
-    if isinstance(title, str) and title.strip() and not KODY_INCOMPLETE_TITLE.search(title):
+    if (
+        isinstance(title, str)
+        and title.strip()
+        and not re.search(KODY_INCOMPLETE_TITLE, title, re.IGNORECASE)
+    ):
         return latest
     return None
 
@@ -693,7 +696,7 @@ def _kody_completion_published(review, comments):
         issued
         for row in comments
         if provider_comment(row, "kody-ai[bot]", KODY_BOT_ID, KODY_APP_ID)
-        for issued in KODY_COMPLETION_MARKER.findall(row["body"])
+        for issued in re.findall(KODY_COMPLETION_MARKER, row["body"])
         # GitHub truncates check timestamps to seconds. The receipt includes milliseconds.
         if started <= int(issued) < completed + 1000
     ]
