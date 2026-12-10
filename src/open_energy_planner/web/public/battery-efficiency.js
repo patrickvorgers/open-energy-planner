@@ -1,4 +1,4 @@
-import {percentage, percentageInput} from "./display.js";
+import {percentage, percentageInput, when} from "./display.js";
 
 /** Render and apply a battery-terminal efficiency estimate in the current draft. */
 export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh}) {
@@ -31,7 +31,7 @@ export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh})
         meterNote.hidden = !suggestion;
         evidence.textContent = suggestion
             ? summary(suggestion)
-            : "No reliable history estimate yet. A new battery starts at 98% each way.";
+            : `No reliable history estimate yet. A new battery starts at ${percentage(efficiencyPercent())} each way.`;
     };
     apply.addEventListener("click", () => {
         if (!suggestion || JSON.stringify(estimate()) !== JSON.stringify(suggestion)) {
@@ -68,7 +68,9 @@ function button(text) {
 }
 
 function summary({round_trip_percent, cycle_count, charged_kwh, direction_percent, start, end}) {
-    const span = new Intl.DateTimeFormat(undefined, {month: "short", day: "numeric", year: "numeric", timeZone: "UTC"})
-        .formatRange(new Date(start), new Date(end));
+    const options = {month: "short", day: "numeric", year: "numeric"};
+    const startDate = when(start, options, "UTC");
+    const endDate = when(end, options, "UTC");
+    const span = startDate === endDate ? startDate : `${startDate} to ${endDate}`;
     return `Estimated DC round trip: ${percentage(round_trip_percent)}. Suggested per direction: ${percentage(direction_percent)}. ${cycle_count} matched periods, ${charged_kwh} kWh charged, ${span}.`;
 }

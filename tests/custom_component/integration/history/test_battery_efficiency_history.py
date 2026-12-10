@@ -159,10 +159,24 @@ def test_unexpected_battery_history_processing_failure_stays_visible(monkeypatch
         asyncio.run(battery_setup_history(hass, [BATTERY]))
 
 
-def test_duplicate_discharge_meter_does_not_schedule_ambiguous_evidence(monkeypatch):
+@pytest.mark.parametrize("shared_role", ["charge_energy_entity", "energy_entity", "cross_role"])
+def test_shared_energy_meter_does_not_schedule_ambiguous_evidence(monkeypatch, shared_role):
     """Keep ambiguous metadata from interfering with the uniquely paired battery."""
-    second = {**BATTERY, "soc_entity": "sensor.other_soc"}
-    unique = {**BATTERY, "energy_entity": "sensor.unique_out"}
+    second = {
+        **BATTERY,
+        "soc_entity": "sensor.other_soc",
+        "charge_energy_entity": "sensor.other_in",
+        "energy_entity": "sensor.other_out",
+    }
+    if shared_role == "cross_role":
+        second["energy_entity"] = BATTERY["charge_energy_entity"]
+    else:
+        second[shared_role] = BATTERY[shared_role]
+    unique = {
+        **BATTERY,
+        "charge_energy_entity": "sensor.unique_in",
+        "energy_entity": "sensor.unique_out",
+    }
     queried = []
 
     def read(_hass, meters, _start, _end):

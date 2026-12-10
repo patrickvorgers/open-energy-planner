@@ -19,6 +19,7 @@ _MAX_BATTERIES = 16
 _ROWS_PER_CHUNK = 31 * 24
 _QUERY_TIMEOUT_SECONDS = 15
 _QUERY_KEY = "open_energy_planner_battery_history_query"
+_ENERGY_FIELDS = ("charge_energy_entity", "energy_entity")
 
 
 def _readings(rows, field):
@@ -81,16 +82,16 @@ def _battery_rows(hass, meters, start, end):
 def _read_history(hass, batteries, end):
     """Bound Recorder work and return compact observations for eligible batteries."""
     history = []
-    discharges = Counter(battery.get("energy_entity") for battery in batteries)
+    energy_assignments = Counter(
+        battery.get(field) for battery in batteries for field in _ENERGY_FIELDS
+    )
     for battery in batteries[:_MAX_BATTERIES]:
-        meters = tuple(
-            battery.get(field) for field in ("charge_energy_entity", "energy_entity", "soc_entity")
-        )
+        meters = tuple(battery.get(field) for field in (*_ENERGY_FIELDS, "soc_entity"))
         if (
             battery.get("capacity_kwh")
             and all(meters)
             and len(set(meters)) == 3
-            and discharges[meters[1]] == 1
+            and all(energy_assignments[meter] == 1 for meter in meters[:2])
         ):
             rows = _battery_rows(hass, meters, end - _LOOKBACK, end)
             history.extend(
