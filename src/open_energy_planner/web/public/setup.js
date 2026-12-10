@@ -1334,11 +1334,12 @@ function validStrategyDraft() {
 /** Submit both tolerances and the goal against the same saved baseline. */
 async function saveEditedStrategy() {
     const draft = strategyValues(), baseline = requestedStrategy;
-    const saved = await api("/v1/strategy", "PUT", {
-        strategy: draft[0], expected_strategy: baseline[0],
-        financial_tolerance: toleranceValues(draft),
-        expected_financial_tolerance: toleranceValues(baseline),
-    });
+    const body = {strategy: draft[0], expected_strategy: baseline[0]};
+    if (draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
+        body.financial_tolerance = toleranceValues(draft);
+        body.expected_financial_tolerance = toleranceValues(baseline);
+    }
+    const saved = await api("/v1/strategy", "PUT", body);
     // A read started before this save cannot overwrite its confirmed baseline.
     ++strategyRequestVersion;
     applyStrategyRead(saved, true, draft, baseline);

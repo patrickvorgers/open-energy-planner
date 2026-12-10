@@ -114,8 +114,6 @@ def _restore(value, expected):
     if origin is tuple:
         return _restore_tuple(value, arguments)
     if is_dataclass(expected):
-        if expected is SolveOptions:
-            value = {"financial_tolerance": None, **value}
         hints = get_type_hints(expected) | REPLAY_FIELD_TYPES.get(expected, {})
         return expected(
             **{

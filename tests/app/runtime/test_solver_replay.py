@@ -101,9 +101,11 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
     )
     assert "Local solver replay completed. Status: optimal." in cli.stdout + cli.stderr
     for lane in ("primary", "base"):
-        del record[lane]["options"]["financial_tolerance"]
-    path.write_text(json.dumps(record), encoding="utf-8")
-    assert tuple(lane.options.financial_tolerance for lane in read_capture(path)) == (None, None)
+        saved_tolerance = record[lane]["options"].pop("financial_tolerance")
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with pytest.raises(KeyError, match="financial_tolerance"):
+            read_capture(path)
+        record[lane]["options"]["financial_tolerance"] = saved_tolerance
 
 
 def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, tmp_path):

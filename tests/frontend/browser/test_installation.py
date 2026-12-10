@@ -2131,8 +2131,6 @@ def _assert_recovered_strategy_baseline(page, url, headers, physical_before):
     assert saved_request.value.post_data_json == {
         "strategy": "minimize cost",
         "expected_strategy": "minimize consumption",
-        "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
-        "expected_financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
     }
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert (
@@ -2348,8 +2346,6 @@ def _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal):
     assert saved_request.value.post_data_json == {
         "strategy": next_goal,
         "expected_strategy": saved_goal,
-        "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
-        "expected_financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
     }
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == next_goal
@@ -2446,8 +2442,6 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     assert saved_request.value.post_data_json == {
         "strategy": "minimize cost",
         "expected_strategy": "minimize consumption",
-        "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
-        "expected_financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
     }
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert (
