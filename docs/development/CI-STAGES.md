@@ -315,9 +315,11 @@ base and progress in an **OEP review** PR comment. It applies this order:
    disposes of a finding or clears an objection.
 
 Only observed provider output formats are parsed. A CodeRabbit plan reply can
-include an account acknowledgement ending in `review quota.` or `review limit.`
-and the quoted notice that no learning was saved. The complete reply must still
-match a known quota format. Any other Greptile quota or failure text requires
+include an account acknowledgement ending in `review quota.`, `review limit.`
+or `review rate limit.`. The optional quoted notice that no learning was saved
+can be separated from the acknowledgement by three or four blank lines. The
+complete reply must still match a known quota format. The availability sentence
+determines whether to request CodeRabbit or enter the configured fallback. Any other Greptile quota or failure text requires
 inspection. An unknown failure, skip, warning, missing publication or local
 two-hour deadline never proves that provider work ended. Do not start an
 overlapping fallback.
