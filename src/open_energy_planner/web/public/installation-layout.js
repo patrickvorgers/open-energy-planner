@@ -19,6 +19,15 @@ function summaryFact(list, title, value) {
 }
 
 const summaryFormatters = {minimum_soc: percentage, wear_cost_per_kwh: configuredRate};
+
+/** Distinguish a nonzero tolerance below display precision from a disabled tolerance. */
+function relativeToleranceLabel(value) {
+    if (value === "") return "Unavailable";
+    const amount = Number(value), displayStep = 0.1;
+    return amount > 0 && amount < displayStep
+        ? `Less than ${percentage(displayStep)}`
+        : percentage(amount);
+}
 const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy"]);
 const excludedSummaryKeys = new Set(["panel_name", "inverter_id"]);
 const physicalAreas = [0, 1, 2];
@@ -459,7 +468,7 @@ export class InstallationLayout {
         values.hidden = this.editing;
         values.replaceChildren();
         summaryFact(values, "Absolute cost tolerance", absolute || "Unavailable");
-        summaryFact(values, "Relative cost tolerance", relative ? percentage(Number(relative)) : "Unavailable");
+        summaryFact(values, "Relative cost tolerance", relativeToleranceLabel(relative));
         find("strategy-tolerance-editor").hidden = !this.editing;
     }
 
