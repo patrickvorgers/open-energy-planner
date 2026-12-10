@@ -165,10 +165,12 @@ sequenceDiagram
 
 ### Suggesting battery efficiencies
 
-The integration reads bounded hourly state-of-charge means and cumulative
-charge and discharge readings from Recorder. It sends compact, aligned
-observations for the matching Energy battery. The app splits the evidence at
-gaps and counter resets and estimates a DC round-trip efficiency from
+The integration reads up to 365 days of hourly state-of-charge means and
+cumulative charge and discharge readings from Recorder. At most 16 batteries
+contribute observations in one catalogue. Samples are sent as chunks of at
+most 744 rows using the existing catalogue page and total byte limits.
+The app validates each chunk against the current Energy battery and splits the
+evidence at gaps and counter resets. It estimates a DC round-trip efficiency from
 nonoverlapping periods with similar, stable starting and ending SoC.
 The estimated directional efficiencies are the square root of the round-trip
 value. The browser receives a summary only. The observations stay transient.

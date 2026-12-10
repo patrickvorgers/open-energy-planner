@@ -5,8 +5,11 @@ from itertools import pairwise
 from math import isfinite, sqrt
 
 HOUR = 3600
-MAX_ROWS = 30 * 24
+LOOKBACK_DAYS = 365
+MAX_ROWS = LOOKBACK_DAYS * 24
+MAX_CHUNK_ROWS = 31 * 24
 MAX_BATTERIES = 16
+MAX_CHUNKS = MAX_BATTERIES * -(-MAX_ROWS // MAX_CHUNK_ROWS)
 SOC_TOLERANCE = 0.5
 
 
@@ -53,6 +56,8 @@ def _cycles(run, minimum_charge):
     for closing, end in enumerate(anchors):
         while end[0] - anchors[opening][0] > 28 * HOUR:
             opening += 1
+        if end[2] - anchors[opening][2] < minimum_charge:
+            continue
         for start in anchors[opening:closing]:
             charge, discharge = end[2] - start[2], end[3] - start[3]
             if (
@@ -67,7 +72,7 @@ def _cycles(run, minimum_charge):
 
 def _estimate(rows, capacity, now):
     """Pool accepted cycles by energy without estimating directional rates independently."""
-    cutoff = (now - timedelta(days=30)).timestamp()
+    cutoff = (now - timedelta(days=LOOKBACK_DAYS)).timestamp()
     parsed = [_read_row(row) for row in rows]
     current = [row for row in parsed if cutoff <= row[0] <= now.timestamp()]
     cycles = [cycle for run in _runs(current) for cycle in _cycles(run, max(2, capacity * 0.1))]
@@ -90,21 +95,49 @@ def _estimate(rows, capacity, now):
 
 def _estimate_bound_meter(battery, rows, now):
     """Keep Recorder observations tied to a complete current Energy battery."""
-    if not battery or not isinstance(rows, list) or len(rows) > MAX_ROWS:
-        raise ValueError("Unknown or oversized battery history")
     required = ("capacity_kwh", "charge_energy_entity", "soc_entity")
     if not all(battery.get(field) for field in required):
         raise ValueError("Incomplete battery history binding")
     return _estimate(rows, battery["capacity_kwh"], now)
 
 
+def _chunk_fields(chunk):
+    """Validate the independently pageable monthly-size record."""
+    if not isinstance(chunk, dict) or set(chunk) != {"meter", "rows"}:
+        raise ValueError("Invalid battery history chunk")
+    meter, rows = chunk["meter"], chunk["rows"]
+    if (
+        not isinstance(meter, str)
+        or not isinstance(rows, list)
+        or not 1 <= len(rows) <= MAX_CHUNK_ROWS
+    ):
+        raise ValueError("Invalid battery history chunk")
+    return meter, rows
+
+
+def _collect_rows(history, by_meter):
+    """Join ordered chunks per battery and bound the combined data before estimation."""
+    if not isinstance(history, list) or len(history) > MAX_CHUNKS:
+        raise ValueError("Invalid battery history")
+    grouped = {}
+    for chunk in history:
+        meter, rows = _chunk_fields(chunk)
+        if meter not in by_meter:
+            raise ValueError("Unknown or oversized battery history")
+        series = grouped.setdefault(meter, [])
+        if len(series) + len(rows) > MAX_ROWS:
+            raise ValueError("Unknown or oversized battery history")
+        series.extend(rows)
+    if len(grouped) > MAX_BATTERIES:
+        raise ValueError("Invalid battery history")
+    return grouped
+
+
 def battery_efficiency_estimates(history, batteries, now):
     """Accept bounded history and return only summaries with usable evidence."""
-    if not isinstance(history, dict) or len(history) > MAX_BATTERIES:
-        raise ValueError("Invalid battery history")
     by_meter = {battery["energy_entity"]: battery for battery in batteries}
     return {
         meter: result
-        for meter, rows in history.items()
-        if (result := _estimate_bound_meter(by_meter.get(meter), rows, now)) is not None
+        for meter, rows in _collect_rows(history, by_meter).items()
+        if (result := _estimate_bound_meter(by_meter[meter], rows, now)) is not None
     }

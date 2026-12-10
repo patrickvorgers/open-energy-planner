@@ -12,8 +12,9 @@ from .appliance_raw_history import RecorderQueryUnavailable, recorder_result
 from .recorder_batches import finite_recorder_number
 
 _LOGGER = logging.getLogger(__name__)
-_LOOKBACK = timedelta(days=30)
+_LOOKBACK = timedelta(days=365)
 _MAX_BATTERIES = 16
+_ROWS_PER_CHUNK = 31 * 24
 
 
 def _readings(rows, field):
@@ -45,31 +46,37 @@ def _battery_rows(hass, meters, start, end):
     counts_in = _readings(energy.get(charge, []), "state")
     counts_out = _readings(energy.get(discharge, []), "state")
     levels = _readings(percentage.get(soc, []), "mean")
+    lower, upper = int(start.timestamp()), int(end.timestamp())
     return [
         [instant, levels[instant], counts_in[instant], counts_out[instant]]
         for instant in sorted(counts_in.keys() & counts_out.keys() & levels.keys())
-        if 0 <= levels[instant] <= 100 and min(counts_in[instant], counts_out[instant]) >= 0
+        if lower < instant <= upper
+        and instant % 3600 == 0
+        and 0 <= levels[instant] <= 100
+        and min(counts_in[instant], counts_out[instant]) >= 0
     ]
 
 
 def _read_history(hass, batteries, end):
     """Bound Recorder work and return compact observations for eligible batteries."""
-    history = {}
+    history = []
     for battery in batteries[:_MAX_BATTERIES]:
         meters = tuple(
             battery.get(field) for field in ("charge_energy_entity", "energy_entity", "soc_entity")
         )
         if battery.get("capacity_kwh") and all(meters) and len(set(meters)) == 3:
             rows = _battery_rows(hass, meters, end - _LOOKBACK, end)
-            if rows:
-                history[meters[1]] = rows
+            history.extend(
+                {"meter": meters[1], "rows": rows[offset : offset + _ROWS_PER_CHUNK]}
+                for offset in range(0, len(rows), _ROWS_PER_CHUNK)
+            )
     return history
 
 
 async def battery_setup_history(hass, batteries):
     """Bound the optional read without obstructing setup when Recorder is unavailable."""
     if not batteries or "recorder" not in hass.config.components:
-        return {}
+        return []
     end = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
     try:
         read = get_instance(hass).async_add_executor_job(_read_history, hass, batteries, end)
@@ -77,11 +84,11 @@ async def battery_setup_history(hass, batteries):
         _LOGGER.debug(
             "Could not schedule optional battery efficiency history (%s).", type(error).__name__
         )
-        return {}
+        return []
     try:
         return await recorder_result(asyncio.wait_for(read, 15))
     except TimeoutError:
         _LOGGER.debug("Optional battery efficiency history timed out.")
     except RecorderQueryUnavailable:
         _LOGGER.debug("Optional battery efficiency history unavailable.")
-    return {}
+    return []

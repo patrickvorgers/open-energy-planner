@@ -64,7 +64,7 @@ def test_efficiency_review_and_manual_override(app_page):
     def publish_history(route):
         """Publish the real catalogue payload when the simulated HA peer completes its refresh."""
         meter = body["suggestions"]["batteries"][0]["energy_entity"]
-        body["battery_history"] = {meter: _synthetic_battery_history()}
+        body["battery_history"] = [{"meter": meter, "rows": _synthetic_battery_history()}]
         response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
         assert response.ok, response.text()
         route.fulfill(json={"pending": False, "failed": False})

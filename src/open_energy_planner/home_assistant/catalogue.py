@@ -463,7 +463,7 @@ class HACatalogue:
         _validate_energy_hints(hints, body["timezone"])
         annual_estimate(hints["terms"], body["history"])
         efficiencies = battery_efficiency_estimates(
-            body.get("battery_history", {}), hints["batteries"], now
+            body.get("battery_history", []), hints["batteries"], now
         )
         validate_configuration_suggestions(
             hints.get("solar_configurations", []), hints["solar_sources"]

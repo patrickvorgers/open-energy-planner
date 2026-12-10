@@ -83,11 +83,11 @@ and **Discharge efficiency** for the selected battery. A new battery starts at
 98% in each direction without a history estimate. Previously saved values
 remain in effect until you edit and save them.
 
-OEP can suggest efficiencies from the last 30 days of Home Assistant Recorder
-history. It compares the energy entering and leaving the battery across
-nonoverlapping periods that start and end at a similar, stable state of charge.
-The result shows the estimated round-trip efficiency, the number of matched
-periods and the total charged energy. The two suggested directional values
+OEP can suggest efficiencies from up to 365 days of hourly Home Assistant
+Recorder statistics. It compares the energy entering and leaving the battery
+across nonoverlapping periods that start and end at a similar, stable state of charge.
+The result shows the estimated round-trip efficiency, the measured dates, the number
+of matched periods and the total charged energy. The two suggested directional values
 share the measured loss equally.
 
 Choose **Recalculate from history** to refresh the estimate while keeping your

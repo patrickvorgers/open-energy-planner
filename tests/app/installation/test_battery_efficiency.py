@@ -42,7 +42,7 @@ def _readings():
 def test_efficiency_pools_closed_cycles_without_counting_open_charge():
     """Weight accepted DC cycles by energy and preserve their evidence boundaries."""
     rows = _readings()
-    result = battery_efficiency_estimates({METER: rows}, [BATTERY], NOW)[METER]
+    result = battery_efficiency_estimates([{"meter": METER, "rows": rows}], [BATTERY], NOW)[METER]
     assert result == {
         "cycle_count": 2,
         "charged_kwh": 15,
@@ -67,14 +67,42 @@ def test_efficiency_excludes_unsupported_evidence(damage):
         rows[-3][3] = 95.2
         rows[-2][3] = 95.2
         rows[-1][3] = 95.2
-    assert battery_efficiency_estimates({METER: rows}, [BATTERY], NOW) == {}
+    assert battery_efficiency_estimates([{"meter": METER, "rows": rows}], [BATTERY], NOW) == {}
 
 
 def test_efficiency_rejects_unpaired_or_malformed_meter_data():
     """Foreign meters and malformed numeric evidence never produce estimates."""
     with pytest.raises(ValueError, match="Unknown"):
-        battery_efficiency_estimates({"sensor.unrelated": _readings()}, [BATTERY], NOW)
+        battery_efficiency_estimates(
+            [{"meter": "sensor.unrelated", "rows": _readings()}], [BATTERY], NOW
+        )
     rows = _readings()
     rows[2][1] = float("nan")
     with pytest.raises(ValueError, match="Invalid battery history row"):
-        battery_efficiency_estimates({METER: rows}, [BATTERY], NOW)
+        battery_efficiency_estimates([{"meter": METER, "rows": rows}], [BATTERY], NOW)
+
+
+def test_full_idle_year_has_no_efficiency_proposal():
+    """Accept every hour of a year without inferring an efficiency from idle counters."""
+    first = int((NOW - timedelta(hours=8759)).timestamp())
+    rows = [[first + hour * 3600, 40, 100, 80] for hour in range(8760)]
+    history = [
+        {"meter": METER, "rows": rows[offset : offset + 744]} for offset in range(0, len(rows), 744)
+    ]
+    assert battery_efficiency_estimates(history, [BATTERY], NOW) == {}
+    history[-1]["rows"].append([int(NOW.timestamp()) + 3600, 40, 100, 80])
+    with pytest.raises(ValueError, match="oversized"):
+        battery_efficiency_estimates(history, [BATTERY], NOW)
+
+
+def test_efficiency_rejects_excess_chunks_and_batteries():
+    """Bound independent record size, total record count and unique meters."""
+    chunk = {"meter": METER, "rows": _readings()}
+    with pytest.raises(ValueError, match="Invalid battery history chunk"):
+        battery_efficiency_estimates([{**chunk, "rows": chunk["rows"] * 83}], [BATTERY], NOW)
+    with pytest.raises(ValueError, match="Invalid battery history"):
+        battery_efficiency_estimates([chunk] * 193, [BATTERY], NOW)
+    batteries = [{**BATTERY, "energy_entity": f"sensor.out_{index}"} for index in range(17)]
+    history = [{**chunk, "meter": battery["energy_entity"]} for battery in batteries]
+    with pytest.raises(ValueError, match="Invalid battery history"):
+        battery_efficiency_estimates(history, batteries, NOW)

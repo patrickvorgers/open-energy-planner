@@ -54,14 +54,15 @@ def _import_statistics(hass, entity, unit, field, points, start):
     )
 
 
-def test_real_recorder_battery_counters_feed_dc_efficiency_estimate():
+@pytest.mark.parametrize("age_days", [90, 366])
+def test_real_recorder_battery_counters_feed_dc_efficiency_estimate(age_days):
     """Align three real statistics channels and normalize Wh before estimating."""
 
     async def scenario():
         """Run the HA adapter and app calculation on the same recorded hours."""
         async with running_chain(recorder=True, fixture_devices=False) as (hass, _, _, _):
             now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
-            start = now - timedelta(hours=12)
+            start = now - timedelta(days=age_days)
             _import_statistics(
                 hass,
                 BATTERY["charge_energy_entity"],
@@ -86,15 +87,29 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate():
                 [20, 20, 50, 20, 20, 50, 20, 20],
                 start,
             )
+            recent = now - timedelta(hours=12)
+            _import_statistics(
+                hass, BATTERY["charge_energy_entity"], "Wh", "state", [20000] * 8, recent
+            )
+            _import_statistics(hass, BATTERY["energy_entity"], "kWh", "state", [14.6] * 8, recent)
+            _import_statistics(hass, BATTERY["soc_entity"], "%", "mean", [20] * 8, recent)
             await get_instance(hass).async_block_till_done()
             history = await battery_setup_history(hass, [BATTERY])
-            assert history[BATTERY["energy_entity"]][0] == [
+            estimates = battery_efficiency_estimates(history, [BATTERY], now)
+            if age_days == 366:
+                assert len(history[0]["rows"]) == 8
+                assert estimates == {}
+                return
+            assert history[0]["meter"] == BATTERY["energy_entity"]
+            assert history[0]["rows"][0] == [
                 int((start + timedelta(hours=1)).timestamp()),
                 20,
                 10,
                 5,
             ]
-            result = battery_efficiency_estimates(history, [BATTERY], now)[BATTERY["energy_entity"]]
+            result = estimates[BATTERY["energy_entity"]]
+            assert result["start"] == (start + timedelta(hours=2)).isoformat()
+            assert result["end"] == (start + timedelta(hours=8)).isoformat()
             assert (result["cycle_count"], result["charged_kwh"], result["round_trip_percent"]) == (
                 2,
                 10,
@@ -121,7 +136,7 @@ def test_battery_history_is_optional_when_recorder_fails(monkeypatch, caplog):
     monkeypatch.setattr(recorder_history, "get_instance", lambda _hass: recorder)
     monkeypatch.setattr(recorder_history, "get_metadata", failed_read)
     with caplog.at_level(logging.DEBUG, logger=recorder_history.__name__):
-        assert asyncio.run(battery_setup_history(hass, [BATTERY])) == {}
+        assert asyncio.run(battery_setup_history(hass, [BATTERY])) == []
     assert "Optional battery efficiency history unavailable." in caplog.text
     assert "Private synthetic meter details" not in caplog.text
 
