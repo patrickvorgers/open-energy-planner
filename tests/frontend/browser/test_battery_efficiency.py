@@ -21,7 +21,7 @@ def _synthetic_battery_history():
     """Create two comparable DC cycles at 96% from independent counter values."""
     first = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=12)
     return [
-        [int(first.timestamp()) + hour * 3600, soc, charged, discharged]
+        [int(first.timestamp()) + hour * 3600, [soc, soc], charged, discharged]
         for hour, (soc, charged, discharged) in enumerate(
             [
                 (20, 10, 5),
@@ -56,8 +56,8 @@ def test_efficiency_review_and_manual_override(app_page):
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
     charge = editor.get_by_label("Charge efficiency (%)", exact=True)
     discharge = editor.get_by_label("Discharge efficiency (%)", exact=True)
-    expect(charge).to_have_value("98")
-    expect(discharge).to_have_value("98")
+    expect(charge).to_have_value("98.0")
+    expect(discharge).to_have_value("98.0")
     expect(editor.get_by_text("No reliable history estimate yet.", exact=False)).to_be_visible()
     charge.fill("97")
 
@@ -71,8 +71,8 @@ def test_efficiency_review_and_manual_override(app_page):
 
     page.route("**/v1/ha/catalogue/refresh", publish_history)
     editor.get_by_role("button", name="Recalculate from history").click()
-    expect(editor.get_by_text("Estimated DC round trip: 96%.", exact=False)).to_be_visible()
-    expect(charge).to_have_value("97")
+    expect(editor.get_by_text("Estimated DC round trip: 96.0%.", exact=False)).to_be_visible()
+    expect(charge).to_have_value("97.0")
     panel = editor.locator(".battery-efficiency")
     images = Path("results/ci/battery-efficiency")
     images.mkdir(parents=True, exist_ok=True)
@@ -80,12 +80,12 @@ def test_efficiency_review_and_manual_override(app_page):
     panel.screenshot(path=str(images / f"battery-efficiency-{page.viewport_size['width']}.png"))
 
     editor.get_by_role("button", name="Use DC estimate").click()
-    expect(charge).to_have_value("98")
-    discharge.fill("97.6")
+    expect(charge).to_have_value("98.0")
+    discharge.fill("97.64321")
     finish(page)
     saved = read_settings(page, url)["installation"]["batteries"][0]
     assert saved["charge_efficiency"] == pytest.approx(0.98)
-    assert saved["discharge_efficiency"] == pytest.approx(0.976)
+    assert saved["discharge_efficiency"] == pytest.approx(0.9764321)
     assert (
         page.request.get(url + "/v1/setup", headers=header)
         .json()["catalogue"]["data"]
@@ -97,3 +97,45 @@ def test_efficiency_review_and_manual_override(app_page):
     connect(page)
     installation_area(page, 2, edit=True)
     expect(discharge).to_have_value("97.6")
+    discharge.focus()
+    expect(discharge).to_have_value("97.64321")
+
+
+def test_refresh_updates_the_estimate_on_the_other_battery(app_page):
+    """Adopt both summaries from one refresh without overwriting either draft."""
+    page, url = app_page
+    body = _discovered_installation_devices(page, url, "battery", 2)
+    header = {"Authorization": "Bearer " + TOKEN}
+    connect(page)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    editors = page.locator("#battery-rows > fieldset")
+    selector = page.locator("#installation-battery")
+    first = editors.nth(0)
+    second = editors.nth(1)
+    first.get_by_label("Charge efficiency (%)", exact=True).fill("97.3")
+    selector.select_option("1")
+    second.get_by_label("Charge efficiency (%)", exact=True).fill("96.4")
+    expect(second.get_by_role("button", name="Use DC estimate")).to_be_hidden()
+
+    def publish_history(route):
+        """Publish evidence only for the battery whose own button was not clicked."""
+        body["battery_history"] = [
+            {
+                "meter": body["suggestions"]["batteries"][1]["energy_entity"],
+                "rows": _synthetic_battery_history(),
+            }
+        ]
+        response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+        assert response.ok, response.text()
+        route.fulfill(json={"pending": False, "failed": False})
+
+    page.route("**/v1/ha/catalogue/refresh", publish_history)
+    selector.select_option("0")
+    first.get_by_role("button", name="Recalculate from history").click()
+    expect(first.get_by_text("Home Assistant sources refreshed.", exact=False)).to_be_visible()
+    expect(first.get_by_role("button", name="Use DC estimate")).to_be_hidden()
+    expect(first.get_by_label("Charge efficiency (%)", exact=True)).to_have_value("97.3")
+    selector.select_option("1")
+    expect(second.get_by_role("button", name="Use DC estimate")).to_be_visible()
+    expect(second.get_by_label("Charge efficiency (%)", exact=True)).to_have_value("96.4")

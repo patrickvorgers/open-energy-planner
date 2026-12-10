@@ -97,10 +97,10 @@ The authenticated catalogue route retains a dedicated 1 MiB request limit. Compl
 The HA time zone is reused automatically. Every requested field has explanatory help. Sensor dropdowns use only the connected instance, filtered by device class, supported units and cumulative energy state class. Unambiguous detected links are summarized with a change action, not requested again.
 
 For a new standalone battery, the editor initially suggests its largest terminal
-power rating as the AC converter rating, 96% converter efficiency and 95% cell
-efficiency in each direction. These are explicit model defaults, not inferred
-equipment specifications. Confirm the AC rating/efficiency and retain or edit
-the advanced cell/DC settings through the app configuration API as appropriate.
+power rating as the AC converter rating and uses 96% converter efficiency.
+The battery's separate charge and discharge efficiencies start at 98% each.
+Confirm the AC rating and converter efficiency, then edit the battery
+efficiencies or apply a supported estimate in the editor before saving.
 
 The integration suggests Energy dashboard meters and only unambiguous matching
 power/SoC sensors from the same registered HA device. It does not change Energy
@@ -165,13 +165,15 @@ sequenceDiagram
 
 ### Suggesting battery efficiencies
 
-The integration reads up to 365 days of hourly state-of-charge means and
-cumulative charge and discharge readings from Recorder. At most 16 batteries
+The integration reads up to 365 days of hourly state-of-charge minima and
+maxima and cumulative charge and discharge readings from Recorder. At most 16 batteries
 contribute observations in one catalogue. Samples are sent as chunks of at
 most 744 rows using the existing catalogue page and total byte limits.
 The app validates each chunk against the current Energy battery and splits the
 evidence at gaps and counter resets. It estimates a DC round-trip efficiency from
-nonoverlapping periods with similar, stable starting and ending SoC.
+nonoverlapping periods whose boundary hours have SoC ranges that together
+fit within the stability tolerance. Missing minima or maxima cannot prove a stable
+boundary. A timed-out query retains its Recorder slot until its worker finishes.
 The estimated directional efficiencies are the square root of the round-trip
 value. The browser receives a summary only. The observations stay transient.
 

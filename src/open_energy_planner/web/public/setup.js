@@ -559,16 +559,12 @@ function addBattery(old = {}) {
     addBatteryReadings(node, old);
     addBatteryPowerControls(node, old);
     addBatteryConverterFields(node, old.inverter_id, own);
-    batteryEfficiencyEditor(node, {
+    batteryRows.at(-1).presentEfficiency = batteryEfficiencyEditor(node, {
         field, old,
         estimate: () => currentBatteryEfficiency(node),
-        refresh: (button, status, present) => sourceRefresh(
+        refresh: (button, status) => sourceRefresh(
             (path, body, signal) => api("/" + path, body === undefined ? "GET" : "POST", body, signal),
-            null, button, status, async (_catalogue, signal) => {
-                const catalogue = await refreshSourceNames(signal);
-                if (node.isConnected) present();
-                return catalogue;
-            },
+            null, button, status, (_catalogue, signal) => refreshSourceNames(signal),
         ),
     });
     field(
@@ -913,6 +909,9 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.panel_settings = state.panel_settings;
     config.annual_estimate = state.annual_estimate;
     config.battery_efficiencies = state.battery_efficiencies;
+    for (const {node, presentEfficiency} of batteryRows) {
+        if (node.isConnected) presentEfficiency();
+    }
     refreshEditorOwnership(state.panel_settings, panelsChanged);
     refreshOptionNames(state.catalogue.data.entities);
     refreshSourceLabels(state.catalogue.data.entities);

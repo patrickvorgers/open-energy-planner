@@ -216,7 +216,7 @@ def test_full_battery_history_uses_bounded_pages_and_retains_all_observations():
         {
             "meter": f"sensor.test_battery_{battery_index}_out",
             "rows": [
-                [first + hour * 3600, 50.12345, 1234567.12345, 7654321.12345]
+                [first + hour * 3600, [50.12345, 50.42345], 1234567.12345, 7654321.12345]
                 for hour in range(offset, min(offset + 744, 8760))
             ],
         }

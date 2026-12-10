@@ -47,7 +47,11 @@ def _import_statistics(hass, entity, unit, points, start):
         [
             {
                 "start": start + timedelta(hours=index),
-                **({"state": value, "sum": value} if is_energy else {"mean": value}),
+                **(
+                    {"state": value, "sum": value}
+                    if is_energy
+                    else {"mean": value, "min": value - 0.1, "max": value + 0.1}
+                ),
             }
             for index, value in enumerate(points)
         ],
@@ -98,7 +102,7 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate(age_days):
             assert history[0]["meter"] == BATTERY["energy_entity"]
             assert history[0]["rows"][0] == [
                 int((start + timedelta(hours=1)).timestamp()),
-                20,
+                [19.9, 20.1],
                 10,
                 5,
             ]
@@ -116,7 +120,7 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate(age_days):
 
 def test_battery_history_is_optional_when_recorder_fails(monkeypatch, caplog):
     """Keep setup usable and omit private read details from diagnostics."""
-    hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}))
+    hass = SimpleNamespace(data={}, config=SimpleNamespace(components={"recorder"}))
     failure = SQLAlchemyError("Private synthetic meter details")
 
     def failed_read(*_args, **_kwargs):
@@ -138,7 +142,7 @@ def test_battery_history_is_optional_when_recorder_fails(monkeypatch, caplog):
 
 def test_unexpected_battery_history_processing_failure_stays_visible(monkeypatch):
     """Catch the optional platform read without masking an app processing error."""
-    hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}))
+    hass = SimpleNamespace(data={}, config=SimpleNamespace(components={"recorder"}))
 
     async def execute(reader, *args):
         """Run the synchronous Recorder job in this fixture."""
@@ -153,3 +157,55 @@ def test_unexpected_battery_history_processing_failure_stays_visible(monkeypatch
     monkeypatch.setattr(recorder_history, "_battery_rows", failed_processing)
     with pytest.raises(TypeError, match="Synthetic processing failure"):
         asyncio.run(battery_setup_history(hass, [BATTERY]))
+
+
+def test_duplicate_discharge_meter_does_not_schedule_ambiguous_evidence(monkeypatch):
+    """Keep ambiguous metadata from interfering with the uniquely paired battery."""
+    second = {**BATTERY, "soc_entity": "sensor.other_soc"}
+    unique = {**BATTERY, "energy_entity": "sensor.unique_out"}
+    queried = []
+
+    def read(_hass, meters, _start, _end):
+        """Record the devices admitted for physical history reads."""
+        queried.append(meters[1])
+        return [[1, [20, 20], 100, 80]]
+
+    monkeypatch.setattr(recorder_history, "_battery_rows", read)
+    history = recorder_history._read_history(None, [BATTERY, second, unique], dt_util.utcnow())
+    assert queried == ["sensor.unique_out"]
+    assert history[0]["meter"] == "sensor.unique_out"
+
+
+def test_battery_query_slot_survives_timeout(monkeypatch):
+    """A subsequent refresh cannot duplicate the admitted worker after timeout."""
+    hass = SimpleNamespace(data={}, config=SimpleNamespace(components={"recorder"}))
+    calls = []
+
+    async def scenario():
+        """Control the real admission and timeout with executor-shaped futures."""
+        loop = asyncio.get_running_loop()
+
+        def schedule(*_args):
+            """Model an admitted worker that cannot be interrupted by its observer."""
+            future = loop.create_future()
+            calls.append(future)
+            if len(calls) == 2:
+                future.set_result([])
+            return future
+
+        monkeypatch.setattr(
+            recorder_history,
+            "get_instance",
+            lambda _hass: SimpleNamespace(async_add_executor_job=schedule),
+        )
+        monkeypatch.setattr(recorder_history, "_QUERY_TIMEOUT_SECONDS", 0)
+        assert await battery_setup_history(hass, [BATTERY]) == []
+        assert len(calls) == 1
+        assert not calls[0].done()
+        assert await battery_setup_history(hass, [BATTERY]) == []
+        assert len(calls) == 1
+        calls[0].set_result([])
+        assert await battery_setup_history(hass, [BATTERY]) == []
+        assert len(calls) == 2
+
+    asyncio.run(scenario())

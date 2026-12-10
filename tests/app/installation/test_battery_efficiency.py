@@ -22,7 +22,7 @@ def _readings():
     """Make two full cycles and an unmatched final charge from known measurements."""
     opening = int((NOW - timedelta(hours=12)).timestamp())
     return [
-        [opening + index * 3600, soc, charged, discharged]
+        [opening + index * 3600, [soc, soc], charged, discharged]
         for index, (soc, charged, discharged) in enumerate(
             [
                 (20, 100, 80),
@@ -53,7 +53,9 @@ def test_efficiency_pools_closed_cycles_without_counting_open_charge():
     }
 
 
-@pytest.mark.parametrize("damage", ["gap", "reset", "single_cycle", "gain"])
+@pytest.mark.parametrize(
+    "damage", ["gap", "reset", "single_cycle", "gain", "changing_soc", "missing_bounds"]
+)
 def test_efficiency_excludes_unsupported_evidence(damage):
     """A missing interval, reset, too few cycles or implausible gain yields no proposal."""
     rows = _readings()
@@ -67,6 +69,9 @@ def test_efficiency_excludes_unsupported_evidence(damage):
         rows[-3][3] = 95.2
         rows[-2][3] = 95.2
         rows[-1][3] = 95.2
+    if damage in {"changing_soc", "missing_bounds"}:
+        for row in rows:
+            row[1] = [40, 60] if damage == "changing_soc" else None
     assert battery_efficiency_estimates([{"meter": METER, "rows": rows}], [BATTERY], NOW) == {}
 
 
@@ -85,12 +90,12 @@ def test_efficiency_rejects_unpaired_or_malformed_meter_data():
 def test_full_idle_year_has_no_efficiency_proposal():
     """Accept every hour of a year without inferring an efficiency from idle counters."""
     first = int((NOW - timedelta(hours=8759)).timestamp())
-    rows = [[first + hour * 3600, 40, 100, 80] for hour in range(8760)]
+    rows = [[first + hour * 3600, [40, 40], 100, 80] for hour in range(8760)]
     history = [
         {"meter": METER, "rows": rows[offset : offset + 744]} for offset in range(0, len(rows), 744)
     ]
     assert battery_efficiency_estimates(history, [BATTERY], NOW) == {}
-    history[-1]["rows"].append([int(NOW.timestamp()) + 3600, 40, 100, 80])
+    history[-1]["rows"].append([int(NOW.timestamp()) + 3600, [40, 40], 100, 80])
     with pytest.raises(ValueError, match="oversized"):
         battery_efficiency_estimates(history, [BATTERY], NOW)
 

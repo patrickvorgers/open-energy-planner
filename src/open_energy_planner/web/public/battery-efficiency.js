@@ -1,3 +1,5 @@
+import {percentage, percentageInput} from "./display.js";
+
 /** Render and apply a battery-terminal efficiency estimate in the current draft. */
 export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh}) {
     const section = document.createElement("section");
@@ -9,6 +11,8 @@ export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh})
         efficiencyPercent(old.charge_efficiency), options);
     const discharge = field(section, "Discharge efficiency (%)", "discharge_efficiency_percent",
         efficiencyPercent(old.discharge_efficiency), options);
+    const setCharge = percentageInput(charge, efficiencyPercent(old.charge_efficiency));
+    const setDischarge = percentageInput(discharge, efficiencyPercent(old.discharge_efficiency));
     const evidence = document.createElement("p");
     evidence.className = "installation-note";
     const meterNote = document.createElement("p");
@@ -34,18 +38,20 @@ export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh})
             present();
             return;
         }
+        setCharge(suggestion.direction_percent);
+        setDischarge(suggestion.direction_percent);
         for (const input of [charge, discharge]) {
-            input.value = suggestion.direction_percent;
-            input.dispatchEvent(new Event("input", {bubbles: true}));
+            input.dispatchEvent(new Event("change", {bubbles: true}));
         }
         status.textContent = "Estimate applied to your draft. Save installation to use it.";
     });
-    recalculate.addEventListener("click", refresh(recalculate, status, present));
+    recalculate.addEventListener("click", refresh(recalculate, status));
     actions.append(recalculate, apply);
     section.prepend(heading);
     section.append(evidence, meterNote, actions, status);
     parent.append(section);
     present();
+    return present;
 }
 
 /** Preserve representative decimal display without binary floating point artifacts. */
@@ -62,7 +68,7 @@ function button(text) {
 }
 
 function summary({round_trip_percent, cycle_count, charged_kwh, direction_percent, start, end}) {
-    const span = new Intl.DateTimeFormat(undefined, {month: "short", day: "numeric", timeZone: "UTC"})
+    const span = new Intl.DateTimeFormat(undefined, {month: "short", day: "numeric", year: "numeric", timeZone: "UTC"})
         .formatRange(new Date(start), new Date(end));
-    return `Estimated DC round trip: ${round_trip_percent}%. Suggested per direction: ${direction_percent}%. ${cycle_count} matched periods, ${charged_kwh} kWh charged, ${span}.`;
+    return `Estimated DC round trip: ${percentage(round_trip_percent)}. Suggested per direction: ${percentage(direction_percent)}. ${cycle_count} matched periods, ${charged_kwh} kWh charged, ${span}.`;
 }

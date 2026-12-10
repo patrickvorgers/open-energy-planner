@@ -85,7 +85,9 @@ remain in effect until you edit and save them.
 
 OEP can suggest efficiencies from up to 365 days of hourly Home Assistant
 Recorder statistics. It compares the energy entering and leaving the battery
-across nonoverlapping periods that start and end at a similar, stable state of charge.
+across nonoverlapping periods that start and end at a similar state of charge.
+The hourly minimum and maximum readings must show that the charge level
+was stable at both ends.
 The result shows the estimated round-trip efficiency, the measured dates, the number
 of matched periods and the total charged energy. The two suggested directional values
 share the measured loss equally.

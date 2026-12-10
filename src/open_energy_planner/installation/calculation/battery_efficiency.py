@@ -17,20 +17,40 @@ def _read_row(row):
     """Validate a compact aligned hour containing SoC and two cumulative kWh readings."""
     if not isinstance(row, list) or len(row) != 4:
         raise ValueError("Invalid battery history row")
-    timestamp, soc, charged, discharged = row
+    timestamp, soc_bounds, charged, discharged = row
     if type(timestamp) is not int or timestamp <= 0 or timestamp % HOUR:
         raise ValueError("Invalid battery history row")
-    if not _valid_readings(soc, charged, discharged):
+    if not _valid_counters(charged, discharged) or not _valid_soc_bounds(soc_bounds):
         raise ValueError("Invalid battery history row")
-    return timestamp, soc, charged, discharged
+    return timestamp, soc_bounds, charged, discharged
 
 
-def _valid_readings(soc, charged, discharged):
-    """Keep only physically bounded measurements with explicit units."""
-    values = (soc, charged, discharged)
-    if not all(type(value) in (float, int) and isfinite(value) for value in values):
+def _valid_counters(charged, discharged):
+    """Require finite cumulative readings in kWh."""
+    return all(
+        type(counter) in (float, int) and isfinite(counter) and counter >= 0
+        for counter in (charged, discharged)
+    )
+
+
+def _valid_soc_bounds(bounds):
+    """Accept an unknown range but require ordered, finite percentages when present."""
+    if bounds is None:
+        return True
+    if not isinstance(bounds, list) or len(bounds) != 2:
         return False
-    return 0 <= soc <= 100 and min(charged, discharged) >= 0
+    return all(type(level) in (float, int) and isfinite(level) for level in bounds) and (
+        0 <= bounds[0] <= bounds[1] <= 100
+    )
+
+
+def _same_soc(left, right):
+    """Compare the full observed ranges at two hours, including their variation."""
+    return (
+        left is not None
+        and right is not None
+        and (max(left[1], right[1]) - min(left[0], right[0]) <= SOC_TOLERANCE)
+    )
 
 
 def _runs(rows):
@@ -51,7 +71,7 @@ def _runs(rows):
 
 def _cycles(run, minimum_charge):
     """Use nonoverlapping windows with stable, matching SoC near each boundary."""
-    anchors = [row for previous, row in pairwise(run) if abs(row[1] - previous[1]) <= SOC_TOLERANCE]
+    anchors = [row for previous, row in pairwise(run) if _same_soc(previous[1], row[1])]
     opening = 0
     for closing, end in enumerate(anchors):
         while end[0] - anchors[opening][0] > 28 * HOUR:
@@ -71,7 +91,7 @@ def _matched_cycle(starts, end, minimum_charge):
         if (
             charge >= minimum_charge
             and 0 < discharge <= 1.02 * charge
-            and abs(start[1] - end[1]) <= SOC_TOLERANCE
+            and _same_soc(start[1], end[1])
         ):
             return start[0], end[0], charge, discharge
     return None
