@@ -411,7 +411,7 @@ def test_planning_readiness_updates_above_plan_controls(app_page):
         expect(notice).to_contain_text(title)
         if phase == "retry":
             expect(history).to_be_visible()
-            expect(history).to_have_attribute("href", "./planning-performance")
+            expect(history).to_have_attribute("href", "/planning-performance")
             page.screenshot(path=str(evidence / f"timeout-{width}.png"))
         else:
             expect(history).to_be_hidden()
@@ -433,3 +433,26 @@ def test_planning_readiness_updates_above_plan_controls(app_page):
     expect(notice).to_have_text(
         "Waiting for Home Assistant to confirm the plan", use_inner_text=True
     )
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_planning_retry_history_keeps_the_workspace_sidebar(app_page):
+    """Open calculation history inside the existing workspace after a timeout."""
+    page, url = app_page
+    message = {
+        "phase": "retry",
+        "title": "Planning calculation timed out",
+        "detail": "The calculation did not finish within its time budget.",
+        "active_plan": False,
+    }
+    page.route("**/v1/planning-readiness", lambda route: route.fulfill(json={"message": message}))
+    page.goto(url + "/workspace?page=/overview")
+    content = page.frame_locator("#workspace-content")
+    expect(content.locator("#planning-readiness")).to_contain_text(message["title"])
+    page.evaluate("window.originalWorkspaceSidebar = document.querySelector('.sidebar')")
+
+    content.get_by_role("link", name="View calculation history").click()
+
+    expect(content.get_by_role("heading", name="Planning performance", exact=True)).to_be_visible()
+    expect(content.locator("body.embedded-workspace")).to_have_count(1)
+    assert page.evaluate("window.originalWorkspaceSidebar === document.querySelector('.sidebar')")
