@@ -130,12 +130,13 @@ def _forecast_intervals(load, pv, sources, now):
 
 def _forecast_deadline(load, pv, source_ids):
     """Expire the basis with the earliest applicable forecast or demand-weather deadline."""
-    deadline = load.freshness_at + timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
+    maximum_age = timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
+    deadlines = [(load.freshness_at + maximum_age, "Household demand forecast")]
     if source_ids:
-        deadline = min(deadline, pv.freshness_at + timedelta(minutes=FORECAST_MAX_AGE_MINUTES))
+        deadlines.append((pv.freshness_at + maximum_age, "Solar production forecast"))
     if load.weather_valid_until is not None:
-        deadline = min(deadline, load.weather_valid_until)
-    return deadline
+        deadlines.append((load.weather_valid_until, "Weather forecast used for household demand"))
+    return min(deadlines, key=lambda evidence: evidence[0])
 
 
 def _basis_version(settings, load, solar_version, states):
@@ -258,7 +259,7 @@ class InstallationBasisSource:
             if source_ids
             else ()
         )
-        deadline = _forecast_deadline(load, pv, source_ids)
+        deadline, expiry_source = _forecast_deadline(load, pv, source_ids)
         return PlanningBasis(
             configuration.revision,
             _basis_version(settings, load, pv.version if source_ids else solar.version, states),
@@ -276,4 +277,5 @@ class InstallationBasisSource:
                 ),
             ),
             solar_evidence=solar_evidence,
+            expiry_source=expiry_source,
         )

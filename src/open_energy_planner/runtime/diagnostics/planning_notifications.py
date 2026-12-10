@@ -1,6 +1,6 @@
 """Explain planning availability and project only confirmed coordinator lifecycle evidence."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
@@ -64,12 +64,10 @@ def planning_notice(state: PlanningStatus, text: NoticeText) -> Notification:
             "info",
         )
         if recovering
-        else NoticeText(
-            text.title,
-            text.message + "\n\nNo new energy plan can be published while this condition remains.",
-            text.action_label,
-            text.action_path,
-            text.level,
+        else replace(
+            text,
+            message=text.message
+            + "\n\nNo new energy plan can be published while this condition remains.",
         )
     )
     return Notification(

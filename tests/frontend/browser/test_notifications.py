@@ -723,16 +723,24 @@ def test_notice_time_follows_newly_discovered_home_assistant_timezone(app_page):
     page.clock.install()
     metadata = {"ingress": True, "timezone": None}
     page.route("**/setup/session", lambda route: route.fulfill(json=metadata))
-    page.route("**/v1/notifications", lambda route: route.fulfill(json=blocked()))
+    result = blocked()
+    result["notifications"][0]["expired_at"] = "2026-10-30T12:43:00+00:00"
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
     page.goto(url + "/contract")
     banner = page.get_by_role("region", name="Notifications")
-    expect(banner).to_contain_text("10/30/2026, 12:45 PM UTC")
+    expect(banner).to_contain_text("Blocked since: 10/30/2026, 12:45 PM UTC")
+    expect(banner).to_contain_text("Expired at: 10/30/2026, 12:43 PM UTC")
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    popup = page.locator("#notification-center-panel")
+    expect(popup).to_contain_text("Expired at: 10/30/2026, 12:43 PM UTC")
     page.wait_for_function(
         "document.getElementById('integration-version-status').hasAttribute('title')"
     )
     metadata["timezone"] = "Europe/Amsterdam"
     page.clock.fast_forward(16000)
     expect(banner).to_contain_text("1:45 PM")
+    expect(banner).to_contain_text("1:43 PM")
+    expect(popup).to_contain_text("1:43 PM")
     expect(banner).not_to_contain_text("12:45 UTC")
 
 

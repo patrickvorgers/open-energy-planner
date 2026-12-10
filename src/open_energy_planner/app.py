@@ -762,17 +762,13 @@ async def _publish_candidate(
     Restore the previous in-memory pointer if persistence fails. No other state
     mutation may run while the threaded save owns this lock.
     """
-    from .planning import PublicationSuperseded
-
     async with lock:
         if live:
             await live.refresh_async()
-            reason = planner.publication_rejection(
-                document, datetime.now(UTC), live.current_snapshot
-            )
-            if reason:
+            error = planner.publication_error(document, datetime.now(UTC), live.current_snapshot)
+            if error is not None:
                 live.replan_requested = True
-                raise PublicationSuperseded(reason)
+                raise error
         previous = repository.state["plan"]
         await _attach_reference_forecast(
             document,

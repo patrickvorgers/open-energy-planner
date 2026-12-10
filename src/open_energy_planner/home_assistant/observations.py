@@ -93,6 +93,7 @@ class PlanningBasis:
     bonus_evidence: tuple = ()
     demand_evidence: tuple = ()
     solar_evidence: tuple = ()
+    expiry_source: str | None = None
 
     def __post_init__(self):
         """Require named input versions, aware validity and a validated physical problem."""
@@ -223,4 +224,5 @@ class SnapshotAssembler:
             solar_evidence=basis.solar_evidence,
             site_location=report.location,
             future_valid_until=basis.valid_until,
+            future_expiry_source=basis.expiry_source,
         )
