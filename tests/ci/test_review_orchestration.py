@@ -39,6 +39,9 @@ NEW_PLAN_QUOTA = (
 
 QUOTA_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review quota."
 RATE_LIMIT_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review rate limit."
+CURRENT_QUOTA_ACKNOWLEDGEMENT = (
+    "@review-publisher I’ll check your current CodeRabbit review rate limit."
+)
 RATE_LIMIT_LEARNING_NOTE = (
     "\n\n\n\n---\n\n"
     "> I couldn't check this conversation for new learnings, so no new learning was saved."
@@ -3280,6 +3283,13 @@ def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, 
         (NEW_PLAN_QUOTA.format(minutes=30), 30),
         (acknowledged_plan_quota("More reviews will be available in 19 minutes."), 19),
         (
+            acknowledged_plan_quota(
+                "More reviews will be available in 8 minutes.",
+                acknowledgement=CURRENT_QUOTA_ACKNOWLEDGEMENT,
+            ),
+            8,
+        ),
+        (
             acknowledged_plan_quota("More reviews will be available in 34 minutes.").replace(
                 "review quota.", "review limit."
             ),
@@ -3347,6 +3357,8 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
         QUOTA_ACKNOWLEDGEMENT,
         QUOTA_ACKNOWLEDGEMENT.replace("review quota.", "review limit."),
         RATE_LIMIT_ACKNOWLEDGEMENT,
+        CURRENT_QUOTA_ACKNOWLEDGEMENT,
+        "@review-publisher I’ll verify how many reviews your account can request.",
     ],
 )
 def test_acknowledged_coderabbit_plan_availability_starts_one_review(acknowledgement):
@@ -3362,6 +3374,23 @@ def test_acknowledged_coderabbit_plan_availability_starts_one_review(acknowledge
     assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
 
 
+@pytest.mark.parametrize("with_acknowledgement", [True, False])
+def test_coderabbit_quota_accepts_a_standalone_final_status(with_acknowledgement):
+    """Use a standalone final sentence within the authenticated reply envelope."""
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    acknowledgement = f"{CURRENT_QUOTA_ACKNOWLEDGEMENT}\n\n" if with_acknowledgement else ""
+    client.reply(
+        "<!-- coderabbit-ai-generated:v1 -->\n\n"
+        "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+        + acknowledgement
+        + "Reviews are available now."
+    )
+    client.run()
+    client.run()
+    assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -3372,6 +3401,19 @@ def test_acknowledged_coderabbit_plan_availability_starts_one_review(acknowledge
             "Reviews are available now.", learning_note="\n\n> Partial findings"
         ),
         acknowledged_plan_quota("Reviews are available now.") + "\n\nReview findings follow.",
+        acknowledged_plan_quota("Reviews are available now.").replace(
+            "\nYour [plan]", "\n> Your [plan]"
+        ),
+        "> " + acknowledged_plan_quota("Reviews are available now."),
+        acknowledged_plan_quota("Reviews are available now.").split("\n\nYour [plan]", 1)[0]
+        + "\n\n> More reviews will be available in 8 minutes.\n\nRate limit exceeded",
+        acknowledged_plan_quota("Reviews are available now.").replace(
+            "\nYour [plan]", "\nReviews are available now.\n\nYour [plan]"
+        ),
+        acknowledged_plan_quota(
+            "Reviews are available now.",
+            acknowledgement="@review-publisher I’ll verify More reviews will be available in 8 minutes.",
+        ),
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
         acknowledged_plan_quota("Reviews are available now.")
         .split("\n\nYour [plan]", 1)[0]
