@@ -52,7 +52,8 @@ container deployment. The following steps describe Home Assistant OS.
 
 If Open Energy Planner is already listed in Marketplace, open its page and
 continue with step 7. If Marketplace already shows the intended version as
-installed, proceed to the planner app. Keep the GitHub connection active for
+installed, skip the download. Follow step 8 if you have yet to restart Home
+Assistant since installing that version. Keep the GitHub connection active for
 Home Assistant to check updates to the custom repository.
 
 ## 2. Add the app repository and install the planner
@@ -113,6 +114,9 @@ Python installation, Dev Container or synthetic demonstration.
 
 ## Updates and existing installations
 
+If the running planner is listed under **Local apps**, start with
+[Switch from Local apps](#switch-from-local-apps).
+
 Marketplace checks for integration updates. Supervisor checks for planner updates
 from the app's own repository. Once Home Assistant offers the same release for
 both components, update them together.
@@ -143,12 +147,30 @@ from its local files. The official repository provides updates for the app
 installed from the **Open Energy Planner** repository section. The Marketplace
 integration can already be managed independently.
 
-Treat the switch as a data transfer. Preserve a recovery copy and stop the old
-planner before transferring its persistent app data and options, including the
-installation identity, to the new planner. Run one planner at a time. Verify the
-existing integration entry, virtual devices and a newly accepted plan before
-retiring the old app. See the
-[installation and data-preservation checks](../development/HAOS-ACCEPTANCE.md).
+To preserve your installation, arrange an administrator-assisted transfer before
+starting the new planner. Home Assistant creates separate app storage for each
+entry. The existing integration expects the saved pairing identity, which lives
+with the app's persistent files alongside the database.
+
+1. In **Settings > Apps**, select **Install app** and open the planner from the
+   **Open Energy Planner** repository section. Confirm that it is the same
+   release as the local app and the integration, then install it. Leave it stopped.
+2. Record the old app's options and network settings. On the old app's **Info**
+   tab, turn off **Start on boot** and **Watchdog** and select **Stop**. Keep the
+   old installation and a recovery copy of its data.
+3. With both apps stopped, have the administrator transfer the persistent app
+   files to the official app's separate storage, preserving file ownership and
+   permissions. Apply app options and any custom port separately through
+   Supervisor. For SQLite, transfer the database and any sidecar files along with
+   the other persistent files, then check the copied database's integrity. For
+   an external database, keep a separate backup and preserve the connection
+   settings. Keep the existing Home Assistant integration entry in place.
+4. Start the official app, then verify the matching versions, existing virtual
+   devices and a new plan received by Home Assistant. Enable **Start on boot** on
+   the official app once it is working. If verification fails, stop the official
+   app, restore the original app's startup settings and start it again before
+   relying on plans or history from the new app. Uninstalling the old app removes
+   its private data. Keep it stopped until you are satisfied with the transfer.
 
 ## Updates and fresh app installations
 
@@ -159,9 +181,9 @@ removes virtual devices as you change the saved app configuration.
 If you want to be able to restore the previous installation, back up Home
 Assistant and the OEP app before starting a clean reinstall.
 
-A fresh app with a new installation identity reuses the integration entry after
-the new connection is verified. Home Assistant clears the previous app's OEP
-devices and integration settings, then creates the devices configured in the
-new app. Set up the app and check any automations that targeted the previous
-virtual devices. HA OS connects automatically. A standalone app uses the usual
-pairing approval.
+For a deliberate clean reinstall, an app starts with a new installation identity
+and a new configuration. Home Assistant reuses the existing integration entry
+after it verifies the replacement connection. Its old OEP devices and settings
+are replaced by those of the new app. Set up the new installation and check
+automations that targeted the previous virtual devices. Use the paired data
+transfer above if those device identities need to carry over.
