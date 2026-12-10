@@ -1,6 +1,7 @@
 """Financial telemetry is bounded, honest and cannot replace or block independently checked plans."""
 
 from dataclasses import replace
+from random import Random
 from time import perf_counter
 from types import SimpleNamespace
 
@@ -10,7 +11,14 @@ import pytest
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.highs.progress import FinancialProgress
-from open_energy_planner.optimization.domain import SolveOptions, SolvePhase, Status
+from open_energy_planner.optimization.adapters.highs.recovery import RESERVE_PRIORITY_TOLERANCE_KWH
+from open_energy_planner.optimization.adapters.highs.solver import _prepare_financial_search
+from open_energy_planner.optimization.domain import (
+    FinancialTolerance,
+    SolveOptions,
+    SolvePhase,
+    Status,
+)
 from tests.app.solver_regression.cases import CORE
 
 
@@ -70,7 +78,8 @@ def test_native_progress_leaves_independent_negative_cost_and_budget_unchanged(m
         assert result.first_candidate_seconds == result.progress[0].elapsed_seconds
 
 
-def test_financial_telemetry_begins_only_after_proved_reserve(monkeypatch):
+@pytest.mark.parametrize("tolerance", [None, FinancialTolerance(0.25, 1)])
+def test_financial_telemetry_begins_only_after_proved_reserve(monkeypatch, tolerance):
     """Use the real native stages and verify the money result after restoring a 0.25 kWh reserve."""
     base = CORE[0].problem
     unit = base.batteries[0]
@@ -79,25 +88,106 @@ def test_financial_telemetry_begins_only_after_proved_reserve(monkeypatch):
     phases = []
     native_run, subscribe = highspy.Highs.run, FinancialProgress.subscribe
 
+    def gaps(native):
+        """Read the native absolute and relative gaps in order at a solver-stage boundary."""
+        return tuple(native.getOptionValue(option)[1] for option in ("mip_abs_gap", "mip_rel_gap"))
+
     def run(native):
         """Record precision at each actual native run."""
-        phases.append(("run", native.getOptionValue("mip_rel_gap")[1]))
+        phases.append(("run", gaps(native)))
         return native_run(native)
 
     def observe_start(progress, native):
         """Leave native callbacks intact and capture their stage boundary."""
-        phases.append(("subscribe", native.getOptionValue("mip_rel_gap")[1]))
+        phases.append(("subscribe", gaps(native)))
         subscribe(progress, native)
 
     monkeypatch.setattr(highspy.Highs, "run", run)
     monkeypatch.setattr(FinancialProgress, "subscribe", observe_start)
-    result = HighsSolver().solve(problem)
+    result = HighsSolver().solve(problem, SolveOptions(financial_tolerance=tolerance))
     assert result.status == Status.OPTIMAL
-    assert phases == [("run", 0), ("subscribe", 0.005), ("run", 0.005)]
-    assert validate(problem, result.plan).objective == pytest.approx(-0.18)
-    assert result.plan.flows[-1].batteries[0].end_kwh == pytest.approx(0.25)
-    assert result.progress[-1].objective == pytest.approx(-0.18)
+    expected = (0, 0.005) if tolerance is None else (0.25, 0.01)
+    assert phases == [
+        ("run", (RESERVE_PRIORITY_TOLERANCE_KWH, 0)),
+        ("subscribe", expected),
+        ("run", expected),
+    ]
+    objective = validate(problem, result.plan).objective
+    if tolerance is None:
+        assert objective == pytest.approx(-0.18)
+    else:
+        assert 0 < objective - result.best_bound <= tolerance.absolute
+    assert result.plan.flows[-1].batteries[0].end_kwh >= 0.25 - RESERVE_PRIORITY_TOLERANCE_KWH
+    assert result.progress[-1].objective == pytest.approx(objective)
     assert result.progress[0].elapsed_seconds >= result.financial_started_seconds
+
+
+@pytest.mark.parametrize(
+    ("offset", "tolerance", "dominant"),
+    [
+        (4.681, FinancialTolerance(0.006, 0.0001), "absolute"),
+        (100, FinancialTolerance(0.001, 0.01), "relative"),
+        (-100, FinancialTolerance(0.001, 0.01), "relative"),
+    ],
+)
+def test_native_financial_stop_uses_larger_gap(offset, tolerance, dominant):
+    """Stop with a nonzero certified gap at either threshold, including a zero-cost candidate."""
+    rng = Random(13)
+    native = highspy.Highs()
+    native.setOptionValue("output_flag", False)
+    native.setOptionValue("threads", 1)
+    weights = [rng.randrange(10, 100) for _ in range(120)]
+    values = [rng.randrange(10, 100) * 0.001 for _ in weights]
+    chosen = native.addBinaries(len(weights))
+    native.addConstr(
+        native.qsum(weight * item for weight, item in zip(weights, chosen, strict=True))
+        <= sum(weights) // 2
+    )
+    native.setObjective(
+        offset - native.qsum(value * item for value, item in zip(values, chosen, strict=True))
+    )
+    started = perf_counter()
+    assert _prepare_financial_search(native, started + 5, tolerance)
+    native.run()
+    assert native.getModelStatus() == highspy.HighsModelStatus.kOptimal
+    info = native.getInfo()
+    gap = info.objective_function_value - info.mip_dual_bound
+    relative_amount = abs(info.objective_function_value) * tolerance.relative_percent / 100
+    if dominant == "absolute":
+        assert info.objective_function_value == pytest.approx(0)
+        assert relative_amount < gap <= tolerance.absolute
+    else:
+        assert tolerance.absolute < gap <= relative_amount
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"), [("limit", "adapter_error:ValueError"), ("run", "native_run_error")]
+)
+def test_financial_native_failure_never_returns_a_partial_candidate(monkeypatch, fault, reason):
+    """Distinguish rejected gap settings from a failing native financial search."""
+    original_option = highspy.Highs.setOptionValue
+    phases = []
+
+    def set_option(native, name, value):
+        """Reject the requested monetary gap after the native priority defaults."""
+        if fault == "limit" and (name, value) == ("mip_abs_gap", 0.25):
+            return highspy.HighsStatus.kError
+        return original_option(native, name, value)
+
+    def run(_native):
+        """Inject a native error only when financial search is about to start."""
+        assert fault == "run" and phases[-1].phase == SolvePhase.FINANCIAL
+        return highspy.HighsStatus.kError
+
+    monkeypatch.setattr(highspy.Highs, "setOptionValue", set_option)
+    monkeypatch.setattr(highspy.Highs, "run", run)
+    outcome = HighsSolver(observe_progress=phases.append).solve(
+        CORE[0].problem, SolveOptions(financial_tolerance=FinancialTolerance(0.25, 0.5))
+    )
+    assert outcome.status is Status.ERROR
+    assert outcome.stop_reason == reason
+    assert outcome.plan is None
+    assert outcome.best_bound is None
 
 
 def test_broken_sample_collection_does_not_reject_native_candidate(monkeypatch):

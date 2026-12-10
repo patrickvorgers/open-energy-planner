@@ -77,17 +77,22 @@ export function configuredRate(value) {
 export function percentage(value, withUnit = true) {
     return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {minimumFractionDigits: PERCENTAGE_DECIMALS, maximumFractionDigits: PERCENTAGE_DECIMALS}) + (withUnit ? "%" : "") : "Unavailable";
 }
-/** Round idle percentage editors visually while retaining exact draft values and normal native validation. */
+/** Round idle percentage editors and return a setter that keeps exact values and native validation. */
 export function percentageInput(input, value) {
-    input.dataset.precisePercentage = value == null ? "" : String(value);
     const show = () => {
         const precise = input.dataset.precisePercentage; input.value = precise;
         if (precise !== "" && input.validity.valid && Number.isFinite(Number(precise))) input.value = Number(precise).toLocaleString("en-US", {useGrouping: false, minimumFractionDigits: PERCENTAGE_DECIMALS, maximumFractionDigits: PERCENTAGE_DECIMALS});
     };
+    const reset = (next) => {
+        input.dataset.precisePercentage = next == null ? "" : String(next);
+        if (document.activeElement === input) input.value = input.dataset.precisePercentage;
+        else show();
+    };
     input.addEventListener("input", () => { input.dataset.precisePercentage = input.value; });
     input.addEventListener("focus", () => { input.value = input.dataset.precisePercentage; input.select(); });
     input.addEventListener("blur", show);
-    show();
+    reset(value);
+    return reset;
 }
 /** Read exact numeric drafts. Empty or invalid percentages stay null for validation, never zero. */
 export function inputNumber(input) {

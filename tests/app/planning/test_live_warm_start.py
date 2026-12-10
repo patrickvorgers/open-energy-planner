@@ -209,9 +209,9 @@ def test_failure_replay_preserves_warm_primary_and_cold_ev_fallback(monkeypatch,
     calls = []
     run_child = worker.run_child
 
-    def observe(target, problem, timeout, budget, strategy, *options, on_progress, cancel=None):
+    def observe(target, problem, timeout, options, *, on_progress, cancel=None):
         """Observe the exact arguments across both bounded start requests."""
-        calls.append((problem is primary, timeout, budget, options))
+        calls.append((problem is primary, timeout, options))
         return stop
 
     monkeypatch.setattr(worker, "run_child", observe)
@@ -221,16 +221,18 @@ def test_failure_replay_preserves_warm_primary_and_cold_ev_fallback(monkeypatch,
         solver.solve_with_ev_fallback(primary, fallback, battery_directions=hints)
     )
     assert result is stop and attempt is not None
-    assert calls == [(True, 125, 120, (hints,)), (False, 35, 30, ())]
+    primary_options = SolveOptions(120, Strategy.COST, hints)
+    base_options = SolveOptions(30, Strategy.COST)
+    assert calls == [(True, 125, primary_options), (False, 35, base_options)]
     recorded, base = read_capture(tmp_path / CAPTURE_FILE)
-    assert recorded == ReplayInput(primary, SolveOptions(120, Strategy.COST, hints), 125)
-    assert base == ReplayInput(fallback, SolveOptions(30, Strategy.COST), 35)
+    assert recorded == ReplayInput(primary, primary_options, 125)
+    assert base == ReplayInput(fallback, base_options, 35)
 
-    def observe_replay(target, problem, timeout, budget, strategy, *options, **kwargs):
+    def observe_replay(target, problem, timeout, options, **kwargs):
         """Check exact replay dispatch before invoking the real child process."""
         assert problem == primary
-        assert (timeout, budget, strategy, options) == (125, 120, Strategy.COST, (hints,))
-        return run_child(target, problem, timeout, budget, strategy, *options, **kwargs)
+        assert (timeout, options) == (125, primary_options)
+        return run_child(target, problem, timeout, options, **kwargs)
 
     monkeypatch.setattr(worker, "run_child", observe_replay)
     replayed = asyncio.run(replay(recorded))

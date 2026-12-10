@@ -579,7 +579,7 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
 ):
     """Saves and arriving prices start HiGHS. Failed readiness reads retry at the normal poll."""
     from open_energy_planner.app import LiveInputs
-    from open_energy_planner.optimization.domain import Strategy
+    from open_energy_planner.optimization.domain import DEFAULT_FINANCIAL_TOLERANCE, Strategy
     from open_energy_planner.prices.bootstrap import configured_price_factory
     from open_energy_planner.prices.runtime import ConfiguredPrices
 
@@ -636,9 +636,12 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
         class ObservedSolver(Solver):
             """Record execution before running the existing independent whole-watt solver fixture."""
 
-            async def solve(self, problem, *, strategy=Strategy.COST):
+            async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
                 """Capture the actual import rate and signal completion of the real solve."""
-                result = await super().solve(problem, strategy=strategy)
+                assert financial_tolerance == DEFAULT_FINANCIAL_TOLERANCE
+                result = await super().solve(
+                    problem, strategy=strategy, financial_tolerance=financial_tolerance
+                )
                 solved_import_rates.append(problem.intervals[0].buy_price)
                 solved.set()
                 return result
