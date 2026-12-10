@@ -1,5 +1,6 @@
 """Estimate battery terminal round-trip efficiency from closed Recorder windows."""
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite, sqrt
@@ -160,11 +161,24 @@ def _collect_rows(history, by_meter):
     return grouped
 
 
+def exclusive_battery_meters(batteries):
+    """Identify batteries whose charge and discharge counters have exactly one assignment."""
+    roles = ("energy_entity", "charge_energy_entity")
+    assignments = Counter(battery.get(role) for battery in batteries for role in roles)
+    return {
+        battery["energy_entity"]
+        for battery in batteries
+        if all(battery.get(role) and assignments[battery[role]] == 1 for role in roles)
+    }
+
+
 def battery_efficiency_estimates(history, batteries, now):
     """Accept bounded history and return only summaries with usable evidence."""
     by_meter = {battery["energy_entity"]: battery for battery in batteries}
+    exclusive = exclusive_battery_meters(batteries)
     return {
         meter: result
         for meter, rows in _collect_rows(history, by_meter).items()
-        if (result := _estimate_bound_meter(by_meter[meter], rows, now)) is not None
+        if meter in exclusive
+        and (result := _estimate_bound_meter(by_meter[meter], rows, now)) is not None
     }

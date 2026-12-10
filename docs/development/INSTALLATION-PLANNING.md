@@ -178,7 +178,8 @@ nonoverlapping periods whose boundary hours have SoC ranges that together
 fit within the stability tolerance. Missing minima or maxima cannot prove a stable
 boundary. A timed-out query retains its Recorder slot until its worker finishes.
 Metadata-only refreshes retain each eligible app summary when its battery
-binding and the complete signed Energy balance remain valid. They do not
+binding and the complete signed Energy balance remain valid. Both energy
+meters must remain exclusive to that battery. They do not
 resend raw observations. Incomplete Energy settings or changed meter roles
 invalidate retained evidence. Explicit captures can clear the summaries when
 no usable evidence remains.

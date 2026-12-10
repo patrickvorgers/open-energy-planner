@@ -194,3 +194,18 @@ def test_refresh_updates_the_estimate_on_the_other_battery(app_page):
     response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
     assert response.ok, f"Battery capacity refresh failed (HTTP {response.status})"
     assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
+
+    body["battery_history"] = [{"meter": meter, "rows": _synthetic_battery_history()}]
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Battery evidence reseed failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"]
+    del body["battery_history"]
+
+    batteries[1]["charge_energy_entity"] = batteries[0]["charge_energy_entity"]
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Shared-meter metadata update failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
+    body["battery_history"] = [{"meter": meter, "rows": _synthetic_battery_history()}]
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.ok, f"Shared-meter history update failed (HTTP {response.status})"
+    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}

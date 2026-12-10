@@ -19,6 +19,7 @@ from open_energy_planner.installation.calculation.annual_estimate import annual_
 from open_energy_planner.installation.calculation.battery_efficiency import (
     LOOKBACK_DAYS,
     battery_efficiency_estimates,
+    exclusive_battery_meters,
 )
 from open_energy_planner.solar.wire import validate_configuration_suggestions
 
@@ -442,7 +443,8 @@ def _signed_energy_sources(hints):
 
 
 def _battery_evidence_bindings(hints):
-    """Keep only the physical fields used to derive evidence for each discharge meter."""
+    """Keep only bindings with independently assigned charge and discharge energy."""
+    exclusive = exclusive_battery_meters(hints["batteries"])
     return {
         battery["energy_entity"]: (
             battery["charge_energy_entity"],
@@ -450,6 +452,7 @@ def _battery_evidence_bindings(hints):
             battery["capacity_kwh"],
         )
         for battery in hints["batteries"]
+        if battery["energy_entity"] in exclusive
     }
 
 
@@ -513,7 +516,7 @@ class HACatalogue:
         return {
             meter: summary
             for meter, summary in self.current_battery_efficiencies(now).items()
-            if meter in current_bindings and current_bindings[meter] == previous_bindings[meter]
+            if meter in current_bindings and current_bindings[meter] == previous_bindings.get(meter)
         }
 
     def current_battery_efficiencies(self, now):
