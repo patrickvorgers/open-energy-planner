@@ -27,11 +27,11 @@ def test_optimizer_marks_ere_on_charging_quarters_only(app_page):
     colors = chart.evaluate(
         """canvas => {
             const datasets = Chart.getChart(canvas).data.datasets;
-            const labels = ["Example car: Scheduled", "Battery charge: DC"];
+            const labels = ["Example car: Scheduled", "Battery charge: DC", "Example car: SoC"];
             return labels.map(label => datasets.find(row => row.label === label).swatchColor);
         }"""
     )
-    assert colors == ["#a94732", "#8560b5"]
+    assert colors == ["#d12673", "#8560b5", "#a75a17"]
     tooltip = page.locator("#plan-chart-tooltip")
     pick_quarter(chart, active=True)
     expect(tooltip).to_contain_text("Example car: Scheduled")
