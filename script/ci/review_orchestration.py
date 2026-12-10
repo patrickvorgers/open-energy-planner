@@ -73,11 +73,15 @@ CODERABBIT_QUOTA_HEADER = (
     "<!-- This is an auto-generated reply by CodeRabbit -->\n"
 )
 CODERABBIT_QUOTA_SUBJECT = r"CodeRabbit review (?:quota|(?:rate )?limit)"
+CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
+    rf"@[a-zA-Z0-9][a-zA-Z0-9-]{{0,38}} I’ll check your {CODERABBIT_QUOTA_SUBJECT}\."
+)
+CODERABBIT_NO_LEARNING = (
+    "> I couldn't check this conversation for new learnings, so no new learning was saved."
+)
+CODERABBIT_LEARNING_HEADER = "<details>\n<summary>Learnings added</summary>\n"
 CODERABBIT_PLAN_QUOTA = (
-    rf"(?:@[a-zA-Z0-9][a-zA-Z0-9-]{{0,38}} I’ll check your {CODERABBIT_QUOTA_SUBJECT}\."
-    r"(?:\n{4,5}---\n\n> I couldn't check this conversation for new learnings, "
-    r"so no new learning was saved\.)?\n\n)?"
-    + re.escape(
+    re.escape(
         "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
         "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
     )
@@ -373,18 +377,62 @@ def _quota_retry_time(wait, created):
     return created + timedelta(seconds=seconds)
 
 
+def _closed_quota_learning_details(note):
+    """Accept the learning envelope while treating fenced learning text as opaque."""
+    if not note.startswith(CODERABBIT_LEARNING_HEADER) or not note.endswith("\n</details>"):
+        return False
+
+    fence = None
+    content = note.removeprefix(CODERABBIT_LEARNING_HEADER).removesuffix("\n</details>")
+    for line in content.splitlines():
+        marker = re.fullmatch(r"[ \t]*(`{3,}|~{3,})(.*)", line)
+        if marker is not None:
+            if fence is None:
+                fence = marker[1]
+            elif marker[1].startswith(fence) and not marker[2].strip():
+                fence = None
+        elif fence is None and re.search(r"</?details(?:\s|>)", line, re.IGNORECASE):
+            return False
+    return fence is None
+
+
+def _quota_plan_prefix(prefix):
+    """Permit only the provider acknowledgement and its supported optional learning note."""
+    if not prefix:
+        return True
+    acknowledgement, _, note = prefix.partition("\n")
+    if re.fullmatch(CODERABBIT_QUOTA_ACKNOWLEDGEMENT, acknowledgement) is None:
+        return False
+    note = note.strip("\n")
+    if not note:
+        return True
+    divider, _, details = note.partition("\n")
+    details = details.strip("\n")
+    return divider == "---" and (
+        details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
+    )
+
+
 def quota_reply(body, created):
-    """Recognize observed CodeRabbit availability sentences, never inferring quota from errors."""
-    if not body.startswith(CODERABBIT_QUOTA_HEADER):
-        return _legacy_quota_reply(body, created)
+    """Read the provider's final quota line outside the optional learning content."""
+    body = body.replace("\r\n", "\n")
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
-    observed = re.fullmatch(CODERABBIT_PLAN_QUOTA, message)
-    if observed is not None:
+    if message == body:
+        if CODERABBIT_LEARNING_HEADER in message:
+            return "unknown", None
+        return _legacy_quota_reply(body, created)
+    prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
+    observed = re.fullmatch(CODERABBIT_PLAN_QUOTA, conclusion)
+    if observed is not None and _quota_plan_prefix(prefix):
         if observed[1] is None:
             return "available", None
         return "limited", _quota_retry_time(observed, created)
     # A malformed plan reply must not acquire authority through legacy substring matching.
-    if "Your [plan]" in message or re.search(CODERABBIT_QUOTA_SUBJECT, message):
+    if (
+        "Your [plan]" in message
+        or "<summary>Learnings added</summary>" in message
+        or re.search(CODERABBIT_QUOTA_SUBJECT, message)
+    ):
         return "unknown", None
     return _legacy_quota_reply(body, created)
 
