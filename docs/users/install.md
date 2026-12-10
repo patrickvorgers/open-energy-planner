@@ -70,8 +70,7 @@ Install the planner from its own repository in the Home Assistant app store.
 
 4. Close the repository dialog. In the **Open Energy Planner** repository
    section, open **Open Energy Planner**. If the section has yet to appear,
-   choose **Check for updates** from the app store's menu. If Open Energy Planner
-   also appears under **Local apps**, see [how to switch](#switch-from-local-apps).
+   choose **Check for updates** from the app store's menu.
 5. Confirm the offered version matches the Marketplace integration. A `v` prefix
    on the Marketplace version is part of the GitHub tag. Select **Install** and
    wait for the image build to finish.
@@ -114,9 +113,6 @@ Python installation, Dev Container or synthetic demonstration.
 
 ## Updates and existing installations
 
-If the running planner is listed under **Local apps**, start with
-[Switch from Local apps](#switch-from-local-apps).
-
 Marketplace checks for integration updates. Supervisor checks for planner updates
 from the app's own repository. Once Home Assistant offers the same release for
 both components, update them together.
@@ -139,39 +135,6 @@ Assistant [Marketplace guide](https://www.home-assistant.io/integrations/marketp
 For missing app packages, confirm a stable release has finished publication and
 that you are using AMD64 Home Assistant OS.
 
-### Switch from Local apps
-
-Adding the official repository makes a second app entry available. The planner
-under **Local apps** keeps its own data and continues to receive versions only
-from its local files. The official repository provides updates for the app
-installed from the **Open Energy Planner** repository section. The Marketplace
-integration can already be managed independently.
-
-To preserve your installation, arrange an administrator-assisted transfer before
-starting the new planner. Home Assistant creates separate app storage for each
-entry. The existing integration expects the saved pairing identity, which lives
-with the app's persistent files alongside the database.
-
-1. In **Settings > Apps**, select **Install app** and open the planner from the
-   **Open Energy Planner** repository section. Confirm that it is the same
-   release as the local app and the integration, then install it. Leave it stopped.
-2. Record the old app's options and network settings. On the old app's **Info**
-   tab, turn off **Start on boot** and **Watchdog** and select **Stop**. Keep the
-   old installation and a recovery copy of its data.
-3. With both apps stopped, have the administrator transfer the persistent app
-   files to the official app's separate storage, preserving file ownership and
-   permissions. Apply app options and any custom port separately through
-   Supervisor. For SQLite, transfer the database and any sidecar files along with
-   the other persistent files, then check the copied database's integrity. For
-   an external database, keep a separate backup and preserve the connection
-   settings. Keep the existing Home Assistant integration entry in place.
-4. Start the official app, then verify the matching versions, existing virtual
-   devices and a new plan received by Home Assistant. Enable **Start on boot** on
-   the official app once it is working. If verification fails, stop the official
-   app, restore the original app's startup settings and start it again before
-   relying on plans or history from the new app. Uninstalling the old app removes
-   its private data. Keep it stopped until you are satisfied with the transfer.
-
 ## Updates and fresh app installations
 
 Home Assistant keeps one Open Energy Planner integration entry. An ordinary
@@ -185,5 +148,4 @@ For a deliberate clean reinstall, an app starts with a new installation identity
 and a new configuration. Home Assistant reuses the existing integration entry
 after it verifies the replacement connection. Its old OEP devices and settings
 are replaced by those of the new app. Set up the new installation and check
-automations that targeted the previous virtual devices. Use the paired data
-transfer above if those device identities need to carry over.
+automations that targeted the previous virtual devices.
