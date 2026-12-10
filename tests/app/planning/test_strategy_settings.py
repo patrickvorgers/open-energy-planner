@@ -37,7 +37,7 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
             save(candidate)
 
         app = web.Application()
-        register(app, store, object(), asyncio.Lock(), persist)
+        register(app, store, asyncio.Lock(), persist)
         async with TestClient(TestServer(app)) as client:
             response = await client.get("/v1/strategy")
             assert response.status == 200
@@ -74,11 +74,15 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
             assert response.status == 200
             assert (await response.json())["financial_tolerance"] == update["financial_tolerance"]
             assert (await client.put("/v1/strategy", json=update)).status == 409
+            unchanged = {**update, "expected_financial_tolerance": update["financial_tolerance"]}
+            assert (await client.put("/v1/strategy", json=unchanged)).status == 200
             for invalid in (
                 {"absolute": -1, "relative_percent": 0},
                 {"absolute": True, "relative_percent": 0},
                 {"absolute": 1, "relative_percent": 101},
                 {"absolute": 1, "relative_percent": "0.5"},
+                {"absolute": 10**400, "relative_percent": 1},
+                {"absolute": 1, "relative_percent": True},
                 {"absolute": 1},
             ):
                 assert (

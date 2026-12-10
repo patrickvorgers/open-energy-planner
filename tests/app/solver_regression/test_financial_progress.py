@@ -147,7 +147,7 @@ def test_native_financial_stop_uses_larger_gap(offset, tolerance, dominant):
         offset - native.qsum(value * item for value, item in zip(values, chosen, strict=True))
     )
     started = perf_counter()
-    _prepare_financial_search(native, started, started + 5, None, tolerance)
+    assert _prepare_financial_search(native, started + 5, tolerance)
     native.run()
     assert native.getModelStatus() == highspy.HighsModelStatus.kOptimal
     info = native.getInfo()
@@ -158,6 +158,34 @@ def test_native_financial_stop_uses_larger_gap(offset, tolerance, dominant):
         assert relative_amount < gap <= tolerance.absolute
     else:
         assert tolerance.absolute < gap <= relative_amount
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"), [("limit", "adapter_error:ValueError"), ("run", "native_run_error")]
+)
+def test_financial_native_failure_never_returns_a_partial_candidate(monkeypatch, fault, reason):
+    """Distinguish rejected gap settings from a failing native financial search."""
+    original_option = highspy.Highs.setOptionValue
+    phases = []
+
+    def set_option(native, name, value):
+        if fault == "limit" and (name, value) == ("mip_abs_gap", 0.25):
+            return highspy.HighsStatus.kError
+        return original_option(native, name, value)
+
+    def run(_native):
+        assert fault == "run" and phases[-1].phase == SolvePhase.FINANCIAL
+        return highspy.HighsStatus.kError
+
+    monkeypatch.setattr(highspy.Highs, "setOptionValue", set_option)
+    monkeypatch.setattr(highspy.Highs, "run", run)
+    outcome = HighsSolver(observe_progress=phases.append).solve(
+        CORE[0].problem, SolveOptions(financial_tolerance=FinancialTolerance(0.25, 0.5))
+    )
+    assert outcome.status is Status.ERROR
+    assert outcome.stop_reason == reason
+    assert outcome.plan is None
+    assert outcome.best_bound is None
 
 
 def test_broken_sample_collection_does_not_reject_native_candidate(monkeypatch):

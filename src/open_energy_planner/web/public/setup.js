@@ -1266,10 +1266,14 @@ function acceptSavedInstallation(result) {
 function canSaveSettings() {
     if (busy || !layout.editing) return false;
     if (step === 5) return true;
-    if (hasEditedStrategy() && !validStrategyDraft()) return false;
+    if (!strategyDraftCanSave()) return false;
     if (step === 4) return true;
-    if (layout.wizard && step !== 3) return false;
-    return validateVisible(0);
+    return (!layout.wizard || step === 3) && validateVisible(0);
+}
+
+/** Unchanged planning preferences do not require revalidating their fields. */
+function strategyDraftCanSave() {
+    return !hasEditedStrategy() || validStrategyDraft();
 }
 
 /** Confirm the section that was saved while keeping other independent drafts in the editor. */
@@ -1396,24 +1400,29 @@ initializeIngress();
 /** Load the independent preference without delaying installation rendering or reporting aborted reads. */
 async function refreshStrategy(updateChoice = false, signal) {
     // A save owns its preference baseline even when pairing triggers an explicit reload.
-    if (busy || (!updateChoice && (saveState.busy || strategyPendingRequest))) return;
+    if (busy) return;
+    if (!updateChoice && (saveState.busy || strategyPendingRequest)) return;
     const pending = loadStrategy(updateChoice, signal);
     const requestVersion = strategyRequestVersion;
     try { await pending; }
     catch {
         if (signal?.aborted || requestVersion !== strategyRequestVersion) return;
-        if (updateChoice) {
-            // A failed explicit reload cannot certify the old compare-and-set baseline.
-            requestedStrategy = null;
-            setStrategyValues(null);
-            $("strategy-confirm-tolerance").closest("label").hidden = true;
-            setStrategyAvailability(true);
-            layout.sync();
-        }
-        $("strategy-settings").hidden = false;
-        $("installation-save-bar").hidden = false;
-        $("strategy-status").textContent = "Strategy settings unavailable. Retrying automatically.";
+        showStrategyReadFailure(updateChoice);
     }
+}
+
+/** Show the unavailable state and invalidate a baseline only when an explicit reload fails. */
+function showStrategyReadFailure(updateChoice) {
+    if (updateChoice) {
+        requestedStrategy = null;
+        setStrategyValues(null);
+        $("strategy-confirm-tolerance").closest("label").hidden = true;
+        setStrategyAvailability(true);
+        layout.sync();
+    }
+    $("strategy-settings").hidden = false;
+    $("installation-save-bar").hidden = false;
+    $("strategy-status").textContent = "Strategy settings unavailable. Retrying automatically.";
 }
 /** Synchronize saved intent only on initial load, explicit reload or successful save. */
 async function loadStrategy(updateChoice = true, signal) {

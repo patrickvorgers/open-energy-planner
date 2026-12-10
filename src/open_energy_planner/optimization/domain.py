@@ -235,6 +235,13 @@ class SolveResult:
     reserve_proof: ReserveProof | None = None
 
 
+def _validated_margin(value, maximum):
+    """Reject booleans, nonnumbers and magnitudes that cannot reach the solver."""
+    if type(value) not in (int, float) or not 0 <= value <= maximum:
+        raise ValueError("Invalid financial tolerance")
+    return float(value)
+
+
 @dataclass(frozen=True, slots=True)
 class FinancialTolerance:
     """Allowed financial objective gap in plan currency and percent."""
@@ -244,15 +251,8 @@ class FinancialTolerance:
 
     def __post_init__(self):
         """Require finite nonnegative margins and a percentage from 0 to 100."""
-        if (
-            type(self.absolute) not in (int, float)
-            or not 0 <= self.absolute <= float_info.max
-            or type(self.relative_percent) not in (int, float)
-            or not 0 <= self.relative_percent <= 100
-        ):
-            raise ValueError("Invalid financial tolerance")
-        object.__setattr__(self, "absolute", float(self.absolute))
-        object.__setattr__(self, "relative_percent", float(self.relative_percent))
+        object.__setattr__(self, "absolute", _validated_margin(self.absolute, float_info.max))
+        object.__setattr__(self, "relative_percent", _validated_margin(self.relative_percent, 100))
 
 
 DEFAULT_FINANCIAL_TOLERANCE = FinancialTolerance(0.25, 0.5)

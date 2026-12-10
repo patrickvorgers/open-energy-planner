@@ -189,11 +189,11 @@ def _prove_priorities(model, problem, options, deadline, observer):
     return None, (status, issue)
 
 
-def _prepare_financial_search(native, started, deadline, observer, tolerance=None):
-    """Switch to financial precision and telemetry only within the remaining whole-round budget."""
+def _prepare_financial_search(native, deadline, tolerance):
+    """Set financial precision only when this round has solver time left."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
-        return None
+        return False
     tolerance = tolerance if tolerance is not None else LEGACY_FINANCIAL_TOLERANCE
     for option, gap in (
         ("mip_abs_gap", tolerance.absolute),
@@ -202,12 +202,7 @@ def _prepare_financial_search(native, started, deadline, observer, tolerance=Non
         if native.setOptionValue(option, gap) != highspy.HighsStatus.kOk:
             raise ValueError("Rejected financial optimality tolerance")
     set_time_budget(native, remaining)
-    financial_started = perf_counter() - started
-    progress = FinancialProgress(
-        started, first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True)
-    )
-    progress.subscribe(native)
-    return progress, financial_started
+    return True
 
 
 def _financial_evidence(native):
@@ -325,14 +320,16 @@ class HighsSolver:
                 return SolveResult(
                     status, None, reason, build_seconds, perf_counter() - solving, None
                 )
-            financial = _prepare_financial_search(
-                native, started, deadline, observer, options.financial_tolerance
-            )
-            if financial is None:
+            if not _prepare_financial_search(native, deadline, options.financial_tolerance):
                 return proved_plan_at_deadline(
                     model, build_seconds, solving, consumption_optimum, observer
                 )
-            progress, financial_started = financial
+            financial_started = perf_counter() - started
+            progress = FinancialProgress(
+                started,
+                first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True),
+            )
+            progress.subscribe(native)
             _report_progress(observer, SolvePhase.FINANCIAL)
             run_status = native.run()
             solve_seconds = perf_counter() - solving

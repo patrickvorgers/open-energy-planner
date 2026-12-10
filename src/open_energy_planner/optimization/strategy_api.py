@@ -28,7 +28,28 @@ def _parse_write(body):
     )
 
 
-def register(app, store, live, lock, persist):
+async def _apply_write(store, persist, expected_strategy, update):
+    """Compare and persist one goal or a complete preference change under the caller's lock."""
+    candidate, tolerance, expected = update
+    saved_tolerance = store.financial_tolerance
+    if expected is None:
+        expected = saved_tolerance
+    if (expected_strategy, expected) != (store.current, saved_tolerance):
+        raise web.HTTPConflict(text="Planning preferences changed. Reload before saving")
+    goal_changed = candidate != store.current or store.issue is not None
+    if not goal_changed and tolerance in (None, saved_tolerance):
+        return
+    write = store.save if tolerance is None else partial(store.save, tolerance=tolerance)
+    await persist(
+        write,
+        candidate,
+        contract_input=False,
+        force_replan=goal_changed,
+        defer_refresh=not goal_changed,
+    )
+
+
+def register(app, store, lock, persist):
     """Expose an authenticated manual choice. Retain current commands until validated replacement."""
 
     def state():
@@ -46,29 +67,15 @@ def register(app, store, live, lock, persist):
 
     async def write(request):
         """Compare-and-set manual intent without resetting measurements, reference or history."""
-        if live is None:
+        if persist is None:
             raise web.HTTPConflict(text="Strategy settings require Home Assistant mode")
         try:
             body = await request.json()
-            candidate, tolerance, expected = _parse_write(body)
+            update = _parse_write(body)
         except (ValueError, TypeError, KeyError):
             raise web.HTTPBadRequest(text="Invalid planning strategy") from None
         async with lock:
-            if body["expected_strategy"] != store.current or (
-                expected is not None and expected != store.financial_tolerance
-            ):
-                raise web.HTTPConflict(text="Planning preferences changed. Reload before saving")
-            goal_changed = candidate != store.current or store.issue is not None
-            if goal_changed or (tolerance is not None and tolerance != store.financial_tolerance):
-                await persist(
-                    partial(store.save, tolerance=tolerance)
-                    if tolerance is not None
-                    else store.save,
-                    candidate,
-                    contract_input=False,
-                    force_replan=goal_changed,
-                    defer_refresh=not goal_changed,
-                )
+            await _apply_write(store, persist, body["expected_strategy"], update)
             return web.json_response(state())
 
     app.router.add_get("/v1/strategy", read)

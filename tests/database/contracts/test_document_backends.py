@@ -838,7 +838,7 @@ def test_strategy_persists_on_active_backend(archive, monkeypatch):
     assert store.financial_tolerance == tolerance
 
 
-@pytest.mark.parametrize("repair", ["restore", "replace"])
+@pytest.mark.parametrize("repair", ["restore", "replace", "defaults"])
 def test_goal_only_save_preserves_unreadable_financial_tolerance(archive, monkeypatch, repair):
     """Retain the saved tolerance and fault until storage recovers or the user replaces it."""
     engine, _ = archive
@@ -868,10 +868,18 @@ def test_goal_only_save_preserves_unreadable_financial_tolerance(archive, monkey
         assert store.financial_tolerance == FinancialTolerance(**custom)
         assert read(name) == custom
     else:
-        replacement = FinancialTolerance(0.1, 0)
+        values = (
+            {"absolute": 0.25, "relative_percent": 0.5}
+            if repair == "defaults"
+            else {
+                "absolute": 0.1,
+                "relative_percent": 0,
+            }
+        )
+        replacement = FinancialTolerance(**values)
         store.save(Strategy.CONSUMPTION, tolerance=replacement)
         assert store.financial_tolerance == replacement
-        assert read(name) == {"absolute": 0.1, "relative_percent": 0}
+        assert read(name) == values
     assert store.issue is None
 
 

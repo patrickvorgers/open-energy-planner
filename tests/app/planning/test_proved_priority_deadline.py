@@ -34,7 +34,7 @@ def test_deadline_preserves_only_a_candidate_that_satisfies_proved_priorities(
     )
     prepare = solver._prepare_financial_search
 
-    def expire(native, started, _deadline, observer, tolerance):
+    def expire(native, _deadline, tolerance):
         """Keep the deadline after genuine reserve work but before any financial search."""
         if invalid_seed:
             candidate = native.getSolution()
@@ -43,7 +43,7 @@ def test_deadline_preserves_only_a_candidate_that_satisfies_proved_priorities(
             # Raising it violates only the proved shortfall lock, not device physics.
             candidate.col_value = [*candidate.col_value[:-1], 1.0]
             assert native.setSolution(candidate) == highspy.HighsStatus.kOk
-        return prepare(native, started, float("-inf"), observer, tolerance)
+        return prepare(native, float("-inf"), tolerance)
 
     monkeypatch.setattr(solver, "_prepare_financial_search", expire)
     outcome = HighsSolver().solve(problem)

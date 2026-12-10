@@ -258,10 +258,10 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
         """Drive the real scheduler with explicit clock ticks."""
         return await ticks.get()
 
-    def observe_worker(target, problem, timeout, budget, strategy, *hints, **kwargs):
+    def observe_worker(target, problem, timeout, options, **kwargs):
         """Record hints on the real transport without replacing the spawned optimizer."""
-        native_calls.append(hints)
-        return run_child(target, problem, timeout, budget, strategy, *hints, **kwargs)
+        native_calls.append((options.battery_directions, options.financial_tolerance))
+        return run_child(target, problem, timeout, options, **kwargs)
 
     for module in (app, live_inputs, observation_ingress, planning):
         monkeypatch.setattr(module, "datetime", Clock)

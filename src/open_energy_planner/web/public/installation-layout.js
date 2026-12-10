@@ -444,17 +444,23 @@ export class InstallationLayout {
         strategyValue.hidden = this.editing;
         strategyValue.replaceChildren();
         summaryFact(strategyValue, "Optimization goal", find("strategy").selectedOptions[0]?.textContent || "Unavailable");
-        const toleranceValues = find("strategy-tolerance-values");
-        toleranceValues.hidden = this.editing;
-        toleranceValues.replaceChildren();
-        const absolute = find("strategy-absolute"), relative = find("strategy-relative");
-        summaryFact(toleranceValues, "Absolute cost tolerance", absolute.value || "Unavailable");
-        summaryFact(toleranceValues, "Relative cost tolerance", relative.value ? `${relative.value}%` : "Unavailable");
-        find("strategy-tolerance-editor").hidden = !this.editing;
+        this.#syncToleranceSummary();
         find("strategy-explanation").textContent = find("strategy").value === "minimize consumption"
             ? "Reduce grid import plus the grid energy needed to replace depleted starting battery stock."
             : find("strategy").value === "minimize cost" ? "Choose the plan with the lowest expected economic cost."
             : "Choose a supported optimization goal.";
+    }
+
+    /** Render the saved tolerance values while the numeric inputs are out of edit mode. */
+    #syncToleranceSummary() {
+        const values = find("strategy-tolerance-values");
+        const absolute = find("strategy-absolute").value;
+        const relative = find("strategy-relative").value;
+        values.hidden = this.editing;
+        values.replaceChildren();
+        summaryFact(values, "Absolute cost tolerance", absolute || "Unavailable");
+        summaryFact(values, "Relative cost tolerance", relative ? `${relative}%` : "Unavailable");
+        find("strategy-tolerance-editor").hidden = !this.editing;
     }
 
     /** Render wizard navigation and expose one current keyboard-accessible stage. */
