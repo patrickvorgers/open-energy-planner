@@ -1,8 +1,18 @@
 # Install Open Energy Planner
 
-OEP has two parts. The **integration** runs inside Home Assistant and exchanges
-measurements and planning advice. The **app** runs the planner and its interface.
-Install both from the same release before configuring your installation.
+Install the **OEP integration** through **Settings > Marketplace** and restart
+Home Assistant to load it. Then install and start the **OEP planner app** from
+the official `#ha-app-store` repository under **Settings > Apps > Install app**.
+Both components are named **Open Energy Planner** in their respective screens.
+Choose the same release version for both. They connect automatically on Home Assistant OS.
+
+| Step | Installation and connection |
+| --- | --- |
+| **1. Install the integration** | In **Marketplace**, install Open Energy Planner to run inside Home Assistant. |
+| **2. Restart** | Restart Home Assistant to load the integration. |
+| **3. Install and start the planner app** | Choose **Apps > Install app** and the Open Energy Planner repository on `#ha-app-store`. The app runs alongside Home Assistant. |
+| **4. Connect** | On Home Assistant OS, the matching versions connect automatically. The integration sends measurements to the planner app. The planner app sends planning advice back to the integration. |
+
 If the planner already runs on this Home Assistant instance, start with
 [updates and existing installations](#updates-and-existing-installations).
 
@@ -29,7 +39,7 @@ installation guide for that route is not available yet. The developer guide cove
 [standalone discovery and pairing](../development/AUTOMATIC-PAIRING.md), not
 container deployment. The following steps describe Home Assistant OS.
 
-## 1. Install the integration through Marketplace
+## 1. Install the OEP integration through Marketplace
 
 1. Open **Settings > Marketplace** as an administrator.
 2. Accept the community-content notice if this is your first installation.
@@ -56,7 +66,7 @@ installed, skip the download. Follow step 8 if you have yet to restart Home
 Assistant since installing that version. Keep the GitHub connection active for
 Home Assistant to check updates to the custom repository.
 
-## 2. Add the app repository and install the planner
+## 2. Add the app repository and install the OEP planner app
 
 Install the planner from its own repository in the Home Assistant app store.
 
@@ -113,9 +123,9 @@ Python installation, Dev Container or synthetic demonstration.
 
 ## Updates and existing installations
 
-Marketplace checks for integration updates. Supervisor checks for planner updates
-from the app's own repository. Once Home Assistant offers the same release for
-both components, update them together.
+Marketplace checks for updates to the OEP integration. Supervisor checks for
+updates to the OEP planner app from its own repository. Once Home Assistant offers
+the same release for both components, update them together.
 
 1. Back up Home Assistant and the planner data, including the active database.
    Back up an external database separately.
