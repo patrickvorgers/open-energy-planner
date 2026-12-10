@@ -210,11 +210,17 @@ class InputSnapshot:
 class Solver(Protocol):
     """Define asynchronous solving without leaking native solver objects into orchestration."""
 
-    async def solve(self, problem: InstallationProblem, *, strategy=Strategy.COST) -> SolveResult:
+    async def solve(
+        self,
+        problem: InstallationProblem,
+        *,
+        strategy=Strategy.COST,
+        financial_tolerance: FinancialTolerance | None = None,
+    ) -> SolveResult:
         """Solve asynchronously using the requested strategy, defaulting to cost.
 
-        Non-cost implementations must accept the strategy keyword. The service
-        omits it on the cost path to retain existing cost-only test adapters.
+        The service omits the strategy keyword on the default cost path.
+        A captured financial preference applies only during financial search.
         """
         ...
 
