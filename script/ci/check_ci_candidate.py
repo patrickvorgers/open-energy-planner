@@ -22,7 +22,8 @@ CODERABBIT_APP_ID = 347564
 KODY_APP_ID = 413034
 KODY_BOT_ID = 148880201
 KODY_COMPLETION_MARKER = (
-    r"(?m)^<!-- kody-codereview-completed-([0-9]{13})-[A-Za-z0-9_-]{1,64} -->\r?$"
+    r"(?m)^<!-- kody-codereview-completed-([0-9]{13})-[A-Za-z0-9_-]{1,64} -->\r?\n"
+    r"<!-- kody-codereview -->(?:[\r\n\t ]|&#8203;|\u200b)*\Z"
 )
 KODY_INCOMPLETE_TITLE = (
     r"\b(?:warnings?|skipped|failed|starting|pending|cancelled|canceled|neutral|"

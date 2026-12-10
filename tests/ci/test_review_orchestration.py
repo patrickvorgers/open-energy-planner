@@ -498,7 +498,8 @@ def test_kody_manual_approval_wording_completes_the_ordinary_review_request():
     assert client.state()["phase"] == "kody"
     issued = int(NOW.timestamp()) * 1000 + 1000
     receipt = client.comment(
-        f"# Kody Review Complete\n<!-- kody-codereview-completed-{issued}-evidence -->",
+        f"# Kody Review Complete\n<!-- kody-codereview-completed-{issued}-evidence -->\n"
+        "<!-- kody-codereview -->\n&#8203;",
         "kody-ai[bot]",
     )
     receipt["user"]["id"] = 148880201

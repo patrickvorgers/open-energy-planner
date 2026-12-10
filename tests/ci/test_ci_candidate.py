@@ -994,6 +994,7 @@ def test_kody_accepts_stable_publication_with_changed_success_text(
         "stale",
         "future",
         "duplicates",
+        "quoted-marker",
         "pending",
         "warnings",
         "old-head",
@@ -1014,6 +1015,8 @@ def test_kody_flexible_publication_gate_still_fails_closed(kody_publication, fau
         receipt["body"] = receipt["body"].replace("1796917641931", when)
     elif fault == "duplicates":
         client.comments.append({**receipt, "id": 457})
+    elif fault == "quoted-marker":
+        receipt["body"] = "```markdown\n" + receipt["body"] + "\n```"
     elif fault == "pending":
         review.update(status="in_progress", conclusion=None)
     elif fault == "warnings":
