@@ -169,11 +169,13 @@ def test_financial_native_failure_never_returns_a_partial_candidate(monkeypatch,
     phases = []
 
     def set_option(native, name, value):
+        """Reject the requested monetary gap after the native priority defaults."""
         if fault == "limit" and (name, value) == ("mip_abs_gap", 0.25):
             return highspy.HighsStatus.kError
         return original_option(native, name, value)
 
     def run(_native):
+        """Inject a native error only when financial search is about to start."""
         assert fault == "run" and phases[-1].phase == SolvePhase.FINANCIAL
         return highspy.HighsStatus.kError
 

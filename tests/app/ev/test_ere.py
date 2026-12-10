@@ -254,19 +254,23 @@ def test_ere_comparison_failure_preserves_the_independently_validated_plan(monke
     original_status = highspy.Highs.getModelStatus
 
     def comparing():
+        """Recognize the optional comparison after the initial financial candidate is detached."""
         return bool(phases) and phases[-1].phase == SolvePhase.ERE_COMPARISON
 
     def set_option(native, name, value):
+        """Refuse the comparison's strict gap while preserving primary solver options."""
         if comparing() and fault == "gap" and name == "mip_rel_gap":
             return highspy.HighsStatus.kError
         return original_option(native, name, value)
 
     def run(native):
+        """Stop the comparison run after the primary native solver succeeds."""
         if comparing() and fault == "run":
             return highspy.HighsStatus.kError
         return original_run(native)
 
     def status(native):
+        """Report an unproved comparison even when the real native run found a result."""
         if comparing() and fault == "unproved":
             return highspy.HighsModelStatus.kTimeLimit
         return original_status(native)

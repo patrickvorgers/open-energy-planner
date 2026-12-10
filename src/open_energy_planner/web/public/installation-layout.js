@@ -459,7 +459,7 @@ export class InstallationLayout {
         values.hidden = this.editing;
         values.replaceChildren();
         summaryFact(values, "Absolute cost tolerance", absolute || "Unavailable");
-        summaryFact(values, "Relative cost tolerance", relative ? `${relative}%` : "Unavailable");
+        summaryFact(values, "Relative cost tolerance", relative ? percentage(Number(relative)) : "Unavailable");
         find("strategy-tolerance-editor").hidden = !this.editing;
     }
 

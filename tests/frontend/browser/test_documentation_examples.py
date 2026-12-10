@@ -271,6 +271,10 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     if not advanced.evaluate("(details) => details.open"):
         advanced.locator("summary").click()
     expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.4", "1.2%"])
+    page.get_by_role("button", name="Edit installation", exact=True).click()
+    relative.fill("1")
+    page.get_by_role("button", name="Save planning strategy", exact=True).click()
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.4", "1.0%"])
 
 
 def _save_documented_supplier_base_tariff(page, url):
