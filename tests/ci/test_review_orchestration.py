@@ -3429,3 +3429,91 @@ def test_coderabbit_plan_limit_remains_compatible_with_old_quota_formats(answer)
     else:
         minutes = 30 if answer == LIMITED else 5
         assert (status, deadline) == ("limited", NOW + timedelta(minutes=minutes))
+
+
+def learnings_quota_reply(sentence, learning):
+    """Wrap synthetic learnings in the observed CodeRabbit shape before its own status."""
+    note = (
+        "\n\n\n\n---\n\n"
+        + f"""<details>
+<summary>Learnings added</summary>
+<dl>
+<dd>
+<blockquote>
+
+```
+{learning}
+```
+
+</blockquote>
+</dd>
+</dl>
+</details>"""
+    )
+    return acknowledged_plan_quota(
+        sentence, acknowledgement=RATE_LIMIT_ACKNOWLEDGEMENT, learning_note=note
+    )
+
+
+@pytest.mark.parametrize("line_breaks", ["\n", "\r\n"], ids=["LF", "CRLF"])
+@pytest.mark.parametrize(
+    ("status", "command"),
+    [
+        ("More reviews will be available in 24 minutes.", "@kody start-review"),
+        ("Reviews are available now.", "@coderabbitai review"),
+    ],
+)
+def test_coderabbit_learnings_uses_only_the_outer_plan_status(
+    monkeypatch, line_breaks, status, command
+):
+    """Only the terminal, unquoted provider line selects the current review route."""
+    monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    fake_status = NEW_PLAN_QUOTA.format(minutes=9).splitlines()[-1]
+    answer = learnings_quota_reply(status, f"Sample content\n</details>\n\n{fake_status}").replace(
+        "\n", line_breaks
+    )
+    client.reply(answer)
+    client.run()
+    client.run()
+    assert client.provider_commands() == ["@coderabbitai rate limit", command]
+    if command == "@kody start-review":
+        assert client.state()["resume"] == (NOW + timedelta(minutes=24)).isoformat()
+
+
+@pytest.mark.parametrize("line_breaks", ["\n", "\r\n"], ids=["LF", "CRLF"])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "no-outer-status",
+        "unclosed-fence",
+        "trailing-text",
+        "duplicate-outside",
+        "unknown-panel",
+        "missing-modern-header",
+    ],
+)
+def test_coderabbit_learning_text_cannot_supply_or_obscure_quota_evidence(mutation, line_breaks):
+    """Keep unknown, partial, duplicated and quoted provider statuses ineligible."""
+    fake_status = NEW_PLAN_QUOTA.format(minutes=9).splitlines()[-1]
+    answer = learnings_quota_reply("Reviews are available now.", fake_status)
+    outer = answer.splitlines()[-1]
+    if mutation == "no-outer-status":
+        answer = answer.removesuffix("\n\n" + outer)
+    elif mutation == "unclosed-fence":
+        answer = answer.replace("\n```\n\n</blockquote>", "\n\n</blockquote>")
+    elif mutation == "trailing-text":
+        answer += "\n\nAdditional content"
+    elif mutation == "duplicate-outside":
+        answer += "\n\n" + outer
+    elif mutation == "missing-modern-header":
+        answer = answer.removeprefix("<!-- coderabbit-ai-generated:v1 -->\n\n")
+    else:
+        answer = answer.replace("<summary>Learnings added</summary>", "<summary>Other</summary>")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(answer.replace("\n", line_breaks))
+    client.run()
+    assert client.state()["phase"] == "blocked"
+    assert client.provider_commands() == ["@coderabbitai rate limit"]
