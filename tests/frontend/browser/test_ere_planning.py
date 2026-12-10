@@ -31,7 +31,7 @@ def test_optimizer_marks_ere_on_charging_quarters_only(app_page):
             return labels.map(label => datasets.find(row => row.label === label).swatchColor);
         }"""
     )
-    assert colors == ["#d12673", "#8560b5", "#a75a17"]
+    assert colors == ["#b86f8e", "#8560b5", "#a75a17"]
     tooltip = page.locator("#plan-chart-tooltip")
     pick_quarter(chart, active=True)
     expect(tooltip).to_contain_text("Example car: Scheduled")

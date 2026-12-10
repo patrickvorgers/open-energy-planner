@@ -5,7 +5,7 @@ export const BALANCE_TOLERANCE_KWH = 0.00001;
 // Match the independent physical validator's per-flow roundoff allowance.
 export const DISPLAY_ZERO_TOLERANCE_KWH = 0.0000001;
 const DEVICE_COLORS = ["#b55a9d", "#5868b5", "#b9673c", "#267e78", "#8b648c", "#8f7441"];
-const CHARGE_POINT_COLORS = ["#d12673", "#087893", "#932e47"];
+const CHARGE_POINT_COLORS = ["#b86f8e", "#087893", "#932e47"];
 /** Accept a finite numeric value without coercing missing or textual wire values. */
 export const finite = (value) => typeof value === "number" && Number.isFinite(value);
 /** Allow nonnegative archived kWh and the physical validator's small zero roundoff. */
