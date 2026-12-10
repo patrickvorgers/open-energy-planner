@@ -6,9 +6,7 @@ from datetime import timedelta
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
-from sqlalchemy.exc import SQLAlchemyError
 
 from .recorder_batches import finite_recorder_number
 
@@ -75,6 +73,17 @@ async def battery_setup_history(hass, batteries):
     try:
         read = get_instance(hass).async_add_executor_job(_read_history, hass, batteries, end)
         return await asyncio.wait_for(read, 15)
-    except (TimeoutError, KeyError, RuntimeError, HomeAssistantError, SQLAlchemyError) as error:
-        _LOGGER.debug("Optional battery efficiency history unavailable (%s).", type(error).__name__)
-        return {}
+    except TimeoutError:
+        _LOGGER.debug("Optional battery efficiency history timed out.")
+    except Exception as error:
+        evidence = (
+            RuntimeError,
+            RuntimeError("Optional battery Recorder history is unavailable"),
+            error.__traceback__,
+        )
+        _LOGGER.debug(
+            "Optional battery efficiency history unavailable (%s).",
+            type(error).__name__,
+            exc_info=evidence,
+        )
+    return {}

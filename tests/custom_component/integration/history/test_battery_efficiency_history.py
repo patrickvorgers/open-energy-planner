@@ -1,7 +1,9 @@
 """Verify battery efficiency evidence from real Home Assistant Recorder statistics."""
 
 import asyncio
+import logging
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,7 +13,9 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticMeanType
 from homeassistant.components.recorder.statistics import async_import_statistics
 from homeassistant.util import dt as dt_util
+from sqlalchemy.exc import SQLAlchemyError
 
+from custom_components.open_energy_planner import battery_history as recorder_history
 from custom_components.open_energy_planner.battery_history import battery_setup_history
 from open_energy_planner.installation.calculation.battery_efficiency import (
     battery_efficiency_estimates,
@@ -98,3 +102,20 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate():
             )
 
     asyncio.run(scenario())
+
+
+def test_battery_history_is_optional_when_recorder_fails(monkeypatch, caplog):
+    """Keep setup usable and omit private read details from diagnostics."""
+    hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}))
+    failure = SQLAlchemyError("Private synthetic meter details")
+
+    async def failed_read(*_args):
+        """Raise through the scheduled Recorder read."""
+        raise failure
+
+    recorder = SimpleNamespace(async_add_executor_job=failed_read)
+    monkeypatch.setattr(recorder_history, "get_instance", lambda _hass: recorder)
+    with caplog.at_level(logging.DEBUG, logger=recorder_history.__name__):
+        assert asyncio.run(battery_setup_history(hass, [BATTERY])) == {}
+    assert "Optional battery efficiency history unavailable (SQLAlchemyError)" in caplog.text
+    assert "Private synthetic meter details" not in caplog.text

@@ -17,13 +17,17 @@ def _read_row(row):
     timestamp, soc, charged, discharged = row
     if type(timestamp) is not int or timestamp <= 0 or timestamp % HOUR:
         raise ValueError("Invalid battery history row")
-    if not all(
-        type(value) in (float, int) and isfinite(value) for value in (soc, charged, discharged)
-    ):
-        raise ValueError("Invalid battery history row")
-    if not 0 <= soc <= 100 or min(charged, discharged) < 0:
+    if not _valid_readings(soc, charged, discharged):
         raise ValueError("Invalid battery history row")
     return timestamp, soc, charged, discharged
+
+
+def _valid_readings(soc, charged, discharged):
+    """Keep only physically bounded measurements with explicit units."""
+    values = (soc, charged, discharged)
+    if not all(type(value) in (float, int) and isfinite(value) for value in values):
+        return False
+    return 0 <= soc <= 100 and min(charged, discharged) >= 0
 
 
 def _runs(rows):
