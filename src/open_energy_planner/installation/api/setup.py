@@ -198,6 +198,7 @@ def register(
             "annual_estimate": annual_estimate(data["suggestions"]["terms"], data["history"])
             if data
             else None,
+            "battery_efficiencies": catalogue.battery_efficiencies,
         }
 
     def setup_definitions():

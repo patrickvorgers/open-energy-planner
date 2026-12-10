@@ -1,0 +1,80 @@
+"""Verify battery efficiency evidence without trusting displayed charges or reference constants."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from open_energy_planner.installation.calculation.battery_efficiency import (
+    battery_efficiency_estimates,
+)
+
+NOW = datetime(2026, 11, 4, tzinfo=UTC)
+METER = "sensor.test_battery_out"
+BATTERY = {
+    "energy_entity": METER,
+    "charge_energy_entity": "sensor.test_battery_in",
+    "soc_entity": "sensor.test_battery_soc",
+    "capacity_kwh": 20,
+}
+
+
+def _readings():
+    """Make two full cycles and an unmatched final charge from known measurements."""
+    opening = int((NOW - timedelta(hours=12)).timestamp())
+    return [
+        [opening + index * 3600, soc, charged, discharged]
+        for index, (soc, charged, discharged) in enumerate(
+            [
+                (20, 100, 80),
+                (20, 100, 80),
+                (60, 110, 80),
+                (20, 110, 89.2),
+                (20, 110, 89.2),
+                (45, 115, 89.2),
+                (20, 115, 94.2),
+                (20, 115, 94.2),
+                (60, 125, 94.2),
+            ]
+        )
+    ]
+
+
+def test_efficiency_pools_closed_cycles_without_counting_open_charge():
+    """Weight accepted DC cycles by energy and preserve their evidence boundaries."""
+    rows = _readings()
+    result = battery_efficiency_estimates({METER: rows}, [BATTERY], NOW)[METER]
+    assert result == {
+        "cycle_count": 2,
+        "charged_kwh": 15,
+        "round_trip_percent": 94.7,
+        "direction_percent": 97.3,
+        "start": datetime.fromtimestamp(rows[1][0], UTC).isoformat(),
+        "end": datetime.fromtimestamp(rows[7][0], UTC).isoformat(),
+    }
+
+
+@pytest.mark.parametrize("damage", ["gap", "reset", "single_cycle", "gain"])
+def test_efficiency_excludes_unsupported_evidence(damage):
+    """A missing interval, reset, too few cycles or implausible gain yields no proposal."""
+    rows = _readings()
+    if damage == "gap":
+        rows.pop(5)
+    if damage == "reset":
+        rows[5][2] = 0
+    if damage == "single_cycle":
+        rows = rows[:5]
+    if damage == "gain":
+        rows[-3][3] = 95.2
+        rows[-2][3] = 95.2
+        rows[-1][3] = 95.2
+    assert battery_efficiency_estimates({METER: rows}, [BATTERY], NOW) == {}
+
+
+def test_efficiency_rejects_unpaired_or_malformed_meter_data():
+    """Foreign meters and malformed numeric evidence never produce estimates."""
+    with pytest.raises(ValueError, match="Unknown"):
+        battery_efficiency_estimates({"sensor.unrelated": _readings()}, [BATTERY], NOW)
+    rows = _readings()
+    rows[2][1] = float("nan")
+    with pytest.raises(ValueError, match="Invalid battery history row"):
+        battery_efficiency_estimates({METER: rows}, [BATTERY], NOW)

@@ -163,6 +163,34 @@ sequenceDiagram
     end
 ```
 
+### Suggesting battery efficiencies
+
+The integration reads bounded hourly state-of-charge means and cumulative
+charge and discharge readings from Recorder. It sends compact, aligned
+observations for the matching Energy battery. The app splits the evidence at
+gaps and counter resets and estimates a DC round-trip efficiency from
+nonoverlapping periods with similar, stable starting and ending SoC.
+The estimated directional efficiencies are the square root of the round-trip
+value. The browser receives a summary only. The observations stay transient.
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant API as Setup API
+    participant HA as HA integration
+    participant Recorder
+    Browser->>API: Recalculate from history
+    API-->>HA: Request catalogue refresh
+    HA->>Recorder: Read recent Energy battery counters and SoC
+    Recorder-->>HA: Return aligned hourly statistics
+    HA->>API: Publish catalogue with bounded battery observations
+    API->>API: Validate bindings and estimate efficiency
+    Browser->>API: Read refreshed setup
+    API-->>Browser: Return estimate or unavailable
+    Browser->>Browser: Apply estimate to draft on request
+    Browser->>API: Save the installation to adopt the values
+```
+
 ## Modules and responsibilities
 
 | Module | Responsibility |

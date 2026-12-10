@@ -487,6 +487,7 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
         for state in states
         if (metadata := catalogue_entity(hass, state, names)) is not None
     ]
+    from .battery_history import battery_setup_history
     from .setup_history import setup_history
 
     body = {
@@ -499,6 +500,10 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
         if include_history and hass.is_running
         else [],
     }
+    if include_history and hass.is_running:
+        battery_history = await battery_setup_history(hass, suggestions["batteries"])
+        if battery_history:
+            body["battery_history"] = battery_history
     return body
 
 

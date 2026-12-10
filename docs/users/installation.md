@@ -76,6 +76,26 @@ Energy supplies each battery's usable capacity, state-of-charge source and norma
 
 Review any suggested efficiency or rating against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits.
 
+### Battery efficiency
+
+Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
+and **Discharge efficiency** for the selected battery. A new battery starts at
+98% in each direction without a history estimate. Previously saved values
+remain in effect until you edit and save them.
+
+OEP can suggest efficiencies from the last 30 days of Home Assistant Recorder
+history. It compares the energy entering and leaving the battery across
+nonoverlapping periods that start and end at a similar, stable state of charge.
+The result shows the estimated round-trip efficiency, the number of matched
+periods and the total charged energy. The two suggested directional values
+share the measured loss equally.
+
+Choose **Recalculate from history** to refresh the estimate while keeping your
+current edits. Choose **Use DC estimate** only if both configured energy
+meters measure at the battery DC terminals. This fills the draft fields.
+**Save installation** applies the values to subsequent plans. The inverter
+efficiency remains a separate setting for conversion between AC and DC.
+
 ### Battery wear cost
 
 Set **Cost per kWh (optional)** to your estimated wear cost in the contract currency per internal kWh discharged. Leave it at **0** to exclude wear from the economic comparison. This is an optional valuation, not a measured aging cost or a manufacturer warranty calculation.

@@ -338,6 +338,11 @@ class CatalogueDiscovery:
             "timezone": self.hass.config.time_zone,
             "country": self.hass.config.country,
             **({"areas": previous["areas"]} if "areas" in previous else {}),
+            **(
+                {"battery_history": previous["battery_history"]}
+                if not energy and "battery_history" in previous
+                else {}
+            ),
         }
 
     def _update_catalogue_entities(self, entities, active, names, dirty):

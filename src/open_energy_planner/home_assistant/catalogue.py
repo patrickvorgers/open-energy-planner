@@ -16,6 +16,9 @@ from open_energy_planner.home_assistant.names import display_devices
 from open_energy_planner.home_assistant.solar_panels import validate_panel_settings
 from open_energy_planner.home_assistant.source_choices import SourceChoices
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
+from open_energy_planner.installation.calculation.battery_efficiency import (
+    battery_efficiency_estimates,
+)
 from open_energy_planner.solar.wire import validate_configuration_suggestions
 
 from ..demand.wire import parse_configuration as parse_demand
@@ -67,7 +70,7 @@ def _valid_area(area):
 
 def _validate_catalogue_header(body):
     """Validate the catalogue envelope and optional location metadata."""
-    if not isinstance(body, dict) or set(body) - {"country", "areas"} != {
+    if not isinstance(body, dict) or set(body) - {"country", "areas", "battery_history"} != {
         "entities",
         "suggestions",
         "timezone",
@@ -435,6 +438,7 @@ class HACatalogue:
         self.requested = None
         self._refresh_started = None
         self.refresh_failed = False
+        self.battery_efficiencies = {}
         self.transfer = CatalogueTransfer()
         self.choices = SourceChoices()
 
@@ -449,10 +453,15 @@ class HACatalogue:
         hints = body["suggestions"]
         _validate_energy_hints(hints, body["timezone"])
         annual_estimate(hints["terms"], body["history"])
+        efficiencies = battery_efficiency_estimates(
+            body.get("battery_history", {}), hints["batteries"], now
+        )
         validate_configuration_suggestions(
             hints.get("solar_configurations", []), hints["solar_sources"]
         )
-        self.value, self.updated = body, now
+        self.value = {key: value for key, value in body.items() if key != "battery_history"}
+        self.updated = now
+        self.battery_efficiencies = efficiencies
         self.confirmed = now
         self.revision = hashlib.sha256(
             json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
