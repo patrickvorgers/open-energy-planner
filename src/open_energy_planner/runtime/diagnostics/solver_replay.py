@@ -169,6 +169,7 @@ async def replay(inputs):
         inputs.problem,
         strategy=inputs.options.strategy,
         battery_directions=inputs.options.battery_directions,
+        financial_tolerance=inputs.options.financial_tolerance,
     )
     if result.plan is not None:
         await asyncio.to_thread(validate, inputs.problem, result.plan)

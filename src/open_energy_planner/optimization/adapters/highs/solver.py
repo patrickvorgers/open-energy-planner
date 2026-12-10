@@ -21,6 +21,7 @@ from open_energy_planner.optimization.adapters.highs.recovery import (
     set_time_budget,
 )
 from open_energy_planner.optimization.domain import (
+    FinancialTolerance,
     ReserveProofProgress,
     SolveOptions,
     SolvePhase,
@@ -38,7 +39,7 @@ NATIVE_OPTIONS = {
     "primal_feasibility_tolerance": 1e-8,
     "mip_feasibility_tolerance": 1e-8,
 }
-FINANCIAL_MIP_RELATIVE_GAP = 0.005
+LEGACY_FINANCIAL_TOLERANCE = FinancialTolerance(0, 0.5)
 
 
 @dataclass(frozen=True)
@@ -188,20 +189,20 @@ def _prove_priorities(model, problem, options, deadline, observer):
     return None, (status, issue)
 
 
-def _prepare_financial_search(native, started, deadline, observer):
-    """Switch to financial precision and telemetry only within the remaining whole-round budget."""
+def _prepare_financial_search(native, deadline, tolerance):
+    """Set financial precision only when this round has solver time left."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
-        return None
-    if native.setOptionValue("mip_rel_gap", FINANCIAL_MIP_RELATIVE_GAP) != highspy.HighsStatus.kOk:
-        raise ValueError("Rejected financial optimality tolerance")
+        return False
+    tolerance = tolerance if tolerance is not None else LEGACY_FINANCIAL_TOLERANCE
+    for option, gap in (
+        ("mip_abs_gap", tolerance.absolute),
+        ("mip_rel_gap", tolerance.relative_percent / 100),
+    ):
+        if native.setOptionValue(option, gap) != highspy.HighsStatus.kOk:
+            raise ValueError("Rejected financial optimality tolerance")
     set_time_budget(native, remaining)
-    financial_started = perf_counter() - started
-    progress = FinancialProgress(
-        started, first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True)
-    )
-    progress.subscribe(native)
-    return progress, financial_started
+    return True
 
 
 def _financial_evidence(native):
@@ -300,7 +301,7 @@ class HighsSolver:
         consumption_* stop reason. consumption_optimum_kwh is present only with
         proved primary evidence. FEASIBLE means the financial tie-breaker stopped
         with a candidate, not that either priority was silently relaxed.
-        Only the final financial stage allows a 0.5 percent relative MIP gap.
+        Only the final financial stage uses the configured objective gap.
         Retain the native dual bound even when that tolerance reports optimal.
         """
         started, build_seconds, solve_seconds = perf_counter(), 0.0, 0.0
@@ -319,12 +320,16 @@ class HighsSolver:
                 return SolveResult(
                     status, None, reason, build_seconds, perf_counter() - solving, None
                 )
-            financial = _prepare_financial_search(native, started, deadline, observer)
-            if financial is None:
+            if not _prepare_financial_search(native, deadline, options.financial_tolerance):
                 return proved_plan_at_deadline(
                     model, build_seconds, solving, consumption_optimum, observer
                 )
-            progress, financial_started = financial
+            financial_started = perf_counter() - started
+            progress = FinancialProgress(
+                started,
+                first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True),
+            )
+            progress.subscribe(native)
             _report_progress(observer, SolvePhase.FINANCIAL)
             run_status = native.run()
             solve_seconds = perf_counter() - solving

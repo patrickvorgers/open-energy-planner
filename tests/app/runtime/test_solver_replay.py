@@ -13,15 +13,55 @@ from open_energy_planner.appliances.ev.fallback import uncontrolled_snapshot
 from open_energy_planner.contracts.model import TariffEvidence
 from open_energy_planner.installation.valuation import derive
 from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
-from open_energy_planner.optimization.domain import SolveOptions, SolveResult, Status, Strategy
+from open_energy_planner.optimization.domain import (
+    FinancialTolerance,
+    SolveOptions,
+    SolveResult,
+    Status,
+    Strategy,
+)
 from open_energy_planner.runtime.diagnostics.solver_replay import (
     CAPTURE_ARM,
     CAPTURE_FILE,
     FailedSolveCapture,
     ReplayInput,
     read_capture,
+    replay,
 )
 from tests.app.planning.test_ev_fallback import snapshot
+
+
+def test_replay_dispatches_the_tolerance_restored_for_each_lane(monkeypatch, tmp_path):
+    """Use each capture lane's own limit and tolerance when dispatching a replay."""
+    problem = snapshot().problem
+    base = uncontrolled_snapshot(snapshot()).problem
+    inputs = ReplayInput(
+        problem, SolveOptions(120, financial_tolerance=FinancialTolerance(0.7, 0.9)), 125
+    )
+    alternative = ReplayInput(
+        base, SolveOptions(30, financial_tolerance=FinancialTolerance(0.1, 0.2)), 35
+    )
+    result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+    (tmp_path / CAPTURE_ARM).touch()
+    FailedSolveCapture(tmp_path).store(
+        (problem, inputs.options, inputs.timeout_s),
+        result,
+        base=(base, alternative.options, alternative.timeout_s),
+        base_reason=result.stop_reason,
+    )
+    dispatched = []
+
+    async def solve(_solver, problem, **options):
+        dispatched.append((problem, options["financial_tolerance"]))
+        return result
+
+    monkeypatch.setattr(ProcessSolver, "solve", solve)
+    for lane in read_capture(tmp_path / CAPTURE_FILE):
+        assert asyncio.run(replay(lane)) == result
+    assert dispatched == [
+        (problem, inputs.options.financial_tolerance),
+        (base, alternative.options.financial_tolerance),
+    ]
 
 
 def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(monkeypatch, tmp_path):
@@ -45,8 +85,9 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
     problem = replace(original.problem, terminal_valuations=derive(original.problem, (tariff,)))
     original = replace(original, problem=problem)
     base = uncontrolled_snapshot(original).problem
-    inputs = ReplayInput(problem, SolveOptions(120, Strategy.COST), 125)
-    alternative = ReplayInput(base, SolveOptions(30, Strategy.COST), 35)
+    tolerance = FinancialTolerance(0.25, 0.5)
+    inputs = ReplayInput(problem, SolveOptions(120, financial_tolerance=tolerance), 125)
+    alternative = ReplayInput(base, SolveOptions(30, financial_tolerance=tolerance), 35)
     result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
     capture = FailedSolveCapture(tmp_path)
     capture.store((problem, inputs.options, inputs.timeout_s), result)
@@ -60,10 +101,13 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
         if dispatched is problem:
             return result
         assert dispatched is base and strategy is Strategy.COST
+        assert options["financial_tolerance"] == tolerance
         return run(dispatched, strategy, **options)
 
     monkeypatch.setattr(solver, "_run", stop_controlled)
-    selected, attempt = asyncio.run(solver.solve_with_ev_fallback(problem, base))
+    selected, attempt = asyncio.run(
+        solver.solve_with_ev_fallback(problem, base, financial_tolerance=tolerance)
+    )
     assert attempt.used
     assert selected.status is Status.OPTIMAL
     path = tmp_path / CAPTURE_FILE
@@ -90,6 +134,12 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
         check=True,
     )
     assert "Local solver replay completed. Status: optimal." in cli.stdout + cli.stderr
+    for lane in ("primary", "base"):
+        saved_tolerance = record[lane]["options"].pop("financial_tolerance")
+        path.write_text(json.dumps(record), encoding="utf-8")
+        with pytest.raises(KeyError, match="financial_tolerance"):
+            read_capture(path)
+        record[lane]["options"]["financial_tolerance"] = saved_tolerance
 
 
 def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, tmp_path):

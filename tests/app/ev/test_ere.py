@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import highspy
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -34,7 +35,7 @@ from open_energy_planner.installation.model import (
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.highs.ere import _timing
-from open_energy_planner.optimization.domain import Costs, Interval
+from open_energy_planner.optimization.domain import Costs, Interval, SolvePhase, Status
 from open_energy_planner.planning import InputSnapshot, PlanningCoordinator, PlanningService
 from open_energy_planner.savings.windows import plan_ere_interval_credits, window_summary
 from open_energy_planner.solar.calculation.model import SolarInverter
@@ -240,6 +241,49 @@ def test_ere_changes_timing_only_when_period_cap_is_binding(
     assert sum(by_quarter) == pytest.approx(1)
     assert plan.costs.ere_income == pytest.approx(0.2)
     assert dict(plan.ere_timing) == {"session-a": expected_timing}
+
+
+@pytest.mark.parametrize("fault", ["gap", "run", "unproved"])
+def test_ere_comparison_failure_preserves_the_independently_validated_plan(monkeypatch, fault):
+    """An optional no-ERE comparison cannot discard the already solved material-credit plan."""
+    credit = BookingCredit(START, START + HOUR, ("point-a",), 0.2, 10, 0, 0, 0)
+    problem = replace(two_quarters(), ere_credits=(credit,))
+    phases = []
+    original_option = highspy.Highs.setOptionValue
+    original_run = highspy.Highs.run
+    original_status = highspy.Highs.getModelStatus
+
+    def comparing():
+        """Recognize the optional comparison after the initial financial candidate is detached."""
+        return bool(phases) and phases[-1].phase == SolvePhase.ERE_COMPARISON
+
+    def set_option(native, name, value):
+        """Refuse the comparison's strict gap while preserving primary solver options."""
+        if comparing() and fault == "gap" and name == "mip_rel_gap":
+            return highspy.HighsStatus.kError
+        return original_option(native, name, value)
+
+    def run(native):
+        """Stop the comparison run after the primary native solver succeeds."""
+        if comparing() and fault == "run":
+            return highspy.HighsStatus.kError
+        return original_run(native)
+
+    def status(native):
+        """Report an unproved comparison even when the real native run found a result."""
+        if comparing() and fault == "unproved":
+            return highspy.HighsModelStatus.kTimeLimit
+        return original_status(native)
+
+    monkeypatch.setattr(highspy.Highs, "setOptionValue", set_option)
+    monkeypatch.setattr(highspy.Highs, "run", run)
+    monkeypatch.setattr(highspy.Highs, "getModelStatus", status)
+    outcome = HighsSolver(observe_progress=phases.append).solve(problem)
+    assert comparing()
+    assert outcome.status is Status.OPTIMAL
+    assert outcome.plan.costs.ere_income == pytest.approx(0.2)
+    assert outcome.plan.ere_timing == ()
+    validate(problem, outcome.plan)
 
 
 def test_ere_detects_moved_energy_when_both_quarters_still_charge():

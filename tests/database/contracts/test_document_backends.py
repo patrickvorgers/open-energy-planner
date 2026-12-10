@@ -12,7 +12,11 @@ from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.contracts.wire import contract_document, parse_contract
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.installation.storage import InstallationStore, parse
-from open_energy_planner.optimization.domain import Strategy
+from open_energy_planner.optimization.domain import (
+    DEFAULT_FINANCIAL_TOLERANCE,
+    FinancialTolerance,
+    Strategy,
+)
 from open_energy_planner.optimization.storage import StrategyStore
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.solar.storage import SolarStore
@@ -800,17 +804,83 @@ CASES = (
 )
 
 
-def test_strategy_persists_on_active_backend(archive):
+def test_strategy_persists_on_active_backend(archive, monkeypatch):
     """Every backend retains manual intent across reopen without a second database or runtime file."""
     engine, root = archive
     documents = SqlDocuments(engine, "planning")
     store = StrategyStore(documents)
     assert store.current == Strategy.COST
-    store.save(Strategy.CONSUMPTION)
+    assert store.financial_tolerance == DEFAULT_FINANCIAL_TOLERANCE
+    store.save(Strategy.COST)
+    assert not documents.exists("financial-tolerance.json")
+    tolerance = FinancialTolerance(0.75, 1)
+    store.save(Strategy.CONSUMPTION, tolerance=tolerance)
     restored = StrategyStore(SqlDocuments(engine, "planning"))
     assert restored.current == Strategy.CONSUMPTION
+    assert restored.financial_tolerance == tolerance
     assert restored.issue is None
+    assert documents.read("current.json") == Strategy.CONSUMPTION.value
     assert not (root / "planning").exists()
+
+    write = documents.write
+
+    def fail_tolerance_write(name, payload):
+        """Fail the tolerance write after delegating the successful strategy write."""
+        if name == "financial-tolerance.json":
+            raise OSError("Simulated storage error")
+        write(name, payload)
+
+    monkeypatch.setattr(documents, "write", fail_tolerance_write)
+    with pytest.raises(OSError, match="Simulated storage error"):
+        store.save(Strategy.COST, tolerance=DEFAULT_FINANCIAL_TOLERANCE)
+    assert documents.read("current.json") == Strategy.CONSUMPTION.value
+    assert store.current == Strategy.CONSUMPTION
+    assert store.financial_tolerance == tolerance
+
+
+@pytest.mark.parametrize("repair", ["restore", "replace", "defaults"])
+def test_goal_only_save_preserves_unreadable_financial_tolerance(archive, monkeypatch, repair):
+    """Retain the saved tolerance and fault until storage recovers or the user replaces it."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "planning")
+    name = "financial-tolerance.json"
+    custom = {"absolute": 0.75, "relative_percent": 1}
+    documents.write(name, custom)
+    read = documents.read
+
+    def unavailable(key):
+        """Simulate a read failure for the tolerance document only."""
+        if key == name:
+            raise OSError("Temporary preference read failure")
+        return read(key)
+
+    monkeypatch.setattr(documents, "read", unavailable)
+    store = StrategyStore(documents)
+    assert store.financial_tolerance == DEFAULT_FINANCIAL_TOLERANCE
+    store.save(Strategy.CONSUMPTION)
+    assert store.current == Strategy.CONSUMPTION
+    assert store.issue == "strategy_configuration_unreadable"
+    assert read(name) == custom
+
+    if repair == "restore":
+        monkeypatch.setattr(documents, "read", read)
+        store.save(Strategy.CONSUMPTION)
+        assert store.financial_tolerance == FinancialTolerance(**custom)
+        assert read(name) == custom
+    else:
+        values = (
+            {"absolute": 0.25, "relative_percent": 0.5}
+            if repair == "defaults"
+            else {
+                "absolute": 0.1,
+                "relative_percent": 0,
+            }
+        )
+        replacement = FinancialTolerance(**values)
+        store.save(Strategy.CONSUMPTION, tolerance=replacement)
+        assert store.financial_tolerance == replacement
+        assert read(name) == values
+    assert store.issue is None
 
 
 @pytest.mark.parametrize("namespace,store_type,value", CASES, ids=[row[0] for row in CASES])

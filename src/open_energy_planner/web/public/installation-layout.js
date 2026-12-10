@@ -1,4 +1,4 @@
-import {configuredRate, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
+import {configuredRate, money, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {azimuthLabel} from "./solar-geometry.js";
 
@@ -19,6 +19,15 @@ function summaryFact(list, title, value) {
 }
 
 const summaryFormatters = {minimum_soc: percentage, wear_cost_per_kwh: configuredRate};
+
+/** Distinguish a nonzero tolerance below display precision from a disabled tolerance. */
+function toleranceLabel(value, displayStep, format) {
+    if (value === "") return "Unavailable";
+    const amount = Number(value);
+    return amount > 0 && amount < displayStep
+        ? `Less than ${format(displayStep)}`
+        : format(amount);
+}
 const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy"]);
 const excludedSummaryKeys = new Set(["panel_name", "inverter_id"]);
 const physicalAreas = [0, 1, 2];
@@ -444,10 +453,23 @@ export class InstallationLayout {
         strategyValue.hidden = this.editing;
         strategyValue.replaceChildren();
         summaryFact(strategyValue, "Optimization goal", find("strategy").selectedOptions[0]?.textContent || "Unavailable");
+        this.#syncToleranceSummary();
         find("strategy-explanation").textContent = find("strategy").value === "minimize consumption"
             ? "Reduce grid import plus the grid energy needed to replace depleted starting battery stock."
             : find("strategy").value === "minimize cost" ? "Choose the plan with the lowest expected economic cost."
             : "Choose a supported optimization goal.";
+    }
+
+    /** Render the saved tolerance values while the numeric inputs are out of edit mode. */
+    #syncToleranceSummary() {
+        const values = find("strategy-tolerance-values");
+        const absolute = find("strategy-absolute").value;
+        const relative = find("strategy-relative").dataset.precisePercentage;
+        values.hidden = this.editing;
+        values.replaceChildren();
+        summaryFact(values, "Absolute cost tolerance", toleranceLabel(absolute, 0.01, money));
+        summaryFact(values, "Relative cost tolerance", toleranceLabel(relative, 0.1, percentage));
+        find("strategy-tolerance-editor").hidden = !this.editing;
     }
 
     /** Render wizard navigation and expose one current keyboard-accessible stage. */
