@@ -10,6 +10,8 @@ from time import monotonic
 from open_energy_planner.appliances.ev.fallback import (
     EV_BASE_DELAY_SECONDS,
     EV_FALLBACK_BUDGET_SECONDS,
+    EVFallbackAttempt,
+    eligible_ev_stop,
 )
 from open_energy_planner.optimization.domain import (
     DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
@@ -41,9 +43,7 @@ def configure_worker_threads():
         environ[name] = "1"
 
 
-def solve_in_child(
-    problem, sender, solver_time_limit, strategy=Strategy.COST, battery_directions=()
-):
+def solve_in_child(problem, sender, options):
     """Run whole-watt HiGHS optimization in a spawned child with bounded numeric thread counts."""
 
     def report(progress):
@@ -58,9 +58,7 @@ def solve_in_child(
         configure_worker_threads()
         from open_energy_planner.optimization.adapters.highs import HighsSolver
 
-        result = HighsSolver(observe_progress=report).solve(
-            problem, SolveOptions(solver_time_limit, strategy, battery_directions)
-        )
+        result = HighsSolver(observe_progress=report).solve(problem, options)
         report(SolveProgress(SolvePhase.RESULT_RETURN, result.plan is not None))
         sender.send(result)
     finally:
@@ -97,6 +95,35 @@ class _BaseDispatch:
         self._schedule(None)
 
 
+def _worker_hints(options):
+    """Pass only provided hints across the thread boundary."""
+    hints = {"battery_directions": options.battery_directions} if options.battery_directions else {}
+    if options.financial_tolerance is not None:
+        hints["financial_tolerance"] = options.financial_tolerance
+    return hints
+
+
+def _fallback_attempt(primary, primary_seconds, primary_budget, outcome):
+    """Keep actual lane outcomes and separately record independent validation."""
+    alternative, fallback_seconds, usable = outcome
+    reason = alternative.stop_reason
+    if alternative.plan is not None and not usable:
+        reason = "candidate_rejected"
+    return EVFallbackAttempt(
+        primary.stop_reason,
+        primary_seconds,
+        primary_budget,
+        reason,
+        fallback_seconds,
+        EV_FALLBACK_BUDGET_SECONDS,
+        usable,
+        alternative.timeout_progress,
+        primary.timeout_progress,
+        primary_reserve_proof=primary.reserve_proof,
+        fallback_reserve_proof=alternative.reserve_proof,
+    )
+
+
 class ProcessSolver:
     """Isolate native optimization behind a timed child process and asynchronous solver port."""
 
@@ -113,11 +140,17 @@ class ProcessSolver:
         if timeout_s <= 0 or solver_time_limit_s <= 0:
             raise ValueError("Worker deadlines must be positive")
 
-    async def solve(self, problem, *, strategy=Strategy.COST, battery_directions=()):
+    async def solve(
+        self, problem, *, strategy=Strategy.COST, battery_directions=(), financial_tolerance=None
+    ):
         """Offload child-process orchestration to a thread instead of blocking the event loop."""
-        hints = {"battery_directions": battery_directions} if battery_directions else {}
-        result = await asyncio.to_thread(self._run, problem, strategy, **hints)
-        await self._capture_failure(problem, strategy, result, battery_directions)
+        options = SolveOptions(
+            self.solver_time_limit_s, strategy, battery_directions, financial_tolerance
+        )
+        result = await asyncio.to_thread(
+            self._run, problem, options.strategy, **_worker_hints(options)
+        )
+        await self._capture_failure(problem, options, result)
         return result
 
     async def solve_with_ev_fallback(
@@ -128,56 +161,44 @@ class ProcessSolver:
         strategy=Strategy.COST,
         check_fallback=None,
         battery_directions=(),
+        financial_tolerance=None,
     ):
         """Give controlled work priority and prepare a verified reserve lane during slow EV search."""
-        from open_energy_planner.appliances.ev.fallback import EVFallbackAttempt, eligible_ev_stop
-
-        hints = {"battery_directions": battery_directions} if battery_directions else {}
+        options = SolveOptions(
+            self.solver_time_limit_s, strategy, battery_directions, financial_tolerance
+        )
+        base_options = SolveOptions(
+            EV_FALLBACK_BUDGET_SECONDS, options.strategy, financial_tolerance=financial_tolerance
+        )
         dispatch = _BaseDispatch()
         base = asyncio.create_task(
-            self._prepare_fallback(fallback, strategy, dispatch, check_fallback)
+            self._prepare_fallback(fallback, base_options, dispatch, check_fallback)
         )
         try:
             started = monotonic()
             primary = await asyncio.to_thread(
-                self._run, problem, strategy, observe=dispatch.observe, **hints
+                self._run,
+                problem,
+                options.strategy,
+                observe=dispatch.observe,
+                **_worker_hints(options),
             )
             primary_seconds = monotonic() - started
             if not eligible_ev_stop(primary):
-                await self._capture_failure(problem, strategy, primary, battery_directions)
+                await self._capture_failure(problem, options, primary)
                 return primary, None
 
             dispatch.ready.set()
-            alternative, fallback_seconds, usable = await base
-            attempt = EVFallbackAttempt(
-                primary.stop_reason,
-                primary_seconds,
-                self.solver_time_limit_s,
-                "candidate_rejected"
-                if alternative.plan is not None and not usable
-                else alternative.stop_reason,
-                fallback_seconds,
-                EV_FALLBACK_BUDGET_SECONDS,
-                usable,
-                alternative.timeout_progress,
-                primary.timeout_progress,
-                primary_reserve_proof=primary.reserve_proof,
-                fallback_reserve_proof=alternative.reserve_proof,
+            outcome = await base
+            attempt = _fallback_attempt(primary, primary_seconds, options.time_limit_s, outcome)
+            alternative, _, usable = outcome
+            await self._capture_failure(
+                problem,
+                options,
+                primary,
+                base=(fallback, base_options, base_options.time_limit_s + WORKER_OVERHEAD_SECONDS),
+                base_reason=alternative.stop_reason,
             )
-            if self.failed_capture is not None:
-                base_input = (
-                    fallback,
-                    SolveOptions(EV_FALLBACK_BUDGET_SECONDS, strategy),
-                    EV_FALLBACK_BUDGET_SECONDS + WORKER_OVERHEAD_SECONDS,
-                )
-                await self._capture_failure(
-                    problem,
-                    strategy,
-                    primary,
-                    battery_directions,
-                    base=base_input,
-                    base_reason=alternative.stop_reason,
-                )
             return (alternative if usable else primary), attempt
         finally:
             dispatch.close()
@@ -185,28 +206,25 @@ class ProcessSolver:
                 base.cancel()
             await asyncio.gather(base, return_exceptions=True)
 
-    async def _capture_failure(self, problem, strategy, result, battery_directions, **alternative):
+    async def _capture_failure(self, problem, options, result, **alternative):
         """Use the opt-in local recorder only for an unsuccessful controlled solve."""
         if self.failed_capture is None or result.plan is not None:
             return
-        inputs = (
-            problem,
-            SolveOptions(self.solver_time_limit_s, strategy, battery_directions),
-            self.timeout_s,
-        )
+        inputs = (problem, options, self.timeout_s)
         await asyncio.to_thread(self.failed_capture.store, inputs, result, **alternative)
 
-    async def _prepare_fallback(self, problem, strategy, dispatch, check):
+    async def _prepare_fallback(self, problem, options, dispatch, check):
         """Wait for dispatch before spending CPU on the independently checked base."""
         await dispatch.ready.wait()
         started = monotonic()
         result = await asyncio.to_thread(
             self._run,
             problem,
-            strategy,
-            timeout_s=EV_FALLBACK_BUDGET_SECONDS + WORKER_OVERHEAD_SECONDS,
-            solver_time_limit_s=EV_FALLBACK_BUDGET_SECONDS,
+            options.strategy,
+            timeout_s=options.time_limit_s + WORKER_OVERHEAD_SECONDS,
+            solver_time_limit_s=options.time_limit_s,
             cancel=dispatch.stop,
+            **_worker_hints(options),
         )
         elapsed = monotonic() - started
         usable = result.plan is not None and (check is None or await check(result))
@@ -222,6 +240,7 @@ class ProcessSolver:
         cancel=None,
         observe=None,
         battery_directions=(),
+        financial_tolerance=None,
     ):
         """Use the shared bounded child lifecycle and retain the existing solver failure contract."""
         last_progress = None
@@ -240,13 +259,17 @@ class ProcessSolver:
                 observe(progress)
 
         try:
+            options = SolveOptions(
+                solver_time_limit_s or self.solver_time_limit_s,
+                strategy,
+                battery_directions,
+                financial_tolerance,
+            )
             result = run_child(
                 solve_in_child,
                 problem,
                 timeout_s or self.timeout_s,
-                solver_time_limit_s or self.solver_time_limit_s,
-                strategy,
-                *((battery_directions,) if battery_directions else ()),
+                options,
                 on_progress=remember,
                 **({"cancel": cancel} if cancel is not None else {}),
             )

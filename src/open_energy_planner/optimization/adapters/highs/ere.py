@@ -158,8 +158,9 @@ def _timing_status(schedule_differs, tradeoff):
 def _prove_baseline(model, remaining):
     """Use the same locked service and physical constraints with only the ERE term removed."""
     native = model.context.native
-    if native.setOptionValue("mip_rel_gap", 0) != highspy.HighsStatus.kOk:
-        return None
+    for option in ("mip_abs_gap", "mip_rel_gap"):
+        if native.setOptionValue(option, 0) != highspy.HighsStatus.kOk:
+            return None
     set_time_budget(native, remaining)
     native.setObjective(model.financial[-1])
     if native.run() == highspy.HighsStatus.kError:
