@@ -30,6 +30,14 @@ ENERGY_CHANGED = f"{DOMAIN}.catalogue_energy_changed"
 METADATA_ATTRIBUTES = ("friendly_name", "unit_of_measurement", "device_class", "state_class")
 
 
+def _retained_battery_history(previous, suggestions):
+    """Keep earlier observations only when their Energy bindings are unchanged."""
+    history = previous.get("battery_history")
+    if history and previous["suggestions"]["batteries"] == suggestions["batteries"]:
+        return {"battery_history": history}
+    return {}
+
+
 def _configured_source_identity(identity):
     """Admit bounded identities from the existing supported discovery domains."""
     return (
@@ -338,11 +346,7 @@ class CatalogueDiscovery:
             "timezone": self.hass.config.time_zone,
             "country": self.hass.config.country,
             **({"areas": previous["areas"]} if "areas" in previous else {}),
-            **(
-                {"battery_history": previous["battery_history"]}
-                if not energy and "battery_history" in previous
-                else {}
-            ),
+            **_retained_battery_history(previous, suggestions),
         }
 
     def _update_catalogue_entities(self, entities, active, names, dirty):

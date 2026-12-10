@@ -30,6 +30,8 @@ def _battery_rows(hass, meters, start, end):
     """Read only explicitly paired Energy meters and their configured SoC sensor."""
     charge, discharge, soc = meters
     metadata = get_metadata(hass, statistic_ids=set(meters))
+    if soc not in metadata or metadata[soc][1]["unit_of_measurement"] != "%":
+        return []
     if not all(
         meter in metadata
         and metadata[meter][1]["has_sum"]

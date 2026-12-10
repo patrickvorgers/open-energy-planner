@@ -15,14 +15,13 @@ def _read_row(row):
     if not isinstance(row, list) or len(row) != 4:
         raise ValueError("Invalid battery history row")
     timestamp, soc, charged, discharged = row
-    if (
-        type(timestamp) is not int
-        or timestamp <= 0
-        or timestamp % HOUR
-        or not all(type(value) in (float, int) and isfinite(value) for value in row[1:])
-        or not 0 <= soc <= 100
-        or min(charged, discharged) < 0
+    if type(timestamp) is not int or timestamp <= 0 or timestamp % HOUR:
+        raise ValueError("Invalid battery history row")
+    if not all(
+        type(value) in (float, int) and isfinite(value) for value in (soc, charged, discharged)
     ):
+        raise ValueError("Invalid battery history row")
+    if not 0 <= soc <= 100 or min(charged, discharged) < 0:
         raise ValueError("Invalid battery history row")
     return timestamp, soc, charged, discharged
 
@@ -85,20 +84,23 @@ def _estimate(rows, capacity, now):
     }
 
 
+def _estimate_bound_meter(battery, rows, now):
+    """Keep Recorder observations tied to a complete current Energy battery."""
+    if not battery or not isinstance(rows, list) or len(rows) > MAX_ROWS:
+        raise ValueError("Unknown or oversized battery history")
+    required = ("capacity_kwh", "charge_energy_entity", "soc_entity")
+    if not all(battery.get(field) for field in required):
+        raise ValueError("Incomplete battery history binding")
+    return _estimate(rows, battery["capacity_kwh"], now)
+
+
 def battery_efficiency_estimates(history, batteries, now):
-    """Accept only exact current Energy battery bindings and project summary evidence."""
+    """Accept bounded history and return only summaries with usable evidence."""
     if not isinstance(history, dict) or len(history) > MAX_BATTERIES:
         raise ValueError("Invalid battery history")
     by_meter = {battery["energy_entity"]: battery for battery in batteries}
-    estimates = {}
-    for meter, rows in history.items():
-        battery = by_meter.get(meter)
-        if not battery or not isinstance(rows, list) or len(rows) > MAX_ROWS:
-            raise ValueError("Unknown or oversized battery history")
-        capacity = battery.get("capacity_kwh")
-        if not capacity or not battery.get("charge_energy_entity") or not battery.get("soc_entity"):
-            raise ValueError("Incomplete battery history binding")
-        result = _estimate(rows, capacity, now)
-        if result is not None:
-            estimates[meter] = result
-    return estimates
+    return {
+        meter: result
+        for meter, rows in history.items()
+        if (result := _estimate_bound_meter(by_meter.get(meter), rows, now)) is not None
+    }

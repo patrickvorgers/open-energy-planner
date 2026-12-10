@@ -8,6 +8,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
 from homeassistant.util import dt as dt_util
 
+from .battery_history import battery_setup_history
 from .recorder_batches import channel_batches, finite_recorder_number
 
 SECONDS_PER_DAY = 86400
@@ -21,6 +22,17 @@ _MANUAL_ESTIMATE_GUIDANCE = (
     "Setup continues without Recorder history. You can enter an annual estimate manually."
 )
 _LOGGER = logging.getLogger(__name__)
+
+
+async def setup_histories(hass, suggestions, *, enabled):
+    """Collect optional Energy setup evidence without changing the saved configuration."""
+    if not enabled:
+        return {"history": []}
+    summary = {"history": await setup_history(hass, suggestions["terms"])}
+    batteries = await battery_setup_history(hass, suggestions["batteries"])
+    if batteries:
+        summary["battery_history"] = batteries
+    return summary
 
 
 def _has_energy_sums(hass, ids):
