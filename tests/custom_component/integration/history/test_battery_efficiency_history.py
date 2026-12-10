@@ -122,7 +122,7 @@ def test_battery_history_is_optional_when_recorder_fails(monkeypatch, caplog):
     monkeypatch.setattr(recorder_history, "get_metadata", failed_read)
     with caplog.at_level(logging.DEBUG, logger=recorder_history.__name__):
         assert asyncio.run(battery_setup_history(hass, [BATTERY])) == {}
-    assert "Optional battery efficiency history unavailable (SQLAlchemyError)" in caplog.text
+    assert "Optional battery efficiency history unavailable." in caplog.text
     assert "Private synthetic meter details" not in caplog.text
 
 

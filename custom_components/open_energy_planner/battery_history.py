@@ -8,6 +8,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
 from homeassistant.util import dt as dt_util
 
+from .appliance_raw_history import RecorderQueryUnavailable, recorder_result
 from .recorder_batches import finite_recorder_number
 
 _LOGGER = logging.getLogger(__name__)
@@ -24,28 +25,10 @@ def _readings(rows, field):
     }
 
 
-def _read_recorder(reader, *args, **kwargs):
-    """Keep failures from the native Recorder call separate from our processing."""
-    try:
-        return reader(*args, **kwargs)
-    except Exception as error:
-        evidence = (
-            RuntimeError,
-            RuntimeError("Optional battery Recorder history is unavailable"),
-            error.__traceback__,
-        )
-        _LOGGER.debug(
-            "Optional battery efficiency history unavailable (%s).",
-            type(error).__name__,
-            exc_info=evidence,
-        )
-        return {}
-
-
 def _battery_rows(hass, meters, start, end):
     """Read only explicitly paired Energy meters and their configured SoC sensor."""
     charge, discharge, soc = meters
-    metadata = _read_recorder(get_metadata, hass, statistic_ids=set(meters))
+    metadata = get_metadata(hass, statistic_ids=set(meters))
     if soc not in metadata or metadata[soc][1]["unit_of_measurement"] != "%":
         return []
     if not all(
@@ -55,19 +38,10 @@ def _battery_rows(hass, meters, start, end):
         for meter in (charge, discharge)
     ):
         return []
-    energy = _read_recorder(
-        statistics_during_period,
-        hass,
-        start,
-        end,
-        {charge, discharge},
-        "hour",
-        {"energy": "kWh"},
-        {"state"},
+    energy = statistics_during_period(
+        hass, start, end, {charge, discharge}, "hour", {"energy": "kWh"}, {"state"}
     )
-    percentage = _read_recorder(
-        statistics_during_period, hass, start, end, {soc}, "hour", None, {"mean"}
-    )
+    percentage = statistics_during_period(hass, start, end, {soc}, "hour", None, {"mean"})
     counts_in = _readings(energy.get(charge, []), "state")
     counts_out = _readings(energy.get(discharge, []), "state")
     levels = _readings(percentage.get(soc, []), "mean")
@@ -105,7 +79,9 @@ async def battery_setup_history(hass, batteries):
         )
         return {}
     try:
-        return await asyncio.wait_for(read, 15)
+        return await recorder_result(asyncio.wait_for(read, 15))
     except TimeoutError:
         _LOGGER.debug("Optional battery efficiency history timed out.")
-        return {}
+    except RecorderQueryUnavailable:
+        _LOGGER.debug("Optional battery efficiency history unavailable.")
+    return {}
