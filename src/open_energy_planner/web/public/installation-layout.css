@@ -4,6 +4,10 @@
 .installation-workspace .workspace-main { padding-left:32px; padding-right:32px; }
 .installation-workspace .settings-layout { grid-template-columns:minmax(0,1fr) 310px; }
 .installation-workspace .chart-card { box-shadow:none; }
+#energy-setup-help h2 { margin-top:0; }
+.energy-setup-steps, #energy-setup-fields, #energy-setup-fields ul { padding-inline-start:1.25em; }
+.energy-setup-steps > li + li, #energy-setup-fields > li + li { margin-top:12px; }
+#energy-setup-fields, #energy-setup-fields ul, #energy-setup-help .settings-actions { margin-top:6px; }
 .installation-workspace .installation-editor { margin:0; }
 .installation-workspace .installation-editor > h2 { margin-top:0; }
 .installation-workspace #wizard > [data-step] { min-width:0; }

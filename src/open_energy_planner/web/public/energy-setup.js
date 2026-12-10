@@ -5,15 +5,14 @@ const MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/
 const BATTERY_EDITOR_YEAR = 2026;
 const BATTERY_EDITOR_MONTH = 12;
 const BATTERY_FIELDS = {
-    charge_energy_entity: "Energy charged into the battery",
-    power_entity: "Battery power",
-    soc_entity: "Battery state of charge sensor (%)",
-    capacity_kwh: "Battery capacity (enter usable kWh manually)",
+    charge_energy_entity: "Under Energy charged into the battery, select the cumulative charging energy meter, typically in kWh.",
+    power_entity: "Under Battery power, select the sensor that measures live charging and discharging power in W or kW.",
+    soc_entity: "Under Battery state of charge sensor, select the sensor that reports how full the battery is in percent.",
+    capacity_kwh: "Under Battery capacity, choose Enter manually and enter the total usable capacity in kWh.",
 };
 const ENERGY_PROBLEMS = {
     missing: "Set up the Electricity section in Home Assistant Energy. Add grid import and any solar, grid export and battery meters you use.",
     incomplete: "The electricity balance is incomplete or unsupported. Check meter selections and units. Include grid export when solar or batteries are present. Use up to 16 meter channels.",
-    ready: "Complete the missing Home Assistant Energy settings.",
 };
 
 /** Reuse the official My link when the app cannot see the host Home Assistant. */
@@ -50,7 +49,10 @@ function missingBatteryFields(battery, entities) {
 function missingEnergyFields(hints, entities) {
     const batteries = hints.batteries.flatMap(battery => missingBatteryFields(battery, entities));
     if (hints.energy_status === "ready" && hints.grid_power_entities?.length === 0) {
-        return [{name: "Electricity grid", fields: ["Net grid power sensor"]}, ...batteries];
+        return [{
+            name: "Electricity grid",
+            fields: ["Select the net grid power sensor that measures live import and export in W or kW."],
+        }, ...batteries];
     }
     return batteries;
 }
@@ -58,27 +60,44 @@ function missingEnergyFields(hints, entities) {
 /** Render the fields reported for one source and link to its editor when available. */
 function energySourceItem(source, directEditor) {
     const item = document.createElement("li");
-    const label = document.createElement(directEditor && source.battery ? "a" : "strong");
+    const label = document.createElement("strong");
     label.textContent = source.name;
-    if (label instanceof HTMLAnchorElement) {
-        label.href = `${ENERGY_SETTINGS}/electricity/battery/${encodeURIComponent(source.battery)}`;
-        label.target = "_blank";
-        label.rel = "noopener noreferrer";
-    }
-    item.append(label, `: ${source.fields.join(", ")}`);
+    item.append(label);
+    if (directEditor && source.battery) item.append(" ", batteryEditorLink(source));
+    const instructions = document.createElement("ul");
+    instructions.replaceChildren(...source.fields.map(text => {
+        const instruction = document.createElement("li");
+        instruction.textContent = text;
+        return instruction;
+    }));
+    item.append(instructions);
     return item;
 }
 
+function batteryEditorLink(source) {
+    const link = document.createElement("a");
+    link.textContent = "Edit battery";
+    link.setAttribute("aria-label", `Edit battery: ${source.name}`);
+    link.href = `${ENERGY_SETTINGS}/electricity/battery/${encodeURIComponent(source.battery)}`;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+}
+
 /** Keep the same Energy settings and refresh controls for every report. */
-function renderEnergySetupHelp(panel, missing, version) {
+function renderEnergySetupHelp(panel, missing, version, balanceProblem) {
     const directEditor = supportsBatteryEditor(version);
-    const sourceList = panel.querySelector("ul");
+    const sourceList = panel.querySelector("#energy-setup-fields");
     sourceList.replaceChildren(...missing.map(source => energySourceItem(source, directEditor)));
     sourceList.hidden = !missing.length;
-    panel.querySelector("a[id]").href = version ? ENERGY_SETTINGS : MY_ENERGY_SETTINGS;
-    panel.querySelector("p").textContent = missing.some(source => source.battery)
-        ? "Review the listed batteries under Home battery storage. Save in Home Assistant, then refresh here."
-        : "Save your Energy settings in Home Assistant, then refresh here.";
+    panel.querySelector("#energy-setup-link").href = version ? ENERGY_SETTINGS : MY_ENERGY_SETTINGS;
+    const balance = panel.querySelector("#energy-setup-balance");
+    balance.textContent = balanceProblem ?? "";
+    balance.hidden = !balanceProblem;
+    const instructions = panel.querySelector("#energy-setup-directions");
+    instructions.textContent = missing.some(source => source.battery) && !directEditor
+        ? "Complete the fields below. Edit each listed battery under Home battery storage."
+        : "Complete the required settings in Home Assistant.";
     panel.hidden = false;
 }
 
@@ -88,6 +107,6 @@ export function showEnergySetupHelp(panel, catalogue, ingress) {
     const {energy_status: energyStatus} = suggestions;
     const missing = missingEnergyFields(suggestions, entities);
     if (energyStatus === "ready" && !missing.length) return null;
-    renderEnergySetupHelp(panel, missing, homeAssistantVersion(ingress));
-    return ENERGY_PROBLEMS[energyStatus];
+    renderEnergySetupHelp(panel, missing, homeAssistantVersion(ingress), ENERGY_PROBLEMS[energyStatus]);
+    return "Installation is waiting for your Home Assistant Energy settings.";
 }

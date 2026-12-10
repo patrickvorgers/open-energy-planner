@@ -34,7 +34,7 @@ def _open_energy_help(app_page, version):
         }});"""
     )
     page.reload()
-    return page.get_by_role("region", name="Home Assistant Energy settings")
+    return page.get_by_role("region", name="Complete your Energy settings")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -48,7 +48,8 @@ def test_energy_setup_uses_general_link_without_a_known_battery_editor(
     """Old and unidentified hosts can still open the Energy settings page."""
     help_panel = _open_energy_help(app_page, version)
     expect(help_panel.get_by_role("link")).to_have_attribute("href", destination)
-    expect(help_panel.get_by_role("listitem").get_by_role("link")).to_have_count(0)
+    expect(help_panel.get_by_role("link", name="Edit battery", exact=False)).to_have_count(0)
+    expect(help_panel).to_contain_text("Edit each listed battery under Home battery storage")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -56,21 +57,26 @@ def test_energy_setup_opens_the_selected_battery_without_leaving_setup(app_page)
     """The supported editor opens the chosen entry in a second tab."""
     page, _ = app_page
     help_panel = _open_energy_help(app_page, "2026.12.1")
-    expect(help_panel.get_by_role("listitem")).to_have_text(
+    sources = help_panel.locator("#energy-setup-fields > li")
+    expect(sources).to_have_count(3)
+    expect(sources.nth(0)).to_contain_text("measures live import and export in W or kW")
+    workshop = sources.filter(has_text="Workshop battery")
+    expect(workshop.get_by_role("listitem")).to_have_text(
         [
-            "Electricity grid: Net grid power sensor",
-            (
-                "Workshop battery: Battery state of charge sensor (%), "
-                "Battery capacity (enter usable kWh manually)"
-            ),
-            "Garage battery: Battery power",
+            "Under Battery state of charge sensor, select the sensor that reports how full the battery is in percent.",
+            "Under Battery capacity, choose Enter manually and enter the total usable capacity in kWh.",
         ]
     )
+    expect(sources.filter(has_text="Garage battery")).to_contain_text(
+        "measures live charging and discharging power in W or kW"
+    )
+    expect(help_panel).to_contain_text("Save your changes in Home Assistant. Return to this tab")
+    expect(help_panel.get_by_role("button", name="Refresh Home Assistant data")).to_be_enabled()
     expect(
         help_panel.get_by_role("link", name="Open Home Assistant Energy settings")
     ).to_have_attribute("href", "/config/energy")
     for name, meter in (("Workshop battery", "discharge0"), ("Garage battery", "discharge1")):
-        expect(help_panel.get_by_role("link", name=name)).to_have_attribute(
+        expect(help_panel.get_by_role("link", name=f"Edit battery: {name}")).to_have_attribute(
             "href", f"/config/energy/electricity/battery/sensor.{meter}"
         )
     help_panel.screenshot(path=f"results/ci/energy-setup-{page.viewport_size['width']}.png")
@@ -79,7 +85,7 @@ def test_energy_setup_opens_the_selected_battery_without_leaving_setup(app_page)
         lambda route: route.fulfill(body="Home Assistant battery settings"),
     )
     with page.expect_popup() as new_tab:
-        help_panel.get_by_role("link", name="Garage battery").click()
+        help_panel.get_by_role("link", name="Edit battery: Garage battery").click()
     battery_page = new_tab.value
     battery_page.wait_for_url("**/config/energy/electricity/battery/sensor.discharge1")
     expect(help_panel).to_be_visible()

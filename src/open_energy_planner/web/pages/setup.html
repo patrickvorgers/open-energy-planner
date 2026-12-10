@@ -22,13 +22,20 @@
                 ><button>Connect</button>
             </form>
             <p id="status" role="status" aria-label="Installation status" aria-live="polite"></p>
-            <section id="energy-setup-help" class="chart-card" aria-label="Home Assistant Energy settings" hidden>
-                <ul id="energy-setup-fields" hidden></ul>
-                <p id="energy-setup-directions"></p>
-                <div class="settings-actions">
-                    <a id="energy-setup-link" href="https://my.home-assistant.io/redirect/config_energy/" target="_blank" rel="noopener noreferrer">Open Home Assistant Energy settings</a>
-                    <button id="energy-setup-refresh" type="button" class="secondary">Refresh Home Assistant data</button>
-                </div>
+            <section id="energy-setup-help" class="chart-card" aria-labelledby="energy-setup-heading" hidden>
+                <h2 id="energy-setup-heading">Complete your Energy settings</h2>
+                <ol class="energy-setup-steps">
+                    <li><a id="energy-setup-link" href="https://my.home-assistant.io/redirect/config_energy/" target="_blank" rel="noopener noreferrer">Open Home Assistant Energy settings</a>.</li>
+                    <li>
+                        <strong id="energy-setup-directions"></strong>
+                        <p id="energy-setup-balance" hidden></p>
+                        <ul id="energy-setup-fields" hidden></ul>
+                    </li>
+                    <li>
+                        Save your changes in Home Assistant. Return to this tab and refresh the setup.
+                        <div class="settings-actions"><button id="energy-setup-refresh" type="button" class="secondary">Refresh Home Assistant data</button></div>
+                    </li>
+                </ol>
             </section>
 
 

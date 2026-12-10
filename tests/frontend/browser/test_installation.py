@@ -1162,9 +1162,11 @@ def test_missing_energy_capacity_directs_user_to_home_assistant(app_page):
     assert response.ok
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    help_panel = page.get_by_role("region", name="Home Assistant Energy settings")
-    expect(help_panel.get_by_role("listitem")).to_have_text(
-        "discharge0: Battery capacity (enter usable kWh manually)"
+    help_panel = page.get_by_role("region", name="Complete your Energy settings")
+    instruction = help_panel.locator("#energy-setup-fields > li")
+    expect(instruction).to_contain_text("discharge0")
+    expect(instruction).to_contain_text(
+        "choose Enter manually and enter the total usable capacity in kWh"
     )
     expect(help_panel.get_by_role("link")).to_have_attribute(
         "href", "https://my.home-assistant.io/redirect/config_energy/"
@@ -1702,8 +1704,8 @@ def test_app_requires_complete_energy_dashboard_and_recovers(app_page, status):
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     message = "Add grid import" if status == "missing" else "Check meter selections and units"
-    expect(page.locator("#status")).to_contain_text(message)
-    help_panel = page.get_by_role("region", name="Home Assistant Energy settings")
+    help_panel = page.get_by_role("region", name="Complete your Energy settings")
+    expect(help_panel).to_contain_text(message)
     expect(help_panel.get_by_role("link")).to_have_attribute(
         "href", "https://my.home-assistant.io/redirect/config_energy/"
     )
