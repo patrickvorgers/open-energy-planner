@@ -1002,8 +1002,9 @@ def _register_configuration_endpoints(
     register_thermal(app, thermal, setup_catalogue, repository, live, lock)
     if live:
         live.requested_strategy = lambda: strategy.current
+        live.financial_tolerance = lambda: strategy.financial_tolerance
         live.strategy_issue = lambda: strategy.issue
-    register_strategy(app, strategy, live, lock, persist_then_install)
+    register_strategy(app, strategy, lock, persist_then_install if live is not None else None)
 
     register_solar(app, solar, live, lock, persist_then_install, snapshot, setup_catalogue)
     _register_weather_inputs(

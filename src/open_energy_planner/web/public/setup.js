@@ -1,4 +1,4 @@
-import {money, when, percentage, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
+import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
@@ -20,6 +20,8 @@ let token = "", ingressSession = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
+const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative"];
+const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
 let strategyRequestVersion = 0;
 let strategyPendingRequest = null;
@@ -28,7 +30,7 @@ let pendingSolarSources = [];
 /** Capture only persisted installation fields, including values hidden by display formatting. */
 function installationControlValues(controls) {
     return [...controls]
-        .filter(control => control.id !== "strategy" && !control.hasAttribute("data-view-control") && ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName))
+        .filter(control => !control.hasAttribute("data-strategy-setting") && !control.hasAttribute("data-view-control") && ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName))
         .map(control => [
             control.id || control.name || control.dataset.field || "",
             control.type,
@@ -52,9 +54,9 @@ const installationValues = () => [
 /** Imported Energy members need confirmation even when their prefilled controls have not changed. */
 const installationDirty = () => installationReady && (pendingSolarSources.length > 0 || JSON.stringify(installationValues()) !== installationBaseline);
 // Keep category snapshots precise so pending navigation consent cannot discard a newer draft.
-const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", save: "save", discard: "discard-installation", status: "installation-save-state", canSave: () => step === 5 ? priceSettings.dirty : step === 4 ? requestedStrategy !== null && $("strategy").value !== requestedStrategy : !layout.wizard || step === 3, read: () => [
+const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", save: "save", discard: "discard-installation", status: "installation-save-state", canSave: () => step === 5 ? priceSettings.dirty : step === 4 ? hasEditedStrategy() : !layout.wizard || step === 3, read: () => [
     ...(installationDirty() ? [["installation", installationValues(), pendingSolarSources]] : []),
-    ...(requestedStrategy !== null && $("strategy").value !== requestedStrategy ? [["strategy", $("strategy").value]] : []),
+    ...(hasEditedStrategy() ? [["strategy", strategyValues()]] : []),
     ...(priceSettings.dirty ? [["price-sources", priceSettings.values]] : []),
 ]});
 const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); });
@@ -1228,7 +1230,7 @@ function discardPreferenceDraft() {
         return true;
     }
     if (step === 4) {
-        $("strategy").value = requestedStrategy;
+        setStrategyValues(requestedStrategy);
         layout.editing = false;
         saveState.update("Planning strategy edits cancelled. Installation draft retained.");
         layout.sync();
@@ -1247,7 +1249,7 @@ async function refreshInstallation(discard) {
     }
     await saveState.refresh(() => load(!discard, discard), {discard});
     for (const id of ["grid", "export-energy", "grid-invert"]) $(id).disabled = true;
-    $("strategy").disabled = requestedStrategy === null;
+    setStrategyAvailability(requestedStrategy === null);
     showStep(step);
 }
 $("reload").onclick = () => refreshInstallation(false);
@@ -1295,9 +1297,15 @@ function acceptSavedInstallation(result) {
 /** Validate the selected area before taking ownership of the draft and its saved versions. */
 function canSaveSettings() {
     if (busy || !layout.editing) return false;
-    if (step === 4 || step === 5) return true;
-    if (layout.wizard && step !== 3) return false;
-    return validateVisible(0);
+    if (step === 5) return true;
+    if (!strategyDraftCanSave()) return false;
+    if (step === 4) return true;
+    return (!layout.wizard || step === 3) && validateVisible(0);
+}
+
+/** Unchanged planning preferences do not require revalidating their fields. */
+function strategyDraftCanSave() {
+    return !hasEditedStrategy() || validStrategyDraft();
 }
 
 /** Confirm the section that was saved while keeping other independent drafts in the editor. */
@@ -1324,20 +1332,67 @@ async function savePricePreferences() {
     } finally { refreshPriceSources(); }
 }
 
-/** Compare the draft strategy with its last confirmed server value. */
-function hasEditedStrategy() {
-    return requestedStrategy !== null && $("strategy").value !== requestedStrategy;
+/** Store draft text so an empty input remains distinct from zero. */
+function strategyValues() {
+    return [
+        $("strategy").value,
+        $("strategy-absolute").value,
+        $("strategy-relative").dataset.precisePercentage,
+        $("strategy-confirm-tolerance").checked,
+    ];
 }
 
-/** Submit an edited preference using its last confirmed compare-and-set baseline. */
+function setStrategyValues(values) {
+    $("strategy").value = values?.[0] ?? "";
+    $("strategy-absolute").value = values?.[1] ?? "";
+    setRelativeTolerance(values?.[2]);
+    $("strategy-confirm-tolerance").checked = false;
+}
+
+function setStrategyAvailability(unavailable) {
+    for (const id of [...strategyControlIds, "strategy-confirm-tolerance"]) {
+        layout.controls.set($(id), unavailable);
+    }
+}
+
+function hasEditedStrategy() {
+    return requestedStrategy !== null
+        && strategyValues().some((value, index) => value !== requestedStrategy[index]);
+}
+
+function toleranceValues(values) {
+    return {absolute: Number(values[1]), relative_percent: Number(values[2])};
+}
+
+function validStrategyDraft() {
+    const invalid = strategyControlIds.slice(1).map($).find(input => !input.validity.valid);
+    if (!invalid) return true;
+    if (step !== 4) {
+        showStep(4);
+        layout.editing = true;
+        layout.sync();
+    }
+    $("strategy-advanced").open = true;
+    invalid.reportValidity();
+    return false;
+}
+
+/** Submit both tolerances and the goal against the same saved baseline. */
 async function saveEditedStrategy() {
-    await api("/v1/strategy", "PUT", {strategy: $("strategy").value, expected_strategy: requestedStrategy});
-    await loadStrategy();
+    const draft = strategyValues(), baseline = requestedStrategy;
+    const body = {strategy: draft[0], expected_strategy: baseline[0]};
+    if (draft[3] || draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
+        body.financial_tolerance = toleranceValues(draft);
+        body.expected_financial_tolerance = toleranceValues(baseline);
+    }
+    const saved = await api("/v1/strategy", "PUT", body);
+    applyStrategyRead(saved, true, draft, baseline);
 }
 
 $("save").onclick = async () => {
     if (!canSaveSettings()) return;
     ++configurationGeneration;
+    ++strategyRequestVersion;
     busy = true;
     saveState.begin();
     layout.sync();
@@ -1360,7 +1415,7 @@ $("save").onclick = async () => {
     } finally {
         busy = false;
         saveState.end();
-        $("strategy").disabled = requestedStrategy === null;
+        setStrategyAvailability(requestedStrategy === null);
         showStep(step);
     }
 };
@@ -1383,30 +1438,35 @@ initializeIngress();
 
 /** Load the independent preference without delaying installation rendering or reporting aborted reads. */
 async function refreshStrategy(updateChoice = false, signal) {
-    // Background reads must yield to the active save or reload's preference baseline.
+    // A save owns its preference baseline even when pairing triggers an explicit reload.
+    if (busy) return;
     if (!updateChoice && (saveState.busy || strategyPendingRequest)) return;
     const pending = loadStrategy(updateChoice, signal);
     const requestVersion = strategyRequestVersion;
     try { await pending; }
     catch {
         if (signal?.aborted || requestVersion !== strategyRequestVersion) return;
-        if (updateChoice) {
-            // A failed explicit reload cannot certify the old compare-and-set baseline.
-            requestedStrategy = null;
-            $("strategy").value = "";
-            layout.controls.set($("strategy"), true);
-            $("strategy").disabled = true;
-            layout.sync();
-        }
-        $("strategy-settings").hidden = false;
-        $("installation-save-bar").hidden = false;
-        $("strategy-status").textContent = "Strategy settings unavailable. Retrying automatically.";
+        showStrategyReadFailure(updateChoice);
     }
+}
+
+/** Show the unavailable state and invalidate a baseline only when an explicit reload fails. */
+function showStrategyReadFailure(updateChoice) {
+    if (updateChoice) {
+        requestedStrategy = null;
+        setStrategyValues(null);
+        $("strategy-confirm-tolerance").closest("label").hidden = true;
+        setStrategyAvailability(true);
+        layout.sync();
+    }
+    $("strategy-settings").hidden = false;
+    $("installation-save-bar").hidden = false;
+    $("strategy-status").textContent = "Strategy settings unavailable. Retrying automatically.";
 }
 /** Synchronize saved intent only on initial load, explicit reload or successful save. */
 async function loadStrategy(updateChoice = true, signal) {
     const requestVersion = ++strategyRequestVersion;
-    const selected = $("strategy").value, baseline = requestedStrategy;
+    const selected = strategyValues(), baseline = requestedStrategy;
     const pending = api("/v1/strategy", "GET", undefined, signal);
     strategyPendingRequest = pending;
     let state;
@@ -1421,19 +1481,22 @@ async function loadStrategy(updateChoice = true, signal) {
 
 /** Apply a current strategy response without taking ownership from an intervening edit. */
 function applyStrategyRead(state, updateChoice, selected, baseline) {
-    const stillOwnsChoice = selected === $("strategy").value && baseline === requestedStrategy;
+    const stillOwnsChoice = baseline === requestedStrategy
+        && strategyValues().every((value, index) => value === selected[index]);
     if (requestedStrategy === null || (updateChoice && stillOwnsChoice)) {
-        requestedStrategy = state.requested;
-        $("strategy").value = state.requested;
+        const {absolute, relative_percent} = state.financial_tolerance;
+        setStrategyValues([state.requested, absolute, relative_percent]);
+        requestedStrategy = strategyValues();
     }
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
-    layout.controls.set($("strategy"), false);
-    if (!saveState.busy) $("strategy").disabled = false;
+    setStrategyAvailability(false);
+    $("strategy-confirm-tolerance").closest("label").hidden = !state.issue;
+    if (!state.issue) $("strategy-confirm-tolerance").checked = false;
     if (!saveState.ready) saveState.loaded();
     saveState.update();
     layout.sync();
     $("strategy-status").textContent = state.issue
-        ? "Strategy settings could not be read. Save a supported choice to restore planning."
+        ? "Planning strategy settings could not be read. To replace unreadable cost tolerances, confirm the values under Advanced and save."
         : "";
 }

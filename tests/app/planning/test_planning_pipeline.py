@@ -16,6 +16,7 @@ from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
 from open_energy_planner.optimization.domain import (
     Costs,
+    FinancialTolerance,
     SolveOptions,
     SolvePhase,
     SolveProgress,
@@ -56,6 +57,11 @@ def test_frozen_snapshot_has_stable_hash_and_no_mutable_collections():
     record = snapshot.record()
     record["problem"]["batteries"][0]["battery"]["initial_kwh"] = 0.5
     assert snapshot.digest == before
+    assert "financial_tolerance" not in snapshot.record()
+    changed = replace(snapshot, financial_tolerance=FinancialTolerance(0.75, 1))
+    assert changed.record()["financial_tolerance"] == {"absolute": 0.75, "relative_percent": 1.0}
+    assert changed.digest != before
+    assert changed.current_at(NOW) == snapshot.current_at(NOW) is True
     assert len(snapshot.problem.intervals) == 192
     assert sum(interval.duration_h for interval in snapshot.problem.intervals) == 48
 
@@ -562,7 +568,7 @@ def test_native_worker_deadline_does_not_prevent_a_later_successful_worker():
     asyncio.run(scenario())
 
 
-def pause_at_solver_phase(payload, sender, budget, strategy):
+def pause_at_solver_phase(payload, sender, options):
     """Use a real native solve in a spawned child, paused just after its requested phase report."""
     from time import sleep
 
@@ -577,7 +583,7 @@ def pause_at_solver_phase(payload, sender, budget, strategy):
             sleep(30)
 
     solver = HighsSolver(observe_progress=report)
-    sender.send(solver.solve(problem, SolveOptions(budget, strategy)))
+    sender.send(solver.solve(problem, options))
     sender.close()
 
 
@@ -609,7 +615,7 @@ def test_worker_returns_final_result_without_progress_observer():
     """Drain phase reports even when the caller only wants the solver result."""
     from open_energy_planner.optimization.adapters.process.worker import run_child, solve_in_child
 
-    result = run_child(solve_in_child, capture(NOW).problem, 15, 10)
+    result = run_child(solve_in_child, capture(NOW).problem, 15, SolveOptions(10))
     assert result.status == Status.OPTIMAL
     assert result.plan is not None
 
@@ -786,11 +792,11 @@ def test_default_worker_passes_two_minute_budget_with_process_overhead(monkeypat
 
     expected_result = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 120, None)
 
-    def bounded_child(target, problem, timeout_s, solver_time_limit_s, strategy, *, on_progress):
+    def bounded_child(target, problem, timeout_s, options, *, on_progress):
         """Inspect the actual child invocation at the production process boundary."""
         assert target is worker.solve_in_child
         assert timeout_s == 125
-        assert solver_time_limit_s == 120
+        assert options.time_limit_s == 120
         assert callable(on_progress)
         return expected_result
 

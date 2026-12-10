@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from math import isfinite
+from sys import float_info
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -234,6 +235,29 @@ class SolveResult:
     reserve_proof: ReserveProof | None = None
 
 
+def _validated_margin(value, maximum):
+    """Reject booleans, nonnumbers and magnitudes that cannot reach the solver."""
+    if type(value) not in (int, float) or not 0 <= value <= maximum:
+        raise ValueError("Invalid financial tolerance")
+    return float(value)
+
+
+@dataclass(frozen=True, slots=True)
+class FinancialTolerance:
+    """Allowed financial objective gap in plan currency and percent."""
+
+    absolute: float
+    relative_percent: float
+
+    def __post_init__(self):
+        """Require finite nonnegative margins and a percentage from 0 to 100."""
+        object.__setattr__(self, "absolute", _validated_margin(self.absolute, float_info.max))
+        object.__setattr__(self, "relative_percent", _validated_margin(self.relative_percent, 100))
+
+
+DEFAULT_FINANCIAL_TOLERANCE = FinancialTolerance(0.25, 0.5)
+
+
 @dataclass(frozen=True, slots=True)
 class SolveOptions:
     """Choose a strategy and bound model construction plus every native priority/financial stage by seconds."""
@@ -241,6 +265,7 @@ class SolveOptions:
     time_limit_s: float = DEFAULT_SOLVER_TIME_LIMIT_SECONDS
     strategy: Strategy = Strategy.COST
     battery_directions: tuple[tuple[int, str, int], ...] = ()
+    financial_tolerance: FinancialTolerance | None = None
 
     def __post_init__(self) -> None:
         """Require positive finite seconds and coerce strategy through Strategy. Unknown values raise ValueError."""
