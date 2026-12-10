@@ -26,8 +26,42 @@ from open_energy_planner.runtime.diagnostics.solver_replay import (
     FailedSolveCapture,
     ReplayInput,
     read_capture,
+    replay,
 )
 from tests.app.planning.test_ev_fallback import snapshot
+
+
+def test_replay_dispatches_the_tolerance_restored_for_each_lane(monkeypatch, tmp_path):
+    """Use each capture lane's own limit and tolerance when dispatching a replay."""
+    problem = snapshot().problem
+    base = uncontrolled_snapshot(snapshot()).problem
+    inputs = ReplayInput(
+        problem, SolveOptions(120, financial_tolerance=FinancialTolerance(0.7, 0.9)), 125
+    )
+    alternative = ReplayInput(
+        base, SolveOptions(30, financial_tolerance=FinancialTolerance(0.1, 0.2)), 35
+    )
+    result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+    (tmp_path / CAPTURE_ARM).touch()
+    FailedSolveCapture(tmp_path).store(
+        (problem, inputs.options, inputs.timeout_s),
+        result,
+        base=(base, alternative.options, alternative.timeout_s),
+        base_reason=result.stop_reason,
+    )
+    dispatched = []
+
+    async def solve(_solver, problem, **options):
+        dispatched.append((problem, options["financial_tolerance"]))
+        return result
+
+    monkeypatch.setattr(ProcessSolver, "solve", solve)
+    for lane in read_capture(tmp_path / CAPTURE_FILE):
+        assert asyncio.run(replay(lane)) == result
+    assert dispatched == [
+        (problem, inputs.options.financial_tolerance),
+        (base, alternative.options.financial_tolerance),
+    ]
 
 
 def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(monkeypatch, tmp_path):

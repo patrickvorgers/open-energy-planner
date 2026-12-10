@@ -1298,15 +1298,18 @@ async function savePricePreferences() {
 
 /** Store draft text so an empty input remains distinct from zero. */
 function strategyValues() {
-    return strategyControlIds.map(id => $(id).value);
+    return [...strategyControlIds.map(id => $(id).value), $("strategy-confirm-tolerance").checked];
 }
 
 function setStrategyValues(values) {
     strategyControlIds.forEach((id, index) => { $(id).value = values?.[index] ?? ""; });
+    $("strategy-confirm-tolerance").checked = false;
 }
 
 function setStrategyAvailability(unavailable) {
-    for (const id of strategyControlIds) layout.controls.set($(id), unavailable);
+    for (const id of [...strategyControlIds, "strategy-confirm-tolerance"]) {
+        layout.controls.set($(id), unavailable);
+    }
 }
 
 function hasEditedStrategy() {
@@ -1335,19 +1338,18 @@ function validStrategyDraft() {
 async function saveEditedStrategy() {
     const draft = strategyValues(), baseline = requestedStrategy;
     const body = {strategy: draft[0], expected_strategy: baseline[0]};
-    if (draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
+    if (draft[3] || draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
         body.financial_tolerance = toleranceValues(draft);
         body.expected_financial_tolerance = toleranceValues(baseline);
     }
     const saved = await api("/v1/strategy", "PUT", body);
-    // A read started before this save cannot overwrite its confirmed baseline.
-    ++strategyRequestVersion;
     applyStrategyRead(saved, true, draft, baseline);
 }
 
 $("save").onclick = async () => {
     if (!canSaveSettings()) return;
     ++configurationGeneration;
+    ++strategyRequestVersion;
     busy = true;
     saveState.begin();
     layout.sync();
@@ -1393,8 +1395,8 @@ initializeIngress();
 
 /** Load the independent preference without delaying installation rendering or reporting aborted reads. */
 async function refreshStrategy(updateChoice = false, signal) {
-    // Background reads must yield to the active save or reload's preference baseline.
-    if (!updateChoice && (saveState.busy || strategyPendingRequest)) return;
+    // A save owns its preference baseline even when pairing triggers an explicit reload.
+    if (busy || (!updateChoice && (saveState.busy || strategyPendingRequest))) return;
     const pending = loadStrategy(updateChoice, signal);
     const requestVersion = strategyRequestVersion;
     try { await pending; }
@@ -1404,6 +1406,7 @@ async function refreshStrategy(updateChoice = false, signal) {
             // A failed explicit reload cannot certify the old compare-and-set baseline.
             requestedStrategy = null;
             setStrategyValues(null);
+            $("strategy-confirm-tolerance").closest("label").hidden = true;
             setStrategyAvailability(true);
             layout.sync();
         }
@@ -1440,10 +1443,12 @@ function applyStrategyRead(state, updateChoice, selected, baseline) {
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
     setStrategyAvailability(false);
+    $("strategy-confirm-tolerance").closest("label").hidden = !state.issue;
+    if (!state.issue) $("strategy-confirm-tolerance").checked = false;
     if (!saveState.ready) saveState.loaded();
     saveState.update();
     layout.sync();
     $("strategy-status").textContent = state.issue
-        ? "Strategy settings could not be read. Save a supported choice to restore planning."
+        ? "Planning strategy settings could not be read. To replace unreadable cost tolerances, confirm the values under Advanced and save."
         : "";
 }

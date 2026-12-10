@@ -126,7 +126,7 @@ For example, with these defaults and a plan in euros:
 | €0 | €0.25 |
 | −€100 (net revenue) | €0.50 |
 
-The tolerances apply after the planner proves higher-priority goals. Larger values can let the financial search finish sooner. Set both to zero to ask for a provably best financial result within the existing time limit. Saved changes apply from the next calculation.
+The tolerances apply after the planner proves higher-priority goals. Larger values can let the financial search finish sooner. Set both to zero to ask for a provably best financial result within the existing time limit. Saved changes apply from the next calculation. If the saved tolerances cannot be read, open **Advanced**, confirm **Replace saved cost tolerances with these values**, and save. You can confirm the displayed defaults as they are.
 
 [![Saved optimization goal and its explanation in Installation settings.](../assets/optimization-goal.png)](../assets/optimization-goal.png)
 

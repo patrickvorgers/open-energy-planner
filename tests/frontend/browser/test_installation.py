@@ -2391,6 +2391,98 @@ def test_strategy_reload_owns_baseline_during_inflight_price_poll(app_page, acti
     _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal)
 
 
+def test_pairing_reload_during_strategy_save_keeps_the_committed_choice(app_page):
+    """The explicit reload after pairing must yield the preference baseline to the PUT."""
+    page, url = app_page
+    page.clock.install()
+    page.route(
+        "**/v1/pairing",
+        lambda route: route.fulfill(
+            json={
+                "supervisor_managed": False,
+                "paired": False,
+                "pending": [
+                    {"name": "Test Home Assistant", "verification": "123456", "request_id": "test"}
+                ],
+            }
+        ),
+    )
+    approve = []
+    page.route("**/v1/pairing/approve", lambda route: approve.append(route))
+    page.goto(url + "/setup")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    with page.expect_request("**/v1/pairing/approve"):
+        page.get_by_role("button", name="Pair this Home Assistant", exact=True).click()
+    edit_strategy(page)
+    page.get_by_label("Optimization goal", exact=True).select_option("minimize consumption")
+    baseline = page.request.get(
+        url + "/v1/strategy", headers={"Authorization": f"Bearer {TOKEN}"}
+    ).json()
+    pending = []
+
+    def preference(route):
+        if route.request.method == "PUT":
+            pending.append((route, route.fetch()))
+        else:
+            route.fulfill(json=baseline)
+
+    page.route("**/v1/strategy", preference)
+    page.route("**/v1/setup?refresh=1", lambda route: route.fulfill(json=read_settings(page, url)))
+    page.get_by_role("button", name="Save planning strategy", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("Saving changes")
+    with page.expect_request(lambda request: request.url.endswith("/v1/prices")):
+        approve[0].fulfill(json={})
+    route, response = pending[0]
+    assert response.ok
+    route.fulfill(response=response)
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    expect(page.locator("#strategy")).to_have_value("minimize consumption")
+
+
+def test_unreadable_saved_tolerances_can_be_replaced_with_displayed_values(app_page):
+    """Require explicit replacement even when the displayed fallback values are kept."""
+    page, url = app_page
+    page.route(
+        "**/v1/strategy",
+        lambda route: (
+            route.fulfill(
+                json={
+                    "requested": "minimize cost",
+                    "issue": "strategy_configuration_unreadable",
+                    "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                }
+            )
+            if route.request.method == "GET"
+            else route.continue_()
+        ),
+    )
+    page.goto(url + "/setup")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    edit_strategy(page)
+    expect(page.locator("#strategy-status")).to_contain_text("confirm the values under Advanced")
+    page.get_by_text("Advanced", exact=True).click()
+    confirmation = page.get_by_label("Replace saved cost tolerances with these values")
+    expect(confirmation).not_to_be_checked()
+    confirmation.check()
+    with page.expect_request(
+        lambda request: request.url.endswith("/v1/strategy") and request.method == "PUT"
+    ) as saved:
+        page.get_by_role("button", name="Save planning strategy", exact=True).click()
+    draft = saved.value.post_data_json
+    assert (
+        draft["financial_tolerance"]
+        == draft["expected_financial_tolerance"]
+        == {
+            "absolute": 0.25,
+            "relative_percent": 0.5,
+        }
+    )
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    expect(page.locator("#strategy-status")).to_be_empty()
+
+
 def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     """An Energy-discovery retry during a real strategy save must preserve its confirmed baseline and next CAS write."""
     page, url = app_page
