@@ -109,7 +109,7 @@
 /* Installation topology uses the same device icons and tokens as the surrounding editor. */
 #installation-diagram { margin-top: 16px; }
 #installation-diagram h2 { margin-top: 0; }
-.installation-diagram-board { position:relative; isolation:isolate; display:grid; gap:0; margin-top:16px; padding:0 16px; }
+.installation-diagram-board { position:relative; isolation:isolate; display:grid; gap:0; margin-top:16px; padding:0 clamp(16px, var(--installation-diagram-rail-space, 16px), 12%); }
 .installation-diagram-board > svg { position:absolute; inset:0; width:100%; height:100%; z-index:-1; }
 .installation-diagram-board > svg path { fill:none; stroke:var(--oep-muted); vector-effect:non-scaling-stroke; }
 .installation-diagram-board > svg .installation-diagram-ac-wire,

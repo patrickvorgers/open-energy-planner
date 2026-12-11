@@ -2861,7 +2861,13 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
     expect(panel.get_by_text("Conflicting inverter settings", exact=True)).to_have_count(2)
     paths = panel.locator(".installation-diagram-solar-wire")
     expect(paths).to_have_count(2)
-    assert paths.evaluate_all(
+
+    assert _solar_wires_are_distinct(paths)
+
+
+def _solar_wires_are_distinct(paths):
+    """Compare the orthogonal SVG segments from independently wired solar cards."""
+    return paths.evaluate_all(
         """paths => {
             const segments = path => {
                 const [start, ...commands] = path.getAttribute("d").split(" ");
@@ -2875,13 +2881,30 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
                     return segment;
                 });
             };
-            const [first, second] = paths.map(segments);
-            return !first.some(([axis, fixed, start, end]) =>
-                second.some(([otherAxis, otherFixed, otherStart, otherEnd]) =>
+            const routes = paths.map(segments);
+            return routes.every((route, index) => !route.some(([axis, fixed, start, end]) =>
+                routes.slice(index + 1).flat().some(([otherAxis, otherFixed, otherStart, otherEnd]) =>
                     axis === otherAxis && Math.abs(fixed - otherFixed) < 0.5 &&
                     Math.min(Math.max(start, end), Math.max(otherStart, otherEnd)) -
                         Math.max(Math.min(start, end), Math.min(otherStart, otherEnd)) > 1
                 )
-            );
+            ));
         }"""
     )
+
+
+def test_installation_diagram_keeps_distinct_hybrid_inverter_rails(app_page):
+    """Keep distinct DC buses separate when several hybrid inverters share a side."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "solar", 5)
+    connect(page)
+    grid(page)
+    for index in range(5):
+        _configure_shared_solar_inverter(page, index, f"inverter-{index}", index < 4, "3")
+    page.get_by_role("button", name="Connection", exact=True).click()
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.locator(".installation-diagram-converter")).to_have_count(4)
+    paths = panel.locator(".installation-diagram-solar-wire")
+    expect(paths).to_have_count(5)
+    assert _solar_wires_are_distinct(paths)

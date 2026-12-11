@@ -309,7 +309,7 @@ function wire(svg, path, direction) {
 }
 
 /** Connect a source to its AC or DC endpoint using geometry relative to the board. */
-function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource}, location, index) {
+function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, dcSpacing, dcCount}, location, index) {
     const {node, target} = location;
     const ac = target === grid;
     const start = bounds(node);
@@ -325,11 +325,12 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource},
             : `M${start.center},${start.bottom} V${start.bottom + 9} H3 V${junction}`;
         path = `${entry} H${destination.center} V${destination.top - 1}`;
     } else {
-        const gutter = 6 + index % 3 * 3;
+        const gutter = 6 + index * dcSpacing;
         const left = destination.left < boardWidth / 2;
         const rail = left ? gutter : boardWidth - gutter;
         const targetX = left ? destination.left - 1 : destination.right + 1;
-        path = `M${start.center},${start.bottom} V${start.bottom + 5} H${rail} V${destination.top + 16} H${targetX}`;
+        const offset = index / dcCount;
+        path = `M${start.center},${start.bottom} V${start.bottom + 4 + 4 * offset} H${rail} V${destination.top + 9 + 24 * offset} H${targetX}`;
     }
     const line = wire(svg, path, true);
     line.setAttribute("marker-end", "url(#installation-diagram-arrow)");
@@ -413,6 +414,10 @@ function unresolvedBatteries(batteries, navigate) {
 function drawWires(board, svg, grid, branches, sources) {
     svg.replaceChildren();
     addArrowMarker(svg);
+    const connected = sources.filter(({target}) => target);
+    const dcCount = connected.filter(({target}) => target !== grid).length;
+    board.style.setProperty("--installation-diagram-rail-space", `${3 * dcCount + 4}px`);
+    const dcSpacing = (parseFloat(getComputedStyle(board).paddingLeft) - 7) / Math.max(3, dcCount - 1);
     const boardRect = board.getBoundingClientRect();
     const bounds = node => {
         const rect = node.getBoundingClientRect();
@@ -425,8 +430,11 @@ function drawWires(board, svg, grid, branches, sources) {
     drawAcBus(boardRect.width, svg, bounds(grid), branches, bounds);
     branches.forEach(branch => drawBatteryBus(svg, branch, bounds));
     const maximumBottom = Math.max(...sources.map(({node}) => bounds(node).bottom));
-    const solarGeometry = {boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1};
-    sources.filter(({target}) => target).forEach((source, index) => solarWire(svg, solarGeometry, source, index));
+    const solarGeometry = {
+        boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1, dcSpacing, dcCount,
+    };
+    let dcIndex = 0;
+    connected.forEach(source => solarWire(svg, solarGeometry, source, source.target === grid ? 0 : dcIndex++));
 }
 
 /** Connect each source card to its physical AC or hybrid DC destination. */
