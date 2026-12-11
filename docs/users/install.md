@@ -148,6 +148,12 @@ An in-place update retains the existing integration entry, virtual devices and
 planner data. Keep independent automatic updates off so the two components stay
 on the same release.
 
+These steps apply to the planner installed from the public app repository. An
+administrator-managed app can have a separate Supervisor identity and update
+channel. Use its original update channel and keep only one planner connected to
+the database. Check [what to back up](data-storage.md#understand-what-is-retained)
+before switching channels.
+
 If the Marketplace version is missing or GitHub sign-in fails, see the Home
 Assistant [Marketplace guide](https://www.home-assistant.io/integrations/marketplace/).
 For missing app packages, confirm a stable release has finished publication and

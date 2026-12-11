@@ -3,7 +3,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.helpers import TOKEN, discover, edit_strategy
 
 MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
 
@@ -90,3 +90,45 @@ def test_energy_setup_opens_the_selected_battery_without_leaving_setup(app_page)
     battery_page.wait_for_url("**/config/energy/electricity/battery/sensor.discharge1")
     expect(help_panel).to_be_visible()
     battery_page.close()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_setup_shows_refresh_failure_and_allows_retry(app_page):
+    """A failed refresh leaves Energy help and an actionable status visible."""
+    page, url = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    refresh = panel.get_by_role("button", name="Refresh Home Assistant data")
+    refresh_route = "**/v1/setup?refresh=1"
+    page.route(refresh_route, lambda route: route.fulfill(status=503, body="PRIVATE-SENTINEL"))
+    refresh.click()
+    status = page.get_by_role("status", name="Installation status")
+    expect(status).to_have_text("Could not refresh Home Assistant data. Try again.")
+    expect(refresh).to_be_enabled()
+    page.unroute(refresh_route)
+
+    with page.expect_response(lambda response: response.url.endswith("/v1/setup?refresh=1")):
+        refresh.click()
+    discover(page, url, devices=True)
+    expect(panel).to_be_hidden()
+    expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled(timeout=12000)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_setup_refresh_rechecks_readiness_with_unsaved_strategy(app_page):
+    """The recovery refresh loads Energy while keeping a separate strategy draft."""
+    page, url = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    edit_strategy(page)
+    goal = page.locator("#strategy")
+    expect(goal).to_have_value("minimize cost")
+    goal.select_option("minimize consumption")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
+
+    with page.expect_response(lambda response: response.url.endswith("/v1/setup?refresh=1")):
+        panel.get_by_role("button", name="Refresh Home Assistant data").click()
+    discover(page, url, devices=True)
+    expect(panel).to_be_hidden()
+    expect(goal).to_have_value("minimize consumption")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
+    page.get_by_role("button", name="Back to setup", exact=True).click()
+    expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled(timeout=12000)

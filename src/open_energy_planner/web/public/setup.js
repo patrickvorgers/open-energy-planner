@@ -1044,7 +1044,7 @@ async function load(refresh = false, discard = false, signal) {
     config = nextConfig;
     installationReady = false;
     // Explicit reloads settle both baselines before SaveBar unlocks or confirms a discard.
-    if (refresh || discard) await refreshStrategy(true, signal);
+    if (discard || (refresh && !saveState.dirty)) await refreshStrategy(true, signal);
     else refreshStrategy(false, signal);
     refreshPriceSources();
     applyInstallationCatalogue(config.catalogue, discard);
@@ -1240,7 +1240,24 @@ async function refreshInstallation(discard) {
     showStep(step);
 }
 $("reload").onclick = () => refreshInstallation(false);
-$("energy-setup-refresh").onclick = $("reload").onclick;
+
+/** Recheck Energy while retaining independent preference drafts and showing retry feedback. */
+async function refreshEnergySetup() {
+    if (saveState.busy) return;
+    const button = $("energy-setup-refresh");
+    const progress = "Refreshing Home Assistant data…";
+    button.disabled = true;
+    saveState.begin(progress);
+    status(progress);
+    try { await load(true); }
+    catch { status("Could not refresh Home Assistant data. Try again."); }
+    finally {
+        saveState.end();
+        button.disabled = false;
+        layout.sync();
+    }
+}
+$("energy-setup-refresh").onclick = refreshEnergySetup;
 $("discard-installation").onclick = () => refreshInstallation(true);
 $("back").onclick = () => {
     if (!busy) showStep(step - 1);
