@@ -88,9 +88,8 @@ def test_worker_does_not_copy_an_original_plan_after_daily_selection(monkeypatch
     assert copies == []
 
 
-def _shadow_physical_evidence(original, evidence):
-    """Provide saved and current definitions that differ only at the tested boundary."""
-    snapshot = original["input_snapshot"]
+def _shadow_inverter_evidence(snapshot, evidence):
+    """Provide live inverters and vary only the selected archived inverter field."""
     inverter = snapshot["problem"]["inverters"][0]
     if evidence in {"staged", "changed"}:
         inverter["charge_stages"] = [{"power_w": inverter["ac_limit_w"], "efficiency": 0.9}]
@@ -107,11 +106,16 @@ def _shadow_physical_evidence(original, evidence):
     elif evidence == "stale":
         snapshot["contract_version"] = "previous-contract"
 
+    return inverters
+
+
+def _shadow_battery_evidence(bindings, inverter_id, evidence):
+    """Install matching battery records with the requested historical evidence gap."""
     if evidence not in {"legacy", "staged-battery", "missing-battery"}:
-        return inverters, ()
+        return ()
     battery = InstalledBattery(
         "battery",
-        inverters[0].inverter_id,
+        inverter_id,
         "sensor.soc",
         "sensor.power",
         2,
@@ -125,8 +129,8 @@ def _shadow_physical_evidence(original, evidence):
         stored.pop("discharge_soc_limits")
     elif evidence == "missing-battery":
         stored.pop("recover_reserve")
-    original["comparison_bindings"]["batteries"] = [stored]
-    return inverters, (battery,)
+    bindings["batteries"] = [stored]
+    return (battery,)
 
 
 @pytest.mark.parametrize(
@@ -156,7 +160,10 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, evi
 
     original, _, terms, _, _ = shadow_fixture()
     problem = original["input_snapshot"]["problem"]
-    current_inverters, current_batteries = _shadow_physical_evidence(original, evidence)
+    current_inverters = _shadow_inverter_evidence(original["input_snapshot"], evidence)
+    current_batteries = _shadow_battery_evidence(
+        original["comparison_bindings"], current_inverters[0].inverter_id, evidence
+    )
 
     copies, submitted = [], []
 
