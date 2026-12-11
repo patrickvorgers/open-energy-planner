@@ -6,6 +6,9 @@ const svgNamespace = "http://www.w3.org/2000/svg";
 const formatting = {charge: "Charge", discharge: "Discharge"};
 const dcRailInset = 6;
 const dcArrowClearance = 14;
+const junctionRise = 10;
+const branchClearance = 14;
+const directionWires = new WeakMap();
 
 /** Create a diagram element with its CSS role and label or child elements. */
 function element(tag, className, ...children) {
@@ -168,33 +171,48 @@ function doubleEdge(charge, discharge, labels = formatting) {
         efficiencyEdge(charge, labels.charge, false), efficiencyEdge(discharge, labels.discharge, true));
 }
 
-/** Highlight each selected conversion and the cards at the ends of the route. */
-function highlightRoute(board, branches, steps, source, target) {
-    for (const edge of board.querySelectorAll(".installation-diagram-edge.is-active")) {
-        edge.classList.remove("is-active");
-        const label = edge.firstElementChild;
-        label.textContent = label.dataset.stageDefault;
-    }
-    for (const {port, edge, efficiency} of steps) {
-        if (!port) continue;
-        const branch = branches.get(port.converter);
-        const batteryIndex = port.converter.batteries.findIndex(battery => battery.index === port.index);
-        const edges = edge.startsWith("battery") ? branch?.batteryEdges[batteryIndex] : branch?.ac;
-        const charging = edge === "batteryCharge" || edge === "inverterCharge";
-        const activeEdge = edges?.children[charging ? 0 : Number(edges.children.length > 1)];
-        if (!activeEdge) continue;
-        activeEdge.classList.add("is-active");
-        const label = activeEdge.firstElementChild;
-        label.textContent = efficiency === null ? label.dataset.stageTitle
-            : `${percentage(efficiency * 100)} ${label.dataset.stageTitle}`;
-    }
-    const selected = new Set([source, target].filter(port => port.entity !== undefined).map(deviceKey));
+/** Look up the diagram edge corresponding to one conversion step. */
+function routeEdge({port, edge}, branches) {
+    const branch = branches.get(port?.converter);
+    if (!branch) return null;
+    const batteryIndex = port.converter.batteries.findIndex(battery => battery.index === port.index);
+    const group = edge.startsWith("battery") ? branch.batteryEdges[batteryIndex] : branch.ac;
+    const charging = edge === "batteryCharge" || edge === "inverterCharge";
+    return group?.children[charging ? 0 : group.children.length - 1];
+}
+
+function showRouteEdge(edge, active, efficiency) {
+    edge.classList.toggle("is-active", active);
+    directionWires.get(edge)?.classList.toggle("is-active", active);
+    const label = edge.firstElementChild;
+    label.textContent = active
+        ? efficiency === null ? label.dataset.stageTitle : `${percentage(efficiency * 100)} ${label.dataset.stageTitle}`
+        : label.dataset.stageDefault;
+}
+
+/** Fill all device cards and shared electrical boundaries used by the route. */
+function highlightRouteCards(board, branches, steps, endpoints) {
+    const devices = new Set(endpoints.map(deviceKey));
     for (const card of board.querySelectorAll("[data-diagram-device]")) {
-        card.classList.toggle("is-route-endpoint", selected.has(card.dataset.diagramDevice));
+        card.classList.toggle("is-on-route", devices.has(card.dataset.diagramDevice));
+    }
+    const converters = new Set(steps.map(step => step.port?.converter));
+    for (const [converter, {node}] of branches) {
+        node.classList.toggle("is-on-route", converters.has(converter));
     }
     const usesAc = steps.some(step => step.edge?.startsWith("inverter"))
-        || [source, target].some(port => port.kind === "ac" || port.kind === "solar" && !port.converter.hybrid);
-    board.querySelector(".installation-diagram-grid").classList.toggle("is-route-endpoint", steps.length > 0 && usesAc);
+        || endpoints.some(port => port.kind === "ac" || port.kind === "solar" && !port.converter.hybrid);
+    board.querySelector(".installation-diagram-grid").classList.toggle("is-on-route", usesAc);
+}
+
+/** Highlight selected devices, directional lines and the actual conversion efficiencies. */
+function highlightRoute(board, branches, steps, source, target) {
+    for (const edge of board.querySelectorAll(".installation-diagram-edge.is-active")) showRouteEdge(edge, false);
+    for (const step of steps) {
+        const edge = routeEdge(step, branches);
+        if (edge) showRouteEdge(edge, true, step.efficiency);
+    }
+    highlightRouteCards(board, branches, steps, steps.length ? [source, target] : []);
     const selectedSolar = source.kind === "solar" && steps.length ? String(source.index) : "";
     for (const wire of board.querySelectorAll("[data-solar-index]")) {
         wire.classList.toggle("is-active", wire.dataset.solarIndex === selectedSolar);
@@ -252,7 +270,7 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
         // Keep the wrapped AC route clear of the DC exit lane and side rails.
         const entry = start.bottom === maximumBottom
             ? `M${start.center},${start.bottom} V${junction}`
-            : `M${start.center},${start.bottom} V${start.bottom + 9} H3 V${junction}`;
+            : `M${start.center},${start.bottom} V${start.bottom + 18} H3 V${junction}`;
         path = `${entry} H${destination.center} V${destination.top - 1}`;
     } else {
         const gutter = dcRailInset + index * dcSpacing;
@@ -260,11 +278,12 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
         const rail = left ? gutter : boardWidth - gutter;
         const targetX = left ? destination.left - 1 : destination.right + 1;
         const offset = index / dcCount;
-        path = `M${start.center},${start.bottom} V${start.bottom + 4 + 4 * offset} H${rail} V${dcEntries.get(location)} H${targetX}`;
+        const exit = start.bottom + branchClearance + (dcCount > 1 ? 4 * offset - 2 : 0);
+        path = `M${start.center},${start.bottom} V${exit} H${rail} V${dcEntries.get(location)} H${targetX}`;
     }
     const line = wire(svg, path, true);
     line.dataset.solarIndex = String(source.index);
-    line.classList.toggle("is-active", node.classList.contains("is-route-endpoint"));
+    line.classList.toggle("is-active", node.classList.contains("is-on-route"));
     line.setAttribute("marker-end", "url(#installation-diagram-arrow)");
 }
 
@@ -288,52 +307,66 @@ function acWire(svg, path) {
     wire(svg, path, false).setAttribute("class", "installation-diagram-ac-wire");
 }
 
+/** Use one continuous SVG stroke from the junction through the directional port. */
+function directionWire(svg, edge, bounds, junction, ac = false) {
+    const {center, top, bottom} = bounds(edge);
+    const line = wire(svg, `M${center},${junction ?? top} V${bottom}`, false);
+    line.classList.add("installation-diagram-direction-wire");
+    if (ac) line.classList.add("installation-diagram-ac-wire");
+    line.classList.toggle("is-active", edge.classList.contains("is-active"));
+    directionWires.set(edge, line);
+}
+
 /** Join converter AC ports with one trunk and route separately when cards stack. */
 function drawAcBus(boardWidth, svg, grid, branches, bounds) {
     const rows = new Map();
     for (const {ac} of branches) {
         const {top} = bounds(ac);
         if (!rows.has(top)) rows.set(top, []);
-        rows.get(top).push(...[...ac.children].map(edge => bounds(edge).center));
+        rows.get(top).push(...ac.children);
     }
     const ordered = [...rows.entries()].sort(([first], [second]) => first - second);
     const rail = boardWidth - 4;
-    ordered.forEach(([top, ports], index) => {
-        const entryY = top - 10;
+    ordered.forEach(([top, edges], index) => {
+        const entryY = top - junctionRise;
         const entryX = index === 0 ? grid.center : rail;
         if (index === 0) acWire(svg, `M${entryX},${grid.bottom} V${entryY}`);
         if (index === 1) {
-            const lastY = ordered.at(-1)[0] - 10;
+            const lastY = ordered.at(-1)[0] - junctionRise;
             acWire(svg, `M${grid.right},${grid.bottom - 8} H${rail} V${lastY}`);
         }
+        const ports = edges.map(edge => bounds(edge).center);
         const left = Math.min(entryX, ...ports);
         const right = Math.max(entryX, ...ports);
         if (left < right) acWire(svg, `M${left},${entryY} H${right}`);
-        for (const port of new Set(ports)) acWire(svg, `M${port},${entryY} V${top}`);
+        for (const edge of edges) directionWire(svg, edge, bounds, entryY, true);
     });
 }
 
 /** Fan out from one side rail so batteries on later grid rows stay connected to their inverter. */
 function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
-    if (batteryEdges.length < 2) return;
+    if (batteryEdges.length < 2) {
+        for (const edge of batteryEdges[0]?.children || []) directionWire(svg, edge, bounds);
+        return;
+    }
     const inverter = bounds(node);
     const rail = inverter.left + 5;
     const branches = new Map();
     for (const edges of batteryEdges) {
         const top = bounds(edges).top;
         if (!branches.has(top)) branches.set(top, []);
-        branches.get(top).push(...[...edges.children].map(edge => bounds(edge).center));
+        branches.get(top).push(...edges.children);
     }
-    const firstY = Math.min(...branches.keys()) - 6;
-    const lastY = Math.max(...branches.keys()) - 6;
+    const firstY = Math.min(...branches.keys()) - junctionRise;
+    const lastY = Math.max(...branches.keys()) - junctionRise;
     const wraps = firstY !== lastY;
     const paths = [`M${inverter.center},${inverter.bottom} V${firstY}`];
     if (wraps) paths.push(`M${rail},${firstY} V${lastY}`);
-    for (const [top, ports] of branches) {
-        const junction = top - 6;
-        const ends = [...ports, wraps ? rail : inverter.center];
+    for (const [top, edges] of branches) {
+        const junction = top - junctionRise;
+        const ends = [...edges.map(edge => bounds(edge).center), wraps ? rail : inverter.center];
         paths.push(`M${Math.min(...ends)},${junction} H${Math.max(...ends)}`);
-        for (const port of ports) paths.push(`M${port},${junction} V${top}`);
+        for (const edge of edges) directionWire(svg, edge, bounds, junction);
     }
     wire(svg, paths.join(" "), false).classList.add("installation-diagram-dc-wire");
 }
@@ -435,7 +468,7 @@ export class InstallationDiagram {
         const topology = collectTopology(config);
         const svg = document.createElementNS(svgNamespace, "svg");
         svg.setAttribute("aria-hidden", "true");
-        const grid = diagramNode("home", "Shared AC bus", "Home and grid");
+        const grid = diagramNode("home", "Home and grid", "Shared AC bus");
         grid.classList.add("installation-diagram-grid");
         const branchesByConverter = new Map(topology.converters.filter(converter => converter.hybrid || converter.batteries.length)
             .map(converter => [converter, converterBranch(converter, this.navigate)]));

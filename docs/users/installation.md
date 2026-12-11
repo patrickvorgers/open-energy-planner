@@ -64,6 +64,10 @@ Under **Connection and household**, open **Installation diagram** to see the sha
 
 Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. Under **Inspect an energy route**, select the source, destination and power in watts at the indicated source boundary. The diagram highlights the route and shows the remaining power and efficiency at each conversion. For example, 1,000 W on a shared hybrid DC bus with 98.0% battery charge efficiency stores 980 W, before any separate DC link loss. An AC source first passes through the inverter's charge curve. Steps above the inverter rating are unavailable. The planner applies battery power and state-of-charge limits separately for each interval.
 
+[![Route from the grid to Battery 2 with green cards for the shared AC bus, hybrid inverter and Battery 2.](../assets/installation-energy-route.png)](../assets/installation-energy-route.png)
+
+*With 1,000 W from the grid, the inverter delivers 960 W to the DC bus and Battery 2 stores 940.8 W. The total route efficiency is 94.08%, calculated from the power at the destination and the selected source power.*
+
 
 #### Example with multiple solar sources and batteries
 

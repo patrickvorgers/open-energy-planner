@@ -105,6 +105,12 @@ function options(select, choices, previous) {
     return choices.find(port => port.id === select.value);
 }
 
+function formatEfficiency(efficiency, maximumFractionDigits = 1) {
+    return efficiency.toLocaleString(undefined, {
+        style:"percent", minimumFractionDigits:1, maximumFractionDigits,
+    });
+}
+
 function showSteps(result, steps) {
     const list = create("ol");
     list.className = "installation-route-steps";
@@ -114,10 +120,17 @@ function showSteps(result, steps) {
         row.className = "installation-route-step";
         const watts = Number.isFinite(step.watts) ? `${step.watts.toLocaleString(undefined, {maximumFractionDigits:1})} W` : "Unavailable";
         row.append(create("small", step.label), create("strong", watts));
-        if (step.efficiency !== null) row.append(create("small", `${(step.efficiency * 100).toLocaleString(undefined, {minimumFractionDigits:1, maximumFractionDigits:1})}%`));
+        if (step.efficiency !== null) row.append(create("small", formatEfficiency(step.efficiency)));
         return row;
     }));
-    result.replaceChildren(list);
+    const sourceWatts = steps[0]?.watts;
+    const destinationWatts = steps.at(-1)?.watts;
+    const total = sourceWatts > 0 && Number.isFinite(destinationWatts)
+        ? formatEfficiency(destinationWatts / sourceWatts, 2) : "Unavailable";
+    const summary = create("p", "Total route efficiency");
+    summary.className = "installation-route-efficiency";
+    summary.append(create("strong", total));
+    result.replaceChildren(list, summary);
 }
 
 /** Show an estimated power transfer without changing any saved or draft installation settings. */
