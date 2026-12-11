@@ -1476,8 +1476,9 @@ function scheduleStrategyRetry() {
     clearTimeout(strategyRetryTimer);
     strategyRetryTimer = setTimeout(() => {
         if (requestedStrategy !== null) return;
-        if (busy || saveState.busy || strategyPendingRequest) scheduleStrategyRetry();
-        else void refreshStrategy();
+        // A save can supersede this read while the baseline is still unavailable.
+        scheduleStrategyRetry();
+        void refreshStrategy();
     }, STRATEGY_RETRY_MS);
 }
 

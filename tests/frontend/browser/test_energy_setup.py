@@ -3,7 +3,14 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN, discover, edit_strategy, wait_for_product_reads
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    discover,
+    edit_strategy,
+    finish,
+    grid,
+    wait_for_product_reads,
+)
 
 MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
 
@@ -169,7 +176,7 @@ def test_energy_setup_refresh_rechecks_readiness_with_unsaved_strategy(app_page)
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
-    """Strategy recovers on its own schedule even during a stalled price read."""
+    """Strategy recovery survives stalled pricing and a superseding installation save."""
     page, url = app_page
     panel = _open_energy_help(app_page, "2026.12.1")
     expect(page.locator("#strategy")).to_have_value("minimize cost")
@@ -179,7 +186,7 @@ def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
         headers=headers,
         data={"strategy": "minimize consumption", "expected_strategy": "minimize cost"},
     ).ok
-    discover(page, url, devices=True)
+    discover(page, url)
     page.route("**/v1/setup?refresh=1", lambda route: route.continue_(url=url + "/v1/setup"))
     page.clock.install()
     page.evaluate(
@@ -203,7 +210,9 @@ def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
                     return fetchNow(input, options);
                 }
                 window.strategyRecoverySignal ??= options.signal;
+                window.heldStrategyReads = (window.heldStrategyReads ?? 0) + 1;
                 return new Promise((resolve, reject) => {
+                    window.releaseStrategyRead = () => resolve(fetchNow(input, options));
                     options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
                 });
             };
@@ -219,6 +228,16 @@ def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
     page.clock.fast_forward(66000)
     expect(page.locator("#strategy")).to_have_value("")
     assert page.evaluate("window.priceReadStalled") is True
+    page.clock.fast_forward(31000)
+    page.wait_for_function("() => window.heldStrategyReads === 2")
+    page.get_by_role("button", name="Continue", exact=True).click()
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
+        page.evaluate("() => { window.releaseStrategyRead(); }")
+    wait_for_product_reads(page)
+    expect(page.locator("#strategy")).to_have_value("")
     page.evaluate("() => { window.allowStrategyRetry = true; }")
     with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
         page.clock.fast_forward(31000)
