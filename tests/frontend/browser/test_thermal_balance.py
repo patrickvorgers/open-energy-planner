@@ -71,7 +71,7 @@ def balance_page(browser):
         def serve(route):
             """Serve only the presentation module and a chart surface on a normal HTTP origin."""
             path = urlsplit(route.request.url).path
-            if path in ("/balance.js", "/balance-demand.js"):
+            if path in ("/balance.js", "/balance-demand.js", "/inverter-conversion.js"):
                 route.fulfill(path=WEB / path.removeprefix("/"), content_type="text/javascript")
             else:
                 route.fulfill(
