@@ -54,27 +54,32 @@ function solarConverters(solar, savedSources) {
     return converters;
 }
 
-/** Reuse a saved standalone converter unless the draft is leaving its previous hybrid. */
-function batteryConverterKey(battery, saved, converters) {
-    if (battery.connection === "standalone") {
-        const savedKey = saved?.inverter_id;
-        return savedKey && !converters.get(savedKey)?.hybrid ? savedKey : battery;
-    }
-    return battery.connection || battery;
+/** Reuse the saved standalone ID, or reserve a separate branch for a newly detached battery. */
+function batteryConverterKey(battery, saved, savedInverters) {
+    if (battery.connection !== "standalone") return battery.connection;
+    const savedKey = saved?.inverter_id;
+    return savedKey && !savedInverters.get(savedKey)?.hybrid ? savedKey : battery;
 }
 
-/** Attach draft batteries to the converter map and apply each saved DC connection factor once. */
-function addBatteries(converters, batteries, savedBatteries) {
-    const savedByEntity = new Map(savedBatteries.map(battery => [battery.energy_entity, battery]));
+/** Attach draft batteries to valid branches and report links the solar draft can no longer resolve. */
+function addBatteries(converters, batteries, installation) {
+    const savedByEntity = new Map((installation?.batteries || []).map(battery => [battery.energy_entity, battery]));
+    const savedInverters = new Map((installation?.inverters || []).map(inverter => [inverter.inverter_id, inverter]));
+    const unresolved = [];
     for (const battery of batteries) {
         const saved = savedByEntity.get(battery.entity);
+        const key = batteryConverterKey(battery, saved, savedInverters);
+        if (battery.connection !== "standalone" && !converters.get(key)?.hybrid) {
+            unresolved.push(battery);
+            continue;
+        }
         const dcEfficiency = saved?.dc_efficiency ?? 1;
         if (battery.charge !== null) battery.charge *= dcEfficiency;
         if (battery.discharge !== null) battery.discharge *= dcEfficiency;
-        const key = batteryConverterKey(battery, saved, converters);
         if (!converters.has(key)) converters.set(key, {...battery, connection: null, sources: [], batteries: []});
         converters.get(key).batteries.push(battery);
     }
+    return unresolved;
 }
 
 /** Build topology from current controls and use saved configuration for meter boundaries and DC factors. */
@@ -82,8 +87,8 @@ function collectTopology(config) {
     const solar = readRows("solar", "solar-rows", "installation-solar");
     const batteries = readRows("battery", "battery-rows", "installation-battery");
     const converters = solarConverters(solar, config.solar?.sources || []);
-    addBatteries(converters, batteries, config.installation?.batteries || []);
-    return {solar, converters: [...converters.values()]};
+    const unresolved = addBatteries(converters, batteries, config.installation);
+    return {solar, converters: [...converters.values()], unresolved};
 }
 
 /** Create a labelled OEP device card and make it navigable when a settings callback exists. */
@@ -330,6 +335,35 @@ function drawAcBus(boardWidth, svg, grid, branches, bounds) {
     });
 }
 
+/** Fan out from one side rail so batteries on later grid rows stay connected to their inverter. */
+function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
+    if (batteryEdges.length < 2) return;
+    const inverter = bounds(node);
+    const rail = inverter.left + 5;
+    const branches = new Map();
+    for (const edges of batteryEdges) {
+        const top = bounds(edges).top;
+        if (!branches.has(top)) branches.set(top, []);
+        branches.get(top).push(...[...edges.children].map(edge => bounds(edge).center));
+    }
+    const firstY = Math.min(...branches.keys()) - 6;
+    const lastY = Math.max(...branches.keys()) - 6;
+    const paths = [`M${inverter.center},${inverter.bottom} V${firstY}`];
+    if (firstY !== lastY) paths.push(`M${rail},${firstY} V${lastY}`);
+    for (const [top, ports] of branches) {
+        const junction = top - 6;
+        paths.push(`M${rail},${junction} H${Math.max(...ports)}`);
+        for (const port of ports) paths.push(`M${port},${junction} V${top}`);
+    }
+    wire(svg, paths.join(" "), false).classList.add("installation-diagram-dc-wire");
+}
+
+/** Let users fix a missing converter link without showing a nonexistent electrical route. */
+function unresolvedBatteries(batteries, navigate) {
+    return element("div", "installation-diagram-unresolved", ...batteries.map(battery =>
+        diagramNode("battery", battery.name, "Converter connection unresolved", () => navigate(battery))));
+}
+
 /** Recompute wires from current card bounds after a render or resize. */
 function drawWires(board, svg, grid, branches, sources) {
     svg.replaceChildren();
@@ -344,6 +378,7 @@ function drawWires(board, svg, grid, branches, sources) {
         };
     };
     drawAcBus(boardRect.width, svg, bounds(grid), branches, bounds);
+    branches.forEach(branch => drawBatteryBus(svg, branch, bounds));
     const maximumBottom = Math.max(...sources.map(({node}) => bounds(node).bottom));
     const solarGeometry = {boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1};
     sources.forEach((source, index) => solarWire(svg, solarGeometry, source, index));
@@ -389,6 +424,7 @@ export class InstallationDiagram {
         board.append(grid);
         if (branches.length) board.append(element("div", "installation-diagram-branches",
             ...branches.map(converter => converter.branch)));
+        if (topology.unresolved.length) board.append(unresolvedBatteries(topology.unresolved, this.navigate));
         this.draw = () => drawWires(board, svg, grid, branches, wiring);
         this.draw();
         updateRoute(this.container.querySelector("#installation-route"), topology, branchesByConverter, this.selection);

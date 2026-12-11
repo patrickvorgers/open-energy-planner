@@ -2654,3 +2654,58 @@ def test_installation_diagram_uses_exact_efficiencies_and_saved_reassignment(app
     diagram.get_by_role("combobox", name="Route battery").select_option("0")
     diagram.get_by_role("button", name="Grid to battery to home", exact=True).click()
     expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("8.93 kWh")
+
+
+def test_installation_diagram_connects_wrapped_batteries_to_the_same_dc_bus(app_page):
+    """Connect both parallel batteries on a narrow board without chaining their cards."""
+    page, url = app_page
+    page.set_viewport_size({"width": 320, "height": 850})
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.locator(".installation-diagram-dc-wire")).to_have_count(1)
+    assert panel.evaluate("""panel => {
+      const line = panel.querySelector(".installation-diagram-dc-wire");
+      const origin = line.ownerSVGElement.getBoundingClientRect();
+      const inverter = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
+      const ports = [...panel.querySelectorAll(".installation-diagram-battery .installation-diagram-edge")]
+          .map(port => port.getBoundingClientRect());
+      const unrouted = ports.some(port => {
+          const center = (port.left + port.right) / 2 - origin.left;
+          return !line.isPointInStroke(new DOMPoint(center, port.top - origin.top - 3));
+      });
+      return ports[2].top > ports[0].top && !unrouted &&
+          line.isPointInStroke(new DOMPoint(
+              (inverter.left + inverter.right) / 2 - origin.left, inverter.bottom - origin.top + 1
+          ));
+    }""")
+
+
+def test_installation_diagram_marks_removed_draft_converter_as_unresolved(app_page):
+    """Expose the stale draft assignment without calculating a route through it."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 1, edit=True)
+    solar = page.locator("#solar-rows > fieldset").first
+    inverter_id = solar.get_by_label("Inverter ID", exact=True)
+    if not inverter_id.is_visible():
+        solar.get_by_text("Shared inverter settings", exact=True).click()
+    inverter_id.fill("renamed-hybrid")
+    # Simulate a stale cross-area draft explicitly. Maintenance locks its area picker during edits.
+    area = page.get_by_role("combobox", name="Installation area", exact=True)
+    expect(area).to_be_disabled()
+    area.evaluate("""select => {
+        select.value = "0";
+        select.dispatchEvent(new Event("change", {bubbles: true}));
+    }""")
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.locator(".installation-diagram-battery")).to_have_count(0)
+    expect(
+        panel.get_by_role("button", name="Battery 1 Converter connection unresolved")
+    ).to_be_visible()
+    expect(
+        panel.get_by_role("button", name="Battery 2 Converter connection unresolved")
+    ).to_be_visible()
+    expect(panel.get_by_text("No battery routes are configured.")).to_be_visible()
