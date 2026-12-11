@@ -159,16 +159,16 @@ def _chunk_fields(chunk):
     return meter, rows
 
 
-def _collect_rows(history, by_meter):
+def _collect_rows(history, known_meters, paired_meters):
     """Join ordered chunks per battery and bound the combined data before estimation."""
     if not isinstance(history, list) or len(history) > MAX_CHUNKS:
         raise ValueError("Invalid battery history")
     grouped = {}
     for chunk in history:
         meter, rows = _chunk_fields(chunk)
-        if meter not in by_meter:
+        if meter not in known_meters:
             raise ValueError("Unknown or oversized battery history")
-        if not by_meter[meter].charge_meter:
+        if meter not in paired_meters:
             raise ValueError("Incomplete battery history binding")
         series = grouped.setdefault(meter, [])
         if len(series) + len(rows) > MAX_ROWS:
@@ -200,9 +200,14 @@ def battery_efficiency_estimates(
     by_meter = {
         battery.discharge_meter: battery for battery in batteries if battery.discharge_meter
     }
+    paired_meters = {
+        battery.discharge_meter
+        for battery in batteries
+        if battery.discharge_meter and battery.charge_meter
+    }
     eligible = exclusive_battery_meters(batteries) if estimate else set()
     estimates = {}
-    for meter, rows in _collect_rows(history, by_meter).items():
+    for meter, rows in _collect_rows(history, by_meter.keys(), paired_meters).items():
         runs = _validated_runs(rows, now)
         if (
             meter in eligible

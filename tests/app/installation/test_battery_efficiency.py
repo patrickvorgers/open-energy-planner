@@ -104,6 +104,21 @@ def test_unpaired_discharge_meter_cannot_submit_history(estimate):
         )
 
 
+@pytest.mark.parametrize("estimate", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_shared_discharge_history_admission_is_order_independent(estimate, reverse):
+    """Any actual pair can validate shared history, but shared meters remain ineligible."""
+    batteries = [BATTERY, replace(BATTERY, charge_meter=None)]
+    if reverse:
+        batteries.reverse()
+    assert (
+        battery_efficiency_estimates(
+            [{"meter": METER, "rows": _readings()}], batteries, NOW, estimate=estimate
+        )
+        == {}
+    )
+
+
 @pytest.mark.parametrize("eligible_energy", [True, False])
 def test_ineligible_history_is_validated_without_cycle_matching(monkeypatch, eligible_energy):
     """A shared or non-ready battery with partial metadata still needs valid rows."""
