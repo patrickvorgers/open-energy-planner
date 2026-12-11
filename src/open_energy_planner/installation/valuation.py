@@ -4,7 +4,7 @@ from bisect import bisect_right
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
-from math import fsum
+from math import fsum, ulp
 
 from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.solar.calculation.model import identity, number
@@ -15,6 +15,7 @@ from .soc_limits import continuation_discharge_w, discharge_reserve_kwh
 MAX_VALUATION_VOLUME_KWH = 1000000000000.0
 INVENTORY_ROUNDOFF_TOLERANCE_KWH = 1e-07
 MIN_POSITIVE_VALUE_OR_VOLUME = 1e-12
+STAGE_OVERLAP_ROUNDOFF_ULPS = 8
 
 
 def _valid_valuation_window(start, end):
@@ -251,7 +252,14 @@ def _guaranteed_conversion_ratio(inverter, reachable):
         (
             (end_ac - start_ac) / (end_dc - start_dc)
             for (start_ac, start_dc), (end_ac, end_dc) in pairwise(points)
-            if start_dc < maximum_dc and end_dc > minimum_dc
+            if _has_stage_overlap(start_dc, end_dc, minimum_dc, maximum_dc)
         ),
         default=0,
     )
+
+
+def _has_stage_overlap(start_dc, end_dc, minimum_dc, maximum_dc):
+    """Exclude apparent endpoint overlap introduced when scaling sliced kWh back to watts."""
+    lower = max(start_dc, minimum_dc)
+    upper = min(end_dc, maximum_dc)
+    return upper - lower > STAGE_OVERLAP_ROUNDOFF_ULPS * max(ulp(lower), ulp(upper))

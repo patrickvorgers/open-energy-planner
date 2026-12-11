@@ -649,3 +649,40 @@ def test_shared_terminal_value_ignores_an_unreachable_low_efficiency_stage():
     )
     assert [curve.usable_kwh for curve in curves] == pytest.approx((0.1, 0.1))
     assert [curve.rate for curve in curves] == pytest.approx((1, 1))
+
+
+@pytest.mark.parametrize(("power_w", "rate"), [(384, 1), (385, 1 / 3)])
+def test_shared_rate_is_stable_when_tariffs_split_at_an_inverter_breakpoint(power_w, rate):
+    """Tariff slicing preserves the rate both at the 768 W breakpoint and when power truly exceeds it."""
+    from open_energy_planner.contracts.model import TariffEvidence
+
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
+    unit = inputs.batteries[0]
+    unit = replace(unit, battery=replace(unit.battery, discharge_limit_w=power_w))
+    inverter = replace(
+        inputs.inverters[0],
+        ac_limit_w=1536,
+        discharge_stages=(
+            {"power_w": 768, "efficiency": 1},
+            {"power_w": 1536, "efficiency": 0.5},
+        ),
+    )
+    inputs = replace(
+        inputs, batteries=(unit, replace(unit, device_id="second")), inverters=(inverter,)
+    )
+    start = inputs.intervals[0].start + timedelta(hours=1)
+    tariff = TariffEvidence(
+        start, start + timedelta(hours=1), 1, 1, 0, "forecast", 60, "test", "source", "contract", 0
+    )
+    sliced = tuple(
+        replace(
+            tariff,
+            start=start + timedelta(minutes=6 * index),
+            end=start + timedelta(minutes=6 * (index + 1)),
+        )
+        for index in range(10)
+    )
+    for evidence in ((tariff,), sliced):
+        curves = derive(inputs, evidence)
+        assert [curve.rate for curve in curves] == pytest.approx((rate, rate))
+        assert [curve.usable_kwh for curve in curves] == pytest.approx((power_w / 1000,) * 2)
