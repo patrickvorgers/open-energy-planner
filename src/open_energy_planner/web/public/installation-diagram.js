@@ -61,6 +61,14 @@ function batteryConverterKey(battery, saved, savedInverters) {
     return savedKey && !savedInverters.get(savedKey)?.hybrid ? savedKey : battery;
 }
 
+/** Apply the saved DC factor and attach the battery to its resolved converter. */
+function attachBattery(converters, key, battery, dcEfficiency) {
+    if (battery.charge !== null) battery.charge *= dcEfficiency;
+    if (battery.discharge !== null) battery.discharge *= dcEfficiency;
+    if (!converters.has(key)) converters.set(key, {...battery, connection: null, sources: [], batteries: []});
+    converters.get(key).batteries.push(battery);
+}
+
 /** Attach draft batteries to valid branches and report links the solar draft can no longer resolve. */
 function addBatteries(converters, batteries, installation) {
     const savedByEntity = new Map((installation?.batteries || []).map(battery => [battery.energy_entity, battery]));
@@ -73,11 +81,7 @@ function addBatteries(converters, batteries, installation) {
             unresolved.push(battery);
             continue;
         }
-        const dcEfficiency = saved?.dc_efficiency ?? 1;
-        if (battery.charge !== null) battery.charge *= dcEfficiency;
-        if (battery.discharge !== null) battery.discharge *= dcEfficiency;
-        if (!converters.has(key)) converters.set(key, {...battery, connection: null, sources: [], batteries: []});
-        converters.get(key).batteries.push(battery);
+        attachBattery(converters, key, battery, saved?.dc_efficiency ?? 1);
     }
     return unresolved;
 }
@@ -384,6 +388,19 @@ function drawWires(board, svg, grid, branches, sources) {
     sources.forEach((source, index) => solarWire(svg, solarGeometry, source, index));
 }
 
+/** Connect each source card to its physical AC or hybrid DC destination. */
+function solarConnections(topology, branches, grid, navigate) {
+    return topology.solar.map(source => {
+        const inverter = topology.converters.find(candidate => candidate.sources.includes(source));
+        const node = diagramNode("solar", source.name,
+            `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`,
+            () => navigate(source));
+        const connectedToDc = inverter.hybrid;
+        node.dataset.connection = connectedToDc ? "dc" : "ac";
+        return {node, target: connectedToDc ? branches.get(inverter).node : grid};
+    });
+}
+
 /** Read the same draft controls as the editor. The diagram does not own or persist a second topology. */
 export class InstallationDiagram {
     /** Own the diagram and observe layout changes for accurate connections. */
@@ -407,20 +424,9 @@ export class InstallationDiagram {
         const branchesByConverter = new Map(topology.converters.filter(converter => converter.hybrid || converter.batteries.length)
             .map(converter => [converter, converterBranch(converter, this.navigate)]));
         const branches = [...branchesByConverter.values()];
-        const wiring = [];
-        const solar = topology.solar.map(source => {
-            const index = topology.converters.findIndex(converter => converter.sources.includes(source));
-            const inverter = topology.converters[index];
-            const node = diagramNode("solar", source.name,
-                `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`,
-                () => this.navigate(source));
-            const connectedToDc = inverter.hybrid;
-            node.dataset.connection = connectedToDc ? "dc" : "ac";
-            wiring.push({node, target: connectedToDc ? branchesByConverter.get(inverter).node : grid});
-            return node;
-        });
+        const wiring = solarConnections(topology, branchesByConverter, grid, this.navigate);
         board.replaceChildren(svg);
-        if (solar.length) board.append(element("div", "installation-diagram-solar", ...solar));
+        if (wiring.length) board.append(element("div", "installation-diagram-solar", ...wiring.map(({node}) => node)));
         board.append(grid);
         if (branches.length) board.append(element("div", "installation-diagram-branches",
             ...branches.map(converter => converter.branch)));
