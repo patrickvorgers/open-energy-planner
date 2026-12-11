@@ -572,8 +572,8 @@ def test_inverter_rating_limits_volume_without_diluting_terminal_value():
         assert curve.rate == pytest.approx(1)
 
 
-def test_shared_non_linear_inverter_values_combined_battery_supply():
-    """Two 600 W DC batteries together can drive 1 kW AC at the 90% stage."""
+def test_shared_non_linear_inverter_preserves_combined_capacity_with_independent_value():
+    """Two 600 W batteries reach the 1 kW stage, but either may finish without its peer's help."""
     inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
     unit = inputs.batteries[0]
     unit = replace(unit, battery=replace(unit.battery, discharge_limit_w=600))
@@ -592,7 +592,8 @@ def test_shared_non_linear_inverter_values_combined_battery_supply():
     )
     curves = derive(staged)
     assert [curve.usable_kwh for curve in curves] == pytest.approx((5 / 9, 5 / 9))
-    assert [curve.rate for curve in curves] == pytest.approx((0.9, 0.9))
+    assert [curve.rate for curve in curves] == pytest.approx((0.5, 0.5))
+    assert curves[0].value(0.6) + curves[1].value(0) == pytest.approx(5 / 18)
 
 
 @pytest.mark.planner_scenario

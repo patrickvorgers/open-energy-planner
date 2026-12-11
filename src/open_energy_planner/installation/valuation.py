@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 from math import fsum
 
 from open_energy_planner.core.units import WATTS_PER_KW
@@ -230,8 +231,21 @@ def _allocate_discharge(inverters, supply, duration, share):
         added_dc = inverter.dc_energy(
             pv_ac + added_ac, duration, charging=False
         ) - inverter.dc_energy(pv_ac, duration, charging=False)
+        valued_ac = _battery_value_ac(inverter, added_ac, added_dc, contributions)
         available_dc = fsum(contributions.values())
         for device, limit in contributions.items():
             fraction = limit / available_dc
-            allocated[device] = added_ac * fraction, added_dc * fraction
+            allocated[device] = valued_ac * fraction, added_dc * fraction
     return allocated
+
+
+def _battery_value_ac(inverter, added_ac, added_dc, contributions):
+    """Keep the shared throughput but value energy without assuming another battery's closing stock."""
+    if not inverter.discharge_stages or sum(limit > 0 for limit in contributions.values()) < 2:
+        return added_ac
+    points = inverter.conversion_points(charging=False)
+    guaranteed_ratio = min(
+        (end_ac - start_ac) / (end_dc - start_dc)
+        for (start_ac, start_dc), (end_ac, end_dc) in pairwise(points)
+    )
+    return min(added_ac, added_dc * guaranteed_ratio)
