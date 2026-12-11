@@ -7,13 +7,12 @@ import highspy
 
 from open_energy_planner.optimization.calculation.consumption import (
     CONSUMPTION_PRIORITY_TOLERANCE_KWH,
+    CONSUMPTION_PROOF_GAP_KWH,
     battery_inputs,
 )
 
 from ....installation.model import InstallationProblem
 from .recovery import set_time_budget
-
-CONSUMPTION_PROOF_GAP_KWH = 0.001
 
 
 def _prove_consumption(native, expression, deadline):

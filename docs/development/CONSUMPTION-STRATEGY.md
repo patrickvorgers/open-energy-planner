@@ -73,7 +73,8 @@ explicit `feasible` status. This does not claim the cheapest tie-breaker.
 Independent physical/financial validation remains mandatory. A separate pure
 evaluator recalculates real import and replacement from detached end stocks.
 Publication checks the reported primary bound using the constraint allowance
-plus 1e-7 kWh for independent numerical validation. It checks arithmetic
+plus 1e-7 kWh for independent numerical validation. The final plan may improve
+on the reported bound by up to the 1 Wh proof gap. It checks arithmetic
 consistency, not a second mathematical proof of global optimality. Independent
 small scenario oracles validate the chosen decisions.
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from open_energy_planner.installation.model import InstallationPlan, InstallationProblem
 from open_energy_planner.optimization.domain import Battery
 
+CONSUMPTION_PROOF_GAP_KWH = 0.001
 CONSUMPTION_PRIORITY_TOLERANCE_KWH = 1e-8
 CONSUMPTION_VALIDATION_TOLERANCE_KWH = 1e-7
 
