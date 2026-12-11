@@ -744,6 +744,8 @@ def test_malformed_status_cannot_clear_last_known_notice_or_follow_external_acti
         ("stale", "true"),
         ("fallback", "true"),
         ("since", "invalid"),
+        ("expired_at", "invalid"),
+        ("expired_at", 42),
     ):
         old_value = notice.get(field)
         notice[field] = malformed
