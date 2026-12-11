@@ -125,6 +125,13 @@ function diagramNode(icon, title, detail, visit = null) {
     return node;
 }
 
+/** Match focused cards across diagram redraws without relying on their visible names. */
+function deviceCard(device, detail, navigate) {
+    const node = diagramNode(device.kind, device.name, detail, () => navigate(device));
+    node.dataset.diagramDevice = JSON.stringify([device.kind, device.index, device.entity]);
+    return node;
+}
+
 /** Present a directional stage with its configured efficiency or an unknown value. */
 function efficiencyEdge(value, title, reverse) {
     return element("div", `installation-diagram-edge${reverse ? " is-return" : ""}`,
@@ -285,7 +292,7 @@ function converterBranch(converter, navigate) {
             const edges = doubleEdge(battery.charge, battery.discharge);
             batteryEdges.push(edges);
             return element("div", "installation-diagram-battery", edges,
-                diagramNode("battery", battery.name, "Battery storage", () => navigate(battery)));
+                deviceCard(battery, "Battery storage", navigate));
         });
         branch.append(element("div", "installation-diagram-batteries", ...batteries));
     }
@@ -399,7 +406,7 @@ function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
 /** Let users fix a missing converter link without showing a nonexistent electrical route. */
 function unresolvedBatteries(batteries, navigate) {
     return element("div", "installation-diagram-unresolved", ...batteries.map(battery =>
-        diagramNode("battery", battery.name, "Converter connection unresolved", () => navigate(battery))));
+        deviceCard(battery, "Converter connection unresolved", navigate)));
 }
 
 /** Recompute wires from current card bounds after a render or resize. */
@@ -427,13 +434,12 @@ function solarConnections(topology, branches, grid, navigate) {
     return topology.solar.map(source => {
         const inverter = topology.converters.find(candidate => candidate.sources.includes(source));
         if (!inverter) {
-            const node = diagramNode("solar", source.name, "Conflicting inverter settings", () => navigate(source));
+            const node = deviceCard(source, "Conflicting inverter settings", navigate);
             node.dataset.connection = "unresolved";
             return {node, target: null};
         }
-        const node = diagramNode("solar", source.name,
-            `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`,
-            () => navigate(source));
+        const node = deviceCard(source,
+            `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
         const connectedToDc = inverter.hybrid;
         node.dataset.connection = connectedToDc ? "dc" : "ac";
         return {node, target: connectedToDc ? branches.get(inverter).node : grid};
@@ -455,6 +461,8 @@ export class InstallationDiagram {
     render(config) {
         if (this.container.hidden) return;
         const board = this.container.querySelector(".installation-diagram-board");
+        const active = document.activeElement;
+        const focusedDevice = board.contains(active) ? active.dataset.diagramDevice : undefined;
         const topology = collectTopology(config);
         const svg = document.createElementNS(svgNamespace, "svg");
         svg.setAttribute("aria-hidden", "true");
@@ -472,6 +480,10 @@ export class InstallationDiagram {
         if (topology.unresolved.length) board.append(unresolvedBatteries(topology.unresolved, this.navigate));
         this.draw = () => drawWires(board, svg, grid, branches, wiring);
         this.draw();
+        if (focusedDevice !== undefined) {
+            board.querySelector(`[data-diagram-device="${CSS.escape(focusedDevice)}"]`)
+                ?.focus({preventScroll: true});
+        }
         updateRoute(this.container.querySelector("#installation-route"), topology, branchesByConverter, this.selection);
     }
 }

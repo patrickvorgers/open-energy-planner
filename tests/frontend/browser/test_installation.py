@@ -2744,9 +2744,9 @@ def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(
     expect(panel.get_by_role("button", name="Charge from hybrid PV", exact=True)).to_be_disabled()
 
 
-@pytest.mark.parametrize("focus_picker", [True, False], ids=["picker", "button"])
-def test_installation_diagram_retains_route_focus_during_price_refresh(app_page, focus_picker):
-    """Keep keyboard focus on the matching route control after a real background update."""
+@pytest.mark.parametrize("control", ["picker", "cycle", "solar", "battery"])
+def test_installation_diagram_retains_route_focus_during_price_refresh(app_page, control):
+    """Keep keyboard focus on the same diagram control after a real background update."""
     page, url = app_page
     page.clock.install()
     _configure_summary_capacities(page, url, 2, shared_converter=True)
@@ -2757,7 +2757,12 @@ def test_installation_diagram_retains_route_focus_during_price_refresh(app_page,
     picker.select_option("1")
     cycle = panel.get_by_role("button", name="Grid to battery to home", exact=True)
     cycle.click()
-    target = picker if focus_picker else cycle
+    target = {
+        "picker": picker,
+        "cycle": cycle,
+        "solar": panel.locator(".installation-diagram-solar button").first,
+        "battery": panel.locator(".installation-diagram-battery button").nth(1),
+    }[control]
     target.focus()
     previous = target.element_handle()
     with page.expect_response(lambda response: response.url.endswith("/v1/prices")):
