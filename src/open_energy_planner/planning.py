@@ -21,6 +21,7 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.optimization.calculation.consumption import (
     CONSUMPTION_PRIORITY_TOLERANCE_KWH,
+    CONSUMPTION_PROOF_GAP_KWH,
     CONSUMPTION_VALIDATION_TOLERANCE_KWH,
     evaluate_consumption,
 )
@@ -541,15 +542,13 @@ def _candidate_available(result):
 
 
 def _consumption_proof_rejected(result, metrics):
-    """Check the independent corrected import against the proved consumption objective."""
+    """Accept an improvement within the proof gap or equality within numerical precision."""
     optimum = result.consumption_optimum_kwh
-    return (
-        optimum is None
-        or not isfinite(optimum)
-        or optimum < 0
-        or abs(metrics.corrected_import_kwh - optimum)
-        > CONSUMPTION_PRIORITY_TOLERANCE_KWH + CONSUMPTION_VALIDATION_TOLERANCE_KWH
-    )
+    if optimum is None or not isfinite(optimum) or optimum < 0:
+        return True
+    numerical_allowance = CONSUMPTION_PRIORITY_TOLERANCE_KWH + CONSUMPTION_VALIDATION_TOLERANCE_KWH
+    difference = metrics.corrected_import_kwh - optimum
+    return not -CONSUMPTION_PROOF_GAP_KWH - numerical_allowance <= difference <= numerical_allowance
 
 
 class PublicationSuperseded(Exception):

@@ -85,7 +85,7 @@ Home Assistant Energy owns meter membership. OEP owns its planning settings. Sel
 
 The default **Minimize cost** goal minimizes expected economic cost, including effective electricity rates, configured battery wear and the change in stored-energy value.
 
-**Minimize consumption** prioritizes grid import, including a correction for depleted starting battery stock, and then chooses the cheapest result among equally good import results. Export does not cancel import in this objective. The stock correction prevents an empty battery at the end from looking like free energy savings. It is accounting, not a command to refill the battery.
+**Minimize consumption** finds a plan within 1 Wh of the lowest possible grid import over the full horizon, including a correction for depleted starting battery stock. It then uses that corrected import as a cap while choosing the cheapest plan. Export does not cancel import in this objective. The stock correction prevents an empty battery at the end from looking like free energy savings. It is accounting, not a command to refill the battery.
 
 Mandatory reserve recovery and supported appliance service priorities can take precedence over either goal. A lower bill is therefore not the only condition a valid plan must satisfy. See [installation settings](installation.md#choose-the-planning-strategy) for changing the goal and [the technical strategy contract](../development/CONSUMPTION-STRATEGY.md) for the exact priorities.
 
