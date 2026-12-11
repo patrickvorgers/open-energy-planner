@@ -1,7 +1,8 @@
 """Independent shadow-plan economics, evidence limits and consistent model promotion."""
 
+import json
 import logging
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import timedelta
 
 import pytest
@@ -13,12 +14,15 @@ from open_energy_planner.forecast_selection.runtime import ModelSelection
 from open_energy_planner.forecast_selection.storage import SelectionStore
 from open_energy_planner.forecast_selection.worker import capture_pair
 from open_energy_planner.installation.commands import plan_document
+from open_energy_planner.installation.model import InstalledBattery
+from open_energy_planner.installation.soc_limits import SocPowerLimit
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.highs.replay import dispatch
 from open_energy_planner.optimization.domain import Interval, Strategy
 from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.savings.model import Frame, PendingSettlement
+from open_energy_planner.solar.calculation.model import DEFAULT_INVERTER_EFFICIENCY, SolarInverter
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from tests.app.savings.support.scenarios import START, contract, problem
 
@@ -84,9 +88,66 @@ def test_worker_does_not_copy_an_original_plan_after_daily_selection(monkeypatch
     assert copies == []
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, stale):
-    """Reject a stale contract in the real lifecycle before copying its original plan."""
+def _shadow_inverter_evidence(snapshot, evidence):
+    """Provide live inverters and vary only the selected archived inverter field."""
+    inverter = snapshot["problem"]["inverters"][0]
+    if evidence in {"staged", "changed"}:
+        inverter["charge_stages"] = [{"power_w": inverter["ac_limit_w"], "efficiency": 0.9}]
+    if evidence == "missing-inverter":
+        inverter["efficiency"] = DEFAULT_INVERTER_EFFICIENCY
+    inverters = tuple(SolarInverter(**row) for row in snapshot["problem"]["inverters"])
+    if evidence == "changed":
+        inverter["charge_stages"][0]["efficiency"] = 0.8
+    elif evidence == "legacy":
+        inverter.pop("charge_stages")
+        inverter.pop("discharge_stages")
+    elif evidence == "missing-inverter":
+        inverter.pop("efficiency")
+    elif evidence == "stale":
+        snapshot["contract_version"] = "previous-contract"
+
+    return inverters
+
+
+def _shadow_battery_evidence(bindings, inverter_id, evidence):
+    """Install matching battery records with the requested historical evidence gap."""
+    if evidence not in {"legacy", "staged-battery", "missing-battery"}:
+        return ()
+    battery = InstalledBattery(
+        "battery",
+        inverter_id,
+        "sensor.soc",
+        "sensor.power",
+        2,
+        1000,
+        1000,
+        charge_soc_limits=(SocPowerLimit(90, 500),) if evidence == "staged-battery" else (),
+    )
+    stored = json.loads(json.dumps(asdict(battery)))
+    if evidence == "legacy":
+        stored.pop("charge_soc_limits")
+        stored.pop("discharge_soc_limits")
+    elif evidence == "missing-battery":
+        stored.pop("recover_reserve")
+    bindings["batteries"] = [stored]
+    return (battery,)
+
+
+@pytest.mark.parametrize(
+    ("evidence", "accepted"),
+    [
+        ("empty", True),
+        ("legacy", True),
+        ("staged", True),
+        ("staged-battery", True),
+        ("changed", False),
+        ("missing-inverter", False),
+        ("missing-battery", False),
+        ("stale", False),
+    ],
+)
+def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, evidence, accepted):
+    """Compare legacy and staged physical evidence before copying an original plan."""
     import asyncio
     from copy import deepcopy
     from types import SimpleNamespace
@@ -95,13 +156,14 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, sta
     from sqlalchemy import create_engine
 
     from open_energy_planner.forecast_selection import api as selection_api
-    from open_energy_planner.solar.calculation.model import SolarInverter
     from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 
     original, _, terms, _, _ = shadow_fixture()
     problem = original["input_snapshot"]["problem"]
-    if stale:
-        original["input_snapshot"]["contract_version"] = "previous-contract"
+    current_inverters = _shadow_inverter_evidence(original["input_snapshot"], evidence)
+    current_batteries = _shadow_battery_evidence(
+        original["comparison_bindings"], current_inverters[0].inverter_id, evidence
+    )
 
     copies, submitted = [], []
 
@@ -127,8 +189,8 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, sta
         checked = asyncio.Event()
         current = SimpleNamespace(
             version="settings",
-            inverters=tuple(SolarInverter(**row) for row in problem["inverters"]),
-            batteries=(),
+            inverters=current_inverters,
+            batteries=current_batteries,
             import_limit_w=problem["grid_import_limit_w"],
             export_limit_w=problem["grid_export_limit_w"],
         )
@@ -170,7 +232,7 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, sta
             engine.dispose()
 
     asyncio.run(scenario())
-    if stale:
+    if not accepted:
         assert copies == submitted == []
     else:
         assert copies == [original["plan_id"]]

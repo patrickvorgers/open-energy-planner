@@ -27,7 +27,10 @@ def warnings(store, solar):
 
 def _inverter_configuration(inverters, inverter_id):
     """Project the existing converter identified by the admitted device binding."""
-    return asdict(next(inverter for inverter in inverters if inverter.inverter_id == inverter_id))
+    inverter = next(item for item in inverters if item.inverter_id == inverter_id)
+    return {
+        key: getattr(inverter, key) for key in ("inverter_id", "ac_limit_w", "efficiency", "hybrid")
+    }
 
 
 def _reserve_status(battery, measured):
@@ -54,7 +57,11 @@ def _battery_device(store, battery, measured):
         else {"status": "disabled"},
         "reserve_status": _reserve_status(battery, measured),
         "configuration": {
-            **asdict(battery),
+            **{
+                key: value
+                for key, value in asdict(battery).items()
+                if key not in {"charge_soc_limits", "discharge_soc_limits"}
+            },
             "inverter": _inverter_configuration(store.current.inverters, battery.inverter_id),
         },
     }

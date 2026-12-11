@@ -14,13 +14,18 @@ estimate, not a claim to know prices after the forecast ends.
 
 ## Calculation
 
-For a battery with final internal energy `E`, hard reserve `R`, useful internal
-volume `U` and estimated net value `p`:
+For a battery with final internal energy `E`, economic reserve `R`, useful
+internal volume `U` and estimated net value `p`:
 
 ```text
 estimated end value = min(max(E - R, 0), U) * p
 economic objective = grid imports - grid exports - bonuses + wear - estimated end value
 ```
+
+The economic reserve is the higher of the physical minimum and the stored
+energy at the highest discharge threshold whose whole-watt limit is zero.
+Closing below the economic reserve is physically allowed when the installation
+constraints permit it. Such a plan receives zero terminal credit for that battery.
 
 Grid amounts, wear and estimated terminal inventory remain separate in
 `independent_costs`. A negative objective is not a promise of cash profit: it can
@@ -68,19 +73,25 @@ For each window segment:
 
 - Estimate ordinary available PV AC production at each inverter, limited by its
   AC rating. Reserve that output before assigning battery discharge headroom.
-- Limit battery AC output by its terminal discharge rating and DC/inverter
-  efficiency. Batteries sharing an inverter divide its remaining headroom in
-  proportion to these ratings. The same capacity is never promised twice.
+- Limit each battery's contribution using its terminal rating and the tightest
+  reachable discharge band above the economic reserve. Convert the combined
+  possible DC input at the shared inverter's operating point, including ordinary
+  PV. Allocate the incremental AC headroom in proportion to the batteries' DC
+  contributions.
 - For a positive household deficit, value only avoided imports, bounded by that
   deficit and the connection import rating. Otherwise value only additional
   exports, bounded by remaining connection export headroom after ordinary PV.
 - Divide the shared connection opportunity proportionally between the remaining
   battery AC ratings. This allocation is fixed for the estimate. Unused shares
   are not reassigned based on a candidate's final SoC.
-- Convert the allocated AC amount to internal kWh. Its net rate is:
+- Convert the allocated AC amount to internal kWh. With a nonlinear inverter
+  shared by multiple batteries, bound the valued AC by the least incremental
+  efficiency reachable between PV alone and the allocated combined input. This
+  allows a battery to finish without usable energy while another still gets a
+  conservative inventory estimate. The net rate is:
 
   ```text
-  effective price * cell discharge efficiency * DC efficiency * inverter efficiency - wear cost per internal kWh discharged
+  effective price * valued AC kWh / allocated internal kWh - wear cost per internal kWh discharged
   ```
 
 - Retain only positive-net-value opportunities. There is no obligation to
@@ -129,9 +140,10 @@ tariff evidence. Proxy tariff provenance remains in the original plan's normal
 tariff evidence. Original archived plans are never rewritten.
 
 HiGHS adds one continuous useful-inventory variable per battery, bounded by `U`
-and final energy above reserve. It subtracts that variable times `p` from the
-objective. No extra binary decisions, solver, endpoint or device command is added.
-Extraction completes this independent continuous credit for a time-limited
+and final energy above the economic reserve. It subtracts that variable times
+`p` from the objective. When the physical constraints allow closing below the
+economic reserve, a binary eligibility variable admits that closing state with
+zero credit. Extraction completes this independent credit for a time-limited
 feasible incumbent. It cannot alter physical flows or cash. Independent numerical
 validation recomputes the capped formula from the final battery states, without
 using native expressions. Fabricated financial totals are rejected.

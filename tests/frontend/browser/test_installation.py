@@ -162,7 +162,11 @@ def _configure_summary_capacities(page, url, battery_count, shared_converter):
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": "Bearer " + TOKEN}, data=metadata
     ).ok
-    connect(page)
+    if urlsplit(url).path:
+        page.reload()
+        page.get_by_role("button", name="Continue", exact=True).click()
+    else:
+        connect(page)
     grid(page)
     solar = page.locator("#solar-rows > fieldset").first
     solar.get_by_label("Panel capacity (kWp)", exact=True).fill("16.5")
@@ -1656,6 +1660,9 @@ def _assert_strategy_keeps_unconfirmed_converter(page, url, reduced):
     connect(page)
     installation_area(page, 2)
     expect(page.get_by_label("Converter connection", exact=True)).to_have_value("standalone")
+    stages = page.locator("#battery-rows details").filter(has_text="AC conversion stages")
+    expect(stages).to_have_count(1)
+    assert not stages.evaluate("editor => editor.hidden")
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     before_strategy = read_settings(page, url)
     installation_area(page, 4, edit=True)
@@ -2572,6 +2579,9 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     settings.focus()
     settings.press("ArrowRight")
     expect(diagram).to_be_visible()
+    home_and_grid = diagram.locator(".installation-diagram-grid")
+    expect(home_and_grid.locator("strong")).to_have_text("Home and grid")
+    expect(home_and_grid.locator("small")).to_have_text("Shared AC bus")
     branches = diagram.locator(".installation-diagram-branch")
     expect(branches).to_have_count(1 if shared_converter else 2)
     roof = diagram.get_by_role("button", name="roof")
@@ -2585,7 +2595,16 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
           const ac = panel.querySelector(".installation-diagram-grid").getBoundingClientRect();
           const dc = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
           const y = endpoint.y + origin.top;
-          if (hybrid) return y >= dc.top && y <= dc.bottom;
+          if (hybrid) {
+            const start = path.getPointAtLength(0);
+            const exit = path.getPointAtLength(17);
+            const approach = path.getPointAtLength(path.getTotalLength() - 12);
+            const acLines = [...panel.querySelectorAll(".installation-diagram-ac-wire")];
+            const acJoin = new DOMPoint((ac.left + ac.right) / 2 + 5 - origin.left, ac.bottom + 14 - origin.top);
+            return Math.abs(exit.y - start.y - 14) < 0.1 && acLines.some(line => line.isPointInStroke(acJoin)) &&
+              Math.abs(y - (dc.top + dc.bottom) / 2) < 0.1 &&
+              Math.abs(endpoint.y - approach.y) < 0.1 && Math.abs(endpoint.x - approach.x) > 11.9;
+          }
           const source = panel.querySelector(".installation-diagram-solar button").getBoundingClientRect();
           const start = path.getPointAtLength(0);
           const straight = Math.abs(path.getTotalLength() - (endpoint.y - start.y)) < 0.1;
@@ -2599,36 +2618,196 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
       const paths = [...panel.querySelectorAll(".installation-diagram-ac-wire")];
       const unique = new Set(paths.map(path => path.getAttribute("d")));
       const edges = [...panel.querySelectorAll(".installation-diagram-battery .installation-diagram-edge")];
+      const directionLines = [...panel.querySelectorAll(".installation-diagram-direction-wire")];
       const aligned = edges.every(edge => {
-        const line = getComputedStyle(edge, "::before");
         const arrow = getComputedStyle(edge, "::after");
-        return Math.abs(parseFloat(line.left) - parseFloat(arrow.left)) < 0.1;
+        const bounds = edge.getBoundingClientRect();
+        return directionLines.filter(line => {
+          const origin = line.ownerSVGElement.getBoundingClientRect();
+          const start = line.getPointAtLength(0);
+          const length = line.getTotalLength();
+          const end = line.getPointAtLength(length);
+          const arrowX = bounds.left + parseFloat(arrow.left) - origin.left;
+          return Math.abs(start.x - arrowX) < 0.1 && Math.abs(end.x - arrowX) < 0.1 &&
+            Math.abs(end.y - start.y - length) < 0.1 && start.y + origin.top <= bounds.top + 0.1 &&
+            Math.abs(end.y + origin.top - bounds.bottom) < 0.1;
+        }).length === 1;
       });
+      const dc = panel.querySelector(".installation-diagram-dc-wire");
+      const ports = edges.map(edge => edge.getBoundingClientRect());
+      if (dc && ports.every(port => port.top === ports[0].top)) {
+        const origin = dc.ownerSVGElement.getBoundingClientRect();
+        const inverter = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
+        const centers = [...ports, inverter].map(port => (port.left + port.right) / 2 - origin.left);
+        const y = ports[0].top - origin.top - 10;
+        const left = Math.min(...centers);
+        const right = Math.max(...centers);
+        if (Math.abs(y + origin.top - inverter.bottom - 14) > 0.1 ||
+            !dc.isPointInStroke(new DOMPoint(left + 2, y)) ||
+            !dc.isPointInStroke(new DOMPoint(right - 2, y)) ||
+            dc.isPointInStroke(new DOMPoint(left - 2, y)) ||
+            dc.isPointInStroke(new DOMPoint(right + 2, y))) return false;
+      }
       return paths.length > 0 && paths.length === unique.size && aligned;
     }""")
     expect(diagram.locator(".installation-diagram-battery").first).to_contain_text("98.0% Charge")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    diagram.get_by_role("combobox", name="Route battery").select_option("1", timeout=5000)
-    route_button = diagram.get_by_role("button", name="Charge from hybrid PV", exact=True)
-    if shared_converter:
-        route_button.click()
-        expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("9.8 kWh")
-    else:
-        expect(route_button).to_be_disabled()
-    diagram.get_by_role("button", name="Grid to battery to home", exact=True).click()
-    expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("8.85 kWh")
+    source = diagram.get_by_role("combobox", name="Source", exact=True)
+    target = diagram.get_by_role("combobox", name="Destination", exact=True)
+    result = diagram.get_by_role("list", name="Power at each step")
+    expect(source).to_have_value("")
+    expect(target).to_have_value("")
+    expect(diagram.get_by_role("spinbutton", name="Source power (W)")).to_be_disabled()
+    expect(result).to_have_count(0)
+    expect(diagram.locator(".is-on-route, .installation-diagram-board .is-active")).to_have_count(0)
     captures = Path("results/ci/installation-diagram")
     captures.mkdir(parents=True, exist_ok=True)
     viewport = page.viewport_size
+    if shared_converter:
+        page.set_viewport_size({"width": viewport["width"], "height": 2100})
+        page.evaluate("window.scrollTo(0, 0)")
+        diagram.screenshot(path=str(captures / f"no-route-{viewport['width']}.png"))
+        page.set_viewport_size(viewport)
+    target.select_option("battery-1")
+    expect(result).to_have_count(0)
+    source.select_option("solar-0")
+    expect(result).to_contain_text("980 W" if shared_converter else "940.8 W")
+    expect(diagram.locator(".installation-diagram-solar-wire.is-active")).to_have_count(1)
+    if shared_converter:
+        expect(diagram.locator(".installation-diagram-grid.is-on-route")).to_have_count(0)
+        expect(diagram.locator(".installation-diagram-converter.is-on-route")).to_have_count(1)
+    source.select_option("grid")
+    expect(result).to_contain_text("940.8 W")
+    expect(diagram.locator(".installation-route-efficiency strong")).to_have_text("94.08%")
+    expect(diagram.locator(".installation-diagram-solar-wire.is-active")).to_have_count(0)
+    expect(diagram.locator(".installation-diagram-direction-wire.is-active")).to_have_count(2)
+    filled = diagram.locator(".installation-diagram-node.is-on-route")
+    expect(filled).to_have_count(3)
+    assert filled.evaluate_all(
+        """cards => {
+            const inactive = cards[0].closest(".installation-diagram-board")
+                .querySelector(".installation-diagram-node:not(.is-on-route)");
+            const inactiveBackground = getComputedStyle(inactive).backgroundColor;
+            return cards.every(card => getComputedStyle(card).backgroundColor !== inactiveBackground);
+        }"""
+    )
     page.set_viewport_size({"width": viewport["width"], "height": 2100})
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(
         path=str(captures / f"{shared_converter}-{viewport['width']}.png"), full_page=True
     )
     page.set_viewport_size(viewport)
+    source.select_option(label="No route selected")
+    expect(target).to_have_value("")
+    expect(result).to_have_count(0)
+    expect(diagram.locator(".installation-route-efficiency")).to_have_count(0)
+    expect(diagram.locator(".is-on-route, .installation-diagram-board .is-active")).to_have_count(0)
     diagram.get_by_role("button", name="Battery 2 Battery storage").click()
     expect(page.locator("#installation-battery")).to_have_value("1")
     expect(diagram).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_installation_diagram_animates_positive_energy_route_flow(app_page):
+    """Animate only powered lines and follow the selected direction and source power."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    source = diagram.get_by_role("combobox", name="Source", exact=True)
+    target = diagram.get_by_role("combobox", name="Destination", exact=True)
+    watts = diagram.get_by_role("spinbutton", name="Source power (W)")
+    traces = diagram.locator(".is-flowing + .installation-diagram-flow-wire")
+    active_lines = diagram.locator("svg .is-active")
+    board = diagram.locator(".installation-diagram-board")
+
+    expect(traces).to_have_count(0)
+    source.select_option("grid")
+    target.select_option("battery-1")
+    watts.fill("0")
+    expect(active_lines).to_have_count(2)
+    expect(traces).to_have_count(0)
+
+    watts.fill("1000")
+    board.scroll_into_view_if_needed()
+    expect(traces).to_have_count(2)
+    slow = _trace_animation_durations(traces)
+    assert slow[0] == slow[1] > 0
+    for trace in traces.all():
+        expect(trace).to_have_css("animation-direction", "normal")
+    _assert_traces_move_along_route_wires(page, traces)
+
+    watts.fill("4000")
+    board.scroll_into_view_if_needed()
+    fast = _trace_animation_durations(traces)
+    assert 0 < fast[0] == fast[1] < slow[0]
+    if not urlsplit(url).path:
+        _capture_installation_flow(page, diagram, traces.first)
+
+    watts.fill("7000")
+    expect(active_lines).to_have_count(2)
+    expect(traces).to_have_count(0)
+    watts.fill("0")
+    expect(active_lines).to_have_count(2)
+    expect(traces).to_have_count(0)
+
+    source.select_option("battery-1")
+    target.select_option("home")
+    watts.fill("1000")
+    board.scroll_into_view_if_needed()
+    expect(traces).to_have_count(2)
+    for trace in traces.all():
+        expect(trace).to_have_css("animation-direction", "reverse")
+
+    source.select_option("solar-0")
+    target.select_option("battery-1")
+    board.scroll_into_view_if_needed()
+    solar_trace = diagram.locator(".installation-diagram-solar-wire.is-flowing + path")
+    expect(solar_trace).to_have_css("animation-name", "installation-wire-flow")
+    expect(solar_trace).to_have_css("animation-direction", "normal")
+
+    source.select_option(label="No route selected")
+    expect(active_lines).to_have_count(0)
+    expect(traces).to_have_count(0)
+
+
+def _trace_animation_durations(traces):
+    """Wait for the route animation and read the actual duration of each trace."""
+    expect(traces.first).to_have_css("animation-name", "installation-wire-flow")
+    return traces.evaluate_all(
+        "paths => paths.map(path => parseFloat(getComputedStyle(path).animationDuration))"
+    )
+
+
+def _assert_traces_move_along_route_wires(page, traces):
+    """Verify that the visible marks move on the existing wire geometry."""
+    assert traces.evaluate_all(
+        "paths => paths.every(path => path.getAttribute('d') === "
+        "path.previousElementSibling.getAttribute('d'))"
+    )
+    initial_offset = traces.first.evaluate("path => getComputedStyle(path).strokeDashoffset")
+    page.wait_for_function(
+        """offset => {
+            const trace = document.querySelector(".is-flowing + .installation-diagram-flow-wire");
+            return trace && getComputedStyle(trace).strokeDashoffset !== offset;
+        }""",
+        arg=initial_offset,
+    )
+
+
+def _capture_installation_flow(page, diagram, trace):
+    """Keep the sticky controls outside the screenshot of the running route."""
+    captures = Path("results/ci/installation-diagram")
+    captures.mkdir(parents=True, exist_ok=True)
+    viewport = page.viewport_size
+    page.set_viewport_size({"width": viewport["width"], "height": 2100})
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+        expect(trace).to_have_css("animation-name", "installation-wire-flow")
+        diagram.screenshot(path=str(captures / f"flow-{viewport['width']}.png"))
+    finally:
+        page.set_viewport_size(viewport)
 
 
 def test_installation_diagram_uses_exact_efficiencies_and_saved_reassignment(app_page):
@@ -2651,9 +2830,50 @@ def test_installation_diagram_uses_exact_efficiencies_and_saved_reassignment(app
     expect(branches).to_have_count(2)
     expect(branches.filter(has_text="Battery inverter")).to_contain_text("Battery 1")
     expect(branches.filter(has_text="Hybrid inverter")).to_contain_text("Battery 2")
-    diagram.get_by_role("combobox", name="Route battery").select_option("0")
-    diagram.get_by_role("button", name="Grid to battery to home", exact=True).click()
-    expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("8.93 kWh")
+    diagram.get_by_role("combobox", name="Source", exact=True).select_option("battery-0")
+    diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
+    expect(diagram.get_by_role("list", name="Power at each step")).to_contain_text("945.1 W")
+
+
+def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app_page):
+    """Interpolate the AC charge curve and skip it for direct hybrid DC charging."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=True)
+    solar = _edit_diagram_solar_inverter(page)
+    solar.get_by_text("AC conversion stages", exact=True).click()
+    solar.locator('[data-key="charge_stages"]').fill("1000: 90\n6000: 96")
+    _view_cross_area_diagram_draft(page)
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    source = panel.get_by_role("combobox", name="Source", exact=True)
+    source.select_option("grid")
+    panel.get_by_role("combobox", name="Destination", exact=True).select_option("battery-0")
+    power = panel.get_by_role("spinbutton", name="Source power (W)")
+    result = panel.get_by_role("list", name="Power at each step").get_by_role("listitem")
+    active_inverter = panel.locator(
+        ".installation-diagram-branch > .installation-diagram-edges .is-active"
+    )
+    expect(active_inverter).to_have_text("90.0% AC to DC")
+    total = panel.locator(".installation-route-efficiency strong")
+    expect(total).to_have_text("88.2%")
+    power.fill("2000")
+    expect(active_inverter).to_have_text("93.6% AC to DC")
+    expect(result.nth(1)).to_contain_text("1,872 W")
+    expect(result.last).to_contain_text("1,834.6 W")
+    expect(total).to_have_text("91.73%")
+    source.select_option("solar-0")
+    expect(power).to_have_accessible_name("Source power (W): Inverter DC bus")
+    expect(result).to_have_count(2)
+    expect(result.last).to_contain_text("1,960 W")
+    expect(total).to_have_text("98.0%")
+    expect(
+        panel.locator(".installation-diagram-branch > .installation-diagram-edges .is-active")
+    ).to_have_count(0)
+    source.select_option("grid")
+    power.fill("6100")
+    expect(result.last).to_contain_text("Unavailable")
+    expect(total).to_have_text("Unavailable")
+    power.fill("0")
+    expect(total).to_have_text("Unavailable")
 
 
 def test_installation_diagram_connects_wrapped_batteries_to_the_same_dc_bus(app_page):
@@ -2671,9 +2891,13 @@ def test_installation_diagram_connects_wrapped_batteries_to_the_same_dc_bus(app_
       const inverter = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
       const ports = [...panel.querySelectorAll(".installation-diagram-battery .installation-diagram-edge")]
           .map(port => port.getBoundingClientRect());
+      const directionLines = [...panel.querySelectorAll(".installation-diagram-direction-wire")];
       const unrouted = ports.some(port => {
           const center = (port.left + port.right) / 2 - origin.left;
-          return !line.isPointInStroke(new DOMPoint(center, port.top - origin.top - 3));
+        const junction = new DOMPoint(center, port.top - origin.top - 10);
+        const vertical = new DOMPoint(center, port.top - origin.top - 5);
+        return !line.isPointInStroke(junction) ||
+          !directionLines.some(path => path.isPointInStroke(vertical));
       });
       return ports[2].top > ports[0].top && !unrouted &&
           line.isPointInStroke(new DOMPoint(
@@ -2721,11 +2945,8 @@ def test_installation_diagram_resolves_normalized_draft_converter_links(app_page
         expect(
             panel.get_by_role("button", name="Battery 2 Converter connection unresolved")
         ).to_be_visible()
-        expect(panel.get_by_text("No battery routes are configured.")).to_be_visible()
-    else:
-        expect(
-            panel.get_by_role("button", name="Charge from hybrid PV", exact=True)
-        ).to_be_enabled()
+    options = panel.get_by_role("combobox", name="Destination", exact=True).locator("option")
+    expect(options.filter(has_text="Battery")).to_have_count(0 if renamed else 2)
 
 
 def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(app_page):
@@ -2741,10 +2962,14 @@ def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(
     branches = panel.locator(".installation-diagram-branch")
     expect(branches).to_have_count(2)
     expect(branches.filter(has_text="Battery inverter")).to_contain_text("Battery 1")
-    expect(panel.get_by_role("button", name="Charge from hybrid PV", exact=True)).to_be_disabled()
+    panel.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")
+    panel.get_by_role("combobox", name="Destination", exact=True).select_option("battery-0")
+    expect(
+        panel.get_by_role("list", name="Power at each step").get_by_role("listitem")
+    ).to_have_count(4)
 
 
-@pytest.mark.parametrize("control", ["picker", "cycle", "solar", "battery"])
+@pytest.mark.parametrize("control", ["source", "destination", "power", "solar", "battery"])
 def test_installation_diagram_retains_route_focus_during_price_refresh(app_page, control):
     """Keep keyboard focus on the same diagram control after a real background update."""
     page, url = app_page
@@ -2753,13 +2978,16 @@ def test_installation_diagram_retains_route_focus_during_price_refresh(app_page,
     installation_area(page, 0)
     page.get_by_role("tab", name="Installation diagram").click()
     panel = page.get_by_role("tabpanel", name="Installation diagram")
-    picker = panel.get_by_role("combobox", name="Route battery")
-    picker.select_option("1")
-    cycle = panel.get_by_role("button", name="Grid to battery to home", exact=True)
-    cycle.click()
+    source = panel.get_by_role("combobox", name="Source", exact=True)
+    destination = panel.get_by_role("combobox", name="Destination", exact=True)
+    power = panel.get_by_role("spinbutton", name="Source power (W)")
+    source.select_option("solar-0")
+    destination.select_option("battery-1")
+    power.fill("870")
     target = {
-        "picker": picker,
-        "cycle": cycle,
+        "source": source,
+        "destination": destination,
+        "power": power,
         "solar": panel.locator(".installation-diagram-solar button").first,
         "battery": panel.locator(".installation-diagram-battery button").nth(1),
     }[control]
@@ -2769,8 +2997,9 @@ def test_installation_diagram_retains_route_focus_during_price_refresh(app_page,
         page.clock.fast_forward(31_000)
     page.wait_for_function("(oldControl) => !oldControl.isConnected", arg=previous)
     expect(target).to_be_focused()
-    expect(picker).to_have_value("1")
-    expect(cycle).to_have_attribute("aria-pressed", "true")
+    expect(source).to_have_value("solar-0")
+    expect(destination).to_have_value("battery-1")
+    expect(power).to_have_value("870")
 
 
 def test_installation_diagram_reveals_invalid_connection_settings_before_save(app_page):
@@ -2912,7 +3141,37 @@ def test_installation_diagram_keeps_distinct_hybrid_inverter_rails(app_page):
         """paths => paths.slice(0, 4).every(path => {
             const length = path.getTotalLength();
             const tip = path.getPointAtLength(length);
-            const approach = path.getPointAtLength(length - 6);
-            return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 5.9;
+            const approach = path.getPointAtLength(length - 12);
+            return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 11.9;
         })"""
     )
+
+
+def test_installation_diagram_shows_standalone_dc_meter_conversion(app_page):
+    """A standalone DC-metered roof route highlights its converter before home receives 960 W."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    solar = read_settings(page, url)["solar"]
+    response = page.request.put(
+        url + "/v1/solar",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        data={
+            "sources": [{**source, "measurement_boundary": "dc"} for source in solar["sources"]],
+            "inverters": solar["inverters"],
+            "expected_version": solar["version"],
+        },
+    )
+    assert response.ok
+    page.reload()
+    connect(page)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(diagram.locator('.installation-diagram-solar [data-connection="dc"]')).to_have_count(1)
+    converter = diagram.locator(".installation-diagram-branch").filter(has_text="Solar inverter")
+    expect(converter).to_have_count(1)
+    diagram.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")
+    diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
+    expect(converter.locator(".installation-diagram-converter.is-on-route")).to_have_count(1)
+    expect(converter.locator(".installation-diagram-edge.is-active")).to_have_text("96.0% DC to AC")
+    expect(diagram.get_by_role("list", name="Power at each step")).to_contain_text("960 W")

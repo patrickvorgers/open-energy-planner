@@ -3,16 +3,19 @@
 from bisect import bisect_right
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from math import fsum
+from itertools import pairwise
+from math import fsum, ulp
 
 from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.solar.calculation.model import identity, number
 
 from ..planning_policy import TERMINAL_VALUATION_HOURS
+from .soc_limits import continuation_discharge_w, discharge_reserve_kwh
 
 MAX_VALUATION_VOLUME_KWH = 1000000000000.0
 INVENTORY_ROUNDOFF_TOLERANCE_KWH = 1e-07
 MIN_POSITIVE_VALUE_OR_VOLUME = 1e-12
+STAGE_OVERLAP_ROUNDOFF_ULPS = 8
 
 
 def _valid_valuation_window(start, end):
@@ -107,11 +110,12 @@ def derive(problem, future_tariffs=()):
         amounts = opportunities[unit.device_id]
         volume = fsum(amount for amount, _ in amounts)
         average = fsum(amount * rate for amount, rate in amounts) / volume if volume else 0
+        reserve = discharge_reserve_kwh(unit)
         valuations.append(
             TerminalValuation(
                 unit.device_id,
-                unit.battery.minimum_kwh,
-                min(volume, unit.battery.capacity_kwh - unit.battery.minimum_kwh),
+                reserve,
+                min(volume, unit.battery.capacity_kwh - reserve),
                 average,
                 window_start,
                 window_end,
@@ -168,66 +172,94 @@ def _sample_later_tariffs(template, begin, end, future_tariffs):
 def _discharge_opportunities(problem, samples):
     """Accumulate positive later-use value after sharing converter and connection limits."""
     inverters = {inverter.inverter_id: inverter for inverter in problem.inverters}
-    opportunities = {battery_item.device_id: [] for battery_item in problem.batteries}
+    opportunities = {unit.device_id: [] for unit in problem.batteries}
+    discharge_watts = {unit.device_id: continuation_discharge_w(unit) for unit in problem.batteries}
     for step in samples:
-        pv_ac, limits = _available_discharge(problem, step, inverters)
-        residual = step.load_kwh - fsum(pv_ac.values())
+        supply = _available_discharge(problem, step, discharge_watts)
+        residual = step.load_kwh - fsum(pv_ac for pv_ac, _, _ in supply.values())
         budget = (
             min(residual, problem.grid_import_limit_w * step.duration_h / WATTS_PER_KW)
             if residual > 0
             else max(0, problem.grid_export_limit_w * step.duration_h / WATTS_PER_KW + residual)
         )
         price = step.buy_price if residual > 0 else step.sell_price
-        total = fsum(limits.values())
-        share = min(1, budget / total) if total else 0
+        available_ac = fsum(battery_ac for _, battery_ac, _ in supply.values())
+        share = min(1, budget / available_ac) if available_ac else 0
+        allocated = _allocate_discharge(inverters, supply, step.duration_h, share)
         for unit in problem.batteries:
+            ac_kwh, dc_kwh = allocated.get(unit.device_id, (0, 0))
             battery = unit.battery
-            efficiency = (
-                battery.discharge_efficiency
-                * unit.dc_efficiency
-                * inverters[unit.inverter_id].efficiency
-            )
-            rate = price * efficiency - battery.wear_cost_per_kwh
-            amount = limits[unit.device_id] * share / efficiency
-            if rate > MIN_POSITIVE_VALUE_OR_VOLUME and amount > MIN_POSITIVE_VALUE_OR_VOLUME:
+            amount = dc_kwh / (battery.discharge_efficiency * unit.dc_efficiency)
+            if amount <= MIN_POSITIVE_VALUE_OR_VOLUME:
+                continue
+            rate = price * ac_kwh / amount - battery.wear_cost_per_kwh
+            if rate > MIN_POSITIVE_VALUE_OR_VOLUME:
                 opportunities[unit.device_id].append((amount, rate))
     return opportunities
 
 
-def _available_discharge(problem, step, inverters):
-    """Reserve converter headroom for PV and apportion the remainder across batteries."""
+def _available_discharge(problem, step, discharge_watts):
+    """Evaluate each inverter once at its total DC input, with PV receiving priority."""
     pv_by_source = dict(step.pv_sources)
-    pv_dc = {
-        inverter_id: fsum(
-            pv_by_source[pv_source.source_id]
-            for pv_source in problem.pv_sources
-            if pv_source.inverter_id == inverter_id
+    duration = step.duration_h
+    scale = duration / WATTS_PER_KW
+    supply = {}
+    for inverter in problem.inverters:
+        pv_dc = fsum(
+            pv_by_source[source.source_id]
+            for source in problem.pv_sources
+            if source.inverter_id == inverter.inverter_id
         )
-        for inverter_id in inverters
-    }
-    pv_ac = {
-        inverter_id: min(
-            pv_dc[inverter_id] * inverter.efficiency,
-            inverter.ac_limit_w * step.duration_h / WATTS_PER_KW,
-        )
-        for inverter_id, inverter in inverters.items()
-    }
-    limits = {
-        battery_item.device_id: battery_item.battery.discharge_limit_w
-        * step.duration_h
-        / WATTS_PER_KW
-        * battery_item.dc_efficiency
-        * inverters[battery_item.inverter_id].efficiency
-        for battery_item in problem.batteries
-    }
-    for inverter_id, inverter in inverters.items():
-        local = [
-            battery_item
-            for battery_item in problem.batteries
-            if battery_item.inverter_id == inverter_id
-        ]
-        total = fsum(limits[local_battery_entry.device_id] for local_battery_entry in local)
-        headroom = max(0, inverter.ac_limit_w * step.duration_h / WATTS_PER_KW - pv_ac[inverter_id])
-        for local_battery in local:
-            limits[local_battery.device_id] *= min(1, headroom / total) if total else 0
-    return pv_ac, limits
+        battery_dc = {
+            unit.device_id: discharge_watts[unit.device_id] * scale * unit.dc_efficiency
+            for unit in problem.batteries
+            if unit.inverter_id == inverter.inverter_id
+        }
+        pv_ac = inverter.ac_output(pv_dc, duration)
+        combined_ac = inverter.ac_output(pv_dc + fsum(battery_dc.values()), duration)
+        supply[inverter.inverter_id] = pv_ac, max(0, combined_ac - pv_ac), battery_dc
+    return supply
+
+
+def _allocate_discharge(inverters, supply, duration, share):
+    """Allocate only the inverter DC added by the battery portion of shared AC delivery."""
+    allocated = {}
+    for inverter_id, (pv_ac, battery_ac, contributions) in supply.items():
+        added_ac = battery_ac * share
+        if added_ac <= 0:
+            continue
+        inverter = inverters[inverter_id]
+        pv_dc = inverter.dc_energy(pv_ac, duration, charging=False)
+        total_dc = inverter.dc_energy(pv_ac + added_ac, duration, charging=False)
+        added_dc = total_dc - pv_dc
+        valued_ac = added_ac
+        if inverter.discharge_stages and sum(limit > 0 for limit in contributions.values()) > 1:
+            watts_per_kwh = WATTS_PER_KW / duration
+            reachable = pv_dc * watts_per_kwh, total_dc * watts_per_kwh
+            valued_ac = min(added_ac, added_dc * _guaranteed_conversion_ratio(inverter, reachable))
+        available_dc = fsum(contributions.values())
+        for device, limit in contributions.items():
+            fraction = limit / available_dc
+            allocated[device] = valued_ac * fraction, added_dc * fraction
+    return allocated
+
+
+def _guaranteed_conversion_ratio(inverter, reachable):
+    """Use the lowest incremental efficiency only across reachable shared DC operating points."""
+    minimum_dc, maximum_dc = reachable
+    points = inverter.conversion_points(charging=False)
+    return min(
+        (
+            (end_ac - start_ac) / (end_dc - start_dc)
+            for (start_ac, start_dc), (end_ac, end_dc) in pairwise(points)
+            if _has_stage_overlap(start_dc, end_dc, minimum_dc, maximum_dc)
+        ),
+        default=0,
+    )
+
+
+def _has_stage_overlap(start_dc, end_dc, minimum_dc, maximum_dc):
+    """Exclude apparent endpoint overlap introduced when scaling sliced kWh back to watts."""
+    lower = max(start_dc, minimum_dc)
+    upper = min(end_dc, maximum_dc)
+    return upper - lower > STAGE_OVERLAP_ROUNDOFF_ULPS * max(ulp(lower), ulp(upper))

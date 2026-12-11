@@ -138,7 +138,10 @@ def _validate_suggestion_planes(imports):
 
 def document(value):
     """Detach dataclasses into JSON-compatible evidence, retaining explicit dates and versions."""
-    return json.loads(json.dumps(asdict(value), default=str, allow_nan=False))
+    body = value.record() if isinstance(value, SolarInverter) else asdict(value)
+    if isinstance(value, SolarConfiguration):
+        body["inverters"] = [inverter.record() for inverter in value.inverters]
+    return json.loads(json.dumps(body, default=str, allow_nan=False))
 
 
 def _omit_empty_source_fields(source):

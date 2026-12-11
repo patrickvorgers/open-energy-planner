@@ -9,6 +9,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
+from open_energy_planner.solar.calculation.inverter_efficiency import InverterStage
 from open_energy_planner.solar.calculation.model import (
     SolarConfiguration,
     SolarInverter,
@@ -42,11 +43,19 @@ def panel_database(request, tmp_path):
         engine.dispose()
 
 
-def manual_configuration():
+def manual_configuration(*, staged=False):
     """Use explicit west-facing manual geometry and an independently rated shared converter."""
+    stages = (
+        {
+            "charge_stages": (InverterStage(2500, 0.94),),
+            "discharge_stages": (InverterStage(2500, 0.95),),
+        }
+        if staged
+        else {}
+    )
     return SolarConfiguration(
         (SolarSource("array", "sensor.array", "converter", 3000, "west", tilt=35),),
-        (SolarInverter("converter", 2500, efficiency=0.93, hybrid=True),),
+        (SolarInverter("converter", 2500, efficiency=0.93, hybrid=True, **stages),),
     )
 
 
@@ -224,11 +233,12 @@ async def assert_outages_keep_panel_settings(client, updated):
     assert missing["panel_settings"]["sensor.array"]["managed"] is True
 
 
+@pytest.mark.parametrize("staged", [False, True], ids=["fixed", "staged"])
 def test_follow_update_outage_unlink_and_relink_preserve_converter_and_originals(
-    tmp_path, panel_database
+    tmp_path, panel_database, staged
 ):
     """Complete HA updates replace geometry, unknown reads retain it, and only explicit unlink enables manual writes."""
-    original = manual_configuration()
+    original = manual_configuration(staged=staged)
     with closing(SqlPlanRepository(tmp_path, database_url=panel_database)) as owner:
         store = SolarStore(SqlDocuments(owner.engine, "solar"))
         store.save(original)

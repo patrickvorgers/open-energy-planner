@@ -11,6 +11,7 @@ from ..optimization.domain import Costs
 from ..optimization.export_bonus import settle
 from .calibration import calibration_hold_ends, calibration_restricts
 from .model import BatteryFlow, InstallationPlan, InverterFlow, PVFlow
+from .soc_limits import direction_caps, soc_command_allowed
 
 DEFAULT_VALIDATION_TOLERANCE = 1e-07
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -134,10 +135,19 @@ class _BatteryTrajectories:
             ),
             "Finite battery energy",
         )
+        charge_cap = (
+            max(direction_caps(unit, flow.end_kwh, tolerance, charging=True), default=0)
+            if unit.charge_soc_limits
+            else battery.charge_limit_w
+        )
+        discharge_cap = (
+            max(direction_caps(unit, flow.end_kwh, tolerance, charging=False), default=0)
+            if unit.discharge_soc_limits
+            else battery.discharge_limit_w
+        )
         _require(
-            flow.charge_kwh <= battery.charge_limit_w * duration_hours / WATTS_PER_KW + tolerance
-            and flow.discharge_kwh
-            <= battery.discharge_limit_w * duration_hours / WATTS_PER_KW + tolerance
+            flow.charge_kwh <= charge_cap * duration_hours / WATTS_PER_KW + tolerance
+            and flow.discharge_kwh <= discharge_cap * duration_hours / WATTS_PER_KW + tolerance
             and min(flow.charge_kwh, flow.discharge_kwh) <= tolerance,
             "Battery terminal bounds",
         )
@@ -205,6 +215,10 @@ class _BatteryTrajectories:
                     "Whole-watt calibration charge limit",
                 )
                 _require(
+                    soc_command_allowed(unit, power, flow.end_kwh, self.tolerance),
+                    "Calibration command exceeds the SoC power limit",
+                )
+                _require(
                     self.close(
                         flow.charge_kwh,
                         min(max(0, -power) * duration_hours / WATTS_PER_KW, remaining_charge),
@@ -223,8 +237,11 @@ class _BatteryTrajectories:
 
 def _storage_acceptance_saturated(unit, flow, duration_hours, close):
     """Clipping needs either a full attached battery or its full charge acceptance."""
-    return close(flow.end_kwh, unit.battery.capacity_kwh) or close(
-        flow.charge_kwh, unit.battery.charge_limit_w * duration_hours / WATTS_PER_KW
+    if close(flow.end_kwh, unit.battery.capacity_kwh):
+        return True
+    return any(
+        close(flow.charge_kwh, watts * duration_hours / WATTS_PER_KW)
+        for watts in direction_caps(unit, flow.end_kwh, WHOLE_WATT_TOLERANCE, charging=True)
     )
 
 
@@ -378,9 +395,9 @@ class _PlanValidation:
                         if pv_source.inverter_id == inverter.inverter_id
                     )
                     + sum(flow.discharge_kwh * unit.dc_efficiency for unit, flow in local)
-                    + inverter_flow.import_kwh * inverter.efficiency,
+                    + inverter.dc_energy(inverter_flow.import_kwh, duration_hours, charging=True),
                     sum(flow.charge_kwh / unit.dc_efficiency for unit, flow in local)
-                    + inverter_flow.export_kwh / inverter.efficiency,
+                    + inverter.dc_energy(inverter_flow.export_kwh, duration_hours, charging=False),
                 ),
                 "DC conservation",
             )

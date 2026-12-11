@@ -1678,3 +1678,36 @@ def test_no_grid_capacity_keeps_real_bounds_and_unfinished_calibration():
     assert result.status == Status.OPTIMAL, result
     validate(inputs, result.plan)
     assert all(flow.batteries[0].end_kwh == 0 for flow in result.plan.flows)
+
+
+@pytest.mark.planner_scenario
+def test_calibration_checks_the_group_request_against_the_later_soc_limit():
+    """A later near-full segment accepts under 1 W, but the cached 1 kW request exceeds its cap."""
+    original = problem(interval_count=1)
+    intervals = tuple(
+        replace(
+            original.intervals[0],
+            start=NOW + timedelta(minutes=7.5 * index),
+            duration_h=0.125,
+            control_group="quarter",
+        )
+        for index in range(2)
+    )
+    unit = replace(
+        original.batteries[0],
+        battery=replace(original.batteries[0].battery, initial_kwh=1.8749, charge_limit_w=1000),
+        calibration_charge=True,
+    )
+    inputs = replace(original, intervals=intervals, batteries=(unit,))
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    assert [flow.batteries[0].charge_kwh for flow in result.plan.flows] == pytest.approx(
+        [0.125, 0.0001]
+    )
+    validate(inputs, result.plan)
+    capped = replace(
+        inputs,
+        batteries=(replace(unit, charge_soc_limits=({"soc_percent": 99.999, "power_w": 200},)),),
+    )
+    with pytest.raises(ValueError, match="Calibration command exceeds the SoC power limit"):
+        validate(capped, result.plan)

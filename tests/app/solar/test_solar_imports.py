@@ -205,6 +205,9 @@ def test_existing_saved_manual_configuration_keeps_its_version(tmp_path):
     """Optional geometry metadata neither invalidates nor rewrites an unchanged saved manual configuration."""
     configuration = plant()
     original = asdict(configuration)
+    for inverter in original["inverters"]:
+        inverter.pop("charge_stages")
+        inverter.pop("discharge_stages")
     for source in original["sources"]:
         source.pop("panels")
         source.pop("ha_imports")

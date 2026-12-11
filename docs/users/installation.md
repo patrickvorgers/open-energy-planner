@@ -60,9 +60,13 @@ OEP can estimate annual household use from a common complete history period. A s
 
 ### Installation diagram
 
-Under **Connection and household**, open **Installation diagram** to see the shared AC bus, the configured solar sources and the inverter connections. Standalone solar inverters feed the AC bus. Hybrid solar feeds its inverter DC bus even when the production meter is on the AC side. Batteries are grouped under their own inverter. Arrows show the supported direction and configured efficiency. Charge and discharge at the battery show the effective DC efficiency, including the DC connection setting.
+Under **Connection and household**, open **Installation diagram** to see the shared AC bus, the configured solar sources and the inverter connections. Standalone solar with an AC production meter connects to the AC bus in the diagram. A DC-metered standalone source shows its inverter and the DC-to-AC conversion. Hybrid solar feeds its inverter DC bus even when the production meter is on the AC side. Batteries are grouped under their own inverter. Arrows show the supported direction and configured efficiency. Charge and discharge at the battery show the effective DC efficiency, including the DC connection setting.
 
-Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. Use **Inspect an energy route** to choose a battery and follow a 10 kWh example through the configured efficiencies. Direct hybrid PV charging appears only for batteries with a local solar source. The example uses configured values.
+Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. The diagram opens without a highlighted route. Under **Inspect an energy route**, select the source, destination and power in watts at the indicated source boundary. Choose **No route selected** under **Source** to clear the route. The diagram highlights the route and shows the remaining power and efficiency at each conversion. Moving marks show the direction on highlighted lines with known positive flow. Higher source power moves the marks faster, up to a speed limit. At 0 W the selected lines stay green and still. For example, 1,000 W on a shared hybrid DC bus with 98.0% battery charge efficiency stores 980 W, before any separate DC link loss. An AC source first passes through the inverter's charge curve. Steps above the inverter rating are unavailable. The planner applies battery power and state-of-charge limits separately for each interval.
+
+[![Route from the grid to Battery 2 with green cards for the shared AC bus, hybrid inverter and Battery 2.](../assets/installation-energy-route.png)](../assets/installation-energy-route.png)
+
+*With 1,000 W from the grid, the inverter delivers 960 W to the DC bus and Battery 2 stores 940.8 W. The total route efficiency is 94.08%, calculated from the power at the destination and the selected source power.*
 
 
 #### Example with multiple solar sources and batteries
@@ -97,7 +101,7 @@ Review any suggested efficiency or rating against the manufacturer's information
 
 Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
 and **Discharge efficiency** for the selected battery. A new battery starts at
-98% in each direction without a history estimate. Previously saved values
+98.0% charge efficiency and 97.0% discharge efficiency without a history estimate. Previously saved values
 remain in effect until you edit and save them.
 
 OEP can suggest efficiencies from up to 365 days of hourly Home Assistant
@@ -114,6 +118,14 @@ current edits. Choose **Use DC estimate** only if both configured energy
 meters measure at the battery DC terminals. This fills the draft fields.
 **Save installation** applies the values to subsequent plans. The inverter
 efficiency remains a separate setting for conversion between AC and DC.
+
+### AC conversion stages
+
+Open **AC conversion stages** under the shared solar inverter settings or under a battery using its own inverter. Set one power and efficiency sample per line, in AC watts and percent. For example, enter `1000: 90` and `5000: 96` for a 5 kW inverter. The final row matches the AC rating. Charge and discharge curves are independent. If a direction is left blank, it uses the configured fixed inverter efficiency, which defaults to 96.0%. The planner linearly interpolates AC and DC power between adjacent samples. Direct solar and battery exchange on one DC bus bypasses both curves.
+
+### Limit battery power by state of charge
+
+Open **Power limits by state of charge** for the selected battery. Enter each threshold as percent and terminal watts, for example `98: 1000` under **Charge**. Charge limits apply above a threshold and discharge limits apply below one. When a planning interval crosses a threshold, its whole-watt request respects the stricter band at the interval endpoint. A battery with a configured SoC limit uses fixed power requests, including during calibration. Before publishing, the planner checks the remaining request against the latest battery reading. A fractional limit is rounded down to whole watts for dispatch. The estimated value of stored energy uses the tightest discharge limit above the reserve, because the closing state of charge can vary. Energy below a zero-watt discharge threshold carries no estimated discharge value. A shared inverter uses a conservative conversion rate for this estimate because another battery may finish with no usable charge.
 
 ### Battery wear cost
 

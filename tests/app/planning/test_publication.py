@@ -362,3 +362,45 @@ def test_storage_gate_uses_billing_intervals_when_commands_are_grouped():
         ],
     }
     assert battery_dispatch_available(document, original, original)
+
+
+@pytest.mark.parametrize(("fresh_kwh", "allowed"), [(8.7, True), (9.1, False)])
+def test_battery_dispatch_respects_fresh_soc_band_inside_grouped_command(fresh_kwh, allowed):
+    """The remaining 800 W charge stays below capacity but fails above the 90% cap."""
+    original = capture(NOW)
+    interval = replace(original.problem.intervals[0], duration_h=0.125, control_group="quarter")
+    unit = BatteryState(
+        "battery",
+        "battery",
+        Battery(10, 8, charge_limit_w=1000),
+        charge_soc_limits=({"soc_percent": 90, "power_w": 100},),
+    )
+    problem = replace(
+        original.problem,
+        batteries=(unit,),
+        intervals=(interval, replace(interval, start=NOW + timedelta(minutes=7.5))),
+    )
+    original = replace(original, problem=problem)
+    current = replace(
+        original,
+        measured_at=NOW + timedelta(minutes=5),
+        problem=replace(
+            problem,
+            batteries=(replace(unit, battery=replace(unit.battery, initial_kwh=fresh_kwh)),),
+        ),
+    )
+    command = {"kind": "battery", "mode": "fixed_power", "power_w": -800}
+    document = {
+        "valid_until": (NOW + timedelta(minutes=10)).isoformat(),
+        "steps": [
+            {
+                "start": NOW.isoformat(),
+                "end": (NOW + timedelta(minutes=15)).isoformat(),
+                "devices": {"battery": command},
+            }
+        ],
+        "expected_flows": [
+            {"batteries": [{"device_id": "battery", "end_kwh": end}]} for end in (8.1, 8.2)
+        ],
+    }
+    assert battery_dispatch_available(document, original, current) is allowed

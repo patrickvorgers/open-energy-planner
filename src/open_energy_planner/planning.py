@@ -27,6 +27,7 @@ from open_energy_planner.optimization.calculation.consumption import (
 )
 
 from .installation.model import InstallationProblem
+from .installation.soc_limits import soc_command_allowed
 from .installation.validation import DEFAULT_VALIDATION_TOLERANCE, validate
 from .notifications.model import NoticeText
 from .optimization.domain import FinancialTolerance, SolveResult, Status, Strategy
@@ -571,34 +572,86 @@ def battery_dispatch_available(document, original, current):
         battery_item.device_id: battery_item.battery.initial_kwh
         for battery_item in original.problem.batteries
     }
-    batteries = {
-        battery_item.device_id: battery_item.battery for battery_item in current.problem.batteries
-    }
+    batteries = {unit.device_id: unit for unit in current.problem.batteries}
     if before.keys() != batteries.keys():
         return False
-    energy = {key: battery.initial_kwh for key, battery in batteries.items()}
+    energy = {key: unit.battery.initial_kwh for key, unit in batteries.items()}
     until = datetime.fromisoformat(document["valid_until"])
+    limited = tuple(
+        unit for unit in batteries.values() if unit.charge_soc_limits or unit.discharge_soc_limits
+    )
+    steps = iter(_command_windows(document)) if limited else iter(())
+    command = next(steps, None)
     for interval, flow in zip(original.problem.intervals, document["expected_flows"], strict=True):
         start, end = interval.start, interval.start + timedelta(hours=interval.duration_h)
         if start >= until:
             break
+        remaining_start, remaining_end = max(start, current.measured_at), min(end, until)
         fraction = (
-            max(0, (min(end, until) - max(start, current.measured_at)).total_seconds())
+            max(0, (remaining_end - remaining_start).total_seconds())
             / (end - start).total_seconds()
         )
         ends = {
             battery_item["device_id"]: battery_item["end_kwh"] for battery_item in flow["batteries"]
         }
-        for key, battery in batteries.items():
-            floor = min(battery.minimum_kwh, energy[key])
-            energy[key] += (ends[key] - before[key]) * fraction
-            if (
-                not floor - DEFAULT_VALIDATION_TOLERANCE
-                <= energy[key]
-                <= battery.capacity_kwh + DEFAULT_VALIDATION_TOLERANCE
-            ):
+        changed = {key: (ends[key] - before[key]) * fraction for key in batteries}
+        if not _project_battery_energy(energy, batteries, changed):
+            return False
+        if limited and fraction > 0:
+            command = _covering_command(command, steps, remaining_start, remaining_end)
+            if command is None or not _limited_commands_allowed(limited, command[2], energy):
                 return False
         before = ends
+    return True
+
+
+def _project_battery_energy(energy, batteries, changes):
+    """Advance the measured projection while preserving reserve and storage room."""
+    for key, unit in batteries.items():
+        battery = unit.battery
+        floor = min(battery.minimum_kwh, energy[key])
+        energy[key] += changes[key]
+        if (
+            not floor - DEFAULT_VALIDATION_TOLERANCE
+            <= energy[key]
+            <= battery.capacity_kwh + DEFAULT_VALIDATION_TOLERANCE
+        ):
+            return False
+    return True
+
+
+def _command_windows(document):
+    """Read the actual devices and time coverage of each grouped plan command."""
+    for command in document.get("steps", ()):
+        yield (
+            datetime.fromisoformat(command["start"]),
+            datetime.fromisoformat(command["end"]),
+            command.get("devices", {}),
+        )
+
+
+def _covering_command(command, steps, start, end):
+    """Advance past expired groups and require full coverage of the remaining interval."""
+    while command is not None and command[1] <= start:
+        command = next(steps, None)
+    if command is not None and command[0] <= start and command[1] >= end:
+        return command
+    return None
+
+
+def _limited_commands_allowed(units, devices, energy):
+    """Require the executable fixed command to fit each battery's measured projection."""
+    for unit in units:
+        command = devices.get(unit.device_id, {})
+        power = command.get("power_w")
+        if (
+            command.get("mode") != "fixed_power"
+            or type(power) is not int
+            or not soc_command_allowed(
+                unit, power, energy[unit.device_id], DEFAULT_VALIDATION_TOLERANCE
+            )
+        ):
+            return False
     return True
 
 

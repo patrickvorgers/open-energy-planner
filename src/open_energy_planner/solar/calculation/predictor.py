@@ -18,7 +18,6 @@ from open_energy_planner.solar.model_policy import (
 
 HORIZON_ZENITH_DEGREES = 90
 COVERAGE_TOLERANCE_HOURS = 1e-08
-MIN_CONVERSION_DENOMINATOR = 1e-12
 SOLAR_INTERVAL_HOURS = FINE_INTERVAL_MINUTES / MINUTES_PER_HOUR
 SOLAR_STEPS_PER_HOUR = MINUTES_PER_HOUR // FINE_INTERVAL_MINUTES
 
@@ -112,15 +111,14 @@ def _ac_power_kw(configuration, dc_power_kw, sample_count):
             (dc_power_kw[source_item.source_id] for source_item in sources),
             np.zeros(sample_count),
         )
-        converted = total * inverter.efficiency
-        ratio = np.minimum(
-            1,
-            inverter.ac_limit_w / WATTS_PER_KW / np.maximum(converted, MIN_CONVERSION_DENOMINATOR),
-        )
+        if inverter.discharge_stages:
+            ac_watts, dc_watts = zip(*inverter.conversion_points(charging=False), strict=True)
+            converted = np.interp(total * WATTS_PER_KW, dc_watts, ac_watts) / WATTS_PER_KW
+        else:
+            converted = np.minimum(total * inverter.efficiency, inverter.ac_limit_w / WATTS_PER_KW)
+        ratio = np.divide(converted, total, out=np.zeros_like(total), where=total > 0)
         for source in sources:
-            ac_power_kw[source.source_id] = (
-                dc_power_kw[source.source_id] * inverter.efficiency * ratio
-            )
+            ac_power_kw[source.source_id] = dc_power_kw[source.source_id] * ratio
     return ac_power_kw
 
 

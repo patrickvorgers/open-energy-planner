@@ -682,3 +682,17 @@ def test_run_admission_snapshot_read_failure_rolls_back_and_unchanged_retry_repa
     assert runtime.evidence_revisions == {"sensor.pv0": 0, "sensor.pv1": 0}
     assert runtime.learning == {}
     assert runtime.training.site_revision(version(document(SITE))) == initial + 1
+
+
+def test_legacy_inverter_training_identity_has_no_empty_optional_curves():
+    """Keep the original flat definition for persisted bindings, while retaining actual curve points."""
+    from open_energy_planner.solar.calculation.model import SolarInverter
+
+    inverter = SolarInverter("example", 2000, 0.9, True)
+    legacy = {"inverter_id": "example", "ac_limit_w": 2000, "efficiency": 0.9, "hybrid": True}
+    assert document(inverter) == legacy
+    points = [{"power_w": 2000, "efficiency": 0.8}]
+    assert document(replace(inverter, discharge_stages=points)) == {
+        **legacy,
+        "discharge_stages": points,
+    }

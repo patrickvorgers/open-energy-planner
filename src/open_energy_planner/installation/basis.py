@@ -189,6 +189,8 @@ class InstallationBasisSource:
                     state,
                     battery.dc_efficiency,
                     battery.can_follow_grid,
+                    charge_soc_limits=battery.charge_soc_limits,
+                    discharge_soc_limits=battery.discharge_soc_limits,
                     calibration_charge=charge,
                     calibration_hold_until=hold_until,
                     calibration_hold_hours=battery.calibration_hold_hours

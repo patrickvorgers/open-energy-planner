@@ -1,0 +1,171 @@
+import {converterOutput} from "./inverter-conversion.js";
+
+/** List source and destination ports while retaining the configured AC and DC boundaries. */
+export function energyPorts(topology) {
+    const grid = {id:"grid", name:"Grid", kind:"ac"};
+    const home = {id:"home", name:"Home", kind:"ac"};
+    const solar = topology.converters.flatMap(converter => converter.sources.map(device => ({
+        ...device, id:`solar-${device.index}`, converter,
+    })));
+    const batteries = topology.converters.flatMap(converter => converter.batteries.map(device => ({
+        ...device, id:`battery-${device.index}`, kind:"battery", converter,
+    })));
+    return {sources:[grid, ...solar, ...batteries], targets:[home, grid, ...batteries]};
+}
+
+export function portBoundary(port) {
+    if (port.kind === "battery") return "Battery storage";
+    return solarStartsOnDc(port) ? "Inverter DC bus" : "AC bus";
+}
+
+/** Read the same DC source boundary in the topology and the route calculation. */
+export function solarStartsOnDc(port, converter = port.converter) {
+    return port.kind === "solar" && (converter.hybrid || port.boundary === "dc");
+}
+
+function addTransfer(steps, label, calculate, port, edge) {
+    const input = steps.at(-1).watts;
+    const watts = input === null ? null : calculate(input);
+    steps.push({label, watts, efficiency:input > 0 && watts !== null ? watts / input : null, port, edge});
+}
+
+/** Trace the configured ports and apply each conversion once at the actual operating point. */
+export function evaluateEnergyRoute(source, target, powerWatts) {
+    if (!Number.isFinite(powerWatts) || powerWatts < 0) return [];
+    const steps = [{label:source.name, watts:powerWatts, efficiency:null}];
+    const dcSource = source.kind === "battery" || solarStartsOnDc(source);
+    const sameBus = dcSource && target.kind === "battery" && source.converter === target.converter;
+    if (source.kind === "battery") {
+        addTransfer(steps, "Inverter DC bus", watts => source.discharge === null ? null : watts * source.discharge, source, "batteryDischarge");
+    }
+    if (dcSource && !sameBus) {
+        addTransfer(steps, "Shared AC bus", watts => converterOutput(source.converter, watts, false), source, "inverterDischarge");
+    }
+    if (target.kind === "battery") {
+        addBatteryDestination(steps, target, sameBus);
+    } else {
+        const last = steps.at(-1);
+        if (steps.length === 1) steps.push({...last, label:target.name, efficiency:1});
+        else last.label = target.name;
+    }
+    return steps;
+}
+
+function addBatteryDestination(steps, target, sameBus) {
+    if (!sameBus) {
+        addTransfer(steps, "Inverter DC bus", watts => converterOutput(target.converter, watts, true), target, "inverterCharge");
+    }
+    addTransfer(steps, target.name, watts => target.charge === null ? null : watts * target.charge, target, "batteryCharge");
+}
+
+function create(tag, text = "") {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    return node;
+}
+
+function control(labelText, control, key) {
+    const label = create("label", labelText);
+    control.id = key;
+    control.setAttribute("data-view-control", "");
+    label.htmlFor = key;
+    control.addEventListener("input", event => event.stopPropagation());
+    control.addEventListener("change", event => event.stopPropagation());
+    label.append(control);
+    return label;
+}
+
+/** Keep an explicit empty choice when no valid port is selected. */
+function options(select, choices, previous, emptyLabel) {
+    const ports = [{id:"", name:emptyLabel}, ...choices];
+    select.replaceChildren(...ports.map(port => {
+        const option = create("option", port.name);
+        option.value = port.id;
+        return option;
+    }));
+    select.value = choices.some(port => port.id === previous) ? previous : "";
+}
+
+function formatEfficiency(efficiency, maximumFractionDigits = 1) {
+    return efficiency.toLocaleString(undefined, {
+        style:"percent", minimumFractionDigits:1, maximumFractionDigits,
+    });
+}
+
+function showSteps(result, steps) {
+    const list = create("ol");
+    list.className = "installation-route-steps";
+    list.setAttribute("aria-label", "Power at each step");
+    list.append(...steps.map(step => {
+        const row = create("li");
+        row.className = "installation-route-step";
+        const watts = Number.isFinite(step.watts) ? `${step.watts.toLocaleString(undefined, {maximumFractionDigits:1})} W` : "Unavailable";
+        row.append(create("small", step.label), create("strong", watts));
+        if (step.efficiency !== null) row.append(create("small", formatEfficiency(step.efficiency)));
+        return row;
+    }));
+    const sourceWatts = steps[0]?.watts;
+    const destinationWatts = steps.at(-1)?.watts;
+    const total = sourceWatts > 0 && Number.isFinite(destinationWatts)
+        ? formatEfficiency(destinationWatts / sourceWatts, 2) : "Unavailable";
+    const summary = create("p", "Total route efficiency");
+    summary.className = "installation-route-efficiency";
+    summary.append(create("strong", total));
+    result.replaceChildren(list, summary);
+}
+
+/** Show an estimated power transfer without changing any saved or draft installation settings. */
+export function mountRouteInspector(container, topology, selection, highlight) {
+    const active = document.activeElement;
+    const previous = container.contains(active) ? active.id : null;
+    const {sources, targets} = energyPorts(topology);
+    const heading = create("h3", "Inspect an energy route");
+    const sourceField = create("select");
+    const targetField = create("select");
+    const powerField = create("input");
+    const powerLabel = control("Source power (W)", powerField, "installation-route-watts");
+    powerField.type = "number";
+    powerField.min = "0";
+    powerField.step = "any";
+    powerField.value = String(selection.watts ?? 1000);
+    const fields = create("div");
+    fields.className = "installation-route-inputs";
+    fields.append(control("Source", sourceField, "installation-route-source"),
+        control("Destination", targetField, "installation-route-target"), powerLabel);
+    const result = create("div");
+    result.setAttribute("aria-live", "polite");
+    const note = create("p", "The estimate uses the selected source boundary. Steps above the inverter rating are unavailable. The planner applies state-of-charge limits separately.");
+    note.className = "installation-note";
+    container.replaceChildren(heading, fields, result, note);
+    options(sourceField, sources, selection.source, "No route selected");
+    const updateDestinations = () => {
+        options(targetField, targets.filter(item => item.id !== sourceField.value),
+            selection.target, "Select destination");
+    };
+    const renderRoute = () => {
+        selection.source = sourceField.value;
+        selection.target = targetField.value;
+        selection.watts = powerField.value;
+        const source = sources.find(port => port.id === selection.source);
+        const target = targets.find(port => port.id === selection.target);
+        const ready = Boolean(source && target);
+        powerField.disabled = !ready;
+        note.hidden = !ready;
+        powerLabel.firstChild.textContent = source
+            ? `Source power (W): ${portBoundary(source)}` : "Source power (W)";
+        const steps = ready ? evaluateEnergyRoute(source, target, powerField.valueAsNumber) : [];
+        if (ready) showSteps(result, steps);
+        else result.replaceChildren();
+        highlight(steps, source, target);
+    };
+    sourceField.addEventListener("change", () => {
+        if (!sourceField.value) selection.target = "";
+        updateDestinations();
+        renderRoute();
+    });
+    targetField.addEventListener("change", renderRoute);
+    powerField.addEventListener("input", renderRoute);
+    updateDestinations();
+    renderRoute();
+    [sourceField, targetField, powerField].find(field => field.id === previous)?.focus({preventScroll: true});
+}

@@ -23,11 +23,13 @@ from .calibration import (
     MAX_CALIBRATION_INTERVAL_DAYS,
     MIN_CALIBRATION_HOLD_HOURS,
 )
+from .soc_limits import SocPowerLimit, discharge_reserve_kwh, normalize_soc_limits, power_bands
 from .valuation import TerminalValuation
 
 DEFAULT_MINIMUM_SOC_PERCENT = 10
 DEFAULT_CELL_EFFICIENCY = 0.95
-DEFAULT_NEW_CELL_EFFICIENCY = 0.98
+DEFAULT_NEW_CHARGE_EFFICIENCY = 0.98
+DEFAULT_NEW_DISCHARGE_EFFICIENCY = 0.97
 MIN_POSITIVE_BATTERY_SETTING = 1e-06
 MAX_BATTERY_NUMERIC_SETTING = 1000000.0
 MAX_DEVICE_POWER_W = 10000000.0
@@ -44,16 +46,30 @@ def _is_sensor_entity(entity):
     return isinstance(entity, str) and re.fullmatch(r"sensor\.[a-z0-9_]+", entity) is not None
 
 
+def _normalize_soc_limits(owner, charge_w, discharge_w):
+    """Freeze limits and verify they remain within the battery terminal ratings."""
+    for name, rating, charging in (
+        ("charge_soc_limits", charge_w, True),
+        ("discharge_soc_limits", discharge_w, False),
+    ):
+        object.__setattr__(
+            owner, name, normalize_soc_limits(getattr(owner, name), rating, charging=charging)
+        )
+
+
 def _omit_default_battery_settings(battery):
     """Keep the persisted shape and identity of settings predating optional capabilities."""
-    if battery["energy_entity"] is None:
-        del battery["energy_entity"]
-    if battery["charge_energy_entity"] is None:
-        del battery["charge_energy_entity"]
-    if not battery["can_follow_grid"]:
-        del battery["can_follow_grid"]
-    if not battery["recover_reserve"]:
-        del battery["recover_reserve"]
+    optional_defaults = {
+        "charge_soc_limits": (),
+        "discharge_soc_limits": (),
+        "energy_entity": None,
+        "charge_energy_entity": None,
+        "can_follow_grid": False,
+        "recover_reserve": False,
+    }
+    for key, default in optional_defaults.items():
+        if battery[key] == default:
+            del battery[key]
     if (
         not battery["calibration_enabled"]
         and battery["calibration_interval_days"] == DEFAULT_CALIBRATION_INTERVAL_DAYS
@@ -91,6 +107,8 @@ class InstalledBattery:
     calibration_enabled: bool = False
     calibration_interval_days: int = DEFAULT_CALIBRATION_INTERVAL_DAYS
     calibration_hold_hours: float = DEFAULT_CALIBRATION_HOLD_HOURS
+    charge_soc_limits: tuple[SocPowerLimit, ...] = ()
+    discharge_soc_limits: tuple[SocPowerLimit, ...] = ()
 
     def __post_init__(self):
         """Validate finite terminal ratings and keep investment-related wear disabled by default."""
@@ -98,6 +116,7 @@ class InstalledBattery:
         identity(self.inverter_id)
         self._validate_measurement_bindings()
         self._normalize_ratings()
+        _normalize_soc_limits(self, self.charge_limit_w, self.discharge_limit_w)
         if type(self.power_inverted) is not bool:
             raise TypeError("Power inversion must be boolean")
         if type(self.can_follow_grid) is not bool:
@@ -250,6 +269,7 @@ class Installation:
     def record(self):
         """Keep existing immutable configuration hashes unchanged when the new capability is absent."""
         data = asdict(self)
+        data["inverters"] = tuple(inverter.record() for inverter in self.inverters)
         data["additional_grid_power_entities"] = list(self.additional_grid_power_entities)
         data["additional_grid_export_entities"] = list(self.additional_grid_export_entities)
         if not data["additional_grid_export_entities"]:
@@ -291,6 +311,8 @@ class BatteryState:
     calibration_hold_hours: float | None = None
     calibration_due_at: datetime | None = None
     calibration_earliest_at: datetime | None = None
+    charge_soc_limits: tuple[SocPowerLimit, ...] = ()
+    discharge_soc_limits: tuple[SocPowerLimit, ...] = ()
 
     def __post_init__(self):
         """Keep each battery's measured state typed and independently identified."""
@@ -299,6 +321,7 @@ class BatteryState:
         if not isinstance(self.battery, Battery):
             raise TypeError("Validated battery state required")
         number(self.dc_efficiency, MIN_POSITIVE_BATTERY_SETTING, 1)
+        _normalize_soc_limits(self, self.battery.charge_limit_w, self.battery.discharge_limit_w)
         if type(self.can_follow_grid) is not bool:
             raise TypeError("Grid-following permission must be boolean")
         self._validate_calibration()
@@ -319,6 +342,12 @@ class BatteryState:
             if bound is not None and not _aware_datetime(bound):
                 raise ValueError("Calibration completion bounds require aware times")
         self._validate_calibration_window()
+
+    def soc_bands(self, *, charging):
+        """Resolve optional directional terminal limits against available battery capacity."""
+        limits = self.charge_soc_limits if charging else self.discharge_soc_limits
+        rating = self.battery.charge_limit_w if charging else self.battery.discharge_limit_w
+        return power_bands(limits, self.battery.capacity_kwh, rating, charging=charging)
 
     def _validate_calibration_window(self):
         """Check that the configured charging window can complete in chronological order."""
@@ -454,10 +483,11 @@ class InstallationProblem:
         ):
             raise ValueError(error_message)
         for curve in curves:
-            battery = battery_states[curve.device_id].battery
+            unit = battery_states[curve.device_id]
+            reserve = discharge_reserve_kwh(unit)
             if (
-                curve.reserve_kwh != battery.minimum_kwh
-                or curve.usable_kwh > battery.capacity_kwh - battery.minimum_kwh
+                curve.reserve_kwh != reserve
+                or curve.usable_kwh > unit.battery.capacity_kwh - reserve
             ):
                 raise ValueError(error_message)
 

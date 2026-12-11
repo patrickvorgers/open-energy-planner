@@ -192,11 +192,10 @@ def test_new_battery_defaults_without_revaluing_legacy_settings():
     legacy = parse(body)
     assert legacy.batteries[0].charge_efficiency == legacy.batteries[0].discharge_efficiency == 0.95
     created = parse_edit(body, None)
-    assert (
-        created.batteries[0].charge_efficiency == created.batteries[0].discharge_efficiency == 0.98
-    )
+    assert created.batteries[0].charge_efficiency == 0.98
+    assert created.batteries[0].discharge_efficiency == 0.97
     assert parse_edit(body, legacy) == legacy
     body["batteries"][0]["charge_efficiency"] = 0.93
     edited = parse_edit(body, created)
     assert edited.batteries[0].charge_efficiency == 0.93
-    assert edited.batteries[0].discharge_efficiency == 0.98
+    assert edited.batteries[0].discharge_efficiency == 0.97

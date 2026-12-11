@@ -105,14 +105,18 @@
     #installation-capacities .capacity-power dd { text-align:left; }
     #installation-capacities .capacity-power dt:not(:first-child) { margin-top:4px; }
 }
+.installation-power-stages { grid-column:1/-1; }
+.installation-power-stages label { display:grid; gap:4px; margin-block:8px; }
+.installation-power-stages textarea { width:100%; resize:vertical; }
 
 /* Installation topology uses the same device icons and tokens as the surrounding editor. */
 #installation-diagram { margin-top: 16px; }
 #installation-diagram h2 { margin-top: 0; }
-.installation-diagram-board { position:relative; isolation:isolate; display:grid; gap:0; margin-top:16px; padding:0 clamp(16px, var(--installation-diagram-rail-space, 16px), 12%); }
+.installation-diagram-board { --installation-branch-gap:24px; position:relative; isolation:isolate; display:grid; gap:0; margin-top:16px; padding:0 clamp(16px, var(--installation-diagram-rail-space, 16px), 12%); }
 .installation-diagram-board > svg { position:absolute; inset:0; width:100%; height:100%; z-index:-1; }
 .installation-diagram-board > svg path { fill:none; stroke:var(--oep-muted); vector-effect:non-scaling-stroke; }
 .installation-diagram-board > svg .installation-diagram-ac-wire,
+.installation-diagram-board > svg .installation-diagram-direction-wire,
 .installation-diagram-board > svg .installation-diagram-solar-wire { stroke:var(--oep-blue); }
 .installation-diagram-board > svg marker { fill:var(--oep-blue); }
 .installation-diagram-node { display:flex; align-items:center; gap:8px; min-width:0; min-height:46px; padding:8px; border:1px solid var(--oep-line); border-radius:8px; background:white; color:inherit; text-align:left; font:inherit; }
@@ -123,18 +127,18 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 .installation-diagram-node strong, .installation-diagram-node small { display:block; overflow-wrap:anywhere; }
 .installation-diagram-node small { color:var(--oep-muted); line-height:1.35; }
 .installation-diagram-solar, .installation-diagram-branches { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 186px),1fr)); gap:12px; }
+.installation-diagram-solar { row-gap:var(--installation-branch-gap); }
 .installation-diagram-solar > :only-child { grid-column:1/-1; }
-.installation-diagram-grid { justify-self:center; margin:28px 0 24px; }
+.installation-diagram-grid { justify-self:center; margin:28px 0 var(--installation-branch-gap); }
 .installation-diagram-branches { row-gap:20px; }
 .installation-diagram-converter { border-color:var(--oep-blue); }
 .installation-diagram-edges { display:flex; justify-content:space-around; }
 .installation-diagram-edge { flex:1; display:flex; align-items:center; justify-content:center; min-height:50px; position:relative; color:var(--oep-blue); text-align:center; }
-.installation-diagram-edge::before { content:""; position:absolute; top:0; bottom:0; left:50%; border-left:1px solid; }
 .installation-diagram-edge::after { content:""; position:absolute; bottom:2px; left:50%; width:6px; height:6px; border-right:1px solid; border-bottom:1px solid; transform:translateX(-50%) rotate(45deg); }
 .installation-diagram-edge.is-return::after { top:3px; bottom:auto; transform:translateX(-50%) rotate(225deg); }
 .installation-diagram-edge span { z-index:1; border:1px solid var(--oep-line); border-radius:16px; padding:2px 6px; background:white; color:inherit; font-size:12px; line-height:1.3; }
 .installation-diagram-batteries { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 135px),1fr)); gap:0 6px; }
-.installation-diagram-batteries:has(> :nth-child(2)) { padding:12px 0 0 12px; row-gap:12px; }
+.installation-diagram-batteries:has(> :nth-child(2)) { padding:var(--installation-branch-gap) 0 0 12px; row-gap:var(--installation-branch-gap); }
 .installation-diagram-board > svg .installation-diagram-dc-wire { stroke:var(--oep-blue); }
 .installation-diagram-unresolved { display:grid; gap:8px; margin-top:12px; }
 .installation-diagram-battery button { width:100%; }
@@ -144,11 +148,36 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 }
 #installation-route { margin-top:20px; border-top:1px solid var(--oep-line); padding-top:16px; }
 #installation-route h3 { margin-top:0; }
-.installation-route-buttons { display:flex; flex-wrap:wrap; gap:8px; }
-.installation-route-buttons [aria-pressed="true"] { background:var(--oep-blue); color:white; }
+.installation-route-inputs { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 160px),1fr)); gap:12px; }
+#installation-route .installation-route-inputs label { display:grid; align-content:start; gap:4px; min-width:0; margin:0; }
+.installation-route-inputs :is(select,input) { width:100%; min-width:0; }
 .installation-route-steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 112px),1fr)); gap:8px; padding:0; list-style:none; }
-.installation-route-step { display:grid; gap:2px; padding-top:6px; border-top:2px solid var(--oep-blue); }
+.installation-route-step { display:grid; align-content:start; gap:2px; padding-top:6px; border-top:2px solid var(--oep-blue); }
 .installation-route-step small { color:var(--oep-muted); }
+.installation-route-efficiency { display:flex; justify-content:space-between; gap:12px; margin:12px 0; padding-top:10px; border-top:1px solid var(--oep-line); }
+.installation-route-efficiency strong { color:var(--oep-teal,#21836d); font-variant-numeric:tabular-nums; }
 .installation-diagram-edge.is-active { color:var(--oep-teal,#21836d); }
-.installation-diagram-edge.is-active::before { border-left-color:currentColor; }
 .installation-diagram-edge.is-active span { background:color-mix(in srgb,var(--oep-teal,#21836d) 9%,white); border-color:var(--oep-teal,#21836d); }
+#installation-diagram .installation-diagram-node.is-on-route {
+    background:color-mix(in srgb,var(--oep-teal,#21836d) 16%,white);
+    border-color:var(--oep-teal,#21836d);
+}
+.installation-diagram-board > svg .installation-diagram-solar-wire.is-active { stroke:var(--oep-teal,#21836d); stroke-width:2; }
+.installation-diagram-board > svg .installation-diagram-direction-wire.is-active { stroke:var(--oep-teal,#21836d); }
+.installation-diagram-board > svg .installation-diagram-flow-wire { display:none; }
+.installation-diagram-board.has-visible-flow > svg .is-flowing + .installation-diagram-flow-wire {
+    display:inline;
+    stroke:color-mix(in srgb,var(--oep-teal,#21836d) 48%,white);
+    stroke-width:2.5;
+    stroke-dasharray:3 10;
+    stroke-linecap:round;
+    pointer-events:none;
+    animation:installation-wire-flow var(--installation-flow-duration) linear infinite;
+}
+.installation-diagram-board.has-visible-flow > svg .is-flowing + .installation-diagram-flow-wire.is-return {
+    animation-direction:reverse;
+}
+@keyframes installation-wire-flow {
+    from { stroke-dashoffset:0; }
+    to { stroke-dashoffset:-13px; }
+}

@@ -4,6 +4,8 @@ import {
     TIMESTAMP_ROUNDOFF_MILLISECONDS, deviceContributions, energy, finite, installationDemand, total
 } from "./balance-demand.js";
 
+import {converterOutput} from "./inverter-conversion.js";
+
 export {householdForecastEnergy} from "./balance-demand.js";
 export const FLOW_COLORS = Object.freeze({solar: "#23965e", solarAC: "#165c3c", import: "#2586c4", export: "#56bac7", discharge: "#d45464", charge: "#8560b5", load: "#d29323", losses: "#88949f"});
 const OTHER_BATTERY_FLOW = ["other", "Other", "#667785"];
@@ -192,15 +194,38 @@ function exchangeForBalance(flow, converter, conversionFlows) {
     return {imported: flow.grid_import, exported: flow.grid_export};
 }
 
+/** Recover directional DC energy at the archived AC operating point. */
+function archivedDcEnergy(inverter, acEnergy, duration, charging) {
+    const {ac_limit_w:ratingWatts, efficiency:fixed, charge_stages:chargeStages = [],
+        discharge_stages:dischargeStages = []} = inverter;
+    if (!(charging ? chargeStages : dischargeStages).length) {
+        return charging ? acEnergy * fixed : acEnergy / fixed;
+    }
+    const scale = duration / 1000;
+    if (acEnergy > ratingWatts * scale + BALANCE_TOLERANCE_KWH) return null;
+    const dcWatts = converterOutput(
+        {ratingWatts, efficiency:fixed, chargeStages, dischargeStages},
+        Math.min(ratingWatts, Math.max(0, acEnergy / scale)), charging, {inverse:!charging}
+    );
+    return dcWatts === null ? null : dcWatts * scale;
+}
+
+/** Calculate the conversion loss without changing the saved AC exchange. */
+function archivedConversionLoss(inverter, {import_kwh, export_kwh}, duration) {
+    const charge = archivedDcEnergy(inverter, import_kwh, duration, true);
+    const discharge = archivedDcEnergy(inverter, export_kwh, duration, false);
+    return charge === null || discharge === null ? null : import_kwh - charge + discharge - export_kwh;
+}
+
 /** Keep signed DC/AC terminal flows physical, then move separate PV losses outside the AC display. */
-function conservedBalanceRow(evidence, demand, topology, exchange) {
+function conservedBalanceRow(evidence, demand, topology, exchange, duration) {
     const {solar, batteries, conversionFlows} = evidence;
     const {load, devices, thermal} = demand;
     const {imported, exported} = exchange;
     if (![imported, exported, load].every(energy)) return null;
     const converterLosses = topology.converters.map((inverter, index) =>
-        conversionFlows[index].import_kwh * (1 - inverter.efficiency)
-        + conversionFlows[index].export_kwh * (1 / inverter.efficiency - 1));
+        archivedConversionLoss(inverter, conversionFlows[index], duration));
+    if (converterLosses.some(loss => loss === null)) return null;
     const losses = total(converterLosses)
         + total(topology.units.map((unit, index) =>
             batteries[index].charge_kwh * (1 / unit.dc_efficiency - 1)
@@ -233,7 +258,7 @@ function balanceRow({plan, problem, consumption}, topology, interval, index) {
     const exchange = exchangeForBalance(flow, topology.inverter, evidence.conversionFlows);
     const demand = topology.inverter ? {load: 0, devices: [], thermal: 0} : installationDemand(flow, problem, consumption, index);
     if (demand == null) return null;
-    return conservedBalanceRow(evidence, demand, topology, exchange);
+    return conservedBalanceRow(evidence, demand, topology, exchange, interval.duration_h);
 }
 
 /** Reuse the archived thermal meter's demand label and color when plotting its scheduled AC intake. */

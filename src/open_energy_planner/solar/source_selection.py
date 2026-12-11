@@ -157,7 +157,7 @@ def family(configuration, source, location, *, learned_policy=None):
         {
             "policy": SOURCE_POLICY,
             "source": source_definition,
-            "inverter": asdict(inverter),
+            "inverter": inverter.record(),
             "location": asdict(location),
             "weather_policy": FORECAST_WEATHER_POLICY,
             **({"learned_policy": learned_policy} if learned_policy else {}),

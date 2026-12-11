@@ -35,17 +35,24 @@ def _battery_groups(problem, flows, units, hold_ends):
         grid_exchange_w = (
             (abs(flow.grid_import) + abs(flow.grid_export)) * WATTS_PER_KW / interval.duration_h
         )
-        eligible = set()
-        if grid_exchange_w <= ZERO_GRID_MAX_EXCHANGE_W + WHOLE_WATT_TOLERANCE:
-            eligible = {
-                identity
-                for identity, unit in units.items()
-                if unit.can_follow_grid and stored[identity] >= unit.battery.minimum_kwh
-            }
+        eligible = _grid_followers(units, stored, grid_exchange_w)
         # Billing splits must not create a new following/fixed decision inside one original control.
         groups[group].followers.intersection_update(eligible)
         stored.update({battery.device_id: battery.end_kwh for battery in flow.batteries})
     return groups
+
+
+def _grid_followers(units, stored, grid_exchange_w):
+    """Only unrestricted devices with enough stored energy can follow the grid."""
+    if grid_exchange_w > ZERO_GRID_MAX_EXCHANGE_W + WHOLE_WATT_TOLERANCE:
+        return set()
+    return {
+        identity
+        for identity, unit in units.items()
+        if unit.can_follow_grid
+        and not (unit.charge_soc_limits or unit.discharge_soc_limits)
+        and stored[identity] >= unit.battery.minimum_kwh
+    }
 
 
 @dataclass

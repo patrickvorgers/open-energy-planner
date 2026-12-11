@@ -548,3 +548,141 @@ def test_future_price_selection_changes_input_version_even_when_cached_values_do
     assert before.problem.terminal_valuations[0].rate == pytest.approx(0.4)
     assert after.problem.terminal_valuations[0].rate == pytest.approx(0.5)
     assert before.price_version != after.price_version
+
+
+def test_inverter_rating_limits_volume_without_diluting_terminal_value():
+    """A lossless 1 kW inverter can serve 1 kWh of demand even with a 10 kW battery."""
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
+    unit = inputs.batteries[0]
+    inputs = replace(
+        inputs,
+        batteries=(
+            replace(unit, battery=replace(unit.battery, capacity_kwh=10, discharge_limit_w=10000)),
+        ),
+    )
+    staged = replace(
+        inputs,
+        inverters=(
+            replace(inputs.inverters[0], discharge_stages=({"power_w": 1000, "efficiency": 1},)),
+        ),
+    )
+    for candidate in (inputs, staged):
+        (curve,) = derive(candidate)
+        assert curve.usable_kwh == pytest.approx(1)
+        assert curve.rate == pytest.approx(1)
+
+
+def test_shared_non_linear_inverter_preserves_combined_capacity_with_independent_value():
+    """Two 600 W batteries reach the 1 kW stage, but either may finish without its peer's help."""
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
+    unit = inputs.batteries[0]
+    unit = replace(unit, battery=replace(unit.battery, discharge_limit_w=600))
+    staged = replace(
+        inputs,
+        batteries=(unit, replace(unit, device_id="second")),
+        inverters=(
+            replace(
+                inputs.inverters[0],
+                discharge_stages=(
+                    {"power_w": 500, "efficiency": 0.5},
+                    {"power_w": 1000, "efficiency": 0.9},
+                ),
+            ),
+        ),
+    )
+    curves = derive(staged)
+    assert [curve.usable_kwh for curve in curves] == pytest.approx((5 / 9, 5 / 9))
+    assert [curve.rate for curve in curves] == pytest.approx((0.5, 0.5))
+    assert curves[0].value(0.6) + curves[1].value(0) == pytest.approx(5 / 18)
+
+
+@pytest.mark.planner_scenario
+def test_zero_discharge_band_has_no_terminal_value_and_does_not_force_charging():
+    """Below 20% of 1 kWh is unusable. At 0.9 per kWh, buying to full costs more than the 0.8 credit."""
+    from open_energy_planner.contracts.model import TariffEvidence
+
+    inputs = problem(prices=(0.9,), loads=(0,), pv=(0,), initial=0.1)
+    unit = replace(inputs.batteries[0], discharge_soc_limits=({"soc_percent": 20, "power_w": 0},))
+    inputs = replace(inputs, batteries=(unit,))
+    start = inputs.intervals[0].start + timedelta(hours=1)
+    price = TariffEvidence(
+        start, start + timedelta(hours=1), 1, 1, 1, "forecast", 60, "test", "source", "contract", 0
+    )
+    (curve,) = derive(inputs, (price,))
+    assert curve.reserve_kwh == pytest.approx(0.2)
+    assert curve.usable_kwh == pytest.approx(0.8)
+    assert curve.value(0.1) == 0
+    assert curve.value(1) == pytest.approx(0.8)
+
+    result = solve(replace(inputs, terminal_valuations=(curve,)))
+    assert result.status == Status.OPTIMAL
+    assert result.plan.flows[0].batteries[0].end_kwh == pytest.approx(0.1)
+    assert result.plan.flows[0].grid_import == pytest.approx(0)
+    assert result.plan.costs.terminal_value == 0
+
+
+def test_terminal_value_respects_lower_nonzero_band_for_a_partial_close():
+    """A partly charged battery below 60% can deliver at most 0.1 kWh per hour for three hours."""
+    inputs = problem(prices=(1, 1, 1), loads=(1, 1, 1), pv=(0, 0, 0), initial=1)
+    unit = replace(inputs.batteries[0], discharge_soc_limits=({"soc_percent": 60, "power_w": 100},))
+    (curve,) = derive(replace(inputs, batteries=(unit,)))
+    assert curve.reserve_kwh == 0
+    assert curve.usable_kwh == pytest.approx(0.3)
+    assert curve.value(0.5) == pytest.approx(0.3)
+    assert curve.rate == pytest.approx(1)
+
+
+def test_shared_terminal_value_ignores_an_unreachable_low_efficiency_stage():
+    """Two 100 W DC batteries only use the lossless first segment, which ends at 500 W DC."""
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
+    unit = inputs.batteries[0]
+    unit = replace(unit, battery=replace(unit.battery, discharge_limit_w=100))
+    inverter = replace(
+        inputs.inverters[0],
+        discharge_stages=(
+            {"power_w": 500, "efficiency": 1},
+            {"power_w": 1000, "efficiency": 0.5},
+        ),
+    )
+    curves = derive(
+        replace(inputs, batteries=(unit, replace(unit, device_id="second")), inverters=(inverter,))
+    )
+    assert [curve.usable_kwh for curve in curves] == pytest.approx((0.1, 0.1))
+    assert [curve.rate for curve in curves] == pytest.approx((1, 1))
+
+
+@pytest.mark.parametrize(("power_w", "rate"), [(384, 1), (385, 1 / 3)])
+def test_shared_rate_is_stable_when_tariffs_split_at_an_inverter_breakpoint(power_w, rate):
+    """Tariff slicing preserves the rate both at the 768 W breakpoint and when power truly exceeds it."""
+    from open_energy_planner.contracts.model import TariffEvidence
+
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
+    unit = inputs.batteries[0]
+    unit = replace(unit, battery=replace(unit.battery, discharge_limit_w=power_w))
+    inverter = replace(
+        inputs.inverters[0],
+        ac_limit_w=1536,
+        discharge_stages=(
+            {"power_w": 768, "efficiency": 1},
+            {"power_w": 1536, "efficiency": 0.5},
+        ),
+    )
+    inputs = replace(
+        inputs, batteries=(unit, replace(unit, device_id="second")), inverters=(inverter,)
+    )
+    start = inputs.intervals[0].start + timedelta(hours=1)
+    tariff = TariffEvidence(
+        start, start + timedelta(hours=1), 1, 1, 0, "forecast", 60, "test", "source", "contract", 0
+    )
+    sliced = tuple(
+        replace(
+            tariff,
+            start=start + timedelta(minutes=6 * index),
+            end=start + timedelta(minutes=6 * (index + 1)),
+        )
+        for index in range(10)
+    )
+    for evidence in ((tariff,), sliced):
+        curves = derive(inputs, evidence)
+        assert [curve.rate for curve in curves] == pytest.approx((rate, rate))
+        assert [curve.usable_kwh for curve in curves] == pytest.approx((power_w / 1000,) * 2)

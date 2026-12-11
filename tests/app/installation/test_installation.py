@@ -608,3 +608,105 @@ def test_no_feed_in_reference_cannot_sell_battery_energy_or_ignore_surplus(surpl
     assert result["export_kwh"] == pytest.approx(0)
     assert result["import_kwh"] == pytest.approx(0)
     assert result["batteries"]["battery"]["discharge_kwh"] == pytest.approx(0.5)
+
+
+@pytest.mark.planner_scenario
+def test_stage_interpolation_excludes_nonadjacent_conversion_points():
+    """600 W AC is between 400 W at 75% and 800 W at 90%. It stores 510 Wh."""
+    inputs = problem(prices=(-1,), loads=(0,), pv=(0,), initial=0, grid=600)
+    inverter = replace(
+        inputs.inverters[0],
+        charge_stages=(
+            {"power_w": 400, "efficiency": 0.75},
+            {"power_w": 800, "efficiency": 0.90},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+    )
+    result = solve(replace(inputs, inverters=(inverter,)))
+    assert result.plan
+    flow = result.plan.flows[0]
+    assert flow.grid_import == pytest.approx(0.6)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.51)
+
+
+@pytest.mark.planner_scenario
+def test_discharge_curve_interpolates_from_dc_input_to_ac_supply():
+    """600 Wh DC lies between the first two AC-referenced samples."""
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=0.6)
+    inverter = replace(
+        inputs.inverters[0],
+        discharge_stages=(
+            {"power_w": 400, "efficiency": 0.8},
+            {"power_w": 800, "efficiency": 0.9},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+    )
+    result = solve(replace(inputs, inverters=(inverter,)))
+    assert result.plan
+    flow = result.plan.flows[0]
+    ac_output_kwh = 0.4 + (0.6 - 0.4 / 0.8) * (0.8 - 0.4) / (0.8 / 0.9 - 0.4 / 0.8)
+    assert flow.batteries[0].discharge_kwh == pytest.approx(0.6)
+    assert flow.grid_import == pytest.approx(1 - ac_output_kwh)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("direction", "initial", "price", "load", "threshold", "limit", "expected_end"),
+    [
+        ("charge", 0.5, -1, 0, 60, 200, 0.7),
+        ("discharge", 0.3, 1, 1, 20, 150, 0.15),
+    ],
+)
+def test_soc_endpoint_limits_command_when_interval_crosses_threshold(
+    direction, initial, price, load, threshold, limit, expected_end
+):
+    """Apply the tighter terminal cap over the whole interval if its endpoint enters that band."""
+    inputs = problem(prices=(price,), loads=(load,), pv=(0,), initial=initial)
+    unit = replace(
+        inputs.batteries[0],
+        **{f"{direction}_soc_limits": ({"soc_percent": threshold, "power_w": limit},)},
+    )
+    result = solve(replace(inputs, batteries=(unit,)))
+    assert result.plan
+    battery_flow = result.plan.flows[0].batteries[0]
+    assert battery_flow.end_kwh == pytest.approx(expected_end)
+    assert getattr(battery_flow, f"{direction}_kwh") == pytest.approx(limit / 1000)
+
+
+@pytest.mark.planner_scenario
+def test_natural_clipping_accepts_fractional_soc_setting_in_whole_watts():
+    """A 150.5 W setting permits 150 W while the fully loaded inverter exports 1 kWh."""
+    inputs = problem(prices=(0,), loads=(0,), pv=(2,), initial=0.8)
+    unit = replace(inputs.batteries[0], charge_soc_limits=({"soc_percent": 60, "power_w": 150.5},))
+    inputs = replace(inputs, batteries=(unit,), grid_export_limit_w=1000)
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_export == pytest.approx(1)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.15)
+    assert flow.solar[0].used_kwh == pytest.approx(1.15)
+
+
+@pytest.mark.planner_scenario
+def test_collinear_inverter_stages_preserve_energy_without_extra_solver_columns():
+    """Three points on the same 80% line charge 0.48 kWh from 0.6 kWh without extra segments."""
+    from highspy import Highs
+
+    from open_energy_planner.optimization.adapters.highs.installation_components import (
+        _converter_dc_energy,
+    )
+
+    inputs = problem(prices=(-1,), loads=(0,), pv=(0,), grid=600)
+    inverter = replace(
+        inputs.inverters[0],
+        charge_stages=tuple({"power_w": watts, "efficiency": 0.8} for watts in (200, 500, 1000)),
+    )
+    native = Highs()
+    import_energy = native.addVariable(lb=0, ub=0.6)
+    _converter_dc_energy(native, import_energy, inverter, 1, charging=True)
+    assert native.getNumCol() == 1
+    result = solve(replace(inputs, inverters=(inverter,)))
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_import == pytest.approx(0.6)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.48)

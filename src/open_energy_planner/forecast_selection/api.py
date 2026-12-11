@@ -25,6 +25,17 @@ if TYPE_CHECKING:
     from ..solar.runtime import SolarRuntime
 
 MODEL_WORKER_POLL_SECONDS = 30
+_INVERTER_CURVE_FIELDS = ("charge_stages", "discharge_stages")
+_BATTERY_LIMIT_FIELDS = ("charge_soc_limits", "discharge_soc_limits")
+
+
+def _comparison_settings(record, optional_curves):
+    """Normalize new optional curves without supplying any historical setting values."""
+    normalized = dict(record)
+    for field in optional_curves:
+        curve = record.get(field, ())
+        normalized[field] = list(curve) if isinstance(curve, tuple) else curve
+    return normalized
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -126,15 +137,25 @@ def register(app, runtime: ModelSelection, sources: ForecastModelSources, lock, 
         problem = snapshot["problem"]
         current = installation.current
         converters = {
-            row.inverter_id: asdict(row)
+            row.inverter_id: _comparison_settings(asdict(row), _INVERTER_CURVE_FIELDS)
             for row in (*current.inverters, *solar.configuration.inverters)
         }
         return (
             problem["grid_import_limit_w"] == current.import_limit_w
             and problem["grid_export_limit_w"] == current.export_limit_w
-            and {row["inverter_id"]: row for row in problem["inverters"]} == converters
-            and original["comparison_bindings"]["batteries"]
-            == [asdict(row) for row in current.batteries]
+            and {
+                row.get("inverter_id"): _comparison_settings(row, _INVERTER_CURVE_FIELDS)
+                for row in problem["inverters"]
+            }
+            == converters
+            and [
+                _comparison_settings(row, _BATTERY_LIMIT_FIELDS)
+                for row in original["comparison_bindings"]["batteries"]
+            ]
+            == [
+                _comparison_settings(asdict(row), _BATTERY_LIMIT_FIELDS)
+                for row in current.batteries
+            ]
         )
 
     def matches_current_plan(original):

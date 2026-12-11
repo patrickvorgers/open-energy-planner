@@ -160,3 +160,52 @@ def test_attribution_accepts_the_plan_validators_energy_roundoff():
     )
     assert rounded["home"]["charge"] == {"pv_dc": 1, "pv_ac": 0, "grid_import": 0, "other": 0}
     assert unavailable == {}
+
+
+def test_saved_stages_attribute_actual_partial_load_to_grid_and_own_use():
+    """An 80% charge stage stores 0.4 kWh, then a 60% discharge stage delivers 0.24 kWh."""
+    problem = {
+        "inverters": [
+            {
+                "inverter_id": "inverter",
+                "ac_limit_w": 2000,
+                "efficiency": 0.96,
+                "charge_stages": [
+                    {"power_w": 1000, "efficiency": 0.8},
+                    {"power_w": 2000, "efficiency": 0.9},
+                ],
+                "discharge_stages": [
+                    {"power_w": 1000, "efficiency": 0.6},
+                    {"power_w": 2000, "efficiency": 0.8},
+                ],
+            }
+        ],
+        "intervals": [{"duration_h": 0.5}, {"duration_h": 0.25}],
+        "batteries": [{"device_id": "battery", "inverter_id": "inverter", "dc_efficiency": 1}],
+        "pv_sources": [],
+    }
+    charge, discharge = battery_flow_attribution(
+        problem,
+        [
+            {
+                "grid_import": 0.5,
+                "grid_export": 0,
+                "solar": [],
+                "batteries": [{"device_id": "battery", "charge_kwh": 0.4, "discharge_kwh": 0}],
+                "inverters": [{"inverter_id": "inverter", "import_kwh": 0.5, "export_kwh": 0}],
+            },
+            {
+                "grid_import": 0,
+                "grid_export": 0,
+                "solar": [],
+                "batteries": [{"device_id": "battery", "charge_kwh": 0, "discharge_kwh": 0.4}],
+                "inverters": [{"inverter_id": "inverter", "import_kwh": 0, "export_kwh": 0.24}],
+            },
+        ],
+    )
+    assert charge["battery"]["charge"] == pytest.approx(
+        {"pv_dc": 0, "pv_ac": 0, "grid_import": 0.4, "other": 0}
+    )
+    assert discharge["battery"]["discharge"] == pytest.approx(
+        {"own_use": 0.4, "grid_export": 0, "other": 0}
+    )
