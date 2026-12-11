@@ -114,6 +114,35 @@ def test_energy_setup_shows_refresh_failure_and_allows_retry(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_setup_cancels_stalled_refresh_and_unlocks_retry(app_page):
+    """The recovery request has a deadline and returns control after cancellation."""
+    page, _ = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    page.evaluate(
+        """() => {
+            const fetchNow = window.fetch, timeout = AbortSignal.timeout.bind(AbortSignal);
+            AbortSignal.timeout = delay => {
+                if (delay !== 65000) return timeout(delay);
+                window.energyRefreshTimeout = delay;
+                return timeout(100);
+            };
+            window.fetch = (input, options) => {
+                if (!String(input).endsWith("/v1/setup?refresh=1")) return fetchNow(input, options);
+                const signal = options.signal;
+                return new Promise((resolve, reject) => {
+                    signal.addEventListener("abort", () => reject(signal.reason), {once: true});
+                });
+            };
+        }"""
+    )
+    refresh = panel.get_by_role("button", name="Refresh Home Assistant data")
+    refresh.click()
+    expect(page.get_by_role("status", name="Installation status")).to_contain_text("Try again")
+    assert page.evaluate("window.energyRefreshTimeout") == 65000
+    expect(refresh).to_be_enabled()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_energy_setup_refresh_rechecks_readiness_with_unsaved_strategy(app_page):
     """The recovery refresh loads Energy while keeping a separate strategy draft."""
     page, url = app_page

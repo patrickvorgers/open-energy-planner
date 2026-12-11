@@ -11,8 +11,8 @@ const BATTERY_FIELDS = {
     capacity_kwh: "Under Battery capacity, choose Enter manually and enter the total usable capacity in kWh.",
 };
 const ENERGY_PROBLEMS = {
-    missing: "Set up the Electricity section in Home Assistant Energy. Add grid import and any solar, grid export and battery meters you use.",
-    incomplete: "The electricity balance is incomplete or unsupported. Check meter selections and units. Include grid export when solar or batteries are present. Use up to 16 meter channels.",
+    missing: "Set up the Electricity section in Home Assistant Energy. Add grid import and any solar or grid export meters you use. Each battery needs both a charge energy meter and a discharge energy meter.",
+    incomplete: "The electricity balance is incomplete or unsupported. Check meter selections and units. Each battery needs both a charge energy meter and a discharge energy meter. Include grid export when solar or batteries are present. Use up to 16 meter channels.",
 };
 
 /** Reuse the official My link when the app cannot see the host Home Assistant. */

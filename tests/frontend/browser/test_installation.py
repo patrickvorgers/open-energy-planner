@@ -1706,6 +1706,7 @@ def test_app_requires_complete_energy_dashboard_and_recovers(app_page, status):
     message = "Add grid import" if status == "missing" else "Check meter selections and units"
     help_panel = page.get_by_role("region", name="Complete your Energy settings")
     expect(help_panel).to_contain_text(message)
+    expect(help_panel).to_contain_text("both a charge energy meter and a discharge energy meter")
     expect(help_panel.get_by_role("link")).to_have_attribute(
         "href", "https://my.home-assistant.io/redirect/config_energy/"
     )

@@ -5,7 +5,7 @@ import {renderConnectionCheck} from "./connection-check.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
-import {sourceRefresh} from "./source-refresh.js";
+import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
 import {batteryEfficiencyEditor, efficiencyPercent} from "./battery-efficiency.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
@@ -1253,7 +1253,7 @@ async function refreshEnergySetup() {
     button.disabled = true;
     saveState.begin(progress);
     status(progress);
-    try { await load(true); }
+    try { await load(true, false, AbortSignal.timeout(SOURCE_WAIT_MS)); }
     catch { status("Could not refresh Home Assistant data. Try again."); }
     finally {
         saveState.end();
