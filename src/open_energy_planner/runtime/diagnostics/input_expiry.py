@@ -74,11 +74,13 @@ def _measurement_notice(snapshot, deadline):
     """Distinguish a report timeout from the earlier deadline of a required binding."""
     from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
 
+    report_deadline = snapshot.measured_at + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)
     sensors = [
         f"{_measurement_role(binding)} ({binding.entity_id})"
         for binding in snapshot.source_configuration
         if binding.required
-        and binding.maximum_age_s == snapshot.maximum_input_age_s < MAX_OBSERVATION_AGE_SECONDS
+        and deadline < report_deadline
+        and snapshot.measured_at + timedelta(seconds=binding.maximum_age_s) == deadline
     ]
     if sensors:
         return _required_notice(sensors, deadline)

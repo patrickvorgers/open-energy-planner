@@ -382,3 +382,10 @@ def explain_planning_problem(reason: str, _detail: str | None = None) -> NoticeT
     if "forecast" in reason:
         return _FORECAST_COVERAGE_NOTICE
     return _UNKNOWN_PLANNING_NOTICE
+
+
+def planning_diagnostic(reason: str, *, deadline_elapsed: bool) -> str:
+    """Use a fixed deadline message or a known reason label for logs and Activity."""
+    if deadline_elapsed:
+        return "A planning deadline elapsed. See Notifications for details."
+    return _PLANNING_NOTICES.get(reason, _UNKNOWN_PLANNING_NOTICE).title

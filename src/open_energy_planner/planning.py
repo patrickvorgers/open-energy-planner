@@ -31,7 +31,10 @@ from .notifications.model import NoticeText
 from .optimization.domain import FinancialTolerance, SolveResult, Status, Strategy
 from .runtime.diagnostics.input_expiry import expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
-from .runtime.diagnostics.planning_notifications import explain_planning_problem
+from .runtime.diagnostics.planning_notifications import (
+    explain_planning_problem,
+    planning_diagnostic,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -747,7 +750,7 @@ class PlanningCoordinator:
             "Planning blocked: %s (previous: %s). %s",
             reason,
             previous or "none",
-            text.diagnostic_message,
+            planning_diagnostic(reason, deadline_elapsed=text.expired_at is not None),
         )
         self.block_reason = reason
         return text
@@ -787,9 +790,12 @@ class PlanningCoordinator:
                 health = Health.UNAVAILABLE
             elif status == "failed":
                 health = Health.DEGRADED
-        self.events.availability(
-            "planning", health, text.diagnostic_message if text is not None else default
+        message = (
+            planning_diagnostic(reason, deadline_elapsed=text.expired_at is not None)
+            if text is not None
+            else default
         )
+        self.events.availability("planning", health, message)
 
     @property
     def busy(self):

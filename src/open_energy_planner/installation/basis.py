@@ -12,7 +12,7 @@ from ..demand.basis import DemandEvidence
 from ..demand.basis import forecast_usable as demand_forecast_usable
 from ..optimization.domain import Interval
 from ..runtime.diagnostics.input_expiry import future_input_notice
-from ..solar.basis import SolarEvidence, forecast_usable
+from ..solar.basis import SolarEvidence, forecast_usable, solar_forecast_deadline
 from .calibration import CALIBRATION_PLANNING_WINDOW
 from .model import BatteryState, InstallationProblem, PVUnit
 
@@ -134,7 +134,7 @@ def _forecast_deadline(load, pv, source_ids):
     maximum_age = timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
     deadlines = [(load.freshness_at + maximum_age, "Household demand forecast")]
     if source_ids:
-        deadlines.append((pv.freshness_at + maximum_age, "Solar production forecast"))
+        deadlines.append((solar_forecast_deadline(pv), "Solar production forecast"))
     if load.weather_valid_until is not None:
         deadlines.append((load.weather_valid_until, "Weather forecast used for household demand"))
     return min(deadlines, key=lambda evidence: evidence[0])

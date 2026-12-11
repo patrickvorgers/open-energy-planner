@@ -42,6 +42,11 @@ def matching_forecast_deadline(
         and forecast.freshness_at <= now
     ):
         return None
+    return solar_forecast_deadline(forecast)
+
+
+def solar_forecast_deadline(forecast: SolarForecast) -> datetime:
+    """Apply the earlier of the forecast age limit and the provider deadline."""
     deadline = forecast.freshness_at + timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
     return min(deadline, forecast.valid_until) if forecast.valid_until is not None else deadline
 

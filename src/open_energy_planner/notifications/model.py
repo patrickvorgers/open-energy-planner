@@ -72,13 +72,6 @@ class NoticeText:
         ):
             raise ValueError("A notification expiry must include its timezone")
 
-    @property
-    def diagnostic_message(self):
-        """Keep private captured expiry context in the authenticated notice."""
-        if self.expired_at is not None:
-            return "A planning input expired."
-        return "See Notifications for details."
-
 
 @dataclass(frozen=True)
 class Notification:

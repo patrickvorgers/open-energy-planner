@@ -276,7 +276,9 @@ def test_expiry_notice_retains_the_frozen_deadline(
 ):
     """Show the exact expired input through the coordinator without activating the plan."""
     first = capture(NOW)
-    measurement = SourceSpec("battery.example.soc", "sensor.example_soc", "soc", True, 1, 60, None)
+    measurement = SourceSpec(
+        "battery.example.soc", "sensor.example_soc", "soc", True, 1, 60.0000004, None
+    )
     advisory = replace(measurement, entity_id="sensor.optional", required=False)
     future_source = {
         "forecast": "Solar production forecast",
@@ -343,6 +345,7 @@ def test_expiry_notice_retains_the_frozen_deadline(
     with caplog.at_level(logging.INFO, logger="open_energy_planner.planning"):
         asyncio.run(scenario())
     assert "Planning blocked:" in caplog.text
+    assert "A planning deadline elapsed. See Notifications for details." in caplog.text
     assert "sensor.example_soc" not in caplog.text
 
 
@@ -581,7 +584,14 @@ def test_current_publication_failure_remains_a_planning_error(caplog):
     assert not any("Plan published" in message for message in caplog.messages)
 
 
-def test_publication_success_is_logged_only_after_acknowledgement(caplog):
+@pytest.mark.parametrize(
+    ("blocker", "safe_category"),
+    [
+        ("required_measurement_unavailable", "Required measurements are unavailable"),
+        ("battery_calibration_unreadable", "Battery calibration progress is unavailable"),
+    ],
+)
+def test_publication_success_is_logged_only_after_acknowledgement(caplog, blocker, safe_category):
     """Retain the blocker and publish available status only after persistence acknowledges the plan."""
     from open_energy_planner.activities.events import Health
     from open_energy_planner.notifications.model import NoticeText
@@ -611,10 +621,9 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
             start=AsyncMock(return_value=None),
             availability=lambda *event: availability.append(event),
         )
-        blocker = "required_measurement_unavailable"
         coordinator.invalidate(blocker)
         coordinator.invalidate(blocker)
-        unavailable = ("planning", Health.UNAVAILABLE, "See Notifications for details.")
+        unavailable = ("planning", Health.UNAVAILABLE, safe_category)
         assert availability == [unavailable, unavailable]
         coordinator.submit(capture(NOW))
         await asyncio.wait_for(entered.wait(), 5)
