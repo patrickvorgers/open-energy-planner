@@ -111,14 +111,23 @@ def test_efficiency_review_and_manual_override(app_page):
     body["battery_history"] = [{"meter": meter, "rows": _synthetic_battery_history()}]
     response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
     assert response.ok, f"Battery evidence reseed failed (HTTP {response.status})"
-    assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"]
-    del body["battery_history"]
+    before = page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"]
+    assert before
 
     ready = body["suggestions"]
     body["suggestions"] = {**ready, "energy_status": "incomplete", "terms": []}
+    body["battery_history"][0]["meter"] = "sensor.unknown_battery"
+    response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
+    assert response.status == 400
+    assert (
+        page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == before
+    )
+
+    body["battery_history"][0]["meter"] = meter
     response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
     assert response.ok, f"Incomplete Energy refresh failed (HTTP {response.status})"
     assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
+    del body["battery_history"]
     body["suggestions"] = ready
     response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
     assert response.ok, f"Restored Energy refresh failed (HTTP {response.status})"
