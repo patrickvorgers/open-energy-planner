@@ -278,15 +278,15 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
     primary_result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
     base_ran = Event()
 
-    def run_child(_target, inputs, timeout, budget, strategy, *, on_progress, cancel=None):
+    def run_child(_target, inputs, timeout, options, *, on_progress, cancel=None):
         """Inject each deadline independently and require the base to start first."""
-        assert strategy == Strategy.COST
+        assert options.strategy == Strategy.COST
         if inputs is primary:
-            assert (timeout, budget) == (125, 120)
+            assert (timeout, options.time_limit_s) == (125, 120)
             on_progress(SolveProgress(SolvePhase.EV))
             assert cancel is None and base_ran.wait(5)
             return primary_result
-        assert inputs is fallback and (timeout, budget) == (35, 30)
+        assert inputs is fallback and (timeout, options.time_limit_s) == (35, 30)
         assert not cancel.is_set()
         on_progress(SolveProgress(SolvePhase.FINANCIAL, True))
         base_ran.set()

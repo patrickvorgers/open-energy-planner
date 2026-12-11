@@ -39,6 +39,9 @@ NEW_PLAN_QUOTA = (
 
 QUOTA_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review quota."
 RATE_LIMIT_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review rate limit."
+CURRENT_QUOTA_ACKNOWLEDGEMENT = (
+    "@review-publisher I’ll check your current CodeRabbit review rate limit."
+)
 RATE_LIMIT_LEARNING_NOTE = (
     "\n\n\n\n---\n\n"
     "> I couldn't check this conversation for new learnings, so no new learning was saved."
@@ -475,6 +478,42 @@ def test_confirmed_quota_selects_kody_and_findings_do_not_trigger_a_fallback():
     assert client.state()["phase"] == "complete"
     assert client.unresolved
     assert not any("convertPullRequestToDraft" in str(call) for call in client.calls)
+
+
+def test_kody_manual_approval_wording_completes_the_ordinary_review_request():
+    """Recognize the genuine completed check without publishing a duplicate provider command."""
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(LIMITED)
+    client.run()
+    client.greptile_timeout()
+    client.kody_result(title="Kody review passed · Human approval required")
+    check = client.checks[-1]
+    check.update(
+        started_at=NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        completed_at=(NOW + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        output={
+            "title": "Kody review passed · Human approval required",
+            "summary": "Automatic approval is disabled.",
+        },
+    )
+    client.run(minutes=1)
+    assert client.state()["phase"] == "kody"
+    issued = int(NOW.timestamp()) * 1000 + 1000
+    receipt = client.comment(
+        f"# Kody Review Complete\n<!-- kody-codereview-completed-{issued}-evidence -->\n"
+        "<!-- kody-codereview -->\n&#8203;",
+        "kody-ai[bot]",
+    )
+    receipt["user"]["id"] = 148880201
+    receipt["performed_via_github_app"] = {"id": 413034}
+    client.run(minutes=2)
+    assert client.state()["phase"] == "complete"
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@greptileai review this draft",
+        "@kody start-review",
+    ]
 
 
 def test_kody_technical_failure_requests_one_final_codex_review():
@@ -3244,6 +3283,13 @@ def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, 
         (NEW_PLAN_QUOTA.format(minutes=30), 30),
         (acknowledged_plan_quota("More reviews will be available in 19 minutes."), 19),
         (
+            acknowledged_plan_quota(
+                "More reviews will be available in 8 minutes.",
+                acknowledgement=CURRENT_QUOTA_ACKNOWLEDGEMENT,
+            ),
+            8,
+        ),
+        (
             acknowledged_plan_quota("More reviews will be available in 34 minutes.").replace(
                 "review quota.", "review limit."
             ),
@@ -3311,6 +3357,8 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
         QUOTA_ACKNOWLEDGEMENT,
         QUOTA_ACKNOWLEDGEMENT.replace("review quota.", "review limit."),
         RATE_LIMIT_ACKNOWLEDGEMENT,
+        CURRENT_QUOTA_ACKNOWLEDGEMENT,
+        "@review-publisher I’ll verify how many reviews your account can request.",
     ],
 )
 def test_acknowledged_coderabbit_plan_availability_starts_one_review(acknowledgement):
@@ -3326,6 +3374,23 @@ def test_acknowledged_coderabbit_plan_availability_starts_one_review(acknowledge
     assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
 
 
+@pytest.mark.parametrize("with_acknowledgement", [True, False])
+def test_coderabbit_quota_accepts_a_standalone_final_status(with_acknowledgement):
+    """Use a standalone final sentence within the authenticated reply envelope."""
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    acknowledgement = f"{CURRENT_QUOTA_ACKNOWLEDGEMENT}\n\n" if with_acknowledgement else ""
+    client.reply(
+        "<!-- coderabbit-ai-generated:v1 -->\n\n"
+        "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+        + acknowledgement
+        + "Reviews are available now."
+    )
+    client.run()
+    client.run()
+    assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -3336,6 +3401,19 @@ def test_acknowledged_coderabbit_plan_availability_starts_one_review(acknowledge
             "Reviews are available now.", learning_note="\n\n> Partial findings"
         ),
         acknowledged_plan_quota("Reviews are available now.") + "\n\nReview findings follow.",
+        acknowledged_plan_quota("Reviews are available now.").replace(
+            "\nYour [plan]", "\n> Your [plan]"
+        ),
+        "> " + acknowledged_plan_quota("Reviews are available now."),
+        acknowledged_plan_quota("Reviews are available now.").split("\n\nYour [plan]", 1)[0]
+        + "\n\n> More reviews will be available in 8 minutes.\n\nRate limit exceeded",
+        acknowledged_plan_quota("Reviews are available now.").replace(
+            "\nYour [plan]", "\nReviews are available now.\n\nYour [plan]"
+        ),
+        acknowledged_plan_quota(
+            "Reviews are available now.",
+            acknowledgement="@review-publisher I’ll verify More reviews will be available in 8 minutes.",
+        ),
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
         acknowledged_plan_quota("Reviews are available now.")
         .split("\n\nYour [plan]", 1)[0]
@@ -3429,3 +3507,91 @@ def test_coderabbit_plan_limit_remains_compatible_with_old_quota_formats(answer)
     else:
         minutes = 30 if answer == LIMITED else 5
         assert (status, deadline) == ("limited", NOW + timedelta(minutes=minutes))
+
+
+def learnings_quota_reply(sentence, learning):
+    """Wrap synthetic learnings in the observed CodeRabbit shape before its own status."""
+    note = (
+        "\n\n\n\n---\n\n"
+        + f"""<details>
+<summary>Learnings added</summary>
+<dl>
+<dd>
+<blockquote>
+
+```
+{learning}
+```
+
+</blockquote>
+</dd>
+</dl>
+</details>"""
+    )
+    return acknowledged_plan_quota(
+        sentence, acknowledgement=RATE_LIMIT_ACKNOWLEDGEMENT, learning_note=note
+    )
+
+
+@pytest.mark.parametrize("line_breaks", ["\n", "\r\n"], ids=["LF", "CRLF"])
+@pytest.mark.parametrize(
+    ("status", "command"),
+    [
+        ("More reviews will be available in 24 minutes.", "@kody start-review"),
+        ("Reviews are available now.", "@coderabbitai review"),
+    ],
+)
+def test_coderabbit_learnings_uses_only_the_outer_plan_status(
+    monkeypatch, line_breaks, status, command
+):
+    """Only the terminal, unquoted provider line selects the current review route."""
+    monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    fake_status = NEW_PLAN_QUOTA.format(minutes=9).splitlines()[-1]
+    answer = learnings_quota_reply(status, f"Sample content\n</details>\n\n{fake_status}").replace(
+        "\n", line_breaks
+    )
+    client.reply(answer)
+    client.run()
+    client.run()
+    assert client.provider_commands() == ["@coderabbitai rate limit", command]
+    if command == "@kody start-review":
+        assert client.state()["resume"] == (NOW + timedelta(minutes=24)).isoformat()
+
+
+@pytest.mark.parametrize("line_breaks", ["\n", "\r\n"], ids=["LF", "CRLF"])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "no-outer-status",
+        "unclosed-fence",
+        "trailing-text",
+        "duplicate-outside",
+        "unknown-panel",
+        "missing-modern-header",
+    ],
+)
+def test_coderabbit_learning_text_cannot_supply_or_obscure_quota_evidence(mutation, line_breaks):
+    """Keep unknown, partial, duplicated and quoted provider statuses ineligible."""
+    fake_status = NEW_PLAN_QUOTA.format(minutes=9).splitlines()[-1]
+    answer = learnings_quota_reply("Reviews are available now.", fake_status)
+    outer = answer.splitlines()[-1]
+    if mutation == "no-outer-status":
+        answer = answer.removesuffix("\n\n" + outer)
+    elif mutation == "unclosed-fence":
+        answer = answer.replace("\n```\n\n</blockquote>", "\n\n</blockquote>")
+    elif mutation == "trailing-text":
+        answer += "\n\nAdditional content"
+    elif mutation == "duplicate-outside":
+        answer += "\n\n" + outer
+    elif mutation == "missing-modern-header":
+        answer = answer.removeprefix("<!-- coderabbit-ai-generated:v1 -->\n\n")
+    else:
+        answer = answer.replace("<summary>Learnings added</summary>", "<summary>Other</summary>")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(answer.replace("\n", line_breaks))
+    client.run()
+    assert client.state()["phase"] == "blocked"
+    assert client.provider_commands() == ["@coderabbitai rate limit"]

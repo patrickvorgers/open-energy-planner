@@ -23,6 +23,7 @@ from script.ci.check_ci_candidate import (
     codex_review_state,
     current_checks,
     greptile_completed_check,
+    kody_completed_check,
     latest_check,
     provider_comment,
     require_automated_review,
@@ -73,15 +74,21 @@ CODERABBIT_QUOTA_HEADER = (
     "<!-- This is an auto-generated reply by CodeRabbit -->\n"
 )
 CODERABBIT_QUOTA_SUBJECT = r"CodeRabbit review (?:quota|(?:rate )?limit)"
-CODERABBIT_PLAN_QUOTA = (
-    rf"(?:@[a-zA-Z0-9][a-zA-Z0-9-]{{0,38}} I’ll check your {CODERABBIT_QUOTA_SUBJECT}\."
-    r"(?:\n{4,5}---\n\n> I couldn't check this conversation for new learnings, "
-    r"so no new learning was saved\.)?\n\n)?"
-    + re.escape(
-        "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
-        "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
-    )
-    + r"(?:Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\.)"
+CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
+    r"@[a-zA-Z0-9][a-zA-Z0-9-]{0,38} I[’']ll (?:check|verify|look up) "
+    r"[a-zA-Z0-9][a-zA-Z0-9 ,’'-]{0,159}\."
+)
+CODERABBIT_NO_LEARNING = (
+    "> I couldn't check this conversation for new learnings, so no new learning was saved."
+)
+CODERABBIT_LEARNING_HEADER = "<details>\n<summary>Learnings added</summary>\n"
+CODERABBIT_PLAN_INTRO = (
+    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
+    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+)
+CODERABBIT_MODERN_STATUS_PHRASE = r"Reviews are available now|More reviews will be available in"
+CODERABBIT_QUOTA_STATUS = (
+    r"Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\."
 )
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
@@ -373,18 +380,70 @@ def _quota_retry_time(wait, created):
     return created + timedelta(seconds=seconds)
 
 
+def _closed_quota_learning_details(note):
+    """Accept the learning envelope while treating fenced learning text as opaque."""
+    if not note.startswith(CODERABBIT_LEARNING_HEADER) or not note.endswith("\n</details>"):
+        return False
+
+    fence = None
+    content = note.removeprefix(CODERABBIT_LEARNING_HEADER).removesuffix("\n</details>")
+    for line in content.splitlines():
+        marker = re.fullmatch(r"[ \t]*(`{3,}|~{3,})(.*)", line)
+        if marker is not None:
+            if fence is None:
+                fence = marker[1]
+            elif marker[1].startswith(fence) and not marker[2].strip():
+                fence = None
+        elif fence is None and re.search(r"</?details(?:\s|>)", line, re.IGNORECASE):
+            return False
+    return fence is None
+
+
+def _quota_plan_prefix(prefix):
+    """Permit only the provider acknowledgement and its supported optional learning note."""
+    if not prefix:
+        return True
+    acknowledgement, _, note = prefix.partition("\n")
+    if re.fullmatch(CODERABBIT_QUOTA_ACKNOWLEDGEMENT, acknowledgement) is None or re.search(
+        rf"{CODERABBIT_MODERN_STATUS_PHRASE}|rate limit exceeded|you're currently rate limited",
+        acknowledgement,
+        re.IGNORECASE,
+    ):
+        return False
+    note = note.strip("\n")
+    if not note:
+        return True
+    divider, _, details = note.partition("\n")
+    details = details.strip("\n")
+    return divider == "---" and (
+        details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
+    )
+
+
 def quota_reply(body, created):
-    """Recognize observed CodeRabbit availability sentences, never inferring quota from errors."""
-    if not body.startswith(CODERABBIT_QUOTA_HEADER):
-        return _legacy_quota_reply(body, created)
+    """Read the provider's final quota line outside the optional learning content."""
+    body = body.replace("\r\n", "\n")
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
-    observed = re.fullmatch(CODERABBIT_PLAN_QUOTA, message)
-    if observed is not None:
+    if message == body:
+        if (
+            CODERABBIT_LEARNING_HEADER in message
+            or "<!-- coderabbit-ai-generated:v1 -->" in message
+        ):
+            return "unknown", None
+        return _legacy_quota_reply(body, created)
+    prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
+    observed = re.fullmatch(CODERABBIT_QUOTA_STATUS, conclusion.removeprefix(CODERABBIT_PLAN_INTRO))
+    if observed is not None and _quota_plan_prefix(prefix.strip("\n")):
         if observed[1] is None:
             return "available", None
         return "limited", _quota_retry_time(observed, created)
     # A malformed plan reply must not acquire authority through legacy substring matching.
-    if "Your [plan]" in message or re.search(CODERABBIT_QUOTA_SUBJECT, message):
+    if (
+        "Your [plan]" in message
+        or "<summary>Learnings added</summary>" in message
+        or re.search(CODERABBIT_QUOTA_SUBJECT, message)
+        or re.search(CODERABBIT_MODERN_STATUS_PHRASE, message, re.IGNORECASE)
+    ):
         return "unknown", None
     return _legacy_quota_reply(body, created)
 
@@ -1308,20 +1367,21 @@ def _advance_terminal_provider(step, checks, comments):
     if target is not None:
         _advance_documented_fallback(step, target, comments)
         return
-    if _waiting_for_greptile_publication(step, checks):
+    if _waiting_for_provider_publication(step, checks):
         return
     raise VerificationError(
         "Provider ended without substantive completion. Inspect its result and findings"
     )
 
 
-def _waiting_for_greptile_publication(step, checks):
-    """Leave time for a successful Greptile check to publish its verified review."""
-    return (
-        step.state["phase"] == "greptile"
-        and greptile_completed_check(checks)
-        and step.age("sent") <= REVIEW_TIMEOUT
-    )
+def _waiting_for_provider_publication(step, checks):
+    """Let successful checks receive their authentic publication within the review deadline."""
+    if step.age("sent") > REVIEW_TIMEOUT:
+        return False
+    phase = step.state["phase"]
+    if phase == "greptile":
+        return greptile_completed_check(checks) is not None
+    return phase == "kody" and kody_completed_check(checks) is not None
 
 
 def _advance_documented_fallback(step, target, comments):

@@ -76,6 +76,28 @@ Energy supplies each battery's usable capacity, state-of-charge source and norma
 
 Review any suggested efficiency or rating against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits.
 
+### Battery efficiency
+
+Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
+and **Discharge efficiency** for the selected battery. A new battery starts at
+98% in each direction without a history estimate. Previously saved values
+remain in effect until you edit and save them.
+
+OEP can suggest efficiencies from up to 365 days of hourly Home Assistant
+Recorder statistics. It compares the energy entering and leaving the battery
+across nonoverlapping periods that start and end at a similar state of charge.
+The hourly minimum and maximum readings must show that the charge level
+was stable at both ends.
+The result shows the estimated round-trip efficiency, the measured dates, the number
+of matched periods and the total charged energy. The two suggested directional values
+share the measured loss equally.
+
+Choose **Recalculate from history** to refresh the estimate while keeping your
+current edits. Choose **Use DC estimate** only if both configured energy
+meters measure at the battery DC terminals. This fills the draft fields.
+**Save installation** applies the values to subsequent plans. The inverter
+efficiency remains a separate setting for conversion between AC and DC.
+
 ### Battery wear cost
 
 Set **Cost per kWh (optional)** to your estimated wear cost in the contract currency per internal kWh discharged. Leave it at **0** to exclude wear from the economic comparison. This is an optional valuation, not a measured aging cost or a manufacturer warranty calculation.
@@ -114,6 +136,19 @@ Progress and the last completed time live in the active database and survive res
 
 
 Select **Planning strategy** in the installation area selector. The saved **Optimization goal** row shows **Minimize cost** or **Minimize consumption**. Open **Compare optimization goals** for the full explanation, then use **Edit installation** to change the choice.
+
+Open **Advanced** to view the absolute and relative cost tolerances. Use **Edit installation** to change them. The default values are **0.25** in your plan currency and **0.5%**. The financial search can finish once the most it could still save is within the larger of these two amounts. The percentage uses the magnitude of the current best plan's cost, so it also works for plans with net revenue.
+
+For example, with these defaults and a plan in euros:
+
+| Best plan cost so far | Maximum remaining improvement |
+| --- | --- |
+| €35 | €0.25 |
+| €100 | €0.50 |
+| €0 | €0.25 |
+| −€100 (net revenue) | €0.50 |
+
+The tolerances apply after the planner proves higher-priority goals. Larger values can let the financial search finish sooner. Set both to zero to ask for a provably best financial result within the existing time limit. Saved changes apply from the next calculation. If the saved tolerances cannot be read, open **Advanced**, confirm **Replace saved cost tolerances with these values**, and save. You can confirm the displayed defaults as they are.
 
 [![Saved optimization goal and its explanation in Installation settings.](../assets/optimization-goal.png)](../assets/optimization-goal.png)
 

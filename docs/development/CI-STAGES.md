@@ -172,9 +172,14 @@ main checks before Ready, candidate CI or merge.
 ## RepoWise disposition for each PR revision
 
 After every push, including to a Draft, verify that the RepoWise check and report
-cover the current head and base. A green free check can still contain health
-notes. Validate every finding, fix confirmed issues and document the evidence for
-the decisions on the others. Inspect unscanned changed files where relevant.
+cover the current head and base. Read the full report even when the check is
+green. Verify every finding against the current code and tests. Fix each
+confirmed finding before merging, including all severity levels and any health
+notes. For complexity findings, simplify the underlying control flow or split
+responsibilities where the boundary improves readability. For estimated test
+reach, verify reach and add a focused regression if behaviour is uncovered. After
+fixes, rerun the affected tests and check the new scan. Inspect unscanned changed
+files where relevant.
 
 The PR author or repository owner posts a new PR conversation comment. Its first
 line is the following marker, using the two full commit SHAs and the numeric
@@ -186,9 +191,12 @@ to an earlier scan of the same revision.
 <!-- oep-repowise-disposition:<head-sha>:<base-sha>:<check-run-id> -->
 ```
 
-Below it, summarize the fixes, explain findings that remain, and cite the relevant
-evidence. If there are no findings, say so explicitly after reviewing the report.
-Every new head, base, or replacement scan requires a matching disposition.
+Below it, record each finding, the correction and the verification. When a note
+still appears, provide concrete evidence that it is already fixed or that the
+report is incorrect. A green check, low severity or a passing function-budget
+check alone does not close a finding. If there are no findings, say so explicitly
+after reviewing the report. Every new head, base, or replacement scan requires a
+matching disposition.
 
 The formal review-state and candidate admission checks require one authentic
 successful RepoWise report and a matching human disposition. A terminal neutral
@@ -314,13 +322,17 @@ base and progress in an **OEP review** PR comment. It applies this order:
    operator inspection before fallback. No provider switch
    disposes of a finding or clears an objection.
 
-Only observed provider output formats are parsed. A CodeRabbit plan reply can
-include an account acknowledgement ending in `review quota.`, `review limit.`
-or `review rate limit.`. The optional quoted notice that no learning was saved
-can be separated from the acknowledgement by three or four blank lines. The
-complete reply must still match a known quota format. The availability sentence
-determines whether to request CodeRabbit or enter the configured fallback. Any other Greptile quota or failure text requires
-inspection. An unknown failure, skip, warning, missing publication or local
+Only observed provider output formats are parsed. A CodeRabbit quota reply can
+open with one plain-text acknowledgement that it will check the account.
+Its wording can vary, including `check your current CodeRabbit review rate limit`.
+The optional learning section may contain a no-learning notice or a closed
+**Learnings added** panel. Only a final unquoted status sentence determines
+availability or a retry interval. It may follow CodeRabbit's official plan
+disclaimer or appear on its own. Quoted text inside the panel cannot select a
+review provider.
+Incomplete panels, duplicate status lines outside the panel and extra content
+after the status leave the reply unverified. Any other Greptile quota or failure
+text requires inspection. An unknown failure, skip, warning, missing publication or local
 two-hour deadline never proves that provider work ended. Do not start an
 overlapping fallback.
 
@@ -579,9 +591,15 @@ already in Draft can instead use Ready for review after the same assessment.
 
 Kody-ai can satisfy the same latest-head automated-review prerequisite as CodeRabbit.
 The candidate workflow validates `Kody Code Review` from GitHub App `413034`
-(`kody-ai`). It requires a completed successful check with the provider's
-`Code Review Complete` title and successful review-publication summary. Starting,
-skipped, warning, failed, unknown and older-head results do not qualify. The
+(`kody-ai`). It requires a completed successful check for the current PR head
+and evidence of publication. The original `Code Review Complete` check can attest
+publication through its summary. Other successful checks, including `Kody review
+passed · Human approval required`, use the machine-readable completion marker
+from the authenticated Kody bot within that check's run. Changes to the visible
+success wording and the bot's explanatory prose do not affect that proof. A
+successful check can wait for its publication within the existing review
+deadline. Verify findings and retain the normal human approval and merge rules. Starting,
+skipped, warning, failed, ambiguous and older-head results do not qualify. The
 latest substantive Kody attempt supersedes earlier Kody evidence on that head.
 An existing automatic-disabled Kody skip does not prevent an explicit orchestrated
 request. It remains metadata only and never supplies substantive review evidence.
