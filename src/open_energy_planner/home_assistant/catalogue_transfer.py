@@ -16,6 +16,7 @@ COLLECTION_PATHS = {
     ("entities",),
     ("areas",),
     ("history",),
+    ("battery_history",),
     *(
         ("suggestions", field)
         for field in (

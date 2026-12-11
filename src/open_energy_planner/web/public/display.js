@@ -81,7 +81,10 @@ export function percentage(value, withUnit = true) {
 export function percentageInput(input, value) {
     const show = () => {
         const precise = input.dataset.precisePercentage; input.value = precise;
-        if (precise !== "" && input.validity.valid && Number.isFinite(Number(precise))) input.value = Number(precise).toLocaleString("en-US", {useGrouping: false, minimumFractionDigits: PERCENTAGE_DECIMALS, maximumFractionDigits: PERCENTAGE_DECIMALS});
+        if (precise !== "" && input.validity.valid && Number.isFinite(Number(precise))) {
+            input.value = Number(precise).toLocaleString("en-US", {useGrouping: false, minimumFractionDigits: PERCENTAGE_DECIMALS, maximumFractionDigits: PERCENTAGE_DECIMALS});
+            if (!input.validity.valid) input.value = precise;
+        }
     };
     const reset = (next) => {
         input.dataset.precisePercentage = next == null ? "" : String(next);

@@ -77,7 +77,24 @@ def require_private_engine():
     return engine["ID"]
 
 
-def wait_for(operation, description, *, timeout=PLATFORM_READY_TIMEOUT_SECONDS):
+def _supervisor_stopped():
+    """Confirm a stopped private container without treating inspection failure as an exit."""
+    try:
+        inspection = subprocess.run(
+            [*DOCKER, "inspect", "--format", "{{.State.Status}}", "hassio_supervisor"],
+            capture_output=True,
+            text=True,
+            timeout=APP_REQUEST_TIMEOUT_SECONDS,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return inspection.stdout.strip() in {"dead", "exited"}
+
+
+def wait_for(
+    operation, description, *, timeout=PLATFORM_READY_TIMEOUT_SECONDS, supervisor_startup=False
+):
     """Bound readiness polling without treating a successful container start as application readiness."""
     deadline = monotonic() + timeout
     last_error = None
@@ -89,6 +106,11 @@ def wait_for(operation, description, *, timeout=PLATFORM_READY_TIMEOUT_SECONDS):
         except IsolationError:
             raise
         except (subprocess.SubprocessError, ValueError, OSError, RuntimeError) as error:
+            if supervisor_startup and _supervisor_stopped():
+                raise RuntimeError(
+                    f"Private Supervisor container stopped while waiting for {description}. "
+                    "Inspect the Supervisor failure log for startup or platform update errors."
+                ) from error
             last_error = error
         sleep(POLL_SECONDS)
     raise RuntimeError(f"Timed out waiting for {description}") from last_error
@@ -438,7 +460,7 @@ def _start_platform():
     """Verify Supervisor and Core readiness before onboarding or installing the app."""
     prepare_core_image()
     start_supervisor()
-    supervisor = wait_for(lambda: ha("supervisor", "info"), "Supervisor")
+    supervisor = wait_for(lambda: ha("supervisor", "info"), "Supervisor", supervisor_startup=True)
     print("Actual Supervisor is ready.", flush=True)
     if supervisor["version"] != _pinned_platform("supervisor")[1]:
         raise RuntimeError("Unexpected Supervisor version. No automatic platform change is allowed")
@@ -449,10 +471,14 @@ def _start_platform():
         core = ha("core", "info")
         return core if core.get("version") not in (None, "landingpage") else None
 
-    core = wait_for(installed_core, "Home Assistant")
+    core = wait_for(installed_core, "Home Assistant", supervisor_startup=True)
     if core["version"] != _pinned_platform("core")[1]:
         raise RuntimeError("Unexpected Core version. Review the development platform pins")
-    wait_for(lambda: ha("info").get("state") == "running", "Supervisor startup completion")
+    wait_for(
+        lambda: ha("info").get("state") == "running",
+        "Supervisor startup completion",
+        supervisor_startup=True,
+    )
     require_platform_images()
 
 
