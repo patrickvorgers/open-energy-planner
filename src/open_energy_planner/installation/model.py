@@ -59,17 +59,17 @@ def _normalize_soc_limits(owner, charge_w, discharge_w):
 
 def _omit_default_battery_settings(battery):
     """Keep the persisted shape and identity of settings predating optional capabilities."""
-    for key in ("charge_soc_limits", "discharge_soc_limits"):
-        if not battery[key]:
+    optional_defaults = {
+        "charge_soc_limits": (),
+        "discharge_soc_limits": (),
+        "energy_entity": None,
+        "charge_energy_entity": None,
+        "can_follow_grid": False,
+        "recover_reserve": False,
+    }
+    for key, default in optional_defaults.items():
+        if battery[key] == default:
             del battery[key]
-    if battery["energy_entity"] is None:
-        del battery["energy_entity"]
-    if battery["charge_energy_entity"] is None:
-        del battery["charge_energy_entity"]
-    if not battery["can_follow_grid"]:
-        del battery["can_follow_grid"]
-    if not battery["recover_reserve"]:
-        del battery["recover_reserve"]
     if (
         not battery["calibration_enabled"]
         and battery["calibration_interval_days"] == DEFAULT_CALIBRATION_INTERVAL_DAYS

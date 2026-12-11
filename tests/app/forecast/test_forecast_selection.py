@@ -84,9 +84,12 @@ def test_worker_does_not_copy_an_original_plan_after_daily_selection(monkeypatch
     assert copies == []
 
 
-@pytest.mark.parametrize("stale", [False, True])
-def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, stale):
-    """Reject a stale contract in the real lifecycle before copying its original plan."""
+@pytest.mark.parametrize(
+    ("evidence", "accepted"),
+    [("empty", True), ("legacy", True), ("staged", True), ("changed", False), ("stale", False)],
+)
+def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, evidence, accepted):
+    """Compare legacy and staged physical evidence before copying an original plan."""
     import asyncio
     from copy import deepcopy
     from types import SimpleNamespace
@@ -100,7 +103,16 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, sta
 
     original, _, terms, _, _ = shadow_fixture()
     problem = original["input_snapshot"]["problem"]
-    if stale:
+    inverter = problem["inverters"][0]
+    if evidence in {"staged", "changed"}:
+        inverter["charge_stages"] = [{"power_w": inverter["ac_limit_w"], "efficiency": 0.9}]
+    current_inverters = tuple(SolarInverter(**row) for row in problem["inverters"])
+    if evidence == "changed":
+        inverter["charge_stages"][0]["efficiency"] = 0.8
+    elif evidence == "legacy":
+        inverter.pop("charge_stages")
+        inverter.pop("discharge_stages")
+    elif evidence == "stale":
         original["input_snapshot"]["contract_version"] = "previous-contract"
 
     copies, submitted = [], []
@@ -127,7 +139,7 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, sta
         checked = asyncio.Event()
         current = SimpleNamespace(
             version="settings",
-            inverters=tuple(SolarInverter(**row) for row in problem["inverters"]),
+            inverters=current_inverters,
             batteries=(),
             import_limit_w=problem["grid_import_limit_w"],
             export_limit_w=problem["grid_export_limit_w"],
@@ -170,7 +182,7 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, sta
             engine.dispose()
 
     asyncio.run(scenario())
-    if stale:
+    if not accepted:
         assert copies == submitted == []
     else:
         assert copies == [original["plan_id"]]

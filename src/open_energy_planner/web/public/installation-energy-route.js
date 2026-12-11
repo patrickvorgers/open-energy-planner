@@ -42,16 +42,20 @@ export function evaluateEnergyRoute(source, target, powerWatts) {
         addTransfer(steps, "Shared AC bus", watts => converterOutput(source.converter, watts, false), source, "inverterDischarge");
     }
     if (target.kind === "battery") {
-        if (!sameBus) {
-            addTransfer(steps, "Inverter DC bus", watts => converterOutput(target.converter, watts, true), target, "inverterCharge");
-        }
-        addTransfer(steps, target.name, watts => target.charge === null ? null : watts * target.charge, target, "batteryCharge");
+        addBatteryDestination(steps, target, sameBus);
     } else {
         const last = steps.at(-1);
         if (steps.length === 1) steps.push({...last, label:target.name, efficiency:1});
         else last.label = target.name;
     }
     return steps;
+}
+
+function addBatteryDestination(steps, target, sameBus) {
+    if (!sameBus) {
+        addTransfer(steps, "Inverter DC bus", watts => converterOutput(target.converter, watts, true), target, "inverterCharge");
+    }
+    addTransfer(steps, target.name, watts => target.charge === null ? null : watts * target.charge, target, "batteryCharge");
 }
 
 function create(tag, text = "") {

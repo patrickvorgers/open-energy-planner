@@ -6,7 +6,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -15,6 +15,8 @@ from aiohttp import web
 from open_energy_planner.forecast_quality.policy import FORECAST_MODELS
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
+from ..installation.model import InstalledBattery
+from ..solar.calculation.model import SolarInverter
 from ..storage.writes import complete_write
 from .runtime import FamilyRevisions, ModelSelection, variants
 
@@ -126,15 +128,17 @@ def register(app, runtime: ModelSelection, sources: ForecastModelSources, lock, 
         problem = snapshot["problem"]
         current = installation.current
         converters = {
-            row.inverter_id: asdict(row)
-            for row in (*current.inverters, *solar.configuration.inverters)
+            row.inverter_id: row for row in (*current.inverters, *solar.configuration.inverters)
         }
         return (
             problem["grid_import_limit_w"] == current.import_limit_w
             and problem["grid_export_limit_w"] == current.export_limit_w
-            and {row["inverter_id"]: row for row in problem["inverters"]} == converters
-            and original["comparison_bindings"]["batteries"]
-            == [asdict(row) for row in current.batteries]
+            and {row["inverter_id"]: SolarInverter(**row) for row in problem["inverters"]}
+            == converters
+            and tuple(
+                InstalledBattery(**row) for row in original["comparison_bindings"]["batteries"]
+            )
+            == tuple(current.batteries)
         )
 
     def matches_current_plan(original):

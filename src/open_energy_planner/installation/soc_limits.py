@@ -31,7 +31,8 @@ def normalize_soc_limits(values, maximum_w, *, charging):
         number(point.power_w, 0, maximum_w)
         if not previous_soc < point.soc_percent < FULL_SOC_PERCENT:
             raise ValueError("Battery SoC thresholds must increase between zero and full")
-        if charging and point.power_w > previous_w or not charging and point.power_w < previous_w:
+        tightens = point.power_w <= previous_w if charging else point.power_w >= previous_w
+        if not tightens:
             raise ValueError("Battery SoC power limits must tighten near the battery extreme")
         limits.append(SocPowerLimit(float(point.soc_percent), float(point.power_w)))
         previous_soc, previous_w = point.soc_percent, point.power_w

@@ -219,15 +219,19 @@ function highlightRoute(board, branches, steps, source, target) {
     }
 }
 
+function converterAcEdges(converter, bidirectional) {
+    const discharge = converter.dischargeStages?.length === 0 ? converter.efficiency : null;
+    if (!bidirectional) {
+        return element("div", "installation-diagram-edges", efficiencyEdge(discharge, "DC to AC", true));
+    }
+    const charge = converter.chargeStages?.length === 0 ? converter.efficiency : null;
+    return doubleEdge(charge, discharge, {charge:"AC to DC", discharge:"DC to AC"});
+}
+
 /** Render one inverter and the batteries that share its DC side. */
 function converterBranch(converter, navigate) {
     const bidirectional = converter.batteries.length > 0;
-    const ac = bidirectional
-        ? doubleEdge(converter.chargeStages?.length === 0 ? converter.efficiency : null,
-            converter.dischargeStages?.length === 0 ? converter.efficiency : null,
-            {charge:"AC to DC", discharge:"DC to AC"})
-        : element("div", "installation-diagram-edges",
-            efficiencyEdge(converter.dischargeStages?.length === 0 ? converter.efficiency : null, "DC to AC", true));
+    const ac = converterAcEdges(converter, bidirectional);
     const identity = converter.connection && !/^solar_[0-9a-f]{24,}$/.test(converter.connection)
         ? converter.connection : bidirectional ? "Battery inverter" : "Solar inverter";
     const detail = converter.hybrid ? "Hybrid inverter: DC bus" : bidirectional ? "Battery inverter: DC bus" : "Solar inverter";
@@ -343,6 +347,16 @@ function drawAcBus(boardWidth, svg, grid, branches, bounds) {
     });
 }
 
+function batteryPortsByRow(batteryEdges, bounds) {
+    const rows = new Map();
+    for (const edges of batteryEdges) {
+        const top = bounds(edges).top;
+        if (!rows.has(top)) rows.set(top, []);
+        rows.get(top).push(...edges.children);
+    }
+    return rows;
+}
+
 /** Fan out from one side rail so batteries on later grid rows stay connected to their inverter. */
 function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
     if (batteryEdges.length < 2) {
@@ -351,12 +365,7 @@ function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
     }
     const inverter = bounds(node);
     const rail = inverter.left + 5;
-    const branches = new Map();
-    for (const edges of batteryEdges) {
-        const top = bounds(edges).top;
-        if (!branches.has(top)) branches.set(top, []);
-        branches.get(top).push(...edges.children);
-    }
+    const branches = batteryPortsByRow(batteryEdges, bounds);
     const firstY = Math.min(...branches.keys()) - junctionRise;
     const lastY = Math.max(...branches.keys()) - junctionRise;
     const wraps = firstY !== lastY;
