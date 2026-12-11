@@ -2791,31 +2791,36 @@ def test_installation_diagram_reveals_invalid_connection_settings_before_save(ap
     assert read_settings(page, url)["installation"]["import_limit_w"] == 7000
 
 
-@pytest.mark.parametrize("mismatch", ["hybrid", "rating", "none"])
-def test_installation_diagram_reports_conflicting_solar_inverter_drafts(app_page, mismatch):
+def _configure_shared_solar_inverter(page, index, converter_id, hybrid, rating):
+    """Edit a solar converter through its own first-run wizard controls."""
+    page.locator("#installation-solar").select_option(str(index))
+    editor = page.locator("#solar-rows > fieldset").nth(index)
+    converter = editor.get_by_label("Inverter ID", exact=True)
+    if not converter.is_visible():
+        editor.get_by_text("Shared inverter settings", exact=True).click()
+    converter.fill(converter_id)
+    editor.get_by_label("Hybrid inverter with battery connection", exact=True).set_checked(hybrid)
+    editor.get_by_label("Inverter AC rating (kW)", exact=True).fill(rating)
+
+
+@pytest.mark.parametrize(
+    ("hybrid", "rating", "wires"),
+    [(False, "3", 0), (True, "4", 0), (True, "3", 2)],
+    ids=["hybrid-mismatch", "rating-mismatch", "matching-settings"],
+)
+def test_installation_diagram_reports_conflicting_solar_inverter_drafts(
+    app_page, hybrid, rating, wires
+):
     """Match Setup's shared inverter validation in the normal first-run wizard."""
     page, url = app_page
     _discovered_installation_devices(page, url, "solar", 2)
     connect(page)
     grid(page)
-    for index in range(2):
-        page.locator("#installation-solar").select_option(str(index))
-        editor = page.locator("#solar-rows > fieldset").nth(index)
-        converter = editor.get_by_label("Inverter ID", exact=True)
-        if not converter.is_visible():
-            editor.get_by_text("Shared inverter settings", exact=True).click()
-        converter.fill("shared" if index == 0 else " shared ")
-        hybrid = editor.get_by_label("Hybrid inverter with battery connection", exact=True)
-        hybrid.set_checked(index == 0 or mismatch != "hybrid")
-        rating = editor.get_by_label("Inverter AC rating (kW)", exact=True)
-        rating.fill("4" if index == 1 and mismatch == "rating" else "3")
-
+    _configure_shared_solar_inverter(page, 0, "shared", True, "3")
+    _configure_shared_solar_inverter(page, 1, " shared ", hybrid, rating)
     page.get_by_role("button", name="Connection", exact=True).click()
     page.get_by_role("tab", name="Installation diagram").click()
     panel = page.get_by_role("tabpanel", name="Installation diagram")
-    consistent = mismatch == "none"
-    expect(panel.get_by_text("Conflicting inverter settings", exact=True)).to_have_count(
-        0 if consistent else 2
-    )
-    expect(panel.locator(".installation-diagram-converter")).to_have_count(1 if consistent else 0)
-    expect(panel.locator(".installation-diagram-solar-wire")).to_have_count(2 if consistent else 0)
+    expect(panel.get_by_text("Conflicting inverter settings", exact=True)).to_have_count(2 - wires)
+    expect(panel.locator(".installation-diagram-converter")).to_have_count(wires // 2)
+    expect(panel.locator(".installation-diagram-solar-wire")).to_have_count(wires)
