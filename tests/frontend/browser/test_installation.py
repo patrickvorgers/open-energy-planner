@@ -2573,8 +2573,22 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     settings.press("ArrowRight")
     expect(diagram).to_be_visible()
     branches = diagram.locator(".installation-diagram-branch")
-    expect(branches).to_have_count(1 if shared_converter else 3)
-    expect(diagram.get_by_role("button", name="roof")).to_be_visible()
+    expect(branches).to_have_count(1 if shared_converter else 2)
+    roof = diagram.get_by_role("button", name="roof")
+    expect(roof).to_be_visible()
+    expect(roof).to_have_attribute("data-connection", "dc" if shared_converter else "ac")
+    assert diagram.evaluate(
+        """(panel, hybrid) => {
+          const path = panel.querySelector(".installation-diagram-solar-wire");
+          const endpoint = path.getPointAtLength(path.getTotalLength());
+          const origin = path.ownerSVGElement.getBoundingClientRect();
+          const ac = panel.querySelector(".installation-diagram-grid").getBoundingClientRect();
+          const dc = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
+          const y = endpoint.y + origin.top;
+          return hybrid ? y >= dc.top && y <= dc.bottom : Math.abs(y - ac.top) <= 2;
+        }""",
+        shared_converter,
+    )
     expect(diagram.locator(".installation-diagram-battery")).to_have_count(2)
     expect(diagram.locator(".installation-diagram-battery").first).to_contain_text("98.0% Charge")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -2591,7 +2605,10 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     captures.mkdir(parents=True, exist_ok=True)
     viewport = page.viewport_size
     page.set_viewport_size({"width": viewport["width"], "height": 2100})
-    diagram.screenshot(path=str(captures / f"{shared_converter}-{viewport['width']}.png"))
+    page.evaluate("window.scrollTo(0, 0)")
+    page.screenshot(
+        path=str(captures / f"{shared_converter}-{viewport['width']}.png"), full_page=True
+    )
     page.set_viewport_size(viewport)
     diagram.get_by_role("button", name="Battery 2 Battery storage").click()
     expect(page.locator("#installation-battery")).to_have_value("1")

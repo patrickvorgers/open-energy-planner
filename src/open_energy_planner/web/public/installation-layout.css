@@ -113,6 +113,7 @@
 .installation-diagram-board > svg { position:absolute; inset:0; width:100%; height:100%; z-index:-1; }
 .installation-diagram-board > svg path { fill:none; stroke:var(--oep-muted); vector-effect:non-scaling-stroke; }
 .installation-diagram-board > svg .installation-diagram-solar-wire { stroke:var(--oep-blue); }
+.installation-diagram-board > svg marker { fill:var(--oep-blue); }
 .installation-diagram-node { display:flex; align-items:center; gap:8px; min-width:0; min-height:46px; padding:8px; border:1px solid var(--oep-line); border-radius:8px; background:white; color:inherit; text-align:left; font:inherit; }
 button.installation-diagram-node { cursor:pointer; }
 button.installation-diagram-node:hover { border-color:var(--oep-blue); }

@@ -227,19 +227,7 @@ export class InstallationLayout {
         this.config = null;
         this.diagram = new InstallationDiagram(find("installation-diagram"), device => this.#visitDiagramDevice(device));
         this.connectionTab = "settings";
-        for (const tab of find("installation-connection-tabs").querySelectorAll('[role="tab"]')) {
-            tab.addEventListener("click", () => this.#selectConnectionTab(tab));
-            tab.addEventListener("keydown", event => {
-                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                event.preventDefault();
-                const settings = find("installation-connection-settings-tab");
-                const diagram = find("installation-connection-diagram-tab");
-                const target = event.key === "Home" ? settings
-                    : event.key === "End" ? diagram : tab === settings ? diagram : settings;
-                this.#selectConnectionTab(target);
-                target.focus();
-            });
-        }
+        this.#bindConnectionTabs();
         bindSettingsActions();
         find("installation-area").onchange = event => this.select(Number(event.target.value));
         for (const button of document.querySelectorAll("[data-review-area]")) button.onclick = () => this.select(Number(button.dataset.reviewArea));
@@ -524,6 +512,22 @@ export class InstallationLayout {
         focus?.focus();
     }
 
+    #bindConnectionTabs() {
+        for (const tab of find("installation-connection-tabs").querySelectorAll('[role="tab"]')) {
+            tab.addEventListener("click", () => this.#selectConnectionTab(tab));
+            tab.addEventListener("keydown", event => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                event.preventDefault();
+                const settings = find("installation-connection-settings-tab");
+                const diagram = find("installation-connection-diagram-tab");
+                const target = event.key === "Home" ? settings
+                    : event.key === "End" ? diagram : tab === settings ? diagram : settings;
+                this.#selectConnectionTab(target);
+                target.focus();
+            });
+        }
+    }
+
     /** Switch views while leaving the existing setup draft and SaveBar in place. */
     #selectConnectionTab(button) {
         this.connectionTab = button.id === "installation-connection-diagram-tab" ? "diagram" : "settings";
@@ -541,13 +545,23 @@ export class InstallationLayout {
         tabs.hidden = !this.ready || this.area !== 0;
         const showDiagram = !tabs.hidden && this.connectionTab === "diagram";
         const settings = this.editing ? editor : summary;
+        this.#labelConnectionTabs(settingsTab, diagramTab, settings, [editor, summary], !tabs.hidden, showDiagram);
+        diagram.hidden = !showDiagram;
+        if (!showDiagram) return;
+        editor.hidden = true;
+        summary.hidden = true;
+        find("installation-diagram-draft").hidden = !this.editing;
+        this.diagram.render(this.config);
+    }
+
+    #labelConnectionTabs(settingsTab, diagramTab, settings, panels, visible, showDiagram) {
         settingsTab.setAttribute("aria-controls", settings.id);
         for (const [tab, active] of [[settingsTab, !showDiagram], [diagramTab, showDiagram]]) {
             tab.setAttribute("aria-selected", String(active));
             tab.tabIndex = active ? 0 : -1;
         }
-        for (const panel of [editor, summary]) {
-            if (!tabs.hidden && panel === settings) {
+        for (const panel of panels) {
+            if (panel === settings && visible) {
                 panel.setAttribute("role", "tabpanel");
                 panel.setAttribute("aria-labelledby", settingsTab.id);
             } else {
@@ -555,12 +569,6 @@ export class InstallationLayout {
                 panel.removeAttribute("aria-labelledby");
             }
         }
-        diagram.hidden = !showDiagram;
-        if (!showDiagram) return;
-        editor.hidden = true;
-        summary.hidden = true;
-        find("installation-diagram-draft").hidden = !this.editing;
-        this.diagram.render(this.config);
     }
 
     /** Render a text-only summary of the selected saved editor. Unknown numeric values stay unknown. */

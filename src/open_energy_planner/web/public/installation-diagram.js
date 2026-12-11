@@ -37,26 +37,41 @@ function readRows(kind, container, selector) {
     });
 }
 
-function collectTopology(config) {
-    const solar = readRows("solar", "solar-rows", "installation-solar");
-    const batteries = readRows("battery", "battery-rows", "installation-battery");
+function solarConverters(solar, savedSources) {
     const converters = new Map();
+    const boundaries = new Map(savedSources.map(source => [source.entity_id, source.measurement_boundary]));
     for (const source of solar) {
         const key = source.connection || source;
         if (!converters.has(key)) converters.set(key, {...source, sources: [], batteries: []});
         converters.get(key).sources.push(source);
-        const saved = config.solar?.sources?.find(item => item.entity_id === source.entity);
-        source.boundary = saved?.measurement_boundary || "ac";
+        source.boundary = boundaries.get(source.entity) || "ac";
     }
+    return converters;
+}
+
+function batteryConverterKey(battery, saved) {
+    if (battery.connection === "standalone") return saved?.inverter_id || battery;
+    return battery.connection || battery;
+}
+
+function addBatteries(converters, batteries, savedBatteries) {
+    const savedByEntity = new Map(savedBatteries.map(battery => [battery.energy_entity, battery]));
     for (const battery of batteries) {
-        const saved = config.installation?.batteries?.find(item => item.energy_entity === battery.entity);
+        const saved = savedByEntity.get(battery.entity);
         const dcEfficiency = saved?.dc_efficiency ?? 1;
         if (battery.charge !== null) battery.charge *= dcEfficiency;
         if (battery.discharge !== null) battery.discharge *= dcEfficiency;
-        const key = battery.connection === "standalone" ? (saved?.inverter_id || battery) : battery.connection || battery;
+        const key = batteryConverterKey(battery, saved);
         if (!converters.has(key)) converters.set(key, {...battery, connection: null, sources: [], batteries: []});
         converters.get(key).batteries.push(battery);
     }
+}
+
+function collectTopology(config) {
+    const solar = readRows("solar", "solar-rows", "installation-solar");
+    const batteries = readRows("battery", "battery-rows", "installation-battery");
+    const converters = solarConverters(solar, config.solar?.sources || []);
+    addBatteries(converters, batteries, config.installation?.batteries || []);
     return {solar, converters: [...converters.values()]};
 }
 
@@ -128,9 +143,9 @@ function routeResult(result, name, converter, battery) {
     result.replaceChildren(list, element("p", "installation-note", text));
 }
 
-function highlightRoute(name, converter, battery, branches, topology) {
-    branches.forEach(({branch, ac, batteryEdges}, index) => {
-        const selected = topology.converters[index] === converter;
+function highlightRoute(name, converter, battery, branches) {
+    branches.forEach(({branch, ac, batteryEdges}, candidate) => {
+        const selected = candidate === converter;
         ac.children[0]?.classList.toggle("is-active", selected && ["grid", "acSolar", "cycle"].includes(name));
         ac.children[1]?.classList.toggle("is-active", selected && ["discharge", "cycle"].includes(name));
         branch.classList.toggle("installation-route-active", selected);
@@ -177,7 +192,7 @@ function updateRoute(container, topology, branches, selection) {
             buttons[index].setAttribute("aria-pressed", String(selection.route === name));
         });
         routeResult(result, selection.route, converter, battery);
-        highlightRoute(selection.route, converter, battery, branches, topology);
+        highlightRoute(selection.route, converter, battery, branches);
     };
     picker.addEventListener("input", event => event.stopPropagation());
     picker.addEventListener("change", event => { event.stopPropagation(); show(); });
@@ -219,10 +234,49 @@ function wire(svg, path, direction) {
     line.setAttribute("d", path);
     if (direction) line.setAttribute("class", "installation-diagram-solar-wire");
     svg.append(line);
+    return line;
+}
+
+function solarWire(svg, boardRect, bounds, location, maximumBottom, index, ac) {
+    const {node, target} = location;
+    const start = bounds(node);
+    const destination = bounds(target);
+    const gutter = 3 + index % 4 * 3;
+    const exit = start.bottom + 5;
+    let path;
+    if (ac) {
+        const junction = destination.top - 10;
+        const entry = start.bottom === maximumBottom
+            ? `M${start.center},${start.bottom} V${junction}`
+            : `M${start.center},${start.bottom} V${exit} H${gutter} V${junction}`;
+        path = `${entry} H${destination.center} V${destination.top - 1}`;
+    } else {
+        const left = destination.left < boardRect.width / 2;
+        const rail = left ? gutter : boardRect.width - gutter;
+        const targetX = left ? destination.left - 1 : destination.right + 1;
+        path = `M${start.center},${start.bottom} V${exit} H${rail} V${destination.top + 16} H${targetX}`;
+    }
+    const line = wire(svg, path, true);
+    line.setAttribute("marker-end", "url(#installation-diagram-arrow)");
+}
+
+function addArrowMarker(svg) {
+    const defs = document.createElementNS(svgNamespace, "defs");
+    const marker = document.createElementNS(svgNamespace, "marker");
+    for (const [name, value] of Object.entries({
+        id:"installation-diagram-arrow", markerWidth:"7", markerHeight:"7", refX:"6", refY:"3.5",
+        orient:"auto", markerUnits:"userSpaceOnUse",
+    })) marker.setAttribute(name, value);
+    const arrow = document.createElementNS(svgNamespace, "polygon");
+    arrow.setAttribute("points", "0,0 7,3.5 0,7");
+    marker.append(arrow);
+    defs.append(marker);
+    svg.append(defs);
 }
 
 function drawWires(board, svg, grid, branches, sources) {
     svg.replaceChildren();
+    addArrowMarker(svg);
     const boardRect = board.getBoundingClientRect();
     const bounds = node => {
         const rect = node.getBoundingClientRect();
@@ -246,13 +300,9 @@ function drawWires(board, svg, grid, branches, sources) {
             wire(svg, `M${trunk},${row} H${port} V${entry.top}`, false);
         }
     });
-    sources.forEach(({node, converter}, index) => {
-        const start = bounds(node);
-        const target = bounds(converter.node);
-        const gutter = 3 + index % 4 * 3;
-        const bend = start.bottom + 5;
-        wire(svg, `M${start.center},${start.bottom} V${bend} H${gutter} V${target.top + 16} H${target.left}`, true);
-    });
+    const maximumBottom = Math.max(...sources.map(({node}) => bounds(node).bottom));
+    sources.forEach((source, index) =>
+        solarWire(svg, boardRect, bounds, source, maximumBottom, index, source.target === grid));
 }
 
 /** Read the same draft controls as the editor. The diagram does not own or persist a second topology. */
@@ -273,7 +323,9 @@ export class InstallationDiagram {
         svg.setAttribute("aria-hidden", "true");
         const grid = diagramNode("home", "Shared AC bus", "Home and grid");
         grid.classList.add("installation-diagram-grid");
-        const branches = topology.converters.map(converter => converterBranch(converter, this.navigate));
+        const branchesByConverter = new Map(topology.converters.filter(converter => converter.hybrid || converter.batteries.length)
+            .map(converter => [converter, converterBranch(converter, this.navigate)]));
+        const branches = [...branchesByConverter.values()];
         const wiring = [];
         const solar = topology.solar.map(source => {
             const index = topology.converters.findIndex(converter => converter.sources.includes(source));
@@ -281,7 +333,9 @@ export class InstallationDiagram {
             const node = diagramNode("solar", source.name,
                 `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`,
                 () => this.navigate(source));
-            wiring.push({node, converter: branches[index]});
+            const connectedToDc = inverter.hybrid;
+            node.dataset.connection = connectedToDc ? "dc" : "ac";
+            wiring.push({node, target: connectedToDc ? branchesByConverter.get(inverter).node : grid});
             return node;
         });
         board.replaceChildren(svg);
@@ -291,6 +345,6 @@ export class InstallationDiagram {
             ...branches.map(converter => converter.branch)));
         this.draw = () => drawWires(board, svg, grid, branches, wiring);
         this.draw();
-        updateRoute(this.container.querySelector("#installation-route"), topology, branches, this.selection);
+        updateRoute(this.container.querySelector("#installation-route"), topology, branchesByConverter, this.selection);
     }
 }
