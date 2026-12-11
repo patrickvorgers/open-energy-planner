@@ -64,6 +64,15 @@ Under **Connection and household**, open **Installation diagram** to see the sha
 
 Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. Use **Inspect an energy route** to choose a battery and follow a 10 kWh example through the configured efficiencies. Direct hybrid PV charging appears only for batteries with a local solar source. The example uses configured values.
 
+
+#### Example with multiple solar sources and batteries
+
+[![Installation example with two AC solar sources, one hybrid solar source and three batteries divided between two inverters.](../assets/installation-multiple-devices.png)](../assets/installation-multiple-devices.png)
+
+- **Solar arrays 1 and 2** each feed the shared AC bus through their own solar inverter.
+- **Solar array 3** connects to the hybrid inverter on the DC side. Batteries 1 and 2 share that inverter's DC bus. A Home Assistant production meter on the AC side does not change those physical connections.
+- **Battery 3** connects to the AC bus through a dedicated battery inverter. It shares the AC bus with the rest of the system and has its own DC connection to that inverter.
+
 ## Solar production
 
 Review every detected solar source. Confirm its physical properties and inverter relationship rather than treating a production meter as a complete panel model. OEP needs the correct production boundary and the properties required by the selected forecast route.
