@@ -2813,14 +2813,26 @@ def test_installation_diagram_reports_conflicting_solar_inverter_drafts(
 ):
     """Match Setup's shared inverter validation in the normal first-run wizard."""
     page, url = app_page
-    _discovered_installation_devices(page, url, "solar", 2)
+    _discovered_installation_devices(page, url, "solar", 3)
     connect(page)
     grid(page)
     _configure_shared_solar_inverter(page, 0, "shared", True, "3")
     _configure_shared_solar_inverter(page, 1, " shared ", hybrid, rating)
+    _configure_shared_solar_inverter(page, 2, "independent", False, "3")
     page.get_by_role("button", name="Connection", exact=True).click()
     page.get_by_role("tab", name="Installation diagram").click()
     panel = page.get_by_role("tabpanel", name="Installation diagram")
     expect(panel.get_by_text("Conflicting inverter settings", exact=True)).to_have_count(2 - wires)
     expect(panel.locator(".installation-diagram-converter")).to_have_count(wires // 2)
-    expect(panel.locator(".installation-diagram-solar-wire")).to_have_count(wires)
+    paths = panel.locator(".installation-diagram-solar-wire")
+    expect(paths).to_have_count(wires + 1)
+    roof = panel.locator(".installation-diagram-solar .installation-diagram-node").nth(2)
+    assert paths.last.evaluate(
+        """(path, card) => {
+        const origin = path.ownerSVGElement.getBoundingClientRect();
+        const source = card.getBoundingClientRect();
+        const start = path.getPointAtLength(0);
+        return Math.abs(origin.left + start.x - (source.left + source.right) / 2) < 1;
+    }""",
+        roof.element_handle(),
+    )

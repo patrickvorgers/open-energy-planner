@@ -419,7 +419,7 @@ function drawWires(board, svg, grid, branches, sources) {
     branches.forEach(branch => drawBatteryBus(svg, branch, bounds));
     const maximumBottom = Math.max(...sources.map(({node}) => bounds(node).bottom));
     const solarGeometry = {boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1};
-    sources.forEach((source, index) => solarWire(svg, solarGeometry, source, index));
+    sources.filter(({target}) => target).forEach((source, index) => solarWire(svg, solarGeometry, source, index));
 }
 
 /** Connect each source card to its physical AC or hybrid DC destination. */
@@ -470,8 +470,7 @@ export class InstallationDiagram {
         if (branches.length) board.append(element("div", "installation-diagram-branches",
             ...branches.map(converter => converter.branch)));
         if (topology.unresolved.length) board.append(unresolvedBatteries(topology.unresolved, this.navigate));
-        const connected = wiring.filter(({target}) => target);
-        this.draw = () => drawWires(board, svg, grid, branches, connected);
+        this.draw = () => drawWires(board, svg, grid, branches, wiring);
         this.draw();
         updateRoute(this.container.querySelector("#installation-route"), topology, branchesByConverter, this.selection);
     }
