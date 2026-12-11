@@ -110,12 +110,17 @@ def _matched_cycle(starts, end, minimum_charge):
     return None
 
 
-def _estimate(rows, capacity, now):
-    """Pool accepted cycles by energy without estimating directional rates independently."""
+def _validated_runs(rows, now):
+    """Validate incoming rows and split the current window at gaps or counter resets."""
     cutoff = (now - timedelta(days=LOOKBACK_DAYS)).timestamp()
-    parsed = [_read_row(row) for row in rows]
-    current = [row for row in parsed if cutoff <= row[0] <= now.timestamp()]
-    cycles = [cycle for run in _runs(current) for cycle in _cycles(run, max(2, capacity * 0.1))]
+    ceiling = now.timestamp()
+    current = [row for row in map(_read_row, rows) if cutoff <= row[0] <= ceiling]
+    return list(_runs(current))
+
+
+def _estimate(runs, capacity):
+    """Pool accepted cycles by energy without estimating directional rates independently."""
+    cycles = [cycle for run in runs for cycle in _cycles(run, max(2, capacity * 0.1))]
     if len(cycles) < 2:
         return None
     charged = sum(cycle[2] for cycle in cycles)
@@ -133,11 +138,11 @@ def _estimate(rows, capacity, now):
     }
 
 
-def _estimate_bound_meter(battery, rows, now):
+def _estimate_bound_meter(battery, runs):
     """Keep Recorder observations tied to a complete current Energy battery."""
-    if not battery.capacity_kwh or not battery.charge_meter or not battery.soc_sensor:
+    if not battery.capacity_kwh or not battery.soc_sensor:
         raise ValueError("Incomplete battery history binding")
-    return _estimate(rows, battery.capacity_kwh, now)
+    return _estimate(runs, battery.capacity_kwh)
 
 
 def _chunk_fields(chunk):
@@ -180,18 +185,26 @@ def exclusive_battery_meters(batteries: Sequence[BatteryEvidenceBinding]) -> set
     return {
         battery.discharge_meter
         for battery in batteries
-        if battery.charge_meter
+        if battery.discharge_meter
+        and battery.charge_meter
         and assignments[battery.charge_meter] == assignments[battery.discharge_meter] == 1
     }
 
 
-def battery_efficiency_estimates(history, batteries: Sequence[BatteryEvidenceBinding], now):
-    """Validate all bounded history and return summaries only for exclusive bindings."""
-    by_meter = {battery.discharge_meter: battery for battery in batteries}
-    exclusive = exclusive_battery_meters(batteries)
-    return {
-        meter: result
-        for meter, rows in _collect_rows(history, by_meter).items()
-        if (result := _estimate_bound_meter(by_meter[meter], rows, now)) is not None
-        and meter in exclusive
+def battery_efficiency_estimates(
+    history, batteries: Sequence[BatteryEvidenceBinding], now, *, estimate: bool = True
+):
+    """Validate all bounded history and match cycles only when evidence is eligible."""
+    by_meter = {
+        battery.discharge_meter: battery for battery in batteries if battery.discharge_meter
     }
+    eligible = exclusive_battery_meters(batteries) if estimate else set()
+    estimates = {}
+    for meter, rows in _collect_rows(history, by_meter).items():
+        runs = _validated_runs(rows, now)
+        if (
+            meter in eligible
+            and (summary := _estimate_bound_meter(by_meter[meter], runs)) is not None
+        ):
+            estimates[meter] = summary
+    return estimates

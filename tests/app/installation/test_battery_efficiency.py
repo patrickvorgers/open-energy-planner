@@ -5,9 +5,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from open_energy_planner.installation.calculation import battery_efficiency
 from open_energy_planner.installation.calculation.battery_efficiency import (
     BatteryEvidenceBinding,
     battery_efficiency_estimates,
+    exclusive_battery_meters,
 )
 
 NOW = datetime(2026, 11, 4, tzinfo=UTC)
@@ -82,6 +84,37 @@ def test_efficiency_rejects_unpaired_or_malformed_meter_data():
     rows[2][1] = float("nan")
     with pytest.raises(ValueError, match="Invalid battery history row"):
         battery_efficiency_estimates([{"meter": METER, "rows": rows}], [BATTERY], NOW)
+
+
+def test_empty_discharge_meter_cannot_own_observations():
+    """Reject ambiguous provenance before granting exclusivity or accepting history."""
+    incomplete = replace(BATTERY, discharge_meter="")
+    assert exclusive_battery_meters([incomplete]) == set()
+    with pytest.raises(ValueError, match="Unknown"):
+        battery_efficiency_estimates([{"meter": "", "rows": _readings()}], [incomplete], NOW)
+
+
+@pytest.mark.parametrize("eligible_energy", [True, False])
+def test_ineligible_history_is_validated_without_cycle_matching(monkeypatch, eligible_energy):
+    """A shared or non-ready battery with partial metadata still needs valid rows."""
+    batteries = [BATTERY]
+    if eligible_energy:
+        batteries = [
+            replace(BATTERY, capacity_kwh=None, soc_sensor=None),
+            replace(BATTERY, discharge_meter="sensor.other_battery_out"),
+        ]
+
+    def unexpected_matching(*_args):
+        """Detect cycle calculation for history that can never produce evidence."""
+        pytest.fail("Ineligible history must not invoke cycle matching")
+
+    monkeypatch.setattr(battery_efficiency, "_cycles", unexpected_matching)
+    rows = _readings()
+    history = [{"meter": METER, "rows": rows}]
+    assert battery_efficiency_estimates(history, batteries, NOW, estimate=eligible_energy) == {}
+    rows[2][1] = "invalid"
+    with pytest.raises(ValueError, match="Invalid battery history row"):
+        battery_efficiency_estimates(history, batteries, NOW, estimate=eligible_energy)
 
 
 def test_full_idle_year_has_no_efficiency_proposal():

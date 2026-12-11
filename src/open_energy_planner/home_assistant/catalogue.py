@@ -512,10 +512,12 @@ class HACatalogue:
     def _accept_battery_evidence(self, body, hints, now):
         """Keep estimates only while the authoritative balance and their bindings still match."""
         if "battery_history" in body:
-            estimates = battery_efficiency_estimates(
-                body["battery_history"], _battery_evidence_bindings(hints), now
+            return battery_efficiency_estimates(
+                body["battery_history"],
+                _battery_evidence_bindings(hints),
+                now,
+                estimate=hints["energy_status"] == "ready",
             )
-            return estimates if hints["energy_status"] == "ready" else {}
         if hints["energy_status"] != "ready":
             return {}
         if self.value is None:
