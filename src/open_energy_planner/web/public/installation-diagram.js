@@ -2,6 +2,8 @@ import {percentage} from "./display.js";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 const formatting = {charge: "Charge", discharge: "Discharge"};
+const dcRailInset = 6;
+const dcArrowClearance = 8;
 
 /** Create a diagram element with its CSS role and label or child elements. */
 function element(tag, className, ...children) {
@@ -325,7 +327,7 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
             : `M${start.center},${start.bottom} V${start.bottom + 9} H3 V${junction}`;
         path = `${entry} H${destination.center} V${destination.top - 1}`;
     } else {
-        const gutter = 6 + index * dcSpacing;
+        const gutter = dcRailInset + index * dcSpacing;
         const left = destination.left < boardWidth / 2;
         const rail = left ? gutter : boardWidth - gutter;
         const targetX = left ? destination.left - 1 : destination.right + 1;
@@ -416,8 +418,11 @@ function drawWires(board, svg, grid, branches, sources) {
     addArrowMarker(svg);
     const connected = sources.filter(({target}) => target);
     const dcCount = connected.filter(({target}) => target !== grid).length;
-    board.style.setProperty("--installation-diagram-rail-space", `${3 * dcCount + 4}px`);
-    const dcSpacing = (parseFloat(getComputedStyle(board).paddingLeft) - 7) / Math.max(3, dcCount - 1);
+    const dcIntervals = Math.max(0, dcCount - 1);
+    // Keep an approach into the inverter for the arrow, even on the innermost rail.
+    const reservedSpace = dcRailInset + dcArrowClearance;
+    board.style.setProperty("--installation-diagram-rail-space", `${reservedSpace + 3 * dcIntervals}px`);
+    const dcSpacing = (parseFloat(getComputedStyle(board).paddingLeft) - reservedSpace) / Math.max(1, dcIntervals);
     const boardRect = board.getBoundingClientRect();
     const bounds = node => {
         const rect = node.getBoundingClientRect();

@@ -2908,3 +2908,11 @@ def test_installation_diagram_keeps_distinct_hybrid_inverter_rails(app_page):
     paths = panel.locator(".installation-diagram-solar-wire")
     expect(paths).to_have_count(5)
     assert _solar_wires_are_distinct(paths)
+    assert paths.evaluate_all(
+        """paths => paths.slice(0, 4).every(path => {
+            const length = path.getTotalLength();
+            const tip = path.getPointAtLength(length);
+            const approach = path.getPointAtLength(length - 6);
+            return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 5.9;
+        })"""
+    )
