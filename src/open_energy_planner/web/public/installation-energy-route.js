@@ -18,8 +18,9 @@ export function portBoundary(port) {
     return solarStartsOnDc(port) ? "Inverter DC bus" : "AC bus";
 }
 
-function solarStartsOnDc(port) {
-    return port.kind === "solar" && (port.converter.hybrid || port.boundary === "dc");
+/** Read the same DC source boundary in the topology and the route calculation. */
+export function solarStartsOnDc(port, converter = port.converter) {
+    return port.kind === "solar" && (converter.hybrid || port.boundary === "dc");
 }
 
 function addTransfer(steps, label, calculate, port, edge) {
@@ -70,14 +71,15 @@ function control(labelText, control, key) {
     return label;
 }
 
-function options(select, choices, previous) {
-    select.replaceChildren(...choices.map(port => {
+/** Keep an explicit empty choice when no valid port is selected. */
+function options(select, choices, previous, emptyLabel) {
+    const ports = [{id:"", name:emptyLabel}, ...choices];
+    select.replaceChildren(...ports.map(port => {
         const option = create("option", port.name);
         option.value = port.id;
         return option;
     }));
-    if (choices.some(port => port.id === previous)) select.value = previous;
-    return choices.find(port => port.id === select.value);
+    select.value = choices.some(port => port.id === previous) ? previous : "";
 }
 
 function formatEfficiency(efficiency, maximumFractionDigits = 1) {
@@ -131,30 +133,35 @@ export function mountRouteInspector(container, topology, selection, highlight) {
     const note = create("p", "The estimate uses the selected source boundary. Steps above the inverter rating are unavailable. The planner applies state-of-charge limits separately.");
     note.className = "installation-note";
     container.replaceChildren(heading, fields, result, note);
-    options(sourceField, sources, selection.source);
-    selection.target ??= targets.find(port => port.kind === "battery")?.id;
-    let source, target;
-    const updateTarget = () => {
-        source = sources.find(item => item.id === sourceField.value);
-        selection.source = source.id;
-        target = options(targetField, targets.filter(item => item.id !== source.id), selection.target);
-        selection.target = target.id;
-        powerLabel.firstChild.textContent = `Source power (W): ${portBoundary(source)}`;
+    options(sourceField, sources, selection.source, "No route selected");
+    const updateDestinations = () => {
+        options(targetField, targets.filter(item => item.id !== sourceField.value),
+            selection.target, "Select destination");
     };
-    const updatePower = () => {
+    const renderRoute = () => {
+        selection.source = sourceField.value;
+        selection.target = targetField.value;
         selection.watts = powerField.value;
-        const steps = evaluateEnergyRoute(source, target, powerField.valueAsNumber);
-        showSteps(result, steps);
+        const source = sources.find(port => port.id === selection.source);
+        const target = targets.find(port => port.id === selection.target);
+        const ready = Boolean(source && target);
+        powerField.disabled = !ready;
+        note.hidden = !ready;
+        powerLabel.firstChild.textContent = source
+            ? `Source power (W): ${portBoundary(source)}` : "Source power (W)";
+        const steps = ready ? evaluateEnergyRoute(source, target, powerField.valueAsNumber) : [];
+        if (ready) showSteps(result, steps);
+        else result.replaceChildren();
         highlight(steps, source, target);
     };
-    sourceField.addEventListener("change", () => { updateTarget(); updatePower(); });
-    targetField.addEventListener("change", () => {
-        target = targets.find(item => item.id === targetField.value);
-        selection.target = target.id;
-        updatePower();
+    sourceField.addEventListener("change", () => {
+        if (!sourceField.value) selection.target = "";
+        updateDestinations();
+        renderRoute();
     });
-    powerField.addEventListener("input", updatePower);
-    updateTarget();
-    updatePower();
+    targetField.addEventListener("change", renderRoute);
+    powerField.addEventListener("input", renderRoute);
+    updateDestinations();
+    renderRoute();
     [sourceField, targetField, powerField].find(field => field.id === previous)?.focus({preventScroll: true});
 }

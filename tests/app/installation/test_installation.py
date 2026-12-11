@@ -685,3 +685,28 @@ def test_natural_clipping_accepts_fractional_soc_setting_in_whole_watts():
     assert flow.grid_export == pytest.approx(1)
     assert flow.batteries[0].charge_kwh == pytest.approx(0.15)
     assert flow.solar[0].used_kwh == pytest.approx(1.15)
+
+
+@pytest.mark.planner_scenario
+def test_collinear_inverter_stages_preserve_energy_without_extra_solver_columns():
+    """Three points on the same 80% line charge 0.48 kWh from 0.6 kWh without extra segments."""
+    from highspy import Highs
+
+    from open_energy_planner.optimization.adapters.highs.installation_components import (
+        _converter_dc_energy,
+    )
+
+    inputs = problem(prices=(-1,), loads=(0,), pv=(0,), grid=600)
+    inverter = replace(
+        inputs.inverters[0],
+        charge_stages=tuple({"power_w": watts, "efficiency": 0.8} for watts in (200, 500, 1000)),
+    )
+    native = Highs()
+    import_energy = native.addVariable(lb=0, ub=0.6)
+    _converter_dc_energy(native, import_energy, inverter, 1, charging=True)
+    assert native.getNumCol() == 1
+    result = solve(replace(inputs, inverters=(inverter,)))
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_import == pytest.approx(0.6)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.48)

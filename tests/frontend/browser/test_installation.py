@@ -2651,7 +2651,21 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     source = diagram.get_by_role("combobox", name="Source", exact=True)
     target = diagram.get_by_role("combobox", name="Destination", exact=True)
     result = diagram.get_by_role("list", name="Power at each step")
+    expect(source).to_have_value("")
+    expect(target).to_have_value("")
+    expect(diagram.get_by_role("spinbutton", name="Source power (W)")).to_be_disabled()
+    expect(result).to_have_count(0)
+    expect(diagram.locator(".is-on-route, .installation-diagram-board .is-active")).to_have_count(0)
+    captures = Path("results/ci/installation-diagram")
+    captures.mkdir(parents=True, exist_ok=True)
+    viewport = page.viewport_size
+    if shared_converter:
+        page.set_viewport_size({"width": viewport["width"], "height": 2100})
+        page.evaluate("window.scrollTo(0, 0)")
+        diagram.screenshot(path=str(captures / f"no-route-{viewport['width']}.png"))
+        page.set_viewport_size(viewport)
     target.select_option("battery-1")
+    expect(result).to_have_count(0)
     source.select_option("solar-0")
     expect(result).to_contain_text("980 W" if shared_converter else "940.8 W")
     expect(diagram.locator(".installation-diagram-solar-wire.is-active")).to_have_count(1)
@@ -2673,15 +2687,17 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
             return cards.every(card => getComputedStyle(card).backgroundColor !== inactiveBackground);
         }"""
     )
-    captures = Path("results/ci/installation-diagram")
-    captures.mkdir(parents=True, exist_ok=True)
-    viewport = page.viewport_size
     page.set_viewport_size({"width": viewport["width"], "height": 2100})
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(
         path=str(captures / f"{shared_converter}-{viewport['width']}.png"), full_page=True
     )
     page.set_viewport_size(viewport)
+    source.select_option(label="No route selected")
+    expect(target).to_have_value("")
+    expect(result).to_have_count(0)
+    expect(diagram.locator(".installation-route-efficiency")).to_have_count(0)
+    expect(diagram.locator(".is-on-route, .installation-diagram-board .is-active")).to_have_count(0)
     diagram.get_by_role("button", name="Battery 2 Battery storage").click()
     expect(page.locator("#installation-battery")).to_have_value("1")
     expect(diagram).to_be_hidden()
@@ -2722,6 +2738,7 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     _view_cross_area_diagram_draft(page)
     panel = page.get_by_role("tabpanel", name="Installation diagram")
     source = panel.get_by_role("combobox", name="Source", exact=True)
+    source.select_option("grid")
     panel.get_by_role("combobox", name="Destination", exact=True).select_option("battery-0")
     power = panel.get_by_role("spinbutton", name="Source power (W)")
     result = panel.get_by_role("list", name="Power at each step").get_by_role("listitem")
@@ -3021,3 +3038,33 @@ def test_installation_diagram_keeps_distinct_hybrid_inverter_rails(app_page):
             return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 11.9;
         })"""
     )
+
+
+def test_installation_diagram_shows_standalone_dc_meter_conversion(app_page):
+    """A standalone DC-metered roof route highlights its converter before home receives 960 W."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    solar = read_settings(page, url)["solar"]
+    response = page.request.put(
+        url + "/v1/solar",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        data={
+            "sources": [{**source, "measurement_boundary": "dc"} for source in solar["sources"]],
+            "inverters": solar["inverters"],
+            "expected_version": solar["version"],
+        },
+    )
+    assert response.ok
+    page.reload()
+    connect(page)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(diagram.locator('.installation-diagram-solar [data-connection="dc"]')).to_have_count(1)
+    converter = diagram.locator(".installation-diagram-branch").filter(has_text="Solar inverter")
+    expect(converter).to_have_count(1)
+    diagram.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")
+    diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
+    expect(converter.locator(".installation-diagram-converter.is-on-route")).to_have_count(1)
+    expect(converter.locator(".installation-diagram-edge.is-active")).to_have_text("96.0% DC to AC")
+    expect(diagram.get_by_role("list", name="Power at each step")).to_contain_text("960 W")

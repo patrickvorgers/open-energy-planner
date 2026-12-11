@@ -1,5 +1,5 @@
 import {percentage} from "./display.js";
-import {mountRouteInspector} from "./installation-energy-route.js";
+import {mountRouteInspector, solarStartsOnDc} from "./installation-energy-route.js";
 import {inverterStages} from "./installation-power-stages.js";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -213,7 +213,7 @@ function highlightRoute(board, branches, steps, source, target) {
         if (edge) showRouteEdge(edge, true, step.efficiency);
     }
     highlightRouteCards(board, branches, steps, steps.length ? [source, target] : []);
-    const selectedSolar = source.kind === "solar" && steps.length ? String(source.index) : "";
+    const selectedSolar = steps.length && source?.kind === "solar" ? String(source.index) : "";
     for (const wire of board.querySelectorAll("[data-solar-index]")) {
         wire.classList.toggle("is-active", wire.dataset.solarIndex === selectedSolar);
     }
@@ -442,7 +442,7 @@ function solarConnections(topology, branches, grid, navigate) {
         }
         const node = deviceCard(source,
             `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
-        const connectedToDc = inverter.hybrid;
+        const connectedToDc = solarStartsOnDc(source, inverter);
         node.dataset.connection = connectedToDc ? "dc" : "ac";
         return {node, target: connectedToDc ? branches.get(inverter).node : grid, source};
     });
@@ -470,8 +470,10 @@ export class InstallationDiagram {
         svg.setAttribute("aria-hidden", "true");
         const grid = diagramNode("home", "Home and grid", "Shared AC bus");
         grid.classList.add("installation-diagram-grid");
-        const branchesByConverter = new Map(topology.converters.filter(converter => converter.hybrid || converter.batteries.length)
-            .map(converter => [converter, converterBranch(converter, this.navigate)]));
+        const converters = topology.converters.filter(converter => converter.batteries.length
+            || converter.sources.some(source => solarStartsOnDc(source, converter)));
+        const branchesByConverter = new Map(converters.map(converter =>
+            [converter, converterBranch(converter, this.navigate)]));
         const branches = [...branchesByConverter.values()];
         const wiring = solarConnections(topology, branchesByConverter, grid, this.navigate);
         board.replaceChildren(svg);

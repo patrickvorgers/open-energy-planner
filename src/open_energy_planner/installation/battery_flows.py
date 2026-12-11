@@ -38,13 +38,8 @@ def battery_flow_attribution(problem, flows):
     if not problem.get("batteries"):
         return []
     try:
-        inverter_rows = {row["inverter_id"]: row for row in problem["inverters"]}
-        curves = {
-            identity: SolarInverter(**row)
-            for identity, row in inverter_rows.items()
-            if row.get("charge_stages") or row.get("discharge_stages")
-        }
-        topology = {identity: ([], []) for identity in inverter_rows}
+        converters = _archived_converters(problem["inverters"])
+        topology = {identity: ([], []) for identity in converters}
         for battery in problem["batteries"]:
             topology[battery["inverter_id"]][0].append(
                 (battery["device_id"], _efficiency(battery["dc_efficiency"]))
@@ -54,17 +49,31 @@ def battery_flow_attribution(problem, flows):
     except (KeyError, TypeError, ValueError):
         return []
 
+    needs_duration = any(curve is not None for _, curve in converters.values())
     result = []
     for index, flow in enumerate(flows):
         try:
-            duration = problem["intervals"][index]["duration_h"] if curves else None
-            result.append(_interval_attribution(flow, inverter_rows, topology, curves, duration))
+            duration = problem["intervals"][index]["duration_h"] if needs_duration else None
+            result.append(_interval_attribution(flow, converters, topology, duration))
         except (IndexError, KeyError, TypeError, ValueError):
             result.append({})
     return result
 
 
-def _interval_attribution(flow, inverter_rows, topology, curves, duration):
+def _archived_converters(rows):
+    """Keep scalar legacy records usable and decode explicit curves through their typed contract."""
+    return {
+        row["inverter_id"]: (
+            row.get("efficiency"),
+            SolarInverter(**row)
+            if row.get("charge_stages") or row.get("discharge_stages")
+            else None,
+        )
+        for row in rows
+    }
+
+
+def _interval_attribution(flow, converters, topology, duration):
     """Allocate each shared AC and local DC budget once at its physical boundary."""
     batteries = {row["device_id"]: row for row in flow["batteries"]}
     solar = {row["source_id"]: row["used_kwh"] for row in flow["solar"]}
@@ -73,12 +82,13 @@ def _interval_attribution(flow, inverter_rows, topology, curves, duration):
     discharging = {}
     solar_ac, imported_ac, exported_ac = 0.0, 0.0, 0.0
     for identity, (local_batteries, local_solar) in topology.items():
-        efficiency = _efficiency(inverter_rows[identity]["efficiency"])
+        efficiency, curve = converters[identity]
         inverter = inverters[identity]
         converter_import = _nonnegative(inverter["import_kwh"])
         converter_export = _nonnegative(inverter["export_kwh"])
+        exchange = converter_import, converter_export
         charge_ratio, discharge_ratio = _conversion_ratios(
-            curves.get(identity), duration, converter_import, converter_export, efficiency
+            curve, duration, exchange, _efficiency(efficiency)
         )
         imported_ac += converter_import
         exported_ac += converter_export
@@ -90,7 +100,7 @@ def _interval_attribution(flow, inverter_rows, topology, curves, duration):
         allocated, solar_export = _converter_charge(
             local_charging,
             solar_dc,
-            (converter_import, converter_export),
+            exchange,
             (charge_ratio, discharge_ratio),
         )
         charging.update(allocated)
@@ -106,16 +116,17 @@ def _interval_attribution(flow, inverter_rows, topology, curves, duration):
         )
 
     grid = _nonnegative(flow["grid_import"]), _nonnegative(flow["grid_export"])
-    converters = solar_ac, imported_ac, exported_ac
-    return _bus_attribution(grid, converters, charging, discharging)
+    ac_totals = solar_ac, imported_ac, exported_ac
+    return _bus_attribution(grid, ac_totals, charging, discharging)
 
 
-def _conversion_ratios(curve, duration, imported, exported, fallback):
+def _conversion_ratios(curve, duration, exchange, fallback):
     """Convert the whole archived AC exchange once before allocating partial flows."""
     if curve is None:
         return fallback, fallback
     if not _nonnegative(duration):
         raise ValueError("Invalid converter interval duration")
+    imported, exported = exchange
     charge = curve.dc_energy(imported, duration, charging=True) / imported if imported else fallback
     discharge = (
         exported / curve.dc_energy(exported, duration, charging=False) if exported else fallback

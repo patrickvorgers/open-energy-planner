@@ -1,6 +1,7 @@
 """Focused model components for common AC conservation and independent local DC devices."""
 
 from dataclasses import dataclass
+from math import isclose
 
 import highspy
 
@@ -302,12 +303,26 @@ class BusBattery:
         return power
 
 
+def _nonredundant_conversion_points(points):
+    """Remove intermediate samples that lie on the same AC to DC line."""
+    result = []
+    for end_ac, end_dc in points:
+        while len(result) > 1:
+            (start_ac, start_dc), (middle_ac, middle_dc) = result[-2:]
+            proportion = (middle_ac - start_ac) / (end_ac - start_ac)
+            if not isclose(middle_dc, start_dc + proportion * (end_dc - start_dc), rel_tol=1e-15):
+                break
+            result.pop()
+        result.append((end_ac, end_dc))
+    return result
+
+
 def _converter_dc_energy(native, ac_energy, inverter, duration_hours, *, charging):
     """Enforce an adjacent power segment so the solver cannot blend across conversion stages."""
     stages = inverter.charge_stages if charging else inverter.discharge_stages
     if not stages:
         return ac_energy * inverter.efficiency if charging else ac_energy / inverter.efficiency
-    points = inverter.conversion_points(charging=charging)
+    points = _nonredundant_conversion_points(inverter.conversion_points(charging=charging))
     scale = duration_hours / WATTS_PER_KW
     if len(points) == 2:
         ac_watts, dc_watts = points[-1]

@@ -168,73 +168,69 @@ def _sample_later_tariffs(template, begin, end, future_tariffs):
 def _discharge_opportunities(problem, samples):
     """Accumulate positive later-use value after sharing converter and connection limits."""
     inverters = {inverter.inverter_id: inverter for inverter in problem.inverters}
-    opportunities = {battery_item.device_id: [] for battery_item in problem.batteries}
+    opportunities = {unit.device_id: [] for unit in problem.batteries}
     for step in samples:
-        pv_ac, limits = _available_discharge(problem, step, inverters)
-        residual = step.load_kwh - fsum(pv_ac.values())
+        supply = _available_discharge(problem, step)
+        residual = step.load_kwh - fsum(pv_ac for pv_ac, _, _ in supply.values())
         budget = (
             min(residual, problem.grid_import_limit_w * step.duration_h / WATTS_PER_KW)
             if residual > 0
             else max(0, problem.grid_export_limit_w * step.duration_h / WATTS_PER_KW + residual)
         )
         price = step.buy_price if residual > 0 else step.sell_price
-        total = fsum(limits.values())
-        share = min(1, budget / total) if total else 0
+        available_ac = fsum(battery_ac for _, battery_ac, _ in supply.values())
+        share = min(1, budget / available_ac) if available_ac else 0
+        allocated = _allocate_discharge(inverters, supply, step.duration_h, share)
         for unit in problem.batteries:
+            ac_kwh, dc_kwh = allocated.get(unit.device_id, (0, 0))
             battery = unit.battery
-            inverter = inverters[unit.inverter_id]
-            allocated_ac = limits[unit.device_id] * share
-            if allocated_ac <= 0:
+            amount = dc_kwh / (battery.discharge_efficiency * unit.dc_efficiency)
+            if amount <= MIN_POSITIVE_VALUE_OR_VOLUME:
                 continue
-            converted_dc = inverter.dc_energy(allocated_ac, step.duration_h, charging=False)
-            amount = converted_dc / (battery.discharge_efficiency * unit.dc_efficiency)
-            rate = price * allocated_ac / amount - battery.wear_cost_per_kwh
-            if rate > MIN_POSITIVE_VALUE_OR_VOLUME and amount > MIN_POSITIVE_VALUE_OR_VOLUME:
+            rate = price * ac_kwh / amount - battery.wear_cost_per_kwh
+            if rate > MIN_POSITIVE_VALUE_OR_VOLUME:
                 opportunities[unit.device_id].append((amount, rate))
     return opportunities
 
 
-def _terminal_ac_limit(inverter, unit, duration_hours):
-    """Estimate available AC from the terminal rating at its own conversion stage."""
-    available_dc = (
-        unit.battery.discharge_limit_w * duration_hours / WATTS_PER_KW * unit.dc_efficiency
-    )
-    if inverter.discharge_stages:
-        return inverter.ac_output(available_dc, duration_hours)
-    return available_dc * inverter.efficiency
-
-
-def _available_discharge(problem, step, inverters):
-    """Reserve converter headroom for PV and apportion the remainder across batteries."""
+def _available_discharge(problem, step):
+    """Evaluate each inverter once at its total DC input, with PV receiving priority."""
     pv_by_source = dict(step.pv_sources)
-    pv_dc = {
-        inverter_id: fsum(
-            pv_by_source[pv_source.source_id]
-            for pv_source in problem.pv_sources
-            if pv_source.inverter_id == inverter_id
+    duration = step.duration_h
+    supply = {}
+    for inverter in problem.inverters:
+        pv_dc = fsum(
+            pv_by_source[source.source_id]
+            for source in problem.pv_sources
+            if source.inverter_id == inverter.inverter_id
         )
-        for inverter_id in inverters
-    }
-    pv_ac = {
-        inverter_id: inverter.ac_output(pv_dc[inverter_id], step.duration_h)
-        for inverter_id, inverter in inverters.items()
-    }
-    limits = {
-        battery_item.device_id: _terminal_ac_limit(
-            inverters[battery_item.inverter_id],
-            battery_item,
-            step.duration_h,
-        )
-        for battery_item in problem.batteries
-    }
-    for inverter_id, inverter in inverters.items():
-        local = [
-            battery_item
-            for battery_item in problem.batteries
-            if battery_item.inverter_id == inverter_id
-        ]
-        total = fsum(limits[local_battery_entry.device_id] for local_battery_entry in local)
-        headroom = max(0, inverter.ac_limit_w * step.duration_h / WATTS_PER_KW - pv_ac[inverter_id])
-        for local_battery in local:
-            limits[local_battery.device_id] *= min(1, headroom / total) if total else 0
-    return pv_ac, limits
+        battery_dc = {
+            unit.device_id: unit.battery.discharge_limit_w
+            * duration
+            / WATTS_PER_KW
+            * unit.dc_efficiency
+            for unit in problem.batteries
+            if unit.inverter_id == inverter.inverter_id
+        }
+        pv_ac = inverter.ac_output(pv_dc, duration)
+        combined_ac = inverter.ac_output(pv_dc + fsum(battery_dc.values()), duration)
+        supply[inverter.inverter_id] = pv_ac, max(0, combined_ac - pv_ac), battery_dc
+    return supply
+
+
+def _allocate_discharge(inverters, supply, duration, share):
+    """Allocate only the inverter DC added by the battery portion of shared AC delivery."""
+    allocated = {}
+    for inverter_id, (pv_ac, battery_ac, contributions) in supply.items():
+        added_ac = battery_ac * share
+        if added_ac <= 0:
+            continue
+        inverter = inverters[inverter_id]
+        added_dc = inverter.dc_energy(
+            pv_ac + added_ac, duration, charging=False
+        ) - inverter.dc_energy(pv_ac, duration, charging=False)
+        available_dc = fsum(contributions.values())
+        for device, limit in contributions.items():
+            fraction = limit / available_dc
+            allocated[device] = added_ac * fraction, added_dc * fraction
+    return allocated
