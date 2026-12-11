@@ -295,8 +295,8 @@ class HighsSolver:
         service, EV service by earliest departure, then scheduled calibration.
         An unproved service stage returns NO_CANDIDATE with its stop reason,
         including ev_service_time_limit, ev_service_error or ev_service_unproven.
-        Consumption first proves corrected minimum grid-side kWh after reserve
-        recovery, then fixes it for the financial solve. Every stage shares the
+        Consumption proves corrected grid-side import within 1 Wh of the minimum
+        after reserve recovery, then caps it for the financial solve. Every stage shares the
         deadline. An unproved primary stage returns no candidate and an explicit
         consumption_* stop reason. consumption_optimum_kwh is present only with
         proved primary evidence. FEASIBLE means the financial tie-breaker stopped

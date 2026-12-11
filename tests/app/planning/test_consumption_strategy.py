@@ -10,6 +10,7 @@ from open_energy_planner.installation.model import BatteryState, InstallationPro
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.installation.valuation import TerminalValuation
 from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.highs import consumption as consumption_adapter
 from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
 from open_energy_planner.optimization.calculation.consumption import evaluate_consumption
 from open_energy_planner.optimization.domain import (
@@ -70,8 +71,17 @@ def solve(problem, strategy=Strategy.CONSUMPTION):
 
 
 @pytest.mark.planner_scenario
-def test_negative_price_profit_cannot_buy_extra_import():
-    """PV can supply 1 kWh free. Cost mode earns 1 EUR importing instead, while consumption uses PV."""
+def test_negative_price_profit_cannot_buy_extra_import(monkeypatch):
+    """Free PV meets demand even when the proof gap is wider than the financial import cap."""
+    prove = consumption_adapter._prove_consumption
+
+    def prove_with_configured_gap(native, expression, deadline):
+        """Check HiGHS's active energy tolerance before executing the real proof."""
+        assert native.getOptionValue("mip_abs_gap")[1] == pytest.approx(0.001)
+        assert native.getOptionValue("mip_rel_gap")[1] == 0
+        return prove(native, expression, deadline)
+
+    monkeypatch.setattr(consumption_adapter, "_prove_consumption", prove_with_configured_gap)
     problem = installation_problem((Interval(START, 1, -1, 0, 1, 1),), curtail=True)
     cost = solve(problem, Strategy.COST)
     consumption = solve(problem)
@@ -237,24 +247,39 @@ def test_real_worker_publishes_frozen_strategy_and_separate_kwh_evidence():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("reported", [None, float("nan"), -1, 12])
-def test_primary_objective_mismatch_blocks_publication(reported):
-    """Missing, nonfinite, negative or false primary claims cannot escape independent validation."""
+@pytest.mark.parametrize(
+    ("reported", "expected_reason"),
+    [
+        (None, "consumption_objective_rejected"),
+        (float("nan"), "consumption_objective_rejected"),
+        (-1, "consumption_objective_rejected"),
+        (0.0011, "consumption_objective_rejected"),
+        (0.001, "validated"),
+        (0.0007, "validated"),
+        (12, "consumption_objective_rejected"),
+    ],
+)
+def test_primary_evidence_accepts_improvement_only_within_proof_gap(reported, expected_reason):
+    """The PV-only plan uses zero import, so a valid proof cap may exceed it by at most 1 Wh."""
 
     async def scenario():
-        """Feed otherwise feasible cost-optimal flows with untrusted primary evidence."""
+        """Check otherwise feasible zero-import flows against a range of reported caps."""
         snapshot = replace(capture(START), strategy=Strategy.CONSUMPTION)
-        result = HighsSolver().solve(snapshot.problem)
+        result = HighsSolver().solve(snapshot.problem, SolveOptions(strategy=Strategy.CONSUMPTION))
 
         class Stub:
-            """Return a physically valid candidate with deliberately invalid priority evidence."""
+            """Return the same physically valid candidate with the supplied priority evidence."""
 
             async def solve(self, problem, *, strategy):
                 """Preserve detached flows while replacing the claimed primary bound."""
                 return replace(result, consumption_optimum_kwh=reported)
 
         outcome = await PlanningService(Stub(), clock=lambda: START).calculate(snapshot)
-        assert outcome.document is None
-        assert outcome.reason == "consumption_objective_rejected"
+        assert outcome.reason == expected_reason
+        assert (outcome.document is not None) == (expected_reason == "validated")
+        if outcome.document is not None:
+            evidence = outcome.document["consumption_objective"]
+            assert evidence["corrected_import_kwh"] == pytest.approx(0, abs=1e-7)
+            assert evidence["proven_optimum_kwh"] == reported
 
     asyncio.run(scenario())
