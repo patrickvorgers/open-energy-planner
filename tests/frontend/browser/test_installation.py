@@ -2585,7 +2585,11 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
           const ac = panel.querySelector(".installation-diagram-grid").getBoundingClientRect();
           const dc = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
           const y = endpoint.y + origin.top;
-          if (hybrid) return y >= dc.top && y <= dc.bottom;
+          if (hybrid) {
+            const approach = path.getPointAtLength(path.getTotalLength() - 12);
+            return Math.abs(y - (dc.top + dc.bottom) / 2) < 0.1 &&
+              Math.abs(endpoint.y - approach.y) < 0.1 && Math.abs(endpoint.x - approach.x) > 11.9;
+          }
           const source = panel.querySelector(".installation-diagram-solar button").getBoundingClientRect();
           const start = path.getPointAtLength(0);
           const straight = Math.abs(path.getTotalLength() - (endpoint.y - start.y)) < 0.1;
@@ -2602,8 +2606,25 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
       const aligned = edges.every(edge => {
         const line = getComputedStyle(edge, "::before");
         const arrow = getComputedStyle(edge, "::after");
-        return Math.abs(parseFloat(line.left) - parseFloat(arrow.left)) < 0.1;
+        const adjustment = line.transform === "none" ? 0 : new DOMMatrixReadOnly(line.transform).m41;
+        const strokeCenter = parseFloat(line.left) + parseFloat(line.borderLeftWidth) / 2 + adjustment;
+        return Math.abs(strokeCenter - parseFloat(arrow.left)) < 0.1 &&
+          Math.abs(strokeCenter - edge.getBoundingClientRect().width / 2) < 0.1;
       });
+      const dc = panel.querySelector(".installation-diagram-dc-wire");
+      const ports = edges.map(edge => edge.getBoundingClientRect());
+      if (dc && ports.every(port => port.top === ports[0].top)) {
+        const origin = dc.ownerSVGElement.getBoundingClientRect();
+        const inverter = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
+        const centers = [...ports, inverter].map(port => (port.left + port.right) / 2 - origin.left);
+        const y = ports[0].top - origin.top - 6;
+        const left = Math.min(...centers);
+        const right = Math.max(...centers);
+        if (!dc.isPointInStroke(new DOMPoint(left + 2, y)) ||
+            !dc.isPointInStroke(new DOMPoint(right - 2, y)) ||
+            dc.isPointInStroke(new DOMPoint(left - 2, y)) ||
+            dc.isPointInStroke(new DOMPoint(right + 2, y))) return false;
+      }
       return paths.length > 0 && paths.length === unique.size && aligned;
     }""")
     expect(diagram.locator(".installation-diagram-battery").first).to_contain_text("98.0% Charge")
@@ -2950,7 +2971,7 @@ def test_installation_diagram_keeps_distinct_hybrid_inverter_rails(app_page):
         """paths => paths.slice(0, 4).every(path => {
             const length = path.getTotalLength();
             const tip = path.getPointAtLength(length);
-            const approach = path.getPointAtLength(length - 6);
-            return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 5.9;
+            const approach = path.getPointAtLength(length - 12);
+            return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 11.9;
         })"""
     )

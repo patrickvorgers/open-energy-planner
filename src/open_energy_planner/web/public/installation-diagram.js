@@ -5,7 +5,7 @@ import {inverterStages} from "./installation-power-stages.js";
 const svgNamespace = "http://www.w3.org/2000/svg";
 const formatting = {charge: "Charge", discharge: "Discharge"};
 const dcRailInset = 6;
-const dcArrowClearance = 8;
+const dcArrowClearance = 14;
 
 /** Create a diagram element with its CSS role and label or child elements. */
 function element(tag, className, ...children) {
@@ -239,7 +239,7 @@ function wire(svg, path, direction) {
 }
 
 /** Connect a source to its AC or DC endpoint using geometry relative to the board. */
-function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, dcSpacing, dcCount}, location, index) {
+function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, dcSpacing, dcCount, dcEntries}, location, index) {
     const {node, target, source} = location;
     const ac = target === grid;
     const start = bounds(node);
@@ -260,7 +260,7 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
         const rail = left ? gutter : boardWidth - gutter;
         const targetX = left ? destination.left - 1 : destination.right + 1;
         const offset = index / dcCount;
-        path = `M${start.center},${start.bottom} V${start.bottom + 4 + 4 * offset} H${rail} V${destination.top + 9 + 24 * offset} H${targetX}`;
+        path = `M${start.center},${start.bottom} V${start.bottom + 4 + 4 * offset} H${rail} V${dcEntries.get(location)} H${targetX}`;
     }
     const line = wire(svg, path, true);
     line.dataset.solarIndex = String(source.index);
@@ -326,11 +326,13 @@ function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
     }
     const firstY = Math.min(...branches.keys()) - 6;
     const lastY = Math.max(...branches.keys()) - 6;
+    const wraps = firstY !== lastY;
     const paths = [`M${inverter.center},${inverter.bottom} V${firstY}`];
-    if (firstY !== lastY) paths.push(`M${rail},${firstY} V${lastY}`);
+    if (wraps) paths.push(`M${rail},${firstY} V${lastY}`);
     for (const [top, ports] of branches) {
         const junction = top - 6;
-        paths.push(`M${rail},${junction} H${Math.max(...ports)}`);
+        const ends = [...ports, wraps ? rail : inverter.center];
+        paths.push(`M${Math.min(...ends)},${junction} H${Math.max(...ends)}`);
         for (const port of ports) paths.push(`M${port},${junction} V${top}`);
     }
     wire(svg, paths.join(" "), false).classList.add("installation-diagram-dc-wire");
@@ -342,16 +344,39 @@ function unresolvedBatteries(batteries, navigate) {
         deviceCard(battery, "Converter connection unresolved", navigate)));
 }
 
+/** Use centered inverter inputs, separating paths that share the same row and side. */
+function dcEntryHeights(sources, boardWidth, bounds) {
+    const groups = new Map();
+    for (const source of sources) {
+        const {top, left} = bounds(source.target);
+        const key = `${top}:${left < boardWidth / 2}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(source);
+    }
+    const entries = new Map();
+    for (const group of groups.values()) {
+        const cards = group.map(source => bounds(source.target));
+        const top = cards[0].top;
+        const bottom = Math.min(...cards.map(card => card.bottom));
+        const spacing = Math.min(5, (bottom - top - 8) / group.length);
+        group.forEach((source, index) => {
+            entries.set(source, (top + bottom) / 2 + (index - (group.length - 1) / 2) * spacing);
+        });
+    }
+    return entries;
+}
+
 /** Recompute wires from current card bounds after a render or resize. */
 function drawWires(board, svg, grid, branches, sources) {
     svg.replaceChildren();
     addArrowMarker(svg);
     const connected = sources.filter(({target}) => target);
-    const dcCount = connected.filter(({target}) => target !== grid).length;
+    const dcSources = connected.filter(({target}) => target !== grid);
+    const dcCount = dcSources.length;
     const dcIntervals = Math.max(0, dcCount - 1);
     // Keep an approach into the inverter for the arrow, even on the innermost rail.
     const reservedSpace = dcRailInset + dcArrowClearance;
-    board.style.setProperty("--installation-diagram-rail-space", `${reservedSpace + 3 * dcIntervals}px`);
+    board.style.setProperty("--installation-diagram-rail-space", `${dcCount ? reservedSpace + 3 * dcIntervals : 16}px`);
     const dcSpacing = (parseFloat(getComputedStyle(board).paddingLeft) - reservedSpace) / Math.max(1, dcIntervals);
     const boardRect = board.getBoundingClientRect();
     const bounds = node => {
@@ -365,8 +390,9 @@ function drawWires(board, svg, grid, branches, sources) {
     drawAcBus(boardRect.width, svg, bounds(grid), branches, bounds);
     branches.forEach(branch => drawBatteryBus(svg, branch, bounds));
     const maximumBottom = Math.max(...sources.map(({node}) => bounds(node).bottom));
+    const dcEntries = dcEntryHeights(dcSources, boardRect.width, bounds);
     const solarGeometry = {
-        boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1, dcSpacing, dcCount,
+        boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1, dcSpacing, dcCount, dcEntries,
     };
     let dcIndex = 0;
     connected.forEach(source => solarWire(svg, solarGeometry, source, source.target === grid ? 0 : dcIndex++));

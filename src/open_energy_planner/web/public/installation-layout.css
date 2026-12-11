@@ -132,7 +132,7 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 .installation-diagram-converter { border-color:var(--oep-blue); }
 .installation-diagram-edges { display:flex; justify-content:space-around; }
 .installation-diagram-edge { flex:1; display:flex; align-items:center; justify-content:center; min-height:50px; position:relative; color:var(--oep-blue); text-align:center; }
-.installation-diagram-edge::before { content:""; position:absolute; top:0; bottom:0; left:50%; border-left:1px solid; }
+.installation-diagram-edge::before { content:""; position:absolute; top:0; bottom:0; left:50%; border-left:1px solid; transform:translateX(-50%); }
 .installation-diagram-edge::after { content:""; position:absolute; bottom:2px; left:50%; width:6px; height:6px; border-right:1px solid; border-bottom:1px solid; transform:translateX(-50%) rotate(45deg); }
 .installation-diagram-edge.is-return::after { top:3px; bottom:auto; transform:translateX(-50%) rotate(225deg); }
 .installation-diagram-edge span { z-index:1; border:1px solid var(--oep-line); border-radius:16px; padding:2px 6px; background:white; color:inherit; font-size:12px; line-height:1.3; }
