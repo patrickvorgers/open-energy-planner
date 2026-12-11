@@ -2732,32 +2732,15 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     watts.fill("1000")
     board.scroll_into_view_if_needed()
     expect(traces).to_have_count(2)
-    expect(traces.first).to_have_css("animation-name", "installation-wire-flow")
-    slow = traces.evaluate_all(
-        "paths => paths.map(path => parseFloat(getComputedStyle(path).animationDuration))"
-    )
+    slow = _trace_animation_durations(traces)
     assert slow[0] == slow[1] > 0
     for trace in traces.all():
         expect(trace).to_have_css("animation-direction", "normal")
-    assert traces.evaluate_all(
-        "paths => paths.every(path => path.getAttribute('d') === "
-        "path.previousElementSibling.getAttribute('d'))"
-    )
-    initial_offset = traces.first.evaluate("path => getComputedStyle(path).strokeDashoffset")
-    page.wait_for_function(
-        """offset => {
-            const trace = document.querySelector(".is-flowing + .installation-diagram-flow-wire");
-            return trace && getComputedStyle(trace).strokeDashoffset !== offset;
-        }""",
-        arg=initial_offset,
-    )
+    _assert_traces_move_along_route_wires(page, traces)
 
     watts.fill("4000")
     board.scroll_into_view_if_needed()
-    expect(traces.first).to_have_css("animation-name", "installation-wire-flow")
-    fast = traces.evaluate_all(
-        "paths => paths.map(path => parseFloat(getComputedStyle(path).animationDuration))"
-    )
+    fast = _trace_animation_durations(traces)
     assert 0 < fast[0] == fast[1] < slow[0]
     if not urlsplit(url).path:
         _capture_installation_flow(page, diagram, traces.first)
@@ -2787,6 +2770,30 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     source.select_option(label="No route selected")
     expect(active_lines).to_have_count(0)
     expect(traces).to_have_count(0)
+
+
+def _trace_animation_durations(traces):
+    """Wait for the route animation and read the actual duration of each trace."""
+    expect(traces.first).to_have_css("animation-name", "installation-wire-flow")
+    return traces.evaluate_all(
+        "paths => paths.map(path => parseFloat(getComputedStyle(path).animationDuration))"
+    )
+
+
+def _assert_traces_move_along_route_wires(page, traces):
+    """Verify that the visible marks move on the existing wire geometry."""
+    assert traces.evaluate_all(
+        "paths => paths.every(path => path.getAttribute('d') === "
+        "path.previousElementSibling.getAttribute('d'))"
+    )
+    initial_offset = traces.first.evaluate("path => getComputedStyle(path).strokeDashoffset")
+    page.wait_for_function(
+        """offset => {
+            const trace = document.querySelector(".is-flowing + .installation-diagram-flow-wire");
+            return trace && getComputedStyle(trace).strokeDashoffset !== offset;
+        }""",
+        arg=initial_offset,
+    )
 
 
 def _capture_installation_flow(page, diagram, trace):
