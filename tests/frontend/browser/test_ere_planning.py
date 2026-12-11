@@ -12,11 +12,16 @@ from tests.frontend.browser.helpers import TOKEN, wait_for_product_reads
 
 
 @pytest.mark.parametrize(
-    ("app_site", "charge_point_color"),
-    [("ere_planning", "#b86f8e"), ("ere_planning_with_idle_point", "#087893")],
+    ("app_site", "charge_point_color", "screenshot_stem"),
+    [
+        ("ere_planning", "#b86f8e", "ere-planning"),
+        ("ere_planning_with_idle_point", "#087893", "ere-planning-with-idle-point"),
+    ],
     indirect=["app_site"],
 )
-def test_optimizer_marks_ere_on_charging_quarters_only(app_page, charge_point_color):
+def test_optimizer_marks_ere_on_charging_quarters_only(
+    app_page, charge_point_color, screenshot_stem
+):
     """Use a real solved archived EV plan to check the tooltip on desktop and mobile."""
     page, url = app_page
     page.clock.install(time=START)
@@ -48,7 +53,7 @@ def test_optimizer_marks_ere_on_charging_quarters_only(app_page, charge_point_co
     expect(tooltip).to_contain_text("Example car: Scheduled")
     expect(tooltip.locator(".chart-tooltip-explanation").filter(has_text="ERE")).to_have_count(1)
     Path("results/ci").mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=f"results/ci/ere-planning-{page.viewport_size['width']}.png")
+    page.screenshot(path=f"results/ci/{screenshot_stem}-{page.viewport_size['width']}.png")
     pick_quarter(chart, active=False)
     expect(tooltip).to_be_visible()
     expect(tooltip.locator(".chart-tooltip-explanation").filter(has_text="ERE")).to_have_count(0)
