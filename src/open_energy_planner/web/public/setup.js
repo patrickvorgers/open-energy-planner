@@ -1,3 +1,4 @@
+import {addPowerStages, batterySocLimits, inverterStages} from "./installation-power-stages.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
@@ -347,6 +348,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
         inverter.hybrid,
         { type: "checkbox" },
     );
+    addPowerStages(converterDetails, inverter, "inverter");
 }
 
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
@@ -537,6 +539,11 @@ function addBatteryConverterFields(node, inverterId, own) {
         own.efficiency ?? 0.96,
         { type: "number", min: "0.5", max: "1" },
     );
+    const stages = addPowerStages(node, own, "inverter");
+    const connection = node.querySelector('[data-key="connection"]');
+    const syncVisibility = () => { stages.hidden = connection.value !== "standalone"; };
+    connection.addEventListener("change", syncVisibility);
+    syncVisibility();
 }
 
 /** Scope the estimate to the exact Energy meters currently selected in this draft. */
@@ -561,6 +568,7 @@ function addBattery(old = {}) {
     addBatteryReadings(node, old);
     addBatteryPowerControls(node, old);
     addBatteryConverterFields(node, old.inverter_id, own);
+    addPowerStages(node, old, "battery");
     batteryRows.at(-1).presentEfficiency = batteryEfficiencyEditor(node, {
         field, old,
         estimate: () => currentBatteryEfficiency(node),
@@ -653,12 +661,14 @@ function solarDefinition({node, old}, inverters) {
     const originalPanels = editableSolarPanels(old);
     const panels = panelDefinitions(node, originalPanels);
     const geometry = solarGeometryForSave(old, originalPanels, panels);
-    const savedWatts = config.solar?.inverters.find(inverter => inverter.inverter_id === old.inverter_id)?.ac_limit_w;
+    const saved = config.solar?.inverters.find(inverter => inverter.inverter_id === old.inverter_id);
+    const savedWatts = saved?.ac_limit_w;
     registerConverter(inverters, {
         inverter_id: draft.inverter_id,
         ac_limit_w: watts(draft.rating, savedWatts),
         efficiency: draft.efficiency,
         hybrid: draft.hybrid,
+        ...inverterStages(draft, saved),
     });
     return {
         ...old,
@@ -689,6 +699,7 @@ function batteryConverter(draft, old, inverters) {
         ac_limit_w: watts(draft.rating || Math.max(draft.charge, draft.discharge), saved?.ac_limit_w),
         efficiency: draft.efficiency,
         hybrid: false,
+        ...inverterStages(draft, saved),
     };
     registerConverter(inverters, converter);
     return converter;
@@ -716,6 +727,7 @@ function batteryDefinition(draft, old, converter) {
         wear_cost_per_kwh: draft.wear_cost_per_kwh,
         charge_efficiency: efficiencyFraction(draft.charge_efficiency_percent, old.charge_efficiency),
         discharge_efficiency: efficiencyFraction(draft.discharge_efficiency_percent, old.discharge_efficiency),
+        ...batterySocLimits(draft),
     };
 }
 

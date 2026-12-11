@@ -80,7 +80,7 @@ Review any suggested efficiency or rating against the manufacturer's information
 
 Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
 and **Discharge efficiency** for the selected battery. A new battery starts at
-98% in each direction without a history estimate. Previously saved values
+98.0% charge efficiency and 97.0% discharge efficiency without a history estimate. Previously saved values
 remain in effect until you edit and save them.
 
 OEP can suggest efficiencies from up to 365 days of hourly Home Assistant
@@ -97,6 +97,14 @@ current edits. Choose **Use DC estimate** only if both configured energy
 meters measure at the battery DC terminals. This fills the draft fields.
 **Save installation** applies the values to subsequent plans. The inverter
 efficiency remains a separate setting for conversion between AC and DC.
+
+### AC conversion stages
+
+Open **AC conversion stages** under the shared solar inverter settings or under a battery using its own inverter. Set one power and efficiency sample per line, in AC watts and percent. For example, enter `1000: 90` and `5000: 96` for a 5 kW inverter. The final row matches the AC rating. Charge and discharge curves are independent. If a direction is left blank, it uses the configured fixed inverter efficiency, which defaults to 96.0%. The planner linearly interpolates AC and DC power between adjacent samples. Direct solar and battery exchange on one DC bus bypasses both curves.
+
+### Limit battery power by state of charge
+
+Open **Power limits by state of charge** for the selected battery. Enter each threshold as percent and terminal watts, for example `98: 1000` under **Charge**. Charge limits apply above a threshold and discharge limits apply below one. When a planning interval crosses a threshold, its whole-watt request respects the stricter band at the interval endpoint. A battery with a configured SoC limit uses fixed power requests, so following a grid target cannot bypass the configured limit.
 
 ### Battery wear cost
 

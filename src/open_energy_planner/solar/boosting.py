@@ -1136,7 +1136,7 @@ def fit_boosted_model(
     model_json, time_trend, trend_assessment = _choose_trend(tuple(training), max_power_kw)
     model = SolarBoostedModel(
         source.source_id,
-        version({"source": asdict(source), "inverter": asdict(inverter)}),
+        version({"source": asdict(source), "inverter": inverter.record()}),
         version(asdict(location)),
         source.capacity_w / 1000,
         source.measurement_boundary,

@@ -125,6 +125,18 @@ class BusPV:
                 add_constraint(variables["on"][interval_index] == 1)
 
 
+def _power_limit_at_soc(native, energy, bands, capacity_kwh):
+    """Select the band at the interval endpoint using the instantaneous terminal limit."""
+    if len(bands) == 1:
+        return bands[0][2]
+    choices = tuple(native.addBinary() for _ in bands)
+    native.addConstr(sum(choices) == 1)
+    for (lower, upper, _watts), selected in zip(bands, choices, strict=True):
+        native.addConstr(energy >= lower * selected)
+        native.addConstr(energy <= upper + capacity_kwh * (1 - selected))
+    return sum(band[2] * selected for band, selected in zip(bands, choices, strict=True))
+
+
 @dataclass(frozen=True)
 class BusBattery:
     """Own terminal limits, internal energy, reserve and exact whole-watt dispatch for one battery."""
@@ -151,12 +163,18 @@ class BusBattery:
             releases = add_calibration_constraints(context, binding, self.unit, groups)
         requested_powers = {}
         for interval_index, first in enumerate(groups):
-            self._add_storage_constraints(
+            charge_limit, discharge_limit = self._add_storage_constraints(
                 context, variables, clipping[interval_index], interval_index
             )
             prior_group = None if first == interval_index else (first, requested_powers[first])
             requested_powers[interval_index] = self._add_command_constraints(
-                context, variables, interval_index, prior_group, releases[interval_index]
+                context,
+                variables,
+                interval_index,
+                prior_group,
+                releases[interval_index],
+                charge_limit,
+                discharge_limit,
             )
 
     def _add_storage_constraints(self, context, variables, clipping, interval_index):
@@ -197,20 +215,51 @@ class BusBattery:
                 - battery.minimum_kwh
                 + battery.minimum_kwh * variables["direction"][interval_index]
             )
-        add_constraint(variables["energy"][interval_index] <= battery.capacity_kwh)
+        endpoint = variables["energy"][interval_index]
+        add_constraint(endpoint <= battery.capacity_kwh)
+        charge_limit = _power_limit_at_soc(
+            context.native, endpoint, self.unit.soc_bands(charging=True), battery.capacity_kwh
+        )
+        discharge_limit = _power_limit_at_soc(
+            context.native,
+            battery.capacity_kwh - endpoint,
+            self.unit.soc_bands(charging=False),
+            battery.capacity_kwh,
+        )
+        if self.unit.charge_soc_limits:
+            add_constraint(
+                variables["charge"][interval_index] <= charge_limit * duration_hours / WATTS_PER_KW
+            )
+        if self.unit.discharge_soc_limits:
+            add_constraint(
+                variables["discharge"][interval_index]
+                <= discharge_limit * duration_hours / WATTS_PER_KW
+            )
         add_constraint(
             variables["energy"][interval_index]
             >= battery.capacity_kwh * variables["full"][interval_index]
         )
         add_constraint(
             variables["charge"][interval_index]
-            >= battery.charge_limit_w
+            >= (
+                charge_limit
+                - battery.charge_limit_w * (1 - clipping + variables["full"][interval_index])
+            )
             * duration_hours
             / WATTS_PER_KW
-            * (clipping - variables["full"][interval_index])
         )
+        return charge_limit, discharge_limit
 
-    def _add_command_constraints(self, context, variables, interval_index, prior_group, released):
+    def _add_command_constraints(
+        self,
+        context,
+        variables,
+        interval_index,
+        prior_group,
+        released,
+        charge_limit,
+        discharge_limit,
+    ):
         """Bind segment energy to a whole-watt command and keep that command across billing splits."""
         battery = self.unit.battery
         add_constraint = context.native.addConstr
@@ -221,6 +270,10 @@ class BusBattery:
             type=highspy.HighsVarType.kInteger,
             name=f"power:{self.unit.device_id}[{interval_index}]",
         )
+        if self.unit.charge_soc_limits:
+            add_constraint(power >= -charge_limit)
+        if self.unit.discharge_soc_limits:
+            add_constraint(power <= discharge_limit)
         average = (
             (variables["discharge"][interval_index] - variables["charge"][interval_index])
             * WATTS_PER_KW
@@ -247,6 +300,32 @@ class BusBattery:
                         == variables[name][first] * duration_hours
                     )
         return power
+
+
+def _converter_dc_energy(native, ac_energy, inverter, duration_hours, *, charging):
+    """Enforce an adjacent power segment so the solver cannot blend across conversion stages."""
+    stages = inverter.charge_stages if charging else inverter.discharge_stages
+    if not stages:
+        return ac_energy * inverter.efficiency if charging else ac_energy / inverter.efficiency
+    points = inverter.conversion_points(charging=charging)
+    scale = duration_hours / WATTS_PER_KW
+    if len(points) == 2:
+        ac_watts, dc_watts = points[-1]
+        return ac_energy * (dc_watts / ac_watts)
+    segments = [(native.addBinary(), native.addVariable(lb=0, ub=1)) for _ in points[1:]]
+    native.addConstr(sum(enabled for enabled, _ in segments) == 1)
+    for enabled, fraction in segments:
+        native.addConstr(fraction <= enabled)
+    native.addConstr(ac_energy == _segment_power(points, segments, axis=0) * scale)
+    return _segment_power(points, segments, axis=1) * scale
+
+
+def _segment_power(points, segments, *, axis):
+    """Interpolate either AC or DC power with a shared segment and fraction."""
+    return sum(
+        start[axis] * enabled + (end[axis] - start[axis]) * fraction
+        for start, end, (enabled, fraction) in zip(points[:-1], points[1:], segments, strict=True)
+    )
 
 
 @dataclass(frozen=True)
@@ -296,10 +375,22 @@ class BusInverter:
                     battery_variables["discharge"][interval_index] * efficiency
                     for battery_variables, efficiency in batteries
                 )
-                + variables["import"][interval_index] * self.inverter.efficiency
+                + _converter_dc_energy(
+                    context.native,
+                    variables["import"][interval_index],
+                    self.inverter,
+                    step.duration_h,
+                    charging=True,
+                )
                 == sum(
                     battery_variables["charge"][interval_index] / efficiency
                     for battery_variables, efficiency in batteries
                 )
-                + variables["export"][interval_index] / self.inverter.efficiency
+                + _converter_dc_energy(
+                    context.native,
+                    variables["export"][interval_index],
+                    self.inverter,
+                    step.duration_h,
+                    charging=False,
+                )
             )

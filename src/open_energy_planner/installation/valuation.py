@@ -182,16 +182,29 @@ def _discharge_opportunities(problem, samples):
         share = min(1, budget / total) if total else 0
         for unit in problem.batteries:
             battery = unit.battery
-            efficiency = (
-                battery.discharge_efficiency
-                * unit.dc_efficiency
-                * inverters[unit.inverter_id].efficiency
+            inverter = inverters[unit.inverter_id]
+            dc_available = (
+                battery.discharge_limit_w * step.duration_h / WATTS_PER_KW * unit.dc_efficiency
             )
+            conversion = inverter.efficiency
+            if inverter.discharge_stages and dc_available:
+                conversion = inverter.ac_output(dc_available, step.duration_h) / dc_available
+            efficiency = battery.discharge_efficiency * unit.dc_efficiency * conversion
             rate = price * efficiency - battery.wear_cost_per_kwh
             amount = limits[unit.device_id] * share / efficiency
             if rate > MIN_POSITIVE_VALUE_OR_VOLUME and amount > MIN_POSITIVE_VALUE_OR_VOLUME:
                 opportunities[unit.device_id].append((amount, rate))
     return opportunities
+
+
+def _terminal_ac_limit(inverter, unit, duration_hours):
+    """Estimate available AC from the terminal rating at its own conversion stage."""
+    available_dc = (
+        unit.battery.discharge_limit_w * duration_hours / WATTS_PER_KW * unit.dc_efficiency
+    )
+    if inverter.discharge_stages:
+        return inverter.ac_output(available_dc, duration_hours)
+    return available_dc * inverter.efficiency
 
 
 def _available_discharge(problem, step, inverters):
@@ -206,18 +219,15 @@ def _available_discharge(problem, step, inverters):
         for inverter_id in inverters
     }
     pv_ac = {
-        inverter_id: min(
-            pv_dc[inverter_id] * inverter.efficiency,
-            inverter.ac_limit_w * step.duration_h / WATTS_PER_KW,
-        )
+        inverter_id: inverter.ac_output(pv_dc[inverter_id], step.duration_h)
         for inverter_id, inverter in inverters.items()
     }
     limits = {
-        battery_item.device_id: battery_item.battery.discharge_limit_w
-        * step.duration_h
-        / WATTS_PER_KW
-        * battery_item.dc_efficiency
-        * inverters[battery_item.inverter_id].efficiency
+        battery_item.device_id: _terminal_ac_limit(
+            inverters[battery_item.inverter_id],
+            battery_item,
+            step.duration_h,
+        )
         for battery_item in problem.batteries
     }
     for inverter_id, inverter in inverters.items():

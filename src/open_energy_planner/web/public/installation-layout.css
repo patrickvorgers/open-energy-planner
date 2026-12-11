@@ -105,3 +105,6 @@
     #installation-capacities .capacity-power dd { text-align:left; }
     #installation-capacities .capacity-power dt:not(:first-child) { margin-top:4px; }
 }
+.installation-power-stages { grid-column:1/-1; }
+.installation-power-stages label { display:grid; gap:4px; margin-block:8px; }
+.installation-power-stages textarea { width:100%; resize:vertical; }

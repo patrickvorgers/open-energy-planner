@@ -608,3 +608,46 @@ def test_no_feed_in_reference_cannot_sell_battery_energy_or_ignore_surplus(surpl
     assert result["export_kwh"] == pytest.approx(0)
     assert result["import_kwh"] == pytest.approx(0)
     assert result["batteries"]["battery"]["discharge_kwh"] == pytest.approx(0.5)
+
+
+@pytest.mark.planner_scenario
+def test_stage_interpolation_excludes_nonadjacent_conversion_points():
+    """600 W AC is between 400 W at 75% and 800 W at 90%. It stores 510 Wh."""
+    inputs = problem(prices=(-1,), loads=(0,), pv=(0,), initial=0, grid=600)
+    inverter = replace(
+        inputs.inverters[0],
+        charge_stages=(
+            {"power_w": 400, "efficiency": 0.75},
+            {"power_w": 800, "efficiency": 0.90},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+    )
+    result = solve(replace(inputs, inverters=(inverter,)))
+    assert result.plan
+    flow = result.plan.flows[0]
+    assert flow.grid_import == pytest.approx(0.6)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.51)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("direction", "initial", "price", "load", "threshold", "limit", "expected_end"),
+    [
+        ("charge", 0.5, -1, 0, 60, 200, 0.7),
+        ("discharge", 0.3, 1, 1, 20, 150, 0.15),
+    ],
+)
+def test_soc_endpoint_limits_command_when_interval_crosses_threshold(
+    direction, initial, price, load, threshold, limit, expected_end
+):
+    """Apply the tighter terminal cap over the whole interval if its endpoint enters that band."""
+    inputs = problem(prices=(price,), loads=(load,), pv=(0,), initial=initial)
+    unit = replace(
+        inputs.batteries[0],
+        **{f"{direction}_soc_limits": ({"soc_percent": threshold, "power_w": limit},)},
+    )
+    result = solve(replace(inputs, batteries=(unit,)))
+    assert result.plan
+    battery_flow = result.plan.flows[0].batteries[0]
+    assert battery_flow.end_kwh == pytest.approx(expected_end)
+    assert getattr(battery_flow, f"{direction}_kwh") == pytest.approx(limit / 1000)

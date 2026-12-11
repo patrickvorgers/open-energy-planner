@@ -1,5 +1,8 @@
 import {percentage, percentageInput, when} from "./display.js";
 
+const defaultChargePercent = 98;
+const defaultDischargePercent = 97;
+
 /** Render and apply a battery-terminal efficiency estimate in the current draft. */
 export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh}) {
     const section = document.createElement("section");
@@ -10,9 +13,9 @@ export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh})
     const charge = field(section, "Charge efficiency (%)", "charge_efficiency_percent",
         efficiencyPercent(old.charge_efficiency), options);
     const discharge = field(section, "Discharge efficiency (%)", "discharge_efficiency_percent",
-        efficiencyPercent(old.discharge_efficiency), options);
+        efficiencyPercent(old.discharge_efficiency, defaultDischargePercent), options);
     const setCharge = percentageInput(charge, efficiencyPercent(old.charge_efficiency));
-    const setDischarge = percentageInput(discharge, efficiencyPercent(old.discharge_efficiency));
+    const setDischarge = percentageInput(discharge, efficiencyPercent(old.discharge_efficiency, defaultDischargePercent));
     const evidence = document.createElement("p");
     evidence.className = "installation-note";
     const meterNote = document.createElement("p");
@@ -31,7 +34,7 @@ export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh})
         meterNote.hidden = !suggestion;
         evidence.textContent = suggestion
             ? summary(suggestion)
-            : `No reliable history estimate yet. A new battery starts at ${percentage(efficiencyPercent())} each way.`;
+            : `No reliable history estimate yet. A new battery starts at ${percentage(defaultChargePercent)} for charging and ${percentage(defaultDischargePercent)} for discharging.`;
     };
     apply.addEventListener("click", () => {
         if (!suggestion || JSON.stringify(estimate()) !== JSON.stringify(suggestion)) {
@@ -55,8 +58,8 @@ export function batteryEfficiencyEditor(parent, {field, old, estimate, refresh})
 }
 
 /** Preserve representative decimal display without binary floating point artifacts. */
-export function efficiencyPercent(value) {
-    return value == null ? 98 : Number((value * 100).toPrecision(15));
+export function efficiencyPercent(value, fallback = defaultChargePercent) {
+    return value == null ? fallback : Number((value * 100).toPrecision(15));
 }
 
 function button(text) {

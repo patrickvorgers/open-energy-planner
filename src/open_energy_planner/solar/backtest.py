@@ -120,7 +120,7 @@ def evidence_family(configuration, source, location, model_policy):
                 for other in sorted(configuration.sources, key=lambda value: value.source_id)
                 if other.inverter_id == source.inverter_id and other.source_id != source.source_id
             ],
-            "inverter": asdict(inverter),
+            "inverter": inverter.record(),
             "location": asdict(location),
             "model_policy": model_policy,
             "weather_policy": FORECAST_WEATHER_POLICY,

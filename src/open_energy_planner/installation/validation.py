@@ -11,6 +11,7 @@ from ..optimization.domain import Costs
 from ..optimization.export_bonus import settle
 from .calibration import calibration_hold_ends, calibration_restricts
 from .model import BatteryFlow, InstallationPlan, InverterFlow, PVFlow
+from .soc_limits import applicable_power_caps
 
 DEFAULT_VALIDATION_TOLERANCE = 1e-07
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -135,9 +136,16 @@ class _BatteryTrajectories:
             "Finite battery energy",
         )
         _require(
-            flow.charge_kwh <= battery.charge_limit_w * duration_hours / WATTS_PER_KW + tolerance
+            flow.charge_kwh
+            <= max(_direction_caps(unit, flow.end_kwh, tolerance, charging=True), default=0)
+            * duration_hours
+            / WATTS_PER_KW
+            + tolerance
             and flow.discharge_kwh
-            <= battery.discharge_limit_w * duration_hours / WATTS_PER_KW + tolerance
+            <= max(_direction_caps(unit, flow.end_kwh, tolerance, charging=False), default=0)
+            * duration_hours
+            / WATTS_PER_KW
+            + tolerance
             and min(flow.charge_kwh, flow.discharge_kwh) <= tolerance,
             "Battery terminal bounds",
         )
@@ -223,9 +231,18 @@ class _BatteryTrajectories:
 
 def _storage_acceptance_saturated(unit, flow, duration_hours, close):
     """Clipping needs either a full attached battery or its full charge acceptance."""
-    return close(flow.end_kwh, unit.battery.capacity_kwh) or close(
-        flow.charge_kwh, unit.battery.charge_limit_w * duration_hours / WATTS_PER_KW
+    if close(flow.end_kwh, unit.battery.capacity_kwh):
+        return True
+    return any(
+        close(flow.charge_kwh, watts * duration_hours / WATTS_PER_KW)
+        for watts in _direction_caps(unit, flow.end_kwh, WHOLE_WATT_TOLERANCE, charging=True)
     )
+
+
+def _direction_caps(unit, end_kwh, tolerance, *, charging):
+    """Use the tighter SoC end of the interval when verifying a directional limit."""
+    energy = end_kwh if charging else unit.battery.capacity_kwh - end_kwh
+    return applicable_power_caps(unit.soc_bands(charging=charging), energy, tolerance)
 
 
 def _validate_converter_bounds(flow, capacity, tolerance):
@@ -378,9 +395,9 @@ class _PlanValidation:
                         if pv_source.inverter_id == inverter.inverter_id
                     )
                     + sum(flow.discharge_kwh * unit.dc_efficiency for unit, flow in local)
-                    + inverter_flow.import_kwh * inverter.efficiency,
+                    + inverter.dc_energy(inverter_flow.import_kwh, duration_hours, charging=True),
                     sum(flow.charge_kwh / unit.dc_efficiency for unit, flow in local)
-                    + inverter_flow.export_kwh / inverter.efficiency,
+                    + inverter.dc_energy(inverter_flow.export_kwh, duration_hours, charging=False),
                 ),
                 "DC conservation",
             )

@@ -40,7 +40,9 @@ def _battery_groups(problem, flows, units, hold_ends):
             eligible = {
                 identity
                 for identity, unit in units.items()
-                if unit.can_follow_grid and stored[identity] >= unit.battery.minimum_kwh
+                if unit.can_follow_grid
+                and not (unit.charge_soc_limits or unit.discharge_soc_limits)
+                and stored[identity] >= unit.battery.minimum_kwh
             }
         # Billing splits must not create a new following/fixed decision inside one original control.
         groups[group].followers.intersection_update(eligible)

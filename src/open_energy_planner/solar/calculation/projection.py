@@ -158,11 +158,18 @@ def _native_predictions(models, future, location, now):
     }
 
 
-def _source_quarter_dc(sources, values, quarter, efficiency):
-    """Use the declared source boundary and standalone efficiency to reconstruct DC."""
+def _source_quarter_dc(sources, values, quarter, inverter):
+    """Reconstruct aggregated AC production before allocating the DC equivalent by source."""
+    measured_ac = fsum(
+        values[source.source_id][quarter]
+        for source in sources
+        if source.measurement_boundary == "ac"
+    )
+    from_ac = inverter.dc_energy(measured_ac, QUARTER_HOURS, charging=False)
+    ac_scale = from_ac / measured_ac if measured_ac else 1
     return {
         source.source_id: values[source.source_id][quarter]
-        / (efficiency if source.measurement_boundary == "ac" else 1)
+        * (ac_scale if source.measurement_boundary == "ac" else 1)
         for source in sources
     }
 
@@ -176,18 +183,16 @@ def _inverter_quarters(configuration, quarters, values):
             if source.inverter_id == inverter.inverter_id and source.source_id in values
         ]
         for quarter in quarters:
-            dc = _source_quarter_dc(sources, values, quarter, inverter.efficiency)
-            converted = fsum(dc.values()) * inverter.efficiency
-            ratio = (
-                min(1, inverter.ac_limit_w / 1000 * QUARTER_HOURS / converted) if converted else 1
-            )
+            dc = _source_quarter_dc(sources, values, quarter, inverter)
+            total = fsum(dc.values())
+            ratio = inverter.ac_output(total, QUARTER_HOURS) / total if total else 1
             yield from (
                 SolarEnergy(
                     source_id,
                     quarter,
                     QUARTER_HOURS,
                     energy,
-                    energy * inverter.efficiency * ratio,
+                    energy * ratio,
                 )
                 for source_id, energy in dc.items()
             )

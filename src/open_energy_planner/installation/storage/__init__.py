@@ -7,7 +7,8 @@ from open_energy_planner.home_assistant.observation_wire import parse_configurat
 from open_energy_planner.installation.calibration import BatteryCalibration
 from open_energy_planner.installation.calibration import definition as calibration_definition
 from open_energy_planner.installation.model import (
-    DEFAULT_NEW_CELL_EFFICIENCY,
+    DEFAULT_NEW_CHARGE_EFFICIENCY,
+    DEFAULT_NEW_DISCHARGE_EFFICIENCY,
     Installation,
     InstalledBattery,
 )
@@ -54,8 +55,10 @@ def _parse_battery(body, existing_batteries):
     if not isinstance(body, dict):
         raise TypeError("Invalid battery configuration")
     previous = existing_batteries.get(body.get("device_id"))
-    default_charge = previous.charge_efficiency if previous else DEFAULT_NEW_CELL_EFFICIENCY
-    default_discharge = previous.discharge_efficiency if previous else DEFAULT_NEW_CELL_EFFICIENCY
+    default_charge = previous.charge_efficiency if previous else DEFAULT_NEW_CHARGE_EFFICIENCY
+    default_discharge = (
+        previous.discharge_efficiency if previous else DEFAULT_NEW_DISCHARGE_EFFICIENCY
+    )
     return InstalledBattery(
         **{
             "charge_efficiency": default_charge,

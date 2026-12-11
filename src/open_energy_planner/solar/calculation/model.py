@@ -14,6 +14,8 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.planning_policy import planning_grid
 from open_energy_planner.prices.model import aware
 
+from .inverter_efficiency import InverterStage, interpolate_power, normalize_stages, power_points
+
 DEFAULT_PANEL_TILT_DEGREES = 30
 MAX_SOLAR_POWER_W = 10000000.0
 MAX_SOLAR_ENERGY_KWH = 10000000.0
@@ -228,6 +230,8 @@ class SolarInverter:
     ac_limit_w: float
     efficiency: float = DEFAULT_INVERTER_EFFICIENCY
     hybrid: bool = False
+    charge_stages: tuple[InverterStage, ...] = ()
+    discharge_stages: tuple[InverterStage, ...] = ()
 
     def __post_init__(self):
         """Keep shared AC limits hard and reject unsupported efficiency assumptions."""
@@ -238,6 +242,45 @@ class SolarInverter:
             raise ValueError("Invalid hybrid flag")
         object.__setattr__(self, "ac_limit_w", float(self.ac_limit_w))
         object.__setattr__(self, "efficiency", float(self.efficiency))
+        for name, charging in (("charge_stages", True), ("discharge_stages", False)):
+            stages = normalize_stages(getattr(self, name), self.ac_limit_w, MIN_INVERTER_EFFICIENCY)
+            power_points(stages, charging)
+            object.__setattr__(self, name, stages)
+
+    def conversion_points(self, *, charging):
+        """Return AC and DC watts for the explicit curve or the rated fixed-efficiency fallback."""
+        stages = self.charge_stages if charging else self.discharge_stages
+        return power_points(stages or (InverterStage(self.ac_limit_w, self.efficiency),), charging)
+
+    def dc_energy(self, ac_kwh, interval_hours, *, charging):
+        """Convert AC-side interval energy to DC on the configured direction curve."""
+        stages = self.charge_stages if charging else self.discharge_stages
+        if not stages:
+            return ac_kwh * self.efficiency if charging else ac_kwh / self.efficiency
+        factor = interval_hours / 1000
+        return (
+            interpolate_power(self.conversion_points(charging=charging), ac_kwh / factor) * factor
+        )
+
+    def ac_output(self, dc_kwh, interval_hours):
+        """Convert DC bus energy to AC output capped at the inverter rating."""
+        factor = interval_hours / 1000
+        if not self.discharge_stages:
+            return min(dc_kwh * self.efficiency, self.ac_limit_w * factor)
+        return (
+            interpolate_power(
+                self.conversion_points(charging=False), dc_kwh / factor, reverse=True, clip=True
+            )
+            * factor
+        )
+
+    def record(self):
+        """Omit unused curves from exact source identity and legacy settings records."""
+        body = asdict(self)
+        for key in ("charge_stages", "discharge_stages"):
+            if not body[key]:
+                del body[key]
+        return body
 
 
 @dataclass(frozen=True)
@@ -279,6 +322,7 @@ class SolarConfiguration:
     def version(self):
         """Bind output, learned parameters and history requests to exact source definitions."""
         body = asdict(self)
+        body["inverters"] = tuple(inverter.record() for inverter in self.inverters)
         for source in body["sources"]:
             _omit_default_source_version_fields(source)
         return version(body)
