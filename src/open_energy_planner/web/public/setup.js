@@ -848,9 +848,11 @@ function revealInvalidSource(area, input) {
     layout.selectDevice(selector, container);
 }
 const PRICE_STATUS_REFRESH_MS = 30000;
+const STRATEGY_RETRY_MS = 30000;
 const CENTS_PER_EURO = 100;
 const PERCENT_SCALE = 100;
 let priceTimer, priceRequestVersion = 0;
+let strategyRetryTimer;
 /** Poll price status and update the source panels without applying stale responses.
  * Clear published coverage and active rows on failed reads. Refresh related strategy
  * status and schedule the next poll after completion. Preserve editable source drafts.
@@ -1051,11 +1053,11 @@ async function load(refresh = false, discard = false, signal) {
 /** Settle confirmed preferences for explicit reloads without overwriting an independent draft. */
 async function refreshInstallationPreferences(refresh, discard, signal) {
     if (!discard && (!refresh || saveState.dirty)) {
-        void refreshStrategy(false, signal);
+        void refreshStrategy();
         return;
     }
     // Bounded Energy recovery does not wait for, or cancel, a separate preference read.
-    const preference = refreshStrategy(true, signal && AbortSignal.timeout(SOURCE_WAIT_MS));
+    const preference = refreshStrategy(true, {preserveDraft: Boolean(signal)});
     if (!signal) await preference;
 }
 
@@ -1451,21 +1453,32 @@ async function initializeIngress() {
 initializeIngress();
 
 /** Load the independent preference without delaying installation rendering or reporting aborted reads. */
-async function refreshStrategy(updateChoice = false, signal) {
+async function refreshStrategy(updateChoice = false, {preserveDraft = false} = {}) {
     // A save owns its preference baseline even when pairing triggers an explicit reload.
     if (busy) return;
     if (!updateChoice && (saveState.busy || strategyPendingRequest)) return;
-    const pending = loadStrategy(updateChoice, signal);
+    const pending = loadStrategy(updateChoice, AbortSignal.timeout(SOURCE_WAIT_MS));
     const requestVersion = strategyRequestVersion;
     try { await pending; }
-    catch { reportStrategyReadFailure(requestVersion, updateChoice, signal); }
+    catch { reportStrategyReadFailure(requestVersion, updateChoice, preserveDraft); }
 }
 
 /** Leave newer reads and drafts in charge when an independent read fails. */
-function reportStrategyReadFailure(requestVersion, updateChoice, signal) {
-    if (requestVersion !== strategyRequestVersion || (signal?.aborted && !updateChoice)) return;
-    const invalidateBaseline = updateChoice && (!signal || !hasEditedStrategy());
+function reportStrategyReadFailure(requestVersion, updateChoice, preserveDraft) {
+    if (requestVersion !== strategyRequestVersion) return;
+    const invalidateBaseline = updateChoice && (!preserveDraft || !hasEditedStrategy());
     showStrategyReadFailure(invalidateBaseline);
+    if (requestedStrategy === null) scheduleStrategyRetry();
+}
+
+/** Recover an unavailable strategy even while price or source discovery is stalled. */
+function scheduleStrategyRetry() {
+    clearTimeout(strategyRetryTimer);
+    strategyRetryTimer = setTimeout(() => {
+        if (requestedStrategy !== null) return;
+        if (busy || saveState.busy || strategyPendingRequest) scheduleStrategyRetry();
+        else void refreshStrategy();
+    }, STRATEGY_RETRY_MS);
 }
 
 /** Show the unavailable state and invalidate a baseline only when an explicit reload fails. */

@@ -169,7 +169,7 @@ def test_energy_setup_refresh_rechecks_readiness_with_unsaved_strategy(app_page)
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
-    """A strategy read has its own deadline and its failed baseline recovers on polling."""
+    """Strategy recovers on its own schedule even during a stalled price read."""
     page, url = app_page
     panel = _open_energy_help(app_page, "2026.12.1")
     expect(page.locator("#strategy")).to_have_value("minimize cost")
@@ -194,10 +194,15 @@ def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
                 if (String(input).endsWith("/v1/setup?refresh=1")) {
                     window.energyRecoverySignal = options.signal;
                 }
-                if (!String(input).endsWith("/v1/strategy") || !options?.signal) {
+                if (window.energyRecoverySignal && String(input).endsWith("/v1/prices")) {
+                    window.priceReadStalled = true;
+                    return new Promise(() => {});
+                }
+                if (!String(input).endsWith("/v1/strategy") || !window.energyRecoverySignal
+                    || window.allowStrategyRetry) {
                     return fetchNow(input, options);
                 }
-                window.strategyRecoverySignal = options.signal;
+                window.strategyRecoverySignal ??= options.signal;
                 return new Promise((resolve, reject) => {
                     options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
                 });
@@ -213,7 +218,8 @@ def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
     wait_for_product_reads(page)
     page.clock.fast_forward(66000)
     expect(page.locator("#strategy")).to_have_value("")
-    wait_for_product_reads(page)
+    assert page.evaluate("window.priceReadStalled") is True
+    page.evaluate("() => { window.allowStrategyRetry = true; }")
     with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
         page.clock.fast_forward(31000)
     expect(page.locator("#strategy")).to_have_value("minimize consumption")
