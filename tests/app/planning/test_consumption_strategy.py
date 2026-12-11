@@ -10,6 +10,7 @@ from open_energy_planner.installation.model import BatteryState, InstallationPro
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.installation.valuation import TerminalValuation
 from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.highs import consumption as consumption_adapter
 from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
 from open_energy_planner.optimization.calculation.consumption import evaluate_consumption
 from open_energy_planner.optimization.domain import (
@@ -70,8 +71,17 @@ def solve(problem, strategy=Strategy.CONSUMPTION):
 
 
 @pytest.mark.planner_scenario
-def test_negative_price_profit_cannot_buy_extra_import():
-    """PV can supply 1 kWh free. Cost mode earns 1 EUR importing instead, while consumption uses PV."""
+def test_negative_price_profit_cannot_buy_extra_import(monkeypatch):
+    """Free PV meets demand even when the proof gap is wider than the financial import cap."""
+    prove = consumption_adapter._prove_consumption
+
+    def prove_with_configured_gap(native, expression, deadline):
+        """Check HiGHS's active energy tolerance before executing the real proof."""
+        assert native.getOptionValue("mip_abs_gap")[1] == pytest.approx(0.001)
+        assert native.getOptionValue("mip_rel_gap")[1] == 0
+        return prove(native, expression, deadline)
+
+    monkeypatch.setattr(consumption_adapter, "_prove_consumption", prove_with_configured_gap)
     problem = installation_problem((Interval(START, 1, -1, 0, 1, 1),), curtail=True)
     cost = solve(problem, Strategy.COST)
     consumption = solve(problem)

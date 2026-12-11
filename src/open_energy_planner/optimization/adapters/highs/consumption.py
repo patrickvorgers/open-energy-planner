@@ -13,9 +13,11 @@ from open_energy_planner.optimization.calculation.consumption import (
 from ....installation.model import InstallationProblem
 from .recovery import set_time_budget
 
+CONSUMPTION_PROOF_GAP_KWH = 0.001
+
 
 def _prove_consumption(native, expression, deadline):
-    """Require a finite proved corrected-grid optimum within the remaining budget."""
+    """Require a finite corrected-grid result proved within the energy gap and time budget."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return None, "consumption_time_limit"
@@ -39,7 +41,7 @@ def _prove_consumption(native, expression, deadline):
 
 
 def prioritize_consumption(model, problem: InstallationProblem, deadline):
-    """Fix a proved kWh optimum within the shared budget. Never trade extra import for money.
+    """Prove corrected import within 1 Wh, then cap it at the best feasible value.
 
     Return (optimum, issue). Failure has no publishable candidate. Terminal
     deficits are per battery: one battery's surplus cannot mask another's loss.
@@ -61,7 +63,7 @@ def prioritize_consumption(model, problem: InstallationProblem, deadline):
     option_status, gap = native.getOptionValue("mip_abs_gap")
     if (
         option_status != highspy.HighsStatus.kOk
-        or native.setOptionValue("mip_abs_gap", CONSUMPTION_PRIORITY_TOLERANCE_KWH)
+        or native.setOptionValue("mip_abs_gap", CONSUMPTION_PROOF_GAP_KWH)
         != highspy.HighsStatus.kOk
     ):
         raise ValueError("Rejected consumption priority precision")

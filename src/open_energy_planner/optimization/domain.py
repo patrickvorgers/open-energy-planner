@@ -207,7 +207,7 @@ class SolveResult:
     The best bound uses the same currency-valued objective as the candidate.
     Optimal means within the configured native tolerances, not an exact proof
     of equality between the financial candidate and its best bound.
-    consumption_optimum_kwh is the proved grid-side corrected-import optimum,
+    consumption_optimum_kwh is the feasible grid-side import bound proved within 1 Wh,
     or None when no consumption optimum is reported. It is not a monetary bound.
 
     Progress and financial_started_seconds use seconds from the worker solve

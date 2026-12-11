@@ -24,9 +24,10 @@ Consumption planning uses these lexicographic priorities:
      )
    ```
 
-3. Fix the proved primary optimum, then minimize the existing complete monetary
-   objective, including effective tariffs, bonuses, wear and terminal inventory
-   value. The financial objective and its bound remain currency-valued.
+3. Prove the best feasible corrected import is within 1 Wh of the global
+   minimum over the horizon. Cap corrected import at that feasible value, then
+   minimize the complete monetary objective, including effective tariffs,
+   bonuses, wear and terminal inventory value.
 
 There is no arbitrary conversion weight between money and kWh. Export cannot
 offset import. Each battery's deficit is evaluated separately. A surplus on a
@@ -61,22 +62,24 @@ The same HiGHS model/adapter handles both strategies. Reserve recovery, primary
 kWh optimization and financial tie-breaking share the existing native time
 budget. The parent process retains its existing bounded timeout.
 
-`CONSUMPTION_PRIORITY_TOLERANCE_KWH` is 1e-8 kWh and is defined once. The primary
-MIP absolute gap and its fixed optimum row use that precision. A primary stage
-that times out or has an unproved optimum returns no publishable candidate.
+HiGHS uses a 1 Wh (0.001 kWh) absolute gap for the consumption proof, with
+zero relative gap. The cost solve caps corrected import at the feasible value
+found during the proof, with a separate 1e-8 kWh numerical allowance on the
+constraint. A primary stage that times out without proving the 1 Wh gap
+returns no publishable candidate.
 An interrupted financial stage may publish a validated feasible result with
 explicit `feasible` status. This does not claim the cheapest tie-breaker.
 
 Independent physical/financial validation remains mandatory. A separate pure
 evaluator recalculates real import and replacement from detached end stocks.
-Publication checks the reported primary optimum within the documented solver
-precision plus a 1e-7 kWh numerical validation allowance. It checks arithmetic
+Publication checks the reported primary bound using the constraint allowance
+plus 1e-7 kWh for independent numerical validation. It checks arithmetic
 consistency, not a second mathematical proof of global optimality. Independent
 small scenario oracles validate the chosen decisions.
 
 Each consumption plan freezes `consumption_objective`: gross grid import,
-hypothetical terminal replacement, corrected import, the proved primary optimum,
-tolerance and method. Overview shows the breakdown with the selected original
+hypothetical terminal replacement, corrected import, the accepted primary bound,
+constraint tolerance and method. Overview shows the breakdown with the selected original
 plan. Repricing an archived plan does not rewrite it or its strategy.
 
 ## Persistence and activation
