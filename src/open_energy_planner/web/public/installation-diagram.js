@@ -3,6 +3,7 @@ import {percentage} from "./display.js";
 const svgNamespace = "http://www.w3.org/2000/svg";
 const formatting = {charge: "Charge", discharge: "Discharge"};
 
+/** Create a diagram element with its CSS role and label or child elements. */
 function element(tag, className, ...children) {
     const node = document.createElement(tag);
     node.className = className;
@@ -10,17 +11,20 @@ function element(tag, className, ...children) {
     return node;
 }
 
+/** Read exact draft percentages when the display has rounded the visible value. */
 function readValue(row, key) {
     const control = row.querySelector(`[data-key="${key}"]`);
-    return control?.type === "checkbox" ? control.checked : control?.value;
+    return control?.type === "checkbox" ? control.checked : control?.dataset.precisePercentage ?? control?.value;
 }
 
+/** Normalize a configured efficiency and retain missing or invalid values as unknown. */
 function ratio(value, scale = 1) {
     if (value == null || value === "") return null;
     const number = Number(value) / scale;
     return number > 0 && number <= 1 ? number : null;
 }
 
+/** Read live editor rows and the matching device names from the installation selector. */
 function readRows(kind, container, selector) {
     const choices = document.getElementById(selector).options;
     return [...document.getElementById(container).children].map((row, index) => {
@@ -37,6 +41,7 @@ function readRows(kind, container, selector) {
     });
 }
 
+/** Group draft solar rows by converter and annotate each source with its saved meter boundary. */
 function solarConverters(solar, savedSources) {
     const converters = new Map();
     const boundaries = new Map(savedSources.map(source => [source.entity_id, source.measurement_boundary]));
@@ -49,11 +54,16 @@ function solarConverters(solar, savedSources) {
     return converters;
 }
 
-function batteryConverterKey(battery, saved) {
-    if (battery.connection === "standalone") return saved?.inverter_id || battery;
+/** Reuse a saved standalone converter unless the draft is leaving its previous hybrid. */
+function batteryConverterKey(battery, saved, converters) {
+    if (battery.connection === "standalone") {
+        const savedKey = saved?.inverter_id;
+        return savedKey && !converters.get(savedKey)?.hybrid ? savedKey : battery;
+    }
     return battery.connection || battery;
 }
 
+/** Attach draft batteries to the converter map and apply each saved DC connection factor once. */
 function addBatteries(converters, batteries, savedBatteries) {
     const savedByEntity = new Map(savedBatteries.map(battery => [battery.energy_entity, battery]));
     for (const battery of batteries) {
@@ -61,12 +71,13 @@ function addBatteries(converters, batteries, savedBatteries) {
         const dcEfficiency = saved?.dc_efficiency ?? 1;
         if (battery.charge !== null) battery.charge *= dcEfficiency;
         if (battery.discharge !== null) battery.discharge *= dcEfficiency;
-        const key = batteryConverterKey(battery, saved);
+        const key = batteryConverterKey(battery, saved, converters);
         if (!converters.has(key)) converters.set(key, {...battery, connection: null, sources: [], batteries: []});
         converters.get(key).batteries.push(battery);
     }
 }
 
+/** Build topology from current controls and use saved configuration for meter boundaries and DC factors. */
 function collectTopology(config) {
     const solar = readRows("solar", "solar-rows", "installation-solar");
     const batteries = readRows("battery", "battery-rows", "installation-battery");
@@ -75,6 +86,7 @@ function collectTopology(config) {
     return {solar, converters: [...converters.values()]};
 }
 
+/** Create a labelled OEP device card and make it navigable when a settings callback exists. */
 function diagramNode(icon, title, detail, visit = null) {
     const picture = document.createElement("img");
     picture.src = new URL(`icons/${icon}.svg`, import.meta.url).href;
@@ -90,11 +102,13 @@ function diagramNode(icon, title, detail, visit = null) {
     return node;
 }
 
+/** Present a directional stage with its configured efficiency or an unknown value. */
 function efficiencyEdge(value, title, reverse) {
     return element("div", `installation-diagram-edge${reverse ? " is-return" : ""}`,
         element("span", "", value === null ? title : `${percentage(value * 100)} ${title}`));
 }
 
+/** Create parallel charge and discharge stages for one bidirectional connection. */
 function doubleEdge(charge, discharge, labels = formatting) {
     return element("div", "installation-diagram-edges",
         efficiencyEdge(charge, labels.charge, false), efficiencyEdge(discharge, labels.discharge, true));
@@ -109,6 +123,7 @@ const scenarios = [
 ];
 
 
+/** Start at grid or solar AC, hybrid DC, or stored battery energy according to the selected route. */
 function routeSteps(name, converter, battery) {
     const toDc = ["Inverter DC bus", converter.efficiency];
     const toAc = ["Home AC", converter.efficiency];
@@ -120,12 +135,14 @@ function routeSteps(name, converter, battery) {
     return [[name === "acSolar" ? "Solar AC output" : "Grid AC", 1], toDc, charge];
 }
 
+/** Offer the selected solar route only when a compatible source is configured. */
 function routeAvailable(name, converter, topology) {
     if (name === "solar") return converter.hybrid && converter.sources.length > 0;
     if (name === "acSolar") return topology.converters.some(candidate => candidate !== converter && candidate.sources.length > 0);
     return true;
 }
 
+/** Apply each stage to the remaining example energy and expose unknown downstream results. */
 function routeResult(result, name, converter, battery) {
     let energy = 10;
     const steps = routeSteps(name, converter, battery).map(([label, efficiency], index) => {
@@ -143,6 +160,7 @@ function routeResult(result, name, converter, battery) {
     result.replaceChildren(list, element("p", "installation-note", text));
 }
 
+/** Highlight the converter and battery stages actually used by the selected route. */
 function highlightRoute(name, converter, battery, branches) {
     branches.forEach(({branch, ac, batteryEdges}, candidate) => {
         const selected = candidate === converter;
@@ -157,6 +175,7 @@ function highlightRoute(name, converter, battery, branches) {
     });
 }
 
+/** Render the inspector and retain the user's route and battery while those choices remain available. */
 function updateRoute(container, topology, branches, selection) {
     const options = topology.converters.flatMap(converter => converter.batteries.map(battery => ({battery, converter})));
     const heading = element("h3", "", "Inspect an energy route");
@@ -204,6 +223,7 @@ function updateRoute(container, topology, branches, selection) {
     show();
 }
 
+/** Render one inverter and the batteries that share its DC side. */
 function converterBranch(converter, navigate) {
     const bidirectional = converter.batteries.length > 0;
     const ac = bidirectional
@@ -229,6 +249,7 @@ function converterBranch(converter, navigate) {
     return {branch, ac, node, batteryEdges};
 }
 
+/** Append a physical SVG path with an endpoint arrow where the route is directional. */
 function wire(svg, path, direction) {
     const line = document.createElementNS(svgNamespace, "path");
     line.setAttribute("d", path);
@@ -237,6 +258,7 @@ function wire(svg, path, direction) {
     return line;
 }
 
+/** Connect a source to its AC or DC endpoint using geometry relative to the board. */
 function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource}, location, index) {
     const {node, target} = location;
     const ac = target === grid;
@@ -263,6 +285,7 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource},
     line.setAttribute("marker-end", "url(#installation-diagram-arrow)");
 }
 
+/** Declare the SVG marker shared by all directional solar lines on the board. */
 function addArrowMarker(svg) {
     const defs = document.createElementNS(svgNamespace, "defs");
     const marker = document.createElementNS(svgNamespace, "marker");
@@ -277,10 +300,12 @@ function addArrowMarker(svg) {
     svg.append(defs);
 }
 
+/** Draw an undirected section of the shared AC bus without adding an arrow. */
 function acWire(svg, path) {
     wire(svg, path, false).setAttribute("class", "installation-diagram-ac-wire");
 }
 
+/** Join converter AC ports with one trunk and route separately when cards stack. */
 function drawAcBus(boardWidth, svg, grid, branches, bounds) {
     const rows = new Map();
     for (const {ac} of branches) {
@@ -305,6 +330,7 @@ function drawAcBus(boardWidth, svg, grid, branches, bounds) {
     });
 }
 
+/** Recompute wires from current card bounds after a render or resize. */
 function drawWires(board, svg, grid, branches, sources) {
     svg.replaceChildren();
     addArrowMarker(svg);
@@ -325,6 +351,7 @@ function drawWires(board, svg, grid, branches, sources) {
 
 /** Read the same draft controls as the editor. The diagram does not own or persist a second topology. */
 export class InstallationDiagram {
+    /** Own the diagram and observe layout changes for accurate connections. */
     constructor(container, navigate) {
         this.container = container;
         this.navigate = navigate;
@@ -333,6 +360,7 @@ export class InstallationDiagram {
         this.observer.observe(container);
     }
 
+    /** Rebuild the diagram from current controls and the supplied saved configuration. */
     render(config) {
         if (this.container.hidden) return;
         const board = this.container.querySelector(".installation-diagram-board");

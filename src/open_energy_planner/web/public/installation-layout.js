@@ -345,9 +345,10 @@ export class InstallationLayout {
         this.sync();
     }
 
-    /** Successful persistence ends the wizard and explicit editing. Partial failures never call this. */
-    saved(configured) {
-        this.wizard = !configured;
+    /** Adopt the persisted configuration before redrawing and leaving edit mode. */
+    saved(config) {
+        this.config = config;
+        this.wizard = !config.installation?.version;
         this.editing = false;
         this.sync();
     }

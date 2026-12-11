@@ -1332,7 +1332,7 @@ function showSavedSettings(message) {
         return;
     }
     const savedArea = layout.wizard ? 0 : step;
-    layout.saved(Boolean(config.installation?.version));
+    layout.saved(config);
     showStep(savedArea);
     status(message);
     saveState.update(message);

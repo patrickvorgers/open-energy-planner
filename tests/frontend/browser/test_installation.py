@@ -2629,3 +2629,28 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     diagram.get_by_role("button", name="Battery 2 Battery storage").click()
     expect(page.locator("#installation-battery")).to_have_value("1")
     expect(diagram).to_be_hidden()
+
+
+def test_installation_diagram_uses_exact_efficiencies_and_saved_reassignment(app_page):
+    """Update a hybrid battery route in the running page without rounding or stale links."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 2, edit=True)
+    page.locator("#installation-battery").select_option("0")
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_label("Charge efficiency (%)", exact=True).fill("98.451")
+    editor.get_by_label("Discharge efficiency (%)", exact=True).fill("98.451")
+    editor.get_by_label("Converter connection", exact=True).select_option("standalone")
+    editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("6")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    branches = diagram.locator(".installation-diagram-branch")
+    expect(branches).to_have_count(2)
+    expect(branches.filter(has_text="Battery inverter")).to_contain_text("Battery 1")
+    expect(branches.filter(has_text="Hybrid inverter")).to_contain_text("Battery 2")
+    diagram.get_by_role("combobox", name="Route battery").select_option("0")
+    diagram.get_by_role("button", name="Grid to battery to home", exact=True).click()
+    expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("8.93 kWh")
