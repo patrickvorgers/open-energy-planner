@@ -2585,11 +2585,27 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
           const ac = panel.querySelector(".installation-diagram-grid").getBoundingClientRect();
           const dc = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
           const y = endpoint.y + origin.top;
-          return hybrid ? y >= dc.top && y <= dc.bottom : Math.abs(y - ac.top) <= 2;
+          if (hybrid) return y >= dc.top && y <= dc.bottom;
+          const source = panel.querySelector(".installation-diagram-solar button").getBoundingClientRect();
+          const start = path.getPointAtLength(0);
+          const straight = Math.abs(path.getTotalLength() - (endpoint.y - start.y)) < 0.1;
+          const centered = Math.abs(start.x + origin.left - (source.left + source.right) / 2) < 1;
+          return straight && centered && Math.abs(y - ac.top) <= 2;
         }""",
         shared_converter,
     )
     expect(diagram.locator(".installation-diagram-battery")).to_have_count(2)
+    assert diagram.evaluate("""panel => {
+      const paths = [...panel.querySelectorAll(".installation-diagram-ac-wire")];
+      const unique = new Set(paths.map(path => path.getAttribute("d")));
+      const edges = [...panel.querySelectorAll(".installation-diagram-battery .installation-diagram-edge")];
+      const aligned = edges.every(edge => {
+        const line = getComputedStyle(edge, "::before");
+        const arrow = getComputedStyle(edge, "::after");
+        return Math.abs(parseFloat(line.left) - parseFloat(arrow.left)) < 0.1;
+      });
+      return paths.length > 0 && paths.length === unique.size && aligned;
+    }""")
     expect(diagram.locator(".installation-diagram-battery").first).to_contain_text("98.0% Charge")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     diagram.get_by_role("combobox", name="Route battery").select_option("1", timeout=5000)

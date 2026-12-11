@@ -237,14 +237,16 @@ function wire(svg, path, direction) {
     return line;
 }
 
-function solarWire(svg, boardRect, bounds, location, maximumBottom, index, ac) {
+function solarWire(svg, boardRect, bounds, location, maximumBottom, index, ac, singleSource) {
     const {node, target} = location;
     const start = bounds(node);
     const destination = bounds(target);
     const gutter = 3 + index % 4 * 3;
     const exit = start.bottom + 5;
     let path;
-    if (ac) {
+    if (ac && singleSource) {
+        path = `M${destination.center},${start.bottom} V${destination.top - 1}`;
+    } else if (ac) {
         const junction = destination.top - 10;
         const entry = start.bottom === maximumBottom
             ? `M${start.center},${start.bottom} V${junction}`
@@ -274,6 +276,34 @@ function addArrowMarker(svg) {
     svg.append(defs);
 }
 
+function acWire(svg, path) {
+    wire(svg, path, false).setAttribute("class", "installation-diagram-ac-wire");
+}
+
+function drawAcBus(boardWidth, svg, grid, branches, bounds) {
+    const rows = new Map();
+    for (const {ac} of branches) {
+        const {top} = bounds(ac);
+        if (!rows.has(top)) rows.set(top, []);
+        rows.get(top).push(...[...ac.children].map(edge => bounds(edge).center));
+    }
+    const ordered = [...rows.entries()].sort(([first], [second]) => first - second);
+    const rail = boardWidth - 4;
+    ordered.forEach(([top, ports], index) => {
+        const entryY = top - 10;
+        const entryX = index === 0 ? grid.center : rail;
+        if (index === 0) acWire(svg, `M${entryX},${grid.bottom} V${entryY}`);
+        if (index === 1) {
+            const lastY = ordered.at(-1)[0] - 10;
+            acWire(svg, `M${grid.right},${grid.bottom - 8} H${rail} V${lastY}`);
+        }
+        const left = Math.min(entryX, ...ports);
+        const right = Math.max(entryX, ...ports);
+        if (left < right) acWire(svg, `M${left},${entryY} H${right}`);
+        for (const port of new Set(ports)) acWire(svg, `M${port},${entryY} V${top}`);
+    });
+}
+
 function drawWires(board, svg, grid, branches, sources) {
     svg.replaceChildren();
     addArrowMarker(svg);
@@ -286,23 +316,10 @@ function drawWires(board, svg, grid, branches, sources) {
             top: rect.top - boardRect.top, bottom: rect.bottom - boardRect.top,
         };
     };
-    const gridBox = bounds(grid);
-    branches.forEach(({ac}, index) => {
-        const entry = bounds(ac);
-        const row = entry.top - 10;
-        const firstRow = entry.top === bounds(branches[0].ac).top;
-        const trunk = firstRow ? gridBox.center : boardRect.width - 4;
-        if (index === 0 || !firstRow) {
-            wire(svg, `M${gridBox.right},${gridBox.bottom - 8} H${trunk} V${row}`, false);
-        }
-        for (const edge of ac.children) {
-            const port = bounds(edge).center;
-            wire(svg, `M${trunk},${row} H${port} V${entry.top}`, false);
-        }
-    });
+    drawAcBus(boardRect.width, svg, bounds(grid), branches, bounds);
     const maximumBottom = Math.max(...sources.map(({node}) => bounds(node).bottom));
     sources.forEach((source, index) =>
-        solarWire(svg, boardRect, bounds, source, maximumBottom, index, source.target === grid));
+        solarWire(svg, boardRect, bounds, source, maximumBottom, index, source.target === grid, sources.length === 1));
 }
 
 /** Read the same draft controls as the editor. The diagram does not own or persist a second topology. */
