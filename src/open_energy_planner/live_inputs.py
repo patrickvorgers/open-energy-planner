@@ -20,7 +20,7 @@ from .home_assistant.observed_trajectory import trajectory_deviates
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
-from .runtime.diagnostics.input_expiry import expired_input_notice
+from .runtime.diagnostics.input_expiry import future_input_notice
 
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
@@ -113,27 +113,14 @@ class LiveInputs:
         """Report whether a submitted first calculation still owns the planner."""
         return self.planner.busy and not self.planner.first_round_finished
 
-    def invalidate(self, reason):
+    def invalidate(self, reason, *, block_text=None):
         """Revoke the current planning generation and persisted publication with a readiness reason."""
-        snapshot = self.current_snapshot
         self.current_snapshot = None
         if self.last_submission is not None:
             self.replan_requested = True
-        self.planner.invalidate(reason, block_text=self._refresh_expiry_notice(snapshot, reason))
+        self.planner.invalidate(reason, block_text=block_text)
         self.repository.invalidate_plan()
         self.command_authority_changed()
-
-    def _refresh_expiry_notice(self, snapshot, reason):
-        """Retain the first expired deadline when a refresh drops the current inputs."""
-        if snapshot is None or reason not in (
-            "report_expired",
-            "required_measurement_expired",
-            "forecast_or_prices_invalid",
-            "demand_forecast_expired",
-        ):
-            return None
-        now = self.clock()
-        return None if snapshot.current_at(now) else expired_input_notice(snapshot, now)
 
     def configure(self, configuration):
         # Do not install an unacknowledged revision or invalidate a still-valid plan
@@ -296,7 +283,7 @@ class LiveInputs:
     def _install(self, prepared, *, force, boundary=None):
         """Recheck freshness and install completed preparation on the coordinator's thread."""
         if isinstance(prepared, InputsUnavailable):
-            self.invalidate(str(prepared))
+            self.invalidate(str(prepared), block_text=prepared.block_text)
             return
         observation = _PreparedObservation(*prepared)
         current = self._revalidate(observation.basis)
@@ -324,9 +311,12 @@ class LiveInputs:
             current = self.clock()
             self.assembler.expiry(self.configuration, self.report, current)
             if current >= basis.valid_until:
-                raise InputsUnavailable("forecast_or_prices_invalid")
+                raise InputsUnavailable(
+                    "forecast_or_prices_invalid",
+                    block_text=future_input_notice(basis.expiry_source, basis.valid_until),
+                )
         except InputsUnavailable as error:
-            self.invalidate(str(error))
+            self.invalidate(str(error), block_text=error.block_text)
             return None
         return current
 

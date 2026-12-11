@@ -75,7 +75,9 @@ class NoticeText:
     @property
     def diagnostic_message(self):
         """Keep private captured expiry context in the authenticated notice."""
-        return self.message if self.expired_at is None else self.title
+        if self.expired_at is not None:
+            return "A planning input expired."
+        return "See Notifications for details."
 
 
 @dataclass(frozen=True)

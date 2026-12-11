@@ -10,6 +10,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from open_energy_planner.home_assistant.observation_wire import parse_report
+from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
 from open_energy_planner.live_inputs import LiveInputs
 from tests.ha_contract.test_observation_inputs import NOW, basis, configuration, report_body
 
@@ -91,7 +92,9 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
             assert installed[0].price_version == "prices-before"
         assert (live.current_snapshot is None) is (expire or close)
         if expire and not close:
-            invalidate.assert_called_once_with("report_expired", block_text=None)
+            notice = invalidate.call_args.kwargs["block_text"]
+            invalidate.assert_called_once_with("report_expired", block_text=notice)
+            assert notice.expired_at == NOW + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)
         else:
             invalidate.assert_not_called()
 
@@ -214,8 +217,44 @@ def test_prepared_forecasts_expire_before_submission_while_measurements_remain_f
     assert live.current_snapshot is None
     assert live.replan_requested
     assert live.last_submission == NOW - timedelta(minutes=5)
+    notice = events.invalidate.call_args.kwargs["block_text"]
+    assert notice.expired_at == valid_until
     assert events.mock_calls == [
-        call.invalidate("forecast_or_prices_invalid", block_text=None),
+        call.invalidate("forecast_or_prices_invalid", block_text=notice),
         call.invalidate_plan(),
         call.command_authority_changed(),
     ]
+
+
+@pytest.mark.parametrize("required_measurement", [False, True])
+def test_refresh_reports_rejected_measurement_after_the_first_interval_ends(required_measurement):
+    """Keep the deadline of the rejected input even after a shorter transfer interval ends."""
+    config = configuration()
+    if required_measurement:
+        grid, *other = config.bindings
+        config = replace(config, bindings=(replace(grid, maximum_age_s=60), *other))
+    clock = [NOW + timedelta(minutes=14, seconds=50)]
+    captured_at = clock[0]
+    coordinator = Mock(busy=False, published=None, active=None, reason=None)
+    live = LiveInputs(
+        coordinator,
+        Mock(),
+        SimpleNamespace(current=lambda *_, **kw: basis(config)),
+        clock=lambda: clock[0],
+    )
+    live.configuration = config
+    live.receive(parse_report(report_body(config, now=captured_at), config, captured_at))
+    assert live.current_snapshot is not None
+    expected = captured_at + timedelta(
+        seconds=60 if required_measurement else MAX_OBSERVATION_AGE_SECONDS
+    )
+    first = live.current_snapshot.problem.intervals[0]
+    assert first.start + timedelta(hours=first.duration_h) < expected
+    clock[0] = expected
+    live.refresh()
+
+    reason = "required_measurement_expired" if required_measurement else "report_expired"
+    notice = coordinator.invalidate.call_args.kwargs["block_text"]
+    coordinator.invalidate.assert_called_once_with(reason, block_text=notice)
+    assert notice.expired_at == expected
+    assert ("sensor.grid" in notice.message) is required_measurement

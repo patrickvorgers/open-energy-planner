@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestServer
 from open_energy_planner import synthetic
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
+from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import (
     DEFAULT_FINANCIAL_TOLERANCE,
@@ -465,13 +466,10 @@ def test_publication_revalidates_inputs_without_logging_expected_invalidation_as
                 nonlocal expiry
                 document = build(mapper, *args)
                 if expire_report:
-                    snapshot = live.current_snapshot
-                    deadline = snapshot.measured_at + timedelta(
-                        seconds=snapshot.maximum_input_age_s
+                    expiry = live.report.captured_at + timedelta(
+                        seconds=MAX_OBSERVATION_AGE_SECONDS
                     )
-                    first = snapshot.problem.intervals[0]
-                    expiry = min(deadline, first.start + timedelta(hours=first.duration_h))
-                    live.clock = lambda: deadline
+                    live.clock = lambda: expiry
                 else:
                     future.available = False
                 loop.call_soon_threadsafe(mapped.set)

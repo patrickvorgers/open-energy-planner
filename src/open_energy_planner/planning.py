@@ -744,11 +744,10 @@ class PlanningCoordinator:
             return text
         self.blocked_since = self.blocked_since or now
         _LOGGER.info(
-            "Planning blocked: %s (previous: %s). %s Action: %s",
+            "Planning blocked: %s (previous: %s). %s",
             reason,
             previous or "none",
             text.diagnostic_message,
-            text.action_label,
         )
         self.block_reason = reason
         return text

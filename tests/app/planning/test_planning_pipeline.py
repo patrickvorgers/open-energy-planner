@@ -591,9 +591,9 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
         entered, accepted = asyncio.Event(), asyncio.Event()
         availability = []
         notice = NoticeText(
-            "Waiting for a required measurement",
-            "Check the selected battery power sensor.",
-            "Check installation",
+            "Private provider title",
+            "Private provider message",
+            "Private provider action",
             "/setup",
         )
         explanations = iter((notice, None))
@@ -614,7 +614,7 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
         blocker = "required_measurement_unavailable"
         coordinator.invalidate(blocker)
         coordinator.invalidate(blocker)
-        unavailable = ("planning", Health.UNAVAILABLE, notice.message)
+        unavailable = ("planning", Health.UNAVAILABLE, "See Notifications for details.")
         assert availability == [unavailable, unavailable]
         coordinator.submit(capture(NOW))
         await asyncio.wait_for(entered.wait(), 5)
@@ -639,6 +639,7 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
             ("planning", Health.AVAILABLE, "A validated plan is available."),
         ]
         messages = [message for message in caplog.messages if "Plan published" in message]
+        assert "Private provider" not in caplog.text
         assert len(messages) == 1
         assert "Validated forecast intervals: 192" in messages[0]
 
