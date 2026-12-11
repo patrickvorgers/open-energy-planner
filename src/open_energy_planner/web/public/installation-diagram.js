@@ -237,8 +237,9 @@ function wire(svg, path, direction) {
     return line;
 }
 
-function solarWire(svg, boardRect, bounds, location, maximumBottom, index, ac, singleSource) {
+function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource}, location, index) {
     const {node, target} = location;
+    const ac = target === grid;
     const start = bounds(node);
     const destination = bounds(target);
     const gutter = 3 + index % 4 * 3;
@@ -253,8 +254,8 @@ function solarWire(svg, boardRect, bounds, location, maximumBottom, index, ac, s
             : `M${start.center},${start.bottom} V${exit} H${gutter} V${junction}`;
         path = `${entry} H${destination.center} V${destination.top - 1}`;
     } else {
-        const left = destination.left < boardRect.width / 2;
-        const rail = left ? gutter : boardRect.width - gutter;
+        const left = destination.left < boardWidth / 2;
+        const rail = left ? gutter : boardWidth - gutter;
         const targetX = left ? destination.left - 1 : destination.right + 1;
         path = `M${start.center},${start.bottom} V${exit} H${rail} V${destination.top + 16} H${targetX}`;
     }
@@ -318,8 +319,8 @@ function drawWires(board, svg, grid, branches, sources) {
     };
     drawAcBus(boardRect.width, svg, bounds(grid), branches, bounds);
     const maximumBottom = Math.max(...sources.map(({node}) => bounds(node).bottom));
-    sources.forEach((source, index) =>
-        solarWire(svg, boardRect, bounds, source, maximumBottom, index, source.target === grid, sources.length === 1));
+    const solarGeometry = {boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1};
+    sources.forEach((source, index) => solarWire(svg, solarGeometry, source, index));
 }
 
 /** Read the same draft controls as the editor. The diagram does not own or persist a second topology. */
