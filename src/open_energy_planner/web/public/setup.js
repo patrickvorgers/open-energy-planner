@@ -1050,8 +1050,13 @@ async function load(refresh = false, discard = false, signal) {
 
 /** Settle confirmed preferences for explicit reloads without overwriting an independent draft. */
 async function refreshInstallationPreferences(refresh, discard, signal) {
-    if (discard || (refresh && !saveState.dirty)) await refreshStrategy(true, signal);
-    else void refreshStrategy(false, signal);
+    if (!discard && (!refresh || saveState.dirty)) {
+        void refreshStrategy(false, signal);
+        return;
+    }
+    // Bounded Energy recovery does not wait for, or cancel, a separate preference read.
+    const preference = refreshStrategy(true, signal && AbortSignal.timeout(SOURCE_WAIT_MS));
+    if (!signal) await preference;
 }
 
 /** Show the confirmed editor or keep discovery retrying while the catalogue is unavailable. */
@@ -1453,10 +1458,14 @@ async function refreshStrategy(updateChoice = false, signal) {
     const pending = loadStrategy(updateChoice, signal);
     const requestVersion = strategyRequestVersion;
     try { await pending; }
-    catch {
-        if (signal?.aborted || requestVersion !== strategyRequestVersion) return;
-        showStrategyReadFailure(updateChoice);
-    }
+    catch { reportStrategyReadFailure(requestVersion, updateChoice, signal); }
+}
+
+/** Leave newer reads and drafts in charge when an independent read fails. */
+function reportStrategyReadFailure(requestVersion, updateChoice, signal) {
+    if (requestVersion !== strategyRequestVersion || (signal?.aborted && !updateChoice)) return;
+    const invalidateBaseline = updateChoice && (!signal || !hasEditedStrategy());
+    showStrategyReadFailure(invalidateBaseline);
 }
 
 /** Show the unavailable state and invalidate a baseline only when an explicit reload fails. */

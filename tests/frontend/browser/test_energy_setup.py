@@ -3,7 +3,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN, discover, edit_strategy
+from tests.frontend.browser.helpers import TOKEN, discover, edit_strategy, wait_for_product_reads
 
 MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
 
@@ -130,7 +130,10 @@ def test_energy_setup_cancels_stalled_refresh_and_unlocks_retry(app_page):
                 if (!String(input).endsWith("/v1/setup?refresh=1")) return fetchNow(input, options);
                 const signal = options.signal;
                 return new Promise((resolve, reject) => {
-                    signal.addEventListener("abort", () => reject(signal.reason), {once: true});
+                    signal.addEventListener("abort", () => {
+                        window.energyRefreshAborted = true;
+                        reject(signal.reason);
+                    }, {once: true});
                 });
             };
         }"""
@@ -139,6 +142,7 @@ def test_energy_setup_cancels_stalled_refresh_and_unlocks_retry(app_page):
     refresh.click()
     expect(page.get_by_role("status", name="Installation status")).to_contain_text("Try again")
     assert page.evaluate("window.energyRefreshTimeout") == 65000
+    assert page.evaluate("window.energyRefreshAborted") is True
     expect(refresh).to_be_enabled()
 
 
@@ -161,3 +165,55 @@ def test_energy_setup_refresh_rechecks_readiness_with_unsaved_strategy(app_page)
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     page.get_by_role("button", name="Back to setup", exact=True).click()
     expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled(timeout=12000)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
+    """A strategy read has its own deadline and its failed baseline recovers on polling."""
+    page, url = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    expect(page.locator("#strategy")).to_have_value("minimize cost")
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert page.request.put(
+        url + "/v1/strategy",
+        headers=headers,
+        data={"strategy": "minimize consumption", "expected_strategy": "minimize cost"},
+    ).ok
+    discover(page, url, devices=True)
+    page.route("**/v1/setup?refresh=1", lambda route: route.continue_(url=url + "/v1/setup"))
+    page.clock.install()
+    page.evaluate(
+        """() => {
+            const fetchNow = window.fetch;
+            AbortSignal.timeout = delay => {
+                const controller = new AbortController();
+                setTimeout(() => controller.abort(), delay);
+                return controller.signal;
+            };
+            window.fetch = (input, options) => {
+                if (String(input).endsWith("/v1/setup?refresh=1")) {
+                    window.energyRecoverySignal = options.signal;
+                }
+                if (!String(input).endsWith("/v1/strategy") || !options?.signal) {
+                    return fetchNow(input, options);
+                }
+                window.strategyRecoverySignal = options.signal;
+                return new Promise((resolve, reject) => {
+                    options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
+                });
+            };
+        }"""
+    )
+    panel.get_by_role("button", name="Refresh Home Assistant data").click()
+    expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled()
+    assert page.evaluate(
+        "() => window.strategyRecoverySignal instanceof AbortSignal && "
+        "window.strategyRecoverySignal !== window.energyRecoverySignal"
+    )
+    wait_for_product_reads(page)
+    page.clock.fast_forward(66000)
+    expect(page.locator("#strategy")).to_have_value("")
+    wait_for_product_reads(page)
+    with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
+        page.clock.fast_forward(31000)
+    expect(page.locator("#strategy")).to_have_value("minimize consumption")
