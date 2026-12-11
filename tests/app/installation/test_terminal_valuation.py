@@ -593,3 +593,39 @@ def test_shared_non_linear_inverter_values_combined_battery_supply():
     curves = derive(staged)
     assert [curve.usable_kwh for curve in curves] == pytest.approx((5 / 9, 5 / 9))
     assert [curve.rate for curve in curves] == pytest.approx((0.9, 0.9))
+
+
+@pytest.mark.planner_scenario
+def test_zero_discharge_band_has_no_terminal_value_and_does_not_force_charging():
+    """Below 20% of 1 kWh is unusable. At 0.9 per kWh, buying to full costs more than the 0.8 credit."""
+    from open_energy_planner.contracts.model import TariffEvidence
+
+    inputs = problem(prices=(0.9,), loads=(0,), pv=(0,), initial=0.1)
+    unit = replace(inputs.batteries[0], discharge_soc_limits=({"soc_percent": 20, "power_w": 0},))
+    inputs = replace(inputs, batteries=(unit,))
+    start = inputs.intervals[0].start + timedelta(hours=1)
+    price = TariffEvidence(
+        start, start + timedelta(hours=1), 1, 1, 1, "forecast", 60, "test", "source", "contract", 0
+    )
+    (curve,) = derive(inputs, (price,))
+    assert curve.reserve_kwh == pytest.approx(0.2)
+    assert curve.usable_kwh == pytest.approx(0.8)
+    assert curve.value(0.1) == 0
+    assert curve.value(1) == pytest.approx(0.8)
+
+    result = solve(replace(inputs, terminal_valuations=(curve,)))
+    assert result.status == Status.OPTIMAL
+    assert result.plan.flows[0].batteries[0].end_kwh == pytest.approx(0.1)
+    assert result.plan.flows[0].grid_import == pytest.approx(0)
+    assert result.plan.costs.terminal_value == 0
+
+
+def test_terminal_value_respects_lower_nonzero_band_for_a_partial_close():
+    """A partly charged battery below 60% can deliver at most 0.1 kWh per hour for three hours."""
+    inputs = problem(prices=(1, 1, 1), loads=(1, 1, 1), pv=(0, 0, 0), initial=1)
+    unit = replace(inputs.batteries[0], discharge_soc_limits=({"soc_percent": 60, "power_w": 100},))
+    (curve,) = derive(replace(inputs, batteries=(unit,)))
+    assert curve.reserve_kwh == 0
+    assert curve.usable_kwh == pytest.approx(0.3)
+    assert curve.value(0.5) == pytest.approx(0.3)
+    assert curve.rate == pytest.approx(1)

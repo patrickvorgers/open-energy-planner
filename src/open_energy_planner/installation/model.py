@@ -23,7 +23,7 @@ from .calibration import (
     MAX_CALIBRATION_INTERVAL_DAYS,
     MIN_CALIBRATION_HOLD_HOURS,
 )
-from .soc_limits import SocPowerLimit, normalize_soc_limits, power_bands
+from .soc_limits import SocPowerLimit, discharge_reserve_kwh, normalize_soc_limits, power_bands
 from .valuation import TerminalValuation
 
 DEFAULT_MINIMUM_SOC_PERCENT = 10
@@ -483,10 +483,11 @@ class InstallationProblem:
         ):
             raise ValueError(error_message)
         for curve in curves:
-            battery = battery_states[curve.device_id].battery
+            unit = battery_states[curve.device_id]
+            reserve = discharge_reserve_kwh(unit)
             if (
-                curve.reserve_kwh != battery.minimum_kwh
-                or curve.usable_kwh > battery.capacity_kwh - battery.minimum_kwh
+                curve.reserve_kwh != reserve
+                or curve.usable_kwh > unit.battery.capacity_kwh - reserve
             ):
                 raise ValueError(error_message)
 

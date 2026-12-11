@@ -78,3 +78,32 @@ def soc_command_allowed(unit, power_w, end_kwh, tolerance):
     return not limits or abs(power_w) <= max(
         direction_caps(unit, end_kwh, tolerance, charging=charging), default=0
     )
+
+
+def discharge_reserve_kwh(unit):
+    """Include stored energy below a zero-watt band in the economic reserve."""
+    battery = unit.battery
+    blocked_percent = max(
+        (point.soc_percent for point in unit.discharge_soc_limits if floor(point.power_w) == 0),
+        default=0,
+    )
+    return max(battery.minimum_kwh, blocked_percent * battery.capacity_kwh / FULL_SOC_PERCENT)
+
+
+def continuation_discharge_w(unit):
+    """Bound a uniform terminal estimate by the tightest reachable discharge band.
+
+    The valuation cannot know the closing SoC. Use only a power that is possible
+    anywhere above the economic reserve, including at a partly charged endpoint.
+    """
+    if not unit.discharge_soc_limits:
+        return unit.battery.discharge_limit_w
+    depletion_limit = unit.battery.capacity_kwh - discharge_reserve_kwh(unit)
+    return min(
+        (
+            watts
+            for start, _, watts in unit.soc_bands(charging=False)
+            if watts > 0 and start < depletion_limit
+        ),
+        default=0,
+    )

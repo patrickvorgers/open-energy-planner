@@ -201,7 +201,7 @@ def _add_terminal_value(context, problem, batteries):
             if battery_item.device_id == valuation.device_id
         )
         end = batteries[valuation.device_id]["energy"][-1]
-        if battery.initial_kwh < battery.minimum_kwh:
+        if min(battery.initial_kwh, battery.minimum_kwh) < valuation.reserve_kwh:
             eligible = context.native.addBinary()
             context.native.addConstr(energy <= valuation.usable_kwh * eligible)
             context.native.addConstr(

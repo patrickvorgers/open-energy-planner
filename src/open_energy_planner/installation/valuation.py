@@ -9,6 +9,7 @@ from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.solar.calculation.model import identity, number
 
 from ..planning_policy import TERMINAL_VALUATION_HOURS
+from .soc_limits import continuation_discharge_w, discharge_reserve_kwh
 
 MAX_VALUATION_VOLUME_KWH = 1000000000000.0
 INVENTORY_ROUNDOFF_TOLERANCE_KWH = 1e-07
@@ -107,11 +108,12 @@ def derive(problem, future_tariffs=()):
         amounts = opportunities[unit.device_id]
         volume = fsum(amount for amount, _ in amounts)
         average = fsum(amount * rate for amount, rate in amounts) / volume if volume else 0
+        reserve = discharge_reserve_kwh(unit)
         valuations.append(
             TerminalValuation(
                 unit.device_id,
-                unit.battery.minimum_kwh,
-                min(volume, unit.battery.capacity_kwh - unit.battery.minimum_kwh),
+                reserve,
+                min(volume, unit.battery.capacity_kwh - reserve),
                 average,
                 window_start,
                 window_end,
@@ -169,8 +171,9 @@ def _discharge_opportunities(problem, samples):
     """Accumulate positive later-use value after sharing converter and connection limits."""
     inverters = {inverter.inverter_id: inverter for inverter in problem.inverters}
     opportunities = {unit.device_id: [] for unit in problem.batteries}
+    discharge_watts = {unit.device_id: continuation_discharge_w(unit) for unit in problem.batteries}
     for step in samples:
-        supply = _available_discharge(problem, step)
+        supply = _available_discharge(problem, step, discharge_watts)
         residual = step.load_kwh - fsum(pv_ac for pv_ac, _, _ in supply.values())
         budget = (
             min(residual, problem.grid_import_limit_w * step.duration_h / WATTS_PER_KW)
@@ -193,10 +196,11 @@ def _discharge_opportunities(problem, samples):
     return opportunities
 
 
-def _available_discharge(problem, step):
+def _available_discharge(problem, step, discharge_watts):
     """Evaluate each inverter once at its total DC input, with PV receiving priority."""
     pv_by_source = dict(step.pv_sources)
     duration = step.duration_h
+    scale = duration / WATTS_PER_KW
     supply = {}
     for inverter in problem.inverters:
         pv_dc = fsum(
@@ -205,10 +209,7 @@ def _available_discharge(problem, step):
             if source.inverter_id == inverter.inverter_id
         )
         battery_dc = {
-            unit.device_id: unit.battery.discharge_limit_w
-            * duration
-            / WATTS_PER_KW
-            * unit.dc_efficiency
+            unit.device_id: discharge_watts[unit.device_id] * scale * unit.dc_efficiency
             for unit in problem.batteries
             if unit.inverter_id == inverter.inverter_id
         }
