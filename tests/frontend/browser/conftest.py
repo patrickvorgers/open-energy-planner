@@ -284,6 +284,14 @@ async def _start_browser_ingress_proxy(session, upstream):
     return proxy_runner, f"http://127.0.0.1:{proxy_runner.addresses[0][1]}{prefix}"
 
 
+_FLEXIBLE_EXAMPLES = {
+    "unoptimized_loads": {},
+    "ere_planning": {"ere": True},
+    "ere_planning_with_idle_point": {"ere": True, "idle_charge_point": True},
+    "zonneplan_ere_planning": {"ere": True, "zonneplan": True},
+}
+
+
 @pytest.fixture
 def app_site(request, savings_now):
     """Run a fresh real HA-mode app on a background loop. Browser tests configure actual stores, not route mocks."""
@@ -368,18 +376,11 @@ def app_site(request, savings_now):
                 connected_vehicle=request.param == "documentation_connected_vehicle",
                 calibration=request.param == "battery_calibration_planning",
             )
-        if getattr(request, "param", None) in (
-            "unoptimized_loads",
-            "ere_planning",
-            "zonneplan_ere_planning",
-        ):
+        flexible_example = _FLEXIBLE_EXAMPLES.get(getattr(request, "param", None))
+        if flexible_example is not None:
             from tests.frontend.browser.flexible_reference_fixture import seed as seed_flexible
 
-            seed_flexible(
-                Path(directory),
-                ere=request.param != "unoptimized_loads",
-                zonneplan=request.param == "zonneplan_ere_planning",
-            )
+            seed_flexible(Path(directory), **flexible_example)
         if getattr(request, "param", None) in (
             "device_planning",
             "device_planning_precision",

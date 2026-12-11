@@ -79,12 +79,13 @@ function chargerIdentity(work, chargerMeters) {
 }
 
 /** Keep related device forecasts and scheduled flows on the same stable color. */
-function contributionColor(components, tasks, workItems, chargerMeters) {
-    const chargePointIds = [...new Set(workItems.map(work => chargerIdentity(work, chargerMeters)).filter(Boolean))].sort();
+function contributionColor(components, tasks, activeChargePoints, chargerPowerBounds) {
+    const configuredChargePoints = chargerPowerBounds.map(([identity]) => identity);
+    const chargePointIds = [...new Set([...configuredChargePoints, ...activeChargePoints].filter(Boolean))].sort();
     const colorIds = [...new Set([
         ...components.map(component => component.entity_id),
         ...tasks.map(task => task.entity_id || task.task_id),
-        ...chargePointIds
+        ...activeChargePoints
     ].filter(Boolean))].sort();
     return identity => {
         const chargerIndex = chargePointIds.indexOf(identity);
@@ -156,7 +157,8 @@ export function deviceContributions(plan, intervals, labels) {
     const chargerMeters = new Map((snapshot.ev_evidence || []).map(row => [row.work.point_id, row.energy_entity]));
     const tasks = plan.appliance_schedule || [];
     const workItems = snapshot.problem?.ev_work || [];
-    const deviceColor = contributionColor(components, tasks, workItems, chargerMeters);
+    const activeChargePoints = workItems.map(work => chargerIdentity(work, chargerMeters));
+    const deviceColor = contributionColor(components, tasks, activeChargePoints, snapshot.ev_power_bounds || []);
     const projection = {intervals, labels, chargerMeters, deviceColor};
     const base = householdBalance(intervals, components);
     const expected = components.filter(component => component.entity_id != null).map(
