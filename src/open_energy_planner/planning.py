@@ -735,6 +735,13 @@ class PlanningCoordinator:
 
     def _retain_blocker(self, reason, now, block_text):
         """Keep the episode's first instant and use the latest known explanation for this reason."""
+        if (
+            block_text is None
+            and reason == self.block_reason
+            and self.block_text is not None
+            and self.block_text.expired_at is not None
+        ):
+            return self.block_text
         evidence = block_text or self.explain(reason)
         previous = self.block_reason
         if evidence is not None or reason != previous:
@@ -747,7 +754,7 @@ class PlanningCoordinator:
             "Planning blocked: %s (previous: %s). %s Action: %s",
             reason,
             previous or "none",
-            text.message,
+            text.title if text.expired_at is not None else text.message,
             text.action_label,
         )
         self.block_reason = reason
@@ -778,7 +785,9 @@ class PlanningCoordinator:
                 health = Health.UNAVAILABLE
             elif status == "failed":
                 health = Health.DEGRADED
-        self.events.availability("planning", health, text.message if text is not None else default)
+        if text is not None:
+            default = text.title if text.expired_at is not None else text.message
+        self.events.availability("planning", health, default)
 
     @property
     def busy(self):

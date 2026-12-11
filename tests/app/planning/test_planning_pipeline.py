@@ -272,7 +272,7 @@ def test_input_expiring_during_solve_is_rejected_after_validation(monkeypatch):
 )
 @pytest.mark.parametrize("stage", ["solve", "publish"])
 def test_expiry_notice_retains_the_frozen_deadline(
-    expired, limit, seconds, expected, action, stage
+    expired, limit, seconds, expected, action, stage, caplog
 ):
     """Show the exact expired input through the coordinator without activating the plan."""
     first = capture(NOW)
@@ -336,7 +336,10 @@ def test_expiry_notice_retains_the_frozen_deadline(
         assert notice.document("planning")["expired_at"] == deadline.isoformat()
         assert "Planning retries automatically" in notice.text.message
 
-    asyncio.run(scenario())
+    with caplog.at_level(logging.INFO, logger="open_energy_planner.planning"):
+        asyncio.run(scenario())
+    assert "Planning blocked:" in caplog.text
+    assert "sensor.example_soc" not in caplog.text
 
 
 def test_fractional_command_is_rejected_instead_of_silently_rounded(caplog):

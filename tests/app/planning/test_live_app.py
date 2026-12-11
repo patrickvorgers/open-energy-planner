@@ -427,10 +427,21 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("expire_report", [False, True])
 def test_publication_revalidates_inputs_without_logging_expected_invalidation_as_error(
-    tmp_path, monkeypatch, caplog
+    tmp_path, monkeypatch, caplog, expire_report
 ):
-    """Lose forecasts after candidate validation. Discard it, preserve history and recover without a false ERROR."""
+    """Discard a candidate when inputs become unavailable between validation and publication."""
+    from open_energy_planner.live_inputs import LiveInputs
+
+    captured_live = []
+    initialize = LiveInputs.__init__
+
+    def capture_live(live, *args, **kwargs):
+        initialize(live, *args, **kwargs)
+        captured_live.append(live)
+
+    monkeypatch.setattr(LiveInputs, "__init__", capture_live)
 
     async def scenario():
         """Invalidate exactly between mapping a valid candidate and its locked publication."""
@@ -439,17 +450,30 @@ def test_publication_revalidates_inputs_without_logging_expected_invalidation_as
             state = await configure(session, url)
             await send(session, url, state["measurement_config"])
             original = await wait_ready(session, url)
+            (live,) = captured_live
+            clock = live.clock
             archive = original["plan"]["plan_id"]
             archived = read_plan(tmp_path, archive)
             archives = list_plans(tmp_path)
             build = CommandMapper.build
             mapped = asyncio.Event()
             loop = asyncio.get_running_loop()
+            expiry = None
 
             def invalidate_after_mapping(mapper, *args):
                 """Remove future inputs only once the candidate has passed independent checks."""
+                nonlocal expiry
                 document = build(mapper, *args)
-                future.available = False
+                if expire_report:
+                    snapshot = live.current_snapshot
+                    deadline = snapshot.measured_at + timedelta(
+                        seconds=snapshot.maximum_input_age_s
+                    )
+                    first = snapshot.problem.intervals[0]
+                    expiry = min(deadline, first.start + timedelta(hours=first.duration_h))
+                    live.clock = lambda: deadline
+                else:
+                    future.available = False
                 loop.call_soon_threadsafe(mapped.set)
                 return document
 
@@ -463,10 +487,17 @@ def test_publication_revalidates_inputs_without_logging_expected_invalidation_as
                 state = await response.json()
             assert state["plan"] is None
             assert state["planning"]["status"] == "not_ready"
+            if expire_report:
+                async with session.get(url + "/v1/notifications") as response:
+                    assert response.status == 200
+                    notices = (await response.json())["notifications"]
+                (notice,) = [row for row in notices if row["code"] == "report_expired"]
+                assert notice["expired_at"] == expiry.isoformat()
             assert list_plans(tmp_path) == archives
             assert read_plan(tmp_path, archive) == archived
             assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
             monkeypatch.setattr(CommandMapper, "build", build)
+            live.clock = clock
             future.available = True
             async with session.post(url + "/v1/replan") as response:
                 assert response.status == 200

@@ -20,6 +20,7 @@ from .home_assistant.observed_trajectory import trajectory_deviates
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
+from .runtime.diagnostics.input_expiry import expired_input_notice
 
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
@@ -114,12 +115,25 @@ class LiveInputs:
 
     def invalidate(self, reason):
         """Revoke the current planning generation and persisted publication with a readiness reason."""
+        snapshot = self.current_snapshot
         self.current_snapshot = None
         if self.last_submission is not None:
             self.replan_requested = True
-        self.planner.invalidate(reason)
+        self.planner.invalidate(reason, block_text=self._refresh_expiry_notice(snapshot, reason))
         self.repository.invalidate_plan()
         self.command_authority_changed()
+
+    def _refresh_expiry_notice(self, snapshot, reason):
+        """Retain the first expired deadline when a refresh drops the current inputs."""
+        if snapshot is None or reason not in (
+            "report_expired",
+            "required_measurement_expired",
+            "forecast_or_prices_invalid",
+            "demand_forecast_expired",
+        ):
+            return None
+        now = self.clock()
+        return None if snapshot.current_at(now) else expired_input_notice(snapshot, now)
 
     def configure(self, configuration):
         # Do not install an unacknowledged revision or invalidate a still-valid plan

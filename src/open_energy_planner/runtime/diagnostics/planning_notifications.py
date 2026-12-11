@@ -105,7 +105,10 @@ def planning_notifications(state: PlanningStatus, explain):
         return None
     if state.status == "ready" or not state.cause:
         return ()
-    text = explain(state.cause) or state.block_text or explain_planning_problem(state.cause)
+    if state.block_text is not None and state.block_text.expired_at is not None:
+        text = state.block_text
+    else:
+        text = explain(state.cause) or state.block_text or explain_planning_problem(state.cause)
     return (planning_notice(state, text),)
 
 
