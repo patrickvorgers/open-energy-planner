@@ -94,6 +94,16 @@ def test_empty_discharge_meter_cannot_own_observations():
         battery_efficiency_estimates([{"meter": "", "rows": _readings()}], [incomplete], NOW)
 
 
+@pytest.mark.parametrize("estimate", [True, False])
+def test_unpaired_discharge_meter_cannot_submit_history(estimate):
+    """History must identify a bound charge counter even when estimates are disabled."""
+    unpaired = replace(BATTERY, charge_meter=None)
+    with pytest.raises(ValueError, match="Incomplete battery history binding"):
+        battery_efficiency_estimates(
+            [{"meter": METER, "rows": _readings()}], [unpaired], NOW, estimate=estimate
+        )
+
+
 @pytest.mark.parametrize("eligible_energy", [True, False])
 def test_ineligible_history_is_validated_without_cycle_matching(monkeypatch, eligible_energy):
     """A shared or non-ready battery with partial metadata still needs valid rows."""

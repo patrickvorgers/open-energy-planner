@@ -168,6 +168,8 @@ def _collect_rows(history, by_meter):
         meter, rows = _chunk_fields(chunk)
         if meter not in by_meter:
             raise ValueError("Unknown or oversized battery history")
+        if not by_meter[meter].charge_meter:
+            raise ValueError("Incomplete battery history binding")
         series = grouped.setdefault(meter, [])
         if len(series) + len(rows) > MAX_ROWS:
             raise ValueError("Unknown or oversized battery history")
