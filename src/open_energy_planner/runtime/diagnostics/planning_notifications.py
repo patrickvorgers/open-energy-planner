@@ -105,11 +105,16 @@ def planning_notifications(state: PlanningStatus, explain):
         return None
     if state.status == "ready" or not state.cause:
         return ()
-    if state.block_text is not None and state.block_text.expired_at is not None:
-        text = state.block_text
-    else:
-        text = explain(state.cause) or state.block_text or explain_planning_problem(state.cause)
+    text = _notice_explanation(state, explain)
     return (planning_notice(state, text),)
+
+
+def _notice_explanation(state, explain):
+    """Prefer the captured expiry deadline to a later generic refresh explanation."""
+    captured = state.block_text
+    if captured is not None and captured.expired_at is not None:
+        return captured
+    return explain(state.cause) or captured or explain_planning_problem(state.cause)
 
 
 _PLANNING_NOTICES = {
