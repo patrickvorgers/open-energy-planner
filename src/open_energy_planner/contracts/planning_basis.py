@@ -97,13 +97,20 @@ class ContractBasisSource:
             terminal_tariffs = _terminal_tariffs(prices, contract, intervals, now)
             priced = replace(priced, terminal_valuations=derive(priced, terminal_tariffs))
         tariffs = (*used, *terminal_tariffs)
-        deadlines = [future.valid_until, *_provider_expiries(prices.series, tariffs)]
+        deadline, expiry_source = min(
+            (
+                (future.valid_until, future.expiry_source),
+                *_provider_expiries(prices.series, tariffs),
+            ),
+            key=lambda evidence: evidence[0],
+        )
         versions = (prices.version, contract.version, book.version if bonus_rules else None)
         version = _price_version(versions, location, tariffs)
         return replace(
             future,
             price_version=version,
-            valid_until=min(deadlines),
+            valid_until=deadline,
+            expiry_source=expiry_source,
             problem=priced,
             contract_version=contract.version,
             tariff_evidence=tuple(used),
@@ -284,7 +291,7 @@ def _provider_expiries(series, tariffs):
     """Find expiries of sources whose evidence was used, independent of planning ticks."""
     used_versions = {item.source_version for item in tariffs}
     return (
-        source.expires_at
+        (source.expires_at, f"Market prices from {source.source_id}")
         for source in series
         if source.version in used_versions and source.expires_at is not None
     )

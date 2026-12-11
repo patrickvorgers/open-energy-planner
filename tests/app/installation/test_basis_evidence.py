@@ -59,6 +59,7 @@ def test_measured_state_and_current_calibration_both_bind_the_basis():
     source.store.calibration = SimpleNamespace(issue=None, directive=directive)
     basis = source.current(configuration, now, report=report)
     (planned,) = basis.problem.batteries
+    assert basis.expiry_source == "Household demand forecast"
     assert planned.battery.initial_kwh == 2.5
     assert planned.calibration_hold_until == hold
     assert basis.problem.intervals[0].start == now

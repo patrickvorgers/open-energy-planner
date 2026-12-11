@@ -59,6 +59,7 @@ class NoticeText:
     action_label: str | None = None
     action_path: str | None = None
     level: Severity = Severity.WARNING
+    expired_at: datetime | None = None
 
     def __post_init__(self):
         """Reject invalid provider output before it can replace last-known evidence."""
@@ -66,6 +67,10 @@ class NoticeText:
             raise ValueError("A notification needs a title and explanation")
         object.__setattr__(self, "level", Severity(self.level))
         _validate_recovery_action(self.action_label, self.action_path)
+        if self.expired_at is not None and (
+            not isinstance(self.expired_at, datetime) or self.expired_at.utcoffset() is None
+        ):
+            raise ValueError("A notification expiry must include its timezone")
 
 
 @dataclass(frozen=True)
@@ -115,8 +120,11 @@ class Notification:
 
     def document(self, owner: str, *, stale: bool = False, fallback: bool = False) -> dict:
         """Serialize display fields and ownership without exposing executable actions."""
+        text = asdict(self.text)
+        expired_at = text.pop("expired_at")
         return {
-            **asdict(self.text),
+            **text,
+            **({"expired_at": expired_at.isoformat()} if expired_at is not None else {}),
             "key": self.key,
             "owner": owner,
             "code": self.code,

@@ -346,6 +346,7 @@ def test_partial_step_and_shortened_price_horizon_preserve_energy_rates(tmp_path
     assert result.problem.intervals[0].duration_h == 0.125
     assert result.problem.intervals[0].load_kwh == 0.2
     assert result.valid_until == NOW + timedelta(minutes=10)
+    assert result.expiry_source == "Market prices from price-fixture"
 
 
 def test_price_and_contract_boundary_inside_current_quarter_blocks_approximation(tmp_path):

@@ -32,7 +32,7 @@ function bindWorkspaceCenter() {
     frame.addEventListener("oep-notifications", event => {
         if (event.detail.source !== frame.contentDocument) return;
         source = event.detail.source;
-        renderCenter(event.detail.payload, event.detail.warning);
+        renderCenter(event.detail.payload, event.detail.warning, event.detail.timezone);
     });
 
     /** Recover a display update delivered before this optional shell module was ready. */
@@ -40,7 +40,7 @@ function bindWorkspaceCenter() {
         const content = frame.contentDocument, state = content?.oepNotificationState;
         if (state) {
             source = content;
-            renderCenter(state.payload, state.warning);
+            renderCenter(state.payload, state.warning, state.timezone);
             return;
         }
         if (source === content || content?.querySelector(".workspace-main")) return;
@@ -188,20 +188,21 @@ function recoveryTarget(notice) {
 
 /** Project only display data to the owning shell. The authenticated token stays in the content page. */
 function presentCenter(payload, warning = "") {
-    document.oepNotificationState = {payload, warning};
-    if (hostFrame) hostFrame.dispatchEvent(new CustomEvent("oep-notifications", {detail: {source: document, payload, warning}}));
-    else renderCenter(payload, warning);
+    const state = {payload, warning, timezone: metadata.timezone};
+    document.oepNotificationState = state;
+    if (hostFrame) hostFrame.dispatchEvent(new CustomEvent("oep-notifications", {detail: {source: document, ...state}}));
+    else renderCenter(payload, warning, state.timezone);
 }
 
 /** Retain popup state across unchanged reads and hide both the bell and list after confirmed recovery. */
-function renderCenter(payload, warning = "") {
-    const signature = JSON.stringify([payload, warning]);
+function renderCenter(payload, warning = "", timezone) {
+    const signature = JSON.stringify([payload, warning, timezone]);
     if (signature === centerSignature) return;
     centerSignature = signature;
     renderCenterStatus(payload.notifications.length, warning);
     const focusedItem = centerItems.contains(document.activeElement);
     centerItems.replaceChildren();
-    for (const notice of payload.notifications) centerItems.append(renderCenterItem(notice));
+    for (const notice of payload.notifications) centerItems.append(renderCenterItem(notice, timezone));
     if (center.hidden) popup.hidePopover();
     else if (focusedItem) popup.querySelector("button").focus();
 }
@@ -215,7 +216,7 @@ function renderCenterStatus(count, warning) {
     centerWarning.textContent = warning;
 }
 
-function renderCenterItem(notice) {
+function renderCenterItem(notice, timezone) {
     const item = document.createElement("li"), target = recoveryTarget(notice);
     const title = document.createElement(target ? "a" : "strong");
     if (target) {
@@ -224,6 +225,7 @@ function renderCenterItem(notice) {
     }
     appendNoticeHeading(item, notice, title);
     appendExplanation(item, notice.message);
+    if (notice.expired_at) appendNoticeTime(item, "Expired at", notice.expired_at, timezone);
     return item;
 }
 
@@ -332,19 +334,22 @@ function renderPageNotice(notice) {
     article.className = `planning-notice${notice.level === "info" ? " informational" : notice.level === "error" ? " notification-error" : ""}`;
     appendNoticeHeading(article, notice, document.createElement("h2"));
     appendExplanation(article, notice.message);
-    if (notice.since) appendNoticeStart(article, notice);
+    if (notice.expired_at) appendNoticeTime(article, "Expired at", notice.expired_at);
+    if (notice.since) {
+        const label = notice.blocks?.length === 0 ? "Active since" : "Blocked since";
+        appendNoticeTime(article, label, notice.since);
+    }
     return article;
 }
 
-function appendNoticeStart(article, notice) {
-    const since = document.createElement("p");
-    since.className = "notification-since";
-    const started = metadata.timezone
-        ? when(notice.since, {}, metadata.timezone)
-        : when(notice.since, {}, "UTC") + " UTC";
-    const label = notice.blocks?.length === 0 ? "Active since" : "Blocked since";
-    since.textContent = `${label}: ${started}`;
-    article.append(since);
+function appendNoticeTime(container, label, timestamp, timezone = metadata.timezone) {
+    const time = document.createElement("p");
+    time.className = "notification-since";
+    const formatted = timezone
+        ? when(timestamp, {}, timezone)
+        : when(timestamp, {}, "UTC") + " UTC";
+    time.textContent = label + ": " + formatted;
+    container.append(time);
 }
 
 function invalidNotificationText(item) {
@@ -354,10 +359,10 @@ function invalidNotificationText(item) {
 }
 
 /** Check optional episode state, positive whole-minute lifetime and parseable start time. */
-function invalidNotificationLifecycle({state, since, auto_clear_minutes: lifetime}) {
+function invalidNotificationLifecycle({state, since, expired_at: expiredAt, auto_clear_minutes: lifetime}) {
     return (state != null && !["active", "recovering"].includes(state)) ||
         (lifetime != null && (!Number.isSafeInteger(lifetime) || lifetime <= 0)) ||
-        (since != null && (typeof since !== "string" || !Number.isFinite(Date.parse(since))));
+        [since, expiredAt].some(value => value != null && (typeof value !== "string" || !Number.isFinite(Date.parse(value))));
 }
 
 /** Reject malformed operation and lifecycle fields before using them in the notification panel. */
