@@ -20,7 +20,6 @@ from .home_assistant.observed_trajectory import trajectory_deviates
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
-from .runtime.diagnostics.input_expiry import future_input_notice
 
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
@@ -310,11 +309,7 @@ class LiveInputs:
         try:
             current = self.clock()
             self.assembler.expiry(self.configuration, self.report, current)
-            if current >= basis.valid_until:
-                raise InputsUnavailable(
-                    "forecast_or_prices_invalid",
-                    block_text=future_input_notice(basis.expiry_source, basis.valid_until),
-                )
+            basis.require_fresh(current)
         except InputsUnavailable as error:
             self.invalidate(str(error), block_text=error.block_text)
             return None

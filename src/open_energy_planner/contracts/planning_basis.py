@@ -133,8 +133,9 @@ class ContractBasisSource:
         future = self.future.current(configuration, now, report=report) if self.future else None
         if future is None:
             raise InputsUnavailable("forecasts_not_configured")
-        if future.config_revision != configuration.revision or future.valid_until <= now:
+        if future.config_revision != configuration.revision:
             raise InputsUnavailable("forecast_or_prices_invalid")
+        future.require_fresh(now)
         problem = future.problem
         if problem.export_bonuses:
             raise InputsUnavailable("unsupported_contract_bonus")

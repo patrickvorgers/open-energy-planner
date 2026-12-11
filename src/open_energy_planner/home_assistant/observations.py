@@ -117,6 +117,14 @@ class PlanningBasis:
         if not isinstance(self.problem, InstallationProblem):
             raise TypeError("Future-input basis requires a validated problem")
 
+    def require_fresh(self, now: datetime) -> None:
+        """Reject an expired basis with the deadline and source it carries."""
+        if self.valid_until <= now:
+            raise InputsUnavailable(
+                "forecast_or_prices_invalid",
+                block_text=future_input_notice(self.expiry_source, self.valid_until),
+            )
+
 
 class BasisSource(Protocol):
     """Provide a nonblocking view of independently versioned future inputs."""
@@ -174,11 +182,7 @@ def _require_forecast_basis(basis, revision, now):
         raise InputsUnavailable("forecast_or_prices_unavailable")
     if basis.config_revision != revision or not basis.forecast_version or not basis.price_version:
         raise InputsUnavailable("forecast_or_prices_invalid")
-    if basis.valid_until <= now:
-        raise InputsUnavailable(
-            "forecast_or_prices_invalid",
-            block_text=future_input_notice(basis.expiry_source, basis.valid_until),
-        )
+    basis.require_fresh(now)
 
 
 class SnapshotAssembler:

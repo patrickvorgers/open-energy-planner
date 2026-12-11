@@ -116,6 +116,34 @@ def input_source(tmp_path, *, rules=None, series=None, future=None):
     return ContractBasisSource(future or Future(), lambda: prices, lambda: rules or contract())
 
 
+@pytest.mark.parametrize("same_revision", [True, False])
+def test_contract_basis_reports_only_matching_expired_forecast(tmp_path, same_revision):
+    """Keep the upstream deadline through contract admission without revealing another revision."""
+    config = configuration()
+
+    class ExpiredFuture(Future):
+        """Return expired cached evidence with its source and original deadline."""
+
+        def current(self, config, now, *, report=None):
+            """Choose whether the upstream revision still matches the active installation."""
+            result = super().current(config, now, report=report)
+            return replace(
+                result,
+                config_revision=config.revision if same_revision else "another-revision",
+                expiry_source="Solar production forecast",
+                valid_until=NOW,
+            )
+
+    source = input_source(tmp_path, future=ExpiredFuture())
+    with pytest.raises(InputsUnavailable, match="forecast_or_prices_invalid") as rejected:
+        source.current(config, NOW)
+    if same_revision:
+        assert rejected.value.block_text.expired_at == NOW
+        assert "Solar production forecast" in rejected.value.block_text.message
+    else:
+        assert rejected.value.block_text is None
+
+
 @pytest.mark.parametrize(
     "market,buy,sell", [(-0.2, -0.121, -0.22), (0, 0.121, -0.02), (0.2, 0.363, 0.18)]
 )
