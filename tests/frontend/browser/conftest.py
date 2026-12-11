@@ -292,6 +292,15 @@ _FLEXIBLE_EXAMPLES = {
 }
 
 
+def _seed_flexible_example(directory, scenario):
+    """Prepare an archived flexible-device plan for a named browser scenario."""
+    options = _FLEXIBLE_EXAMPLES.get(scenario)
+    if options is not None:
+        from tests.frontend.browser.flexible_reference_fixture import seed
+
+        seed(Path(directory), **options)
+
+
 @pytest.fixture
 def app_site(request, savings_now):
     """Run a fresh real HA-mode app on a background loop. Browser tests configure actual stores, not route mocks."""
@@ -376,11 +385,7 @@ def app_site(request, savings_now):
                 connected_vehicle=request.param == "documentation_connected_vehicle",
                 calibration=request.param == "battery_calibration_planning",
             )
-        flexible_example = _FLEXIBLE_EXAMPLES.get(getattr(request, "param", None))
-        if flexible_example is not None:
-            from tests.frontend.browser.flexible_reference_fixture import seed as seed_flexible
-
-            seed_flexible(Path(directory), **flexible_example)
+        _seed_flexible_example(directory, getattr(request, "param", None))
         if getattr(request, "param", None) in (
             "device_planning",
             "device_planning_precision",
