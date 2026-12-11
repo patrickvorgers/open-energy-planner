@@ -1492,7 +1492,9 @@ function showStrategyReadFailure(updateChoice) {
     }
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
-    $("strategy-status").textContent = "Strategy settings unavailable. Retrying automatically.";
+    $("strategy-status").textContent = requestedStrategy === null
+        ? "Strategy settings unavailable. Retrying automatically."
+        : "Could not refresh the planning strategy. Your current settings and edits are retained.";
 }
 /** Synchronize saved intent only on initial load, explicit reload or successful save. */
 async function loadStrategy(updateChoice = true, signal) {

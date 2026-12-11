@@ -223,3 +223,24 @@ def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
     with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
         page.clock.fast_forward(31000)
     expect(page.locator("#strategy")).to_have_value("minimize consumption")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_failed_passive_strategy_read_explains_retained_draft(app_page):
+    """A failed background read explains which settings remain in the editor."""
+    page, _ = app_page
+    page.clock.install()
+    _open_energy_help(app_page, "2026.12.1")
+    edit_strategy(page)
+    goal = page.locator("#strategy")
+    goal.select_option("minimize consumption")
+    wait_for_product_reads(page)
+    page.route("**/v1/strategy", lambda route: route.fulfill(status=503))
+
+    with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
+        page.clock.fast_forward(31000)
+    expect(page.locator("#strategy-status")).to_have_text(
+        "Could not refresh the planning strategy. Your current settings and edits are retained."
+    )
+    expect(goal).to_have_value("minimize consumption")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
