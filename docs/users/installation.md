@@ -58,6 +58,23 @@ OEP can estimate annual household use from a common complete history period. A s
 
 *The limits describe the connection. The annual consumption figure describes household scale. They have different units and purposes. All displayed values are synthetic examples.*
 
+### Installation diagram
+
+Under **Connection and household**, open **Installation diagram** to see the shared AC bus, the configured solar sources and the inverter connections. Standalone solar inverters feed the AC bus. Hybrid solar feeds its inverter DC bus even when the production meter is on the AC side. Batteries are grouped under their own inverter. Arrows show the supported direction and configured efficiency. Charge and discharge at the battery show the effective DC efficiency, including the DC connection setting.
+
+Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. Under **Inspect an energy route**, select the source, destination and power in watts at the indicated source boundary. The diagram highlights the route and shows the remaining power and efficiency at each conversion. For example, 1,000 W on a shared hybrid DC bus with 98.0% battery charge efficiency stores 980 W, before any separate DC link loss. An AC source first passes through the inverter's charge curve. Steps above the inverter rating are unavailable. The planner applies battery power and state-of-charge limits separately for each interval.
+
+
+#### Example with multiple solar sources and batteries
+
+[![Installation example with two AC solar sources, one hybrid solar source and three batteries, showing flow directions and example conversion efficiencies.](../assets/installation-multiple-devices.png)](../assets/installation-multiple-devices.png)
+
+- **Solar arrays 1 and 2** each feed the shared AC bus through their own solar inverter.
+- **Solar array 3** connects to the hybrid inverter on the DC side. Batteries 1 and 2 share that inverter's DC bus. A Home Assistant production meter on the AC side does not change those physical connections.
+- **Battery 3** connects to the AC bus through a dedicated battery inverter. It shares the AC bus with the rest of the system and has its own DC connection to that inverter.
+
+Each arrow shows the direction of its line. Connections that carry energy both ways have one line for each direction. The blue connections are AC and the green connections are DC. The inverter percentages describe AC/DC conversion, and the battery percentages describe effective charging and discharging on the DC side. The AC solar routes start at the measured AC output, where the preceding solar inverter losses are already reflected. The percentages are illustrative settings.
+
 ## Solar production
 
 Review every detected solar source. Confirm its physical properties and inverter relationship rather than treating a production meter as a complete panel model. OEP needs the correct production boundary and the properties required by the selected forecast route.

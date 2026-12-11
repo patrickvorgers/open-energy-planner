@@ -630,6 +630,26 @@ def test_stage_interpolation_excludes_nonadjacent_conversion_points():
 
 
 @pytest.mark.planner_scenario
+def test_discharge_curve_interpolates_from_dc_input_to_ac_supply():
+    """600 Wh DC lies between the first two AC-referenced samples."""
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=0.6)
+    inverter = replace(
+        inputs.inverters[0],
+        discharge_stages=(
+            {"power_w": 400, "efficiency": 0.8},
+            {"power_w": 800, "efficiency": 0.9},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+    )
+    result = solve(replace(inputs, inverters=(inverter,)))
+    assert result.plan
+    flow = result.plan.flows[0]
+    ac_output_kwh = 0.4 + (0.6 - 0.4 / 0.8) * (0.8 - 0.4) / (0.8 / 0.9 - 0.4 / 0.8)
+    assert flow.batteries[0].discharge_kwh == pytest.approx(0.6)
+    assert flow.grid_import == pytest.approx(1 - ac_output_kwh)
+
+
+@pytest.mark.planner_scenario
 @pytest.mark.parametrize(
     ("direction", "initial", "price", "load", "threshold", "limit", "expected_end"),
     [

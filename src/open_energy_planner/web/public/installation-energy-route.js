@@ -3,7 +3,7 @@ export function energyPorts(topology) {
     const grid = {id:"grid", name:"Grid", kind:"ac"};
     const home = {id:"home", name:"Home", kind:"ac"};
     const solar = topology.converters.flatMap(converter => converter.sources.map(device => ({
-        id:`solar-${device.index}`, name:device.name, kind:"solar", converter,
+        ...device, id:`solar-${device.index}`, converter,
     })));
     const batteries = topology.converters.flatMap(converter => converter.batteries.map(device => ({
         ...device, id:`battery-${device.index}`, kind:"battery", converter,
@@ -13,58 +13,63 @@ export function energyPorts(topology) {
 
 export function portBoundary(port) {
     if (port.kind === "battery") return "Battery storage";
-    return port.kind === "solar" && port.converter.hybrid ? "Inverter DC bus" : "AC bus";
+    return solarStartsOnDc(port) ? "Inverter DC bus" : "AC bus";
+}
+
+function solarStartsOnDc(port) {
+    return port.kind === "solar" && (port.converter.hybrid || port.boundary === "dc");
 }
 
 function conversionPoints(converter, charging) {
     const stages = charging ? converter.chargeStages : converter.dischargeStages;
-    return [
-        [0, 0],
-        ...stages.map(({power_w, efficiency}) => {
-            const dcWatts = charging ? power_w * efficiency : power_w / efficiency;
-            return charging ? [power_w, dcWatts] : [dcWatts, power_w];
-        }),
-    ];
+    if (!stages || !(converter.ratingWatts > 0)) return null;
+    const samples = stages.length ? stages : [{power_w:converter.ratingWatts, efficiency:converter.efficiency}];
+    if (samples.length > 12 || Math.abs(samples.at(-1).power_w - converter.ratingWatts) > 0.0001) return null;
+    const points = [[0, 0]];
+    for (const {power_w, efficiency} of samples) {
+        if (!(efficiency >= 0.5 && efficiency <= 1)) return null;
+        const dcWatts = charging ? power_w * efficiency : power_w / efficiency;
+        const [input, output] = charging ? [power_w, dcWatts] : [dcWatts, power_w];
+        const [previousInput, previousOutput] = points.at(-1);
+        if (input <= previousInput || output <= previousOutput) return null;
+        points.push([input, output]);
+    }
+    return points;
 }
 
 function converterOutput(converter, watts, charging) {
-    if (watts === null || converter.efficiency === null) return null;
-    const stages = charging ? converter.chargeStages : converter.dischargeStages;
-    if (!stages.length) {
-        const capped = charging ? Math.min(watts, converter.ratingWatts) : watts;
-        return charging ? capped * converter.efficiency : Math.min(capped * converter.efficiency, converter.ratingWatts);
-    }
     const points = conversionPoints(converter, charging);
+    if (!points) return null;
     const index = points.findIndex(([bound], position) => position && watts <= bound);
-    if (index < 0) return points.at(-1)[1];
+    if (index < 0) return null;
     const [lowerInput, lowerOutput] = points[index - 1];
     const [upperInput, upperOutput] = points[index];
     return lowerOutput + (watts - lowerInput) * (upperOutput - lowerOutput) / (upperInput - lowerInput);
 }
 
-function addTransfer(steps, label, calculate, converter = null, edge = "") {
+function addTransfer(steps, label, calculate, port, edge) {
     const input = steps.at(-1).watts;
     const watts = input === null ? null : calculate(input);
-    steps.push({label, watts, efficiency:input > 0 && watts !== null ? watts / input : null, converter, edge});
+    steps.push({label, watts, efficiency:input > 0 && watts !== null ? watts / input : null, port, edge});
 }
 
 /** Trace the configured ports and apply each conversion once at the actual operating point. */
 export function evaluateEnergyRoute(source, target, powerWatts) {
     if (!Number.isFinite(powerWatts) || powerWatts < 0) return [];
     const steps = [{label:source.name, watts:powerWatts, efficiency:null}];
-    const dcSource = source.kind === "battery" || source.kind === "solar" && source.converter.hybrid;
+    const dcSource = source.kind === "battery" || solarStartsOnDc(source);
     const sameBus = dcSource && target.kind === "battery" && source.converter === target.converter;
     if (source.kind === "battery") {
-        addTransfer(steps, "Inverter DC bus", watts => source.discharge === null ? null : watts * source.discharge, source.converter, "batteryDischarge");
+        addTransfer(steps, "Inverter DC bus", watts => source.discharge === null ? null : watts * source.discharge, source, "batteryDischarge");
     }
     if (dcSource && !sameBus) {
-        addTransfer(steps, "Shared AC bus", watts => converterOutput(source.converter, watts, false), source.converter, "inverterDischarge");
+        addTransfer(steps, "Shared AC bus", watts => converterOutput(source.converter, watts, false), source, "inverterDischarge");
     }
     if (target.kind === "battery") {
         if (!sameBus) {
-            addTransfer(steps, "Inverter DC bus", watts => converterOutput(target.converter, watts, true), target.converter, "inverterCharge");
+            addTransfer(steps, "Inverter DC bus", watts => converterOutput(target.converter, watts, true), target, "inverterCharge");
         }
-        addTransfer(steps, target.name, watts => target.charge === null ? null : watts * target.charge, target.converter, "batteryCharge");
+        addTransfer(steps, target.name, watts => target.charge === null ? null : watts * target.charge, target, "batteryCharge");
     } else {
         const last = steps.at(-1);
         if (steps.length === 1) steps.push({...last, label:target.name, efficiency:1});
@@ -117,6 +122,8 @@ function showSteps(result, steps) {
 
 /** Show an estimated power transfer without changing any saved or draft installation settings. */
 export function mountRouteInspector(container, topology, selection, highlight) {
+    const active = document.activeElement;
+    const previous = container.contains(active) ? active.id : null;
     const {sources, targets} = energyPorts(topology);
     const heading = create("h3", "Inspect an energy route");
     const sourceField = create("select");
@@ -133,10 +140,11 @@ export function mountRouteInspector(container, topology, selection, highlight) {
         control("Destination", targetField, "installation-route-target"), powerLabel);
     const result = create("div");
     result.setAttribute("aria-live", "polite");
-    const note = create("p", "Configured conversion estimate. SoC limits are applied by the planner when it calculates each interval.");
+    const note = create("p", "The estimate uses the selected source boundary. Steps above the inverter rating are unavailable. The planner applies state-of-charge limits separately.");
     note.className = "installation-note";
     container.replaceChildren(heading, fields, result, note);
     options(sourceField, sources, selection.source);
+    selection.target ??= targets.find(port => port.kind === "battery")?.id;
     let source, target;
     const updateTarget = () => {
         source = sources.find(item => item.id === sourceField.value);
@@ -160,4 +168,5 @@ export function mountRouteInspector(container, topology, selection, highlight) {
     powerField.addEventListener("input", updatePower);
     updateTarget();
     updatePower();
+    [sourceField, targetField, powerField].find(field => field.id === previous)?.focus({preventScroll: true});
 }
