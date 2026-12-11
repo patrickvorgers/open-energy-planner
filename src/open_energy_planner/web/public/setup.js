@@ -1043,11 +1043,15 @@ async function load(refresh = false, discard = false, signal) {
         throw new Error("Installation setup requires Home Assistant mode.");
     config = nextConfig;
     installationReady = false;
-    // Explicit reloads settle both baselines before SaveBar unlocks or confirms a discard.
-    if (discard || (refresh && !saveState.dirty)) await refreshStrategy(true, signal);
-    else refreshStrategy(false, signal);
+    await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
     applyInstallationCatalogue(config.catalogue, discard);
+}
+
+/** Settle confirmed preferences for explicit reloads without overwriting an independent draft. */
+async function refreshInstallationPreferences(refresh, discard, signal) {
+    if (discard || (refresh && !saveState.dirty)) await refreshStrategy(true, signal);
+    else void refreshStrategy(false, signal);
 }
 
 /** Show the confirmed editor or keep discovery retrying while the catalogue is unavailable. */
