@@ -228,10 +228,14 @@ def _allocate_discharge(inverters, supply, duration, share):
         if added_ac <= 0:
             continue
         inverter = inverters[inverter_id]
-        added_dc = inverter.dc_energy(
-            pv_ac + added_ac, duration, charging=False
-        ) - inverter.dc_energy(pv_ac, duration, charging=False)
-        valued_ac = _battery_value_ac(inverter, added_ac, added_dc, contributions)
+        pv_dc = inverter.dc_energy(pv_ac, duration, charging=False)
+        total_dc = inverter.dc_energy(pv_ac + added_ac, duration, charging=False)
+        added_dc = total_dc - pv_dc
+        valued_ac = added_ac
+        if inverter.discharge_stages and sum(limit > 0 for limit in contributions.values()) > 1:
+            watts_per_kwh = WATTS_PER_KW / duration
+            reachable = pv_dc * watts_per_kwh, total_dc * watts_per_kwh
+            valued_ac = min(added_ac, added_dc * _guaranteed_conversion_ratio(inverter, reachable))
         available_dc = fsum(contributions.values())
         for device, limit in contributions.items():
             fraction = limit / available_dc
@@ -239,13 +243,15 @@ def _allocate_discharge(inverters, supply, duration, share):
     return allocated
 
 
-def _battery_value_ac(inverter, added_ac, added_dc, contributions):
-    """Keep the shared throughput but value energy without assuming another battery's closing stock."""
-    if not inverter.discharge_stages or sum(limit > 0 for limit in contributions.values()) < 2:
-        return added_ac
+def _guaranteed_conversion_ratio(inverter, reachable):
+    """Use the lowest incremental efficiency only across reachable shared DC operating points."""
+    minimum_dc, maximum_dc = reachable
     points = inverter.conversion_points(charging=False)
-    guaranteed_ratio = min(
-        (end_ac - start_ac) / (end_dc - start_dc)
-        for (start_ac, start_dc), (end_ac, end_dc) in pairwise(points)
+    return min(
+        (
+            (end_ac - start_ac) / (end_dc - start_dc)
+            for (start_ac, start_dc), (end_ac, end_dc) in pairwise(points)
+            if start_dc < maximum_dc and end_dc > minimum_dc
+        ),
+        default=0,
     )
-    return min(added_ac, added_dc * guaranteed_ratio)

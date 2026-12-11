@@ -630,3 +630,22 @@ def test_terminal_value_respects_lower_nonzero_band_for_a_partial_close():
     assert curve.usable_kwh == pytest.approx(0.3)
     assert curve.value(0.5) == pytest.approx(0.3)
     assert curve.rate == pytest.approx(1)
+
+
+def test_shared_terminal_value_ignores_an_unreachable_low_efficiency_stage():
+    """Two 100 W DC batteries only use the lossless first segment, which ends at 500 W DC."""
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
+    unit = inputs.batteries[0]
+    unit = replace(unit, battery=replace(unit.battery, discharge_limit_w=100))
+    inverter = replace(
+        inputs.inverters[0],
+        discharge_stages=(
+            {"power_w": 500, "efficiency": 1},
+            {"power_w": 1000, "efficiency": 0.5},
+        ),
+    )
+    curves = derive(
+        replace(inputs, batteries=(unit, replace(unit, device_id="second")), inverters=(inverter,))
+    )
+    assert [curve.usable_kwh for curve in curves] == pytest.approx((0.1, 0.1))
+    assert [curve.rate for curve in curves] == pytest.approx((1, 1))
