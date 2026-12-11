@@ -22,7 +22,7 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
     async def scenario():
         """Gate preparation with real thread events and independently advance the input clock."""
         entered, release = threading.Event(), threading.Event()
-        loop_thread, installed, invalidated = threading.get_ident(), [], []
+        loop_thread, installed, invalidate = threading.get_ident(), [], Mock()
         clock = [NOW]
         price_versions = ["prices-before"]
 
@@ -39,7 +39,7 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
 
         planner = SimpleNamespace(
             submit=submit,
-            invalidate=invalidated.append,
+            invalidate=invalidate,
             closed=False,
             busy=False,
         )
@@ -90,7 +90,10 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
         if installed:
             assert installed[0].price_version == "prices-before"
         assert (live.current_snapshot is None) is (expire or close)
-        assert bool(invalidated) is (expire and not close)
+        if expire and not close:
+            invalidate.assert_called_once_with("report_expired", block_text=None)
+        else:
+            invalidate.assert_not_called()
 
     asyncio.run(scenario())
 
@@ -212,7 +215,7 @@ def test_prepared_forecasts_expire_before_submission_while_measurements_remain_f
     assert live.replan_requested
     assert live.last_submission == NOW - timedelta(minutes=5)
     assert events.mock_calls == [
-        call.invalidate("forecast_or_prices_invalid"),
+        call.invalidate("forecast_or_prices_invalid", block_text=None),
         call.invalidate_plan(),
         call.command_authority_changed(),
     ]

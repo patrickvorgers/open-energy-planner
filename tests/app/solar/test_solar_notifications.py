@@ -48,6 +48,7 @@ def solar_runtime(tmp_path):
         ("current", True),
         ("before_expiry", True),
         ("expiry", False),
+        ("coverage_expiry", False),
         ("future", False),
         ("missing", False),
         ("configuration", False),
@@ -62,6 +63,9 @@ def test_solar_notifications_and_planning_use_identical_admission(solar_runtime,
         now += timedelta(minutes=30, microseconds=-1)
     elif condition == "expiry":
         now += timedelta(minutes=30)
+    elif condition == "coverage_expiry":
+        now += timedelta(minutes=15)
+        runtime.forecast = replace(runtime.forecast, valid_until=now)
     elif condition == "future":
         runtime.forecast = replace(runtime.forecast, issued_at=START + timedelta(microseconds=1))
     elif condition == "missing":
@@ -77,6 +81,9 @@ def test_solar_notifications_and_planning_use_identical_admission(solar_runtime,
     assert forecast_usable(runtime.configuration, runtime.forecast, SITE, now) is usable
     notices = solar_forecast_notifications(runtime.configuration, runtime.forecast, SITE, now)
     assert bool(notices) is not usable
+    if notices:
+        expected = now if condition in ("expiry", "coverage_expiry") else None
+        assert notices[0].text.expired_at == expected
     source, configuration, report = forecast_basis(now, runtime)
     if usable:
         assert source.current(configuration, now, report=report) is not None
@@ -198,6 +205,7 @@ def test_solar_warning_deduplicates_and_publication_recovery_remains_honest(sola
     notices = center.document()["notifications"]
     assert len(notices) == 1 and notices[0]["owner"] == "solar"
     assert notices[0]["key"] == "planning:solar_forecast_unavailable"
+    assert datetime.fromisoformat(notices[0]["expired_at"]) == now
     previous_version = runtime.forecast.version
     runtime.set_weather(SITE, weather(now))
     assert runtime.job(now) is None

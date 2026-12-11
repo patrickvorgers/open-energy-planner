@@ -1,11 +1,12 @@
 """Explain solar forecast availability and confirm recovery from accepted current forecasts."""
 
+from dataclasses import replace
 from datetime import datetime
 
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.notifications.model import NoticeText, Notification
 
-from .basis import forecast_usable
+from .basis import matching_forecast_deadline
 from .calculation.model import SolarConfiguration, SolarForecast
 
 
@@ -56,13 +57,17 @@ def solar_forecast_notifications(
         return ()
     if location is None:
         return None
-    if forecast_usable(configuration, forecast, location, now):
+    deadline = matching_forecast_deadline(configuration, forecast, location, now)
+    if deadline is not None and now < deadline:
         return ()
+    text = explain_solar_problem("solar_forecast_unavailable", issue)
+    if deadline is not None:
+        text = replace(text, expired_at=deadline)
     return (
         Notification(
             "planning:solar_forecast_unavailable",
             "solar_forecast_unavailable",
-            explain_solar_problem("solar_forecast_unavailable", issue),
+            text,
             blocks=("planning",),
             detail=issue,
         ),

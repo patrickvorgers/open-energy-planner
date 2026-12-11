@@ -36,6 +36,13 @@ def test_optimizer_marks_ere_on_charging_quarters_only(app_page, charge_point_co
         }"""
     )
     assert colors == [charge_point_color, "#8560b5", "#a75a17"]
+    reference_colors = page.evaluate(
+        """() => ["self-consumption-chart", "reference-chart"].map(id =>
+            Chart.getChart(id).data.datasets.find(row =>
+                row.label === "Example car: Scheduled").swatchColor
+        )"""
+    )
+    assert reference_colors == [charge_point_color, charge_point_color]
     tooltip = page.locator("#plan-chart-tooltip")
     pick_quarter(chart, active=True)
     expect(tooltip).to_contain_text("Example car: Scheduled")

@@ -294,15 +294,18 @@ def test_expiry_notice_retains_the_frozen_deadline(
     assert "future_expiry_source" not in snapshot.record()
 
     async def scenario():
+        """Exercise the rejection at the requested phase with the same captured snapshot."""
         instant = NOW
 
         def clock():
+            """Expose the time advanced by the solve or publish callback."""
             return instant
 
         class ClockedSolver(ImmediateSolver):
             """Move time across the deadline only after a real solver result."""
 
             async def solve(self, problem):
+                """Advance the clock after solving when testing the solve-time rejection."""
                 nonlocal instant
                 result = await super().solve(problem)
                 if stage == "solve":
@@ -310,6 +313,7 @@ def test_expiry_notice_retains_the_frozen_deadline(
                 return result
 
         async def publish(document):
+            """Advance the clock at publication and raise the candidate's expiry rejection."""
             nonlocal instant
             instant = NOW + timedelta(seconds=seconds)
             error = coordinator.publication_error(document, instant, snapshot)
