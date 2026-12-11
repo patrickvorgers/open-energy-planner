@@ -307,22 +307,22 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource},
     const ac = target === grid;
     const start = bounds(node);
     const destination = bounds(target);
-    const gutter = 3 + index % 4 * 3;
-    const exit = start.bottom + 5;
     let path;
     if (ac && singleSource) {
         path = `M${destination.center},${start.bottom} V${destination.top - 1}`;
     } else if (ac) {
         const junction = destination.top - 10;
+        // Keep the wrapped AC route clear of the DC exit lane and side rails.
         const entry = start.bottom === maximumBottom
             ? `M${start.center},${start.bottom} V${junction}`
-            : `M${start.center},${start.bottom} V${exit} H${gutter} V${junction}`;
+            : `M${start.center},${start.bottom} V${start.bottom + 9} H3 V${junction}`;
         path = `${entry} H${destination.center} V${destination.top - 1}`;
     } else {
+        const gutter = 6 + index % 3 * 3;
         const left = destination.left < boardWidth / 2;
         const rail = left ? gutter : boardWidth - gutter;
         const targetX = left ? destination.left - 1 : destination.right + 1;
-        path = `M${start.center},${start.bottom} V${exit} H${rail} V${destination.top + 16} H${targetX}`;
+        path = `M${start.center},${start.bottom} V${start.bottom + 5} H${rail} V${destination.top + 16} H${targetX}`;
     }
     const line = wire(svg, path, true);
     line.setAttribute("marker-end", "url(#installation-diagram-arrow)");

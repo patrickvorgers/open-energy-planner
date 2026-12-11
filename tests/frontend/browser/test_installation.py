@@ -2836,3 +2836,47 @@ def test_installation_diagram_reports_conflicting_solar_inverter_drafts(
     }""",
         roof.element_handle(),
     )
+
+
+@pytest.mark.parametrize("hybrid_first", [True, False])
+def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_page, hybrid_first):
+    """Keep the AC and DC routes distinguishable past unresolved cards on the second row."""
+    page, url = app_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    _discovered_installation_devices(page, url, "solar", 4)
+    connect(page)
+    grid(page)
+    _configure_shared_solar_inverter(page, 0, "first", hybrid_first, "3")
+    _configure_shared_solar_inverter(page, 1, "second", not hybrid_first, "3")
+    _configure_shared_solar_inverter(page, 2, "conflict", True, "3")
+    _configure_shared_solar_inverter(page, 3, "conflict", False, "3")
+    page.get_by_role("button", name="Connection", exact=True).click()
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.get_by_text("Conflicting inverter settings", exact=True)).to_have_count(2)
+    paths = panel.locator(".installation-diagram-solar-wire")
+    expect(paths).to_have_count(2)
+    assert paths.evaluate_all(
+        """paths => {
+            const segments = path => {
+                const [start, ...commands] = path.getAttribute("d").split(" ");
+                let [x, y] = start.slice(1).split(",").map(Number);
+                return commands.map(command => {
+                    const axis = command[0];
+                    const next = Number(command.slice(1));
+                    const segment = axis === "H" ? [axis, y, x, next] : [axis, x, y, next];
+                    if (axis === "H") x = next;
+                    else y = next;
+                    return segment;
+                });
+            };
+            const [first, second] = paths.map(segments);
+            return !first.some(([axis, fixed, start, end]) =>
+                second.some(([otherAxis, otherFixed, otherStart, otherEnd]) =>
+                    axis === otherAxis && Math.abs(fixed - otherFixed) < 0.5 &&
+                    Math.min(Math.max(start, end), Math.max(otherStart, otherEnd)) -
+                        Math.max(Math.min(start, end), Math.min(otherStart, otherEnd)) > 1
+                )
+            );
+        }"""
+    )
