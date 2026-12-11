@@ -1,5 +1,5 @@
 /** Explicit source reads poll only request progress, never schedule background metadata audits. */
-const SOURCE_WAIT_MS = 65000;
+export const SOURCE_WAIT_MS = 65000;
 const SOURCE_STATUS_MS = 1000;
 
 const nativeEditingEvents = ["focus", "blur"];

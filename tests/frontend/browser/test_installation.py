@@ -1162,8 +1162,15 @@ def test_missing_energy_capacity_directs_user_to_home_assistant(app_page):
     assert response.ok
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#status")).to_contain_text("Settings > Dashboards > Energy")
-    expect(page.locator("#status")).to_contain_text("capacity kwh")
+    help_panel = page.get_by_role("region", name="Complete your Energy settings")
+    instruction = help_panel.locator("#energy-setup-fields > li")
+    expect(instruction).to_contain_text("discharge0")
+    expect(instruction).to_contain_text(
+        "choose Enter manually and enter the total usable capacity in kWh"
+    )
+    expect(help_panel.get_by_role("link")).to_have_attribute(
+        "href", "https://my.home-assistant.io/redirect/config_energy/"
+    )
     expect(page.get_by_role("button", name="Continue", exact=True)).to_be_disabled()
     assert read_settings(page, url)["installation"] is None
     discover(page, url, devices=True)
@@ -1696,13 +1703,20 @@ def test_app_requires_complete_energy_dashboard_and_recovers(app_page, status):
     discover(page, url, status=status)
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#status")).to_contain_text("Energy dashboard")
+    message = "Add grid import" if status == "missing" else "Check meter selections and units"
+    help_panel = page.get_by_role("region", name="Complete your Energy settings")
+    expect(help_panel).to_contain_text(message)
+    expect(help_panel).to_contain_text("both a charge energy meter and a discharge energy meter")
+    expect(help_panel.get_by_role("link")).to_have_attribute(
+        "href", "https://my.home-assistant.io/redirect/config_energy/"
+    )
     expect(page.get_by_role("button", name="Continue", exact=True)).to_be_disabled()
     discover(page, url)
     page.get_by_role("button", name="Refresh Home Assistant data").click()
     expect(page.locator("#status")).to_contain_text("Refreshing Home Assistant configuration")
     discover(page, url)  # The connected integration answers the explicit refresh request.
     expect(page.locator("#progress")).to_have_text("Stage 1 of 5", timeout=10000)
+    expect(help_panel).to_be_hidden()
 
 
 def test_history_prefills_known_inputs_and_sensor_dropdowns_are_typed(app_page):

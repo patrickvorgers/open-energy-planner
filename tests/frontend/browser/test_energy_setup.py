@@ -1,0 +1,265 @@
+"""Verify Energy setup recovery through the real wizard and catalogue API."""
+
+import pytest
+from playwright.sync_api import expect
+
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    discover,
+    edit_strategy,
+    finish,
+    grid,
+    wait_for_product_reads,
+)
+
+MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
+
+
+def _publish_incomplete_energy(page, url):
+    """Provide one affected grid connection and two separately measured batteries."""
+    catalogue = discover(page, url, devices=True, publish=False)
+    batteries = catalogue["suggestions"]["batteries"]
+    batteries[0].update(soc_entity=None, capacity_kwh=None)
+    batteries[1].update(power_entity=None)
+    names = {"sensor.discharge0": "Workshop battery", "sensor.discharge1": "Garage battery"}
+    for entity in catalogue["entities"]:
+        if entity["entity_id"] in names:
+            entity["energy_name"] = names[entity["entity_id"]]
+    catalogue["suggestions"].update(grid_power=None, grid_power_entities=[])
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
+
+
+def _open_energy_help(app_page, version):
+    page, url = app_page
+    _publish_incomplete_energy(page, url)
+    page.add_init_script(
+        f"""document.addEventListener('DOMContentLoaded', () => {{
+            const host = document.createElement('home-assistant');
+            host.hass = {{config: {{version: {version!r}}}}};
+            document.body.append(host);
+        }});"""
+    )
+    page.reload()
+    return page.get_by_role("region", name="Complete your Energy settings")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+@pytest.mark.parametrize(
+    ("version", "destination"),
+    [("2026.11.0", "/config/energy"), ("", MY_ENERGY_SETTINGS)],
+)
+def test_energy_setup_uses_general_link_without_a_known_battery_editor(
+    app_page, version, destination
+):
+    """Old and unidentified hosts can still open the Energy settings page."""
+    help_panel = _open_energy_help(app_page, version)
+    expect(help_panel.get_by_role("link")).to_have_attribute("href", destination)
+    expect(help_panel.get_by_role("link", name="Edit battery", exact=False)).to_have_count(0)
+    expect(help_panel).to_contain_text("Edit each listed battery under Home battery storage")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_setup_opens_the_selected_battery_without_leaving_setup(app_page):
+    """The supported editor opens the chosen entry in a second tab."""
+    page, _ = app_page
+    help_panel = _open_energy_help(app_page, "2026.12.1")
+    sources = help_panel.locator("#energy-setup-fields > li")
+    expect(sources).to_have_count(3)
+    expect(sources.nth(0)).to_contain_text("measures live import and export in W or kW")
+    workshop = sources.filter(has_text="Workshop battery")
+    expect(workshop.get_by_role("listitem")).to_have_text(
+        [
+            "Under Battery state of charge sensor, select the sensor that reports how full the battery is in percent.",
+            "Under Battery capacity, choose Enter manually and enter the total usable capacity in kWh.",
+        ]
+    )
+    expect(sources.filter(has_text="Garage battery")).to_contain_text(
+        "measures live charging and discharging power in W or kW"
+    )
+    expect(help_panel).to_contain_text("Save your changes in Home Assistant. Return to this tab")
+    expect(help_panel.get_by_role("button", name="Refresh Home Assistant data")).to_be_enabled()
+    expect(
+        help_panel.get_by_role("link", name="Open Home Assistant Energy settings")
+    ).to_have_attribute("href", "/config/energy")
+    for name, meter in (("Workshop battery", "discharge0"), ("Garage battery", "discharge1")):
+        expect(help_panel.get_by_role("link", name=f"Edit battery: {name}")).to_have_attribute(
+            "href", f"/config/energy/electricity/battery/sensor.{meter}"
+        )
+    help_panel.screenshot(path=f"results/ci/energy-setup-{page.viewport_size['width']}.png")
+    page.context.route(
+        "**/config/energy/electricity/battery/**",
+        lambda route: route.fulfill(body="Home Assistant battery settings"),
+    )
+    with page.expect_popup() as new_tab:
+        help_panel.get_by_role("link", name="Edit battery: Garage battery").click()
+    battery_page = new_tab.value
+    battery_page.wait_for_url("**/config/energy/electricity/battery/sensor.discharge1")
+    expect(help_panel).to_be_visible()
+    battery_page.close()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_setup_shows_refresh_failure_and_allows_retry(app_page):
+    """A failed refresh leaves Energy help and an actionable status visible."""
+    page, url = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    refresh = panel.get_by_role("button", name="Refresh Home Assistant data")
+    refresh_route = "**/v1/setup?refresh=1"
+    page.route(refresh_route, lambda route: route.fulfill(status=503, body="PRIVATE-SENTINEL"))
+    refresh.click()
+    status = page.get_by_role("status", name="Installation status")
+    expect(status).to_have_text("Could not refresh Home Assistant data. Try again.")
+    expect(refresh).to_be_enabled()
+    page.unroute(refresh_route)
+
+    with page.expect_response(lambda response: response.url.endswith("/v1/setup?refresh=1")):
+        refresh.click()
+    discover(page, url, devices=True)
+    expect(panel).to_be_hidden()
+    expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled(timeout=12000)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_setup_cancels_stalled_refresh_and_unlocks_retry(app_page):
+    """The recovery request has a deadline and returns control after cancellation."""
+    page, _ = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    page.evaluate(
+        """() => {
+            const fetchNow = window.fetch, timeout = AbortSignal.timeout.bind(AbortSignal);
+            AbortSignal.timeout = delay => {
+                if (delay !== 65000) return timeout(delay);
+                window.energyRefreshTimeout = delay;
+                return timeout(100);
+            };
+            window.fetch = (input, options) => {
+                if (!String(input).endsWith("/v1/setup?refresh=1")) return fetchNow(input, options);
+                const signal = options.signal;
+                return new Promise((resolve, reject) => {
+                    signal.addEventListener("abort", () => {
+                        window.energyRefreshAborted = true;
+                        reject(signal.reason);
+                    }, {once: true});
+                });
+            };
+        }"""
+    )
+    refresh = panel.get_by_role("button", name="Refresh Home Assistant data")
+    refresh.click()
+    expect(page.get_by_role("status", name="Installation status")).to_contain_text("Try again")
+    assert page.evaluate("window.energyRefreshTimeout") == 65000
+    assert page.evaluate("window.energyRefreshAborted") is True
+    expect(refresh).to_be_enabled()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_setup_refresh_rechecks_readiness_with_unsaved_strategy(app_page):
+    """The recovery refresh loads Energy while keeping a separate strategy draft."""
+    page, url = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    edit_strategy(page)
+    goal = page.locator("#strategy")
+    expect(goal).to_have_value("minimize cost")
+    goal.select_option("minimize consumption")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
+
+    with page.expect_response(lambda response: response.url.endswith("/v1/setup?refresh=1")):
+        panel.get_by_role("button", name="Refresh Home Assistant data").click()
+    discover(page, url, devices=True)
+    expect(panel).to_be_hidden()
+    expect(goal).to_have_value("minimize consumption")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
+    page.get_by_role("button", name="Back to setup", exact=True).click()
+    expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled(timeout=12000)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_energy_recovery_does_not_wait_for_stalled_strategy_read(app_page):
+    """Strategy recovery survives stalled pricing and a superseding installation save."""
+    page, url = app_page
+    panel = _open_energy_help(app_page, "2026.12.1")
+    expect(page.locator("#strategy")).to_have_value("minimize cost")
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert page.request.put(
+        url + "/v1/strategy",
+        headers=headers,
+        data={"strategy": "minimize consumption", "expected_strategy": "minimize cost"},
+    ).ok
+    discover(page, url)
+    page.route("**/v1/setup?refresh=1", lambda route: route.continue_(url=url + "/v1/setup"))
+    page.clock.install()
+    page.evaluate(
+        """() => {
+            const fetchNow = window.fetch;
+            AbortSignal.timeout = delay => {
+                const controller = new AbortController();
+                setTimeout(() => controller.abort(), delay);
+                return controller.signal;
+            };
+            window.fetch = (input, options) => {
+                if (String(input).endsWith("/v1/setup?refresh=1")) {
+                    window.energyRecoverySignal = options.signal;
+                }
+                if (window.energyRecoverySignal && String(input).endsWith("/v1/prices")) {
+                    window.priceReadStalled = true;
+                    return new Promise(() => {});
+                }
+                if (!String(input).endsWith("/v1/strategy") || !window.energyRecoverySignal
+                    || window.allowStrategyRetry) {
+                    return fetchNow(input, options);
+                }
+                window.strategyRecoverySignal ??= options.signal;
+                window.heldStrategyReads = (window.heldStrategyReads ?? 0) + 1;
+                return new Promise((resolve, reject) => {
+                    window.releaseStrategyRead = () => resolve(fetchNow(input, options));
+                    options.signal.addEventListener("abort", () => reject(options.signal.reason), {once: true});
+                });
+            };
+        }"""
+    )
+    panel.get_by_role("button", name="Refresh Home Assistant data").click()
+    expect(page.get_by_role("button", name="Continue", exact=True)).to_be_enabled()
+    assert page.evaluate(
+        "() => window.strategyRecoverySignal instanceof AbortSignal && "
+        "window.strategyRecoverySignal !== window.energyRecoverySignal"
+    )
+    wait_for_product_reads(page)
+    page.clock.fast_forward(66000)
+    expect(page.locator("#strategy")).to_have_value("")
+    assert page.evaluate("window.priceReadStalled") is True
+    page.clock.fast_forward(31000)
+    page.wait_for_function("() => window.heldStrategyReads === 2")
+    page.get_by_role("button", name="Continue", exact=True).click()
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
+        page.evaluate("() => { window.releaseStrategyRead(); }")
+    wait_for_product_reads(page)
+    expect(page.locator("#strategy")).to_have_value("")
+    page.evaluate("() => { window.allowStrategyRetry = true; }")
+    with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
+        page.clock.fast_forward(31000)
+    expect(page.locator("#strategy")).to_have_value("minimize consumption")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_failed_passive_strategy_read_explains_retained_draft(app_page):
+    """A failed background read explains which settings remain in the editor."""
+    page, _ = app_page
+    page.clock.install()
+    _open_energy_help(app_page, "2026.12.1")
+    edit_strategy(page)
+    goal = page.locator("#strategy")
+    goal.select_option("minimize consumption")
+    wait_for_product_reads(page)
+    page.route("**/v1/strategy", lambda route: route.fulfill(status=503))
+
+    with page.expect_response(lambda response: response.url.endswith("/v1/strategy")):
+        page.clock.fast_forward(31000)
+    expect(page.locator("#strategy-status")).to_have_text(
+        "Could not refresh the planning strategy. Your current settings and edits are retained."
+    )
+    expect(goal).to_have_value("minimize consumption")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
