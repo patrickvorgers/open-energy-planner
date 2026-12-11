@@ -1,6 +1,6 @@
 """Explain planning availability and project only confirmed coordinator lifecycle evidence."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
@@ -64,12 +64,10 @@ def planning_notice(state: PlanningStatus, text: NoticeText) -> Notification:
             "info",
         )
         if recovering
-        else NoticeText(
-            text.title,
-            text.message + "\n\nNo new energy plan can be published while this condition remains.",
-            text.action_label,
-            text.action_path,
-            text.level,
+        else replace(
+            text,
+            message=text.message
+            + "\n\nNo new energy plan can be published while this condition remains.",
         )
     )
     return Notification(
@@ -107,8 +105,16 @@ def planning_notifications(state: PlanningStatus, explain):
         return None
     if state.status == "ready" or not state.cause:
         return ()
-    text = explain(state.cause) or state.block_text or explain_planning_problem(state.cause)
+    text = _notice_explanation(state, explain)
     return (planning_notice(state, text),)
+
+
+def _notice_explanation(state, explain):
+    """Prefer the captured expiry deadline to a later generic refresh explanation."""
+    captured = state.block_text
+    if captured is not None and captured.expired_at is not None:
+        return captured
+    return explain(state.cause) or captured or explain_planning_problem(state.cause)
 
 
 _PLANNING_NOTICES = {
@@ -376,3 +382,10 @@ def explain_planning_problem(reason: str, _detail: str | None = None) -> NoticeT
     if "forecast" in reason:
         return _FORECAST_COVERAGE_NOTICE
     return _UNKNOWN_PLANNING_NOTICE
+
+
+def planning_diagnostic(reason: str, *, deadline_elapsed: bool) -> str:
+    """Use a fixed deadline message or a known reason label for logs and Activity."""
+    if deadline_elapsed:
+        return "A planning deadline elapsed. See Notifications for details."
+    return _PLANNING_NOTICES.get(reason, _UNKNOWN_PLANNING_NOTICE).title

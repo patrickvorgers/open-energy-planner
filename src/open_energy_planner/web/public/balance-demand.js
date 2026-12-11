@@ -5,6 +5,7 @@ export const BALANCE_TOLERANCE_KWH = 0.00001;
 // Match the independent physical validator's per-flow roundoff allowance.
 export const DISPLAY_ZERO_TOLERANCE_KWH = 0.0000001;
 const DEVICE_COLORS = ["#b55a9d", "#5868b5", "#b9673c", "#267e78", "#8b648c", "#8f7441"];
+const CHARGE_POINT_COLORS = ["#b86f8e", "#087893", "#932e47"];
 /** Accept a finite numeric value without coercing missing or textual wire values. */
 export const finite = (value) => typeof value === "number" && Number.isFinite(value);
 /** Allow nonnegative archived kWh and the physical validator's small zero roundoff. */
@@ -78,13 +79,19 @@ function chargerIdentity(work, chargerMeters) {
 }
 
 /** Keep related device forecasts and scheduled flows on the same stable color. */
-function contributionColor(components, tasks, workItems, chargerMeters) {
+function contributionColor(components, tasks, activeChargePoints, chargerPowerBounds) {
+    const configuredChargePoints = chargerPowerBounds.map(([identity]) => identity);
+    const chargePointIds = [...new Set([...configuredChargePoints, ...activeChargePoints].filter(Boolean))].sort();
     const colorIds = [...new Set([
         ...components.map(component => component.entity_id),
         ...tasks.map(task => task.entity_id || task.task_id),
-        ...workItems.map(work => chargerIdentity(work, chargerMeters))
+        ...activeChargePoints
     ].filter(Boolean))].sort();
-    return identity => DEVICE_COLORS[Math.max(0, colorIds.indexOf(identity)) % DEVICE_COLORS.length];
+    return identity => {
+        const chargerIndex = chargePointIds.indexOf(identity);
+        if (chargerIndex >= 0) return CHARGE_POINT_COLORS[chargerIndex % CHARGE_POINT_COLORS.length];
+        return DEVICE_COLORS[Math.max(0, colorIds.indexOf(identity)) % DEVICE_COLORS.length];
+    };
 }
 
 /** Read the planned AC intake of exactly one vehicle session in the archived interval. */
@@ -150,7 +157,8 @@ export function deviceContributions(plan, intervals, labels) {
     const chargerMeters = new Map((snapshot.ev_evidence || []).map(row => [row.work.point_id, row.energy_entity]));
     const tasks = plan.appliance_schedule || [];
     const workItems = snapshot.problem?.ev_work || [];
-    const deviceColor = contributionColor(components, tasks, workItems, chargerMeters);
+    const activeChargePoints = workItems.map(work => chargerIdentity(work, chargerMeters));
+    const deviceColor = contributionColor(components, tasks, activeChargePoints, snapshot.ev_power_bounds || []);
     const projection = {intervals, labels, chargerMeters, deviceColor};
     const base = householdBalance(intervals, components);
     const expected = components.filter(component => component.entity_id != null).map(

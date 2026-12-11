@@ -101,6 +101,7 @@ PLAN_SNAPSHOT_FIELDS = (
     "load_components",
     "tariff_evidence",
     "ev_evidence",
+    "ev_power_bounds",
     "ev_connections",
     "thermal_evidence",
 )

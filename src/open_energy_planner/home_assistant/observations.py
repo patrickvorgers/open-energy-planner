@@ -7,7 +7,13 @@ from uuid import uuid4
 
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.installation.model import InstallationProblem, slice_interval
+from open_energy_planner.notifications.model import NoticeText
 from open_energy_planner.planning import InputSnapshot
+from open_energy_planner.runtime.diagnostics.input_expiry import (
+    future_input_notice,
+    report_expiry_notice,
+    required_measurement_notice,
+)
 
 MAX_OBSERVATION_AGE_SECONDS = 300
 
@@ -93,6 +99,7 @@ class PlanningBasis:
     bonus_evidence: tuple = ()
     demand_evidence: tuple = ()
     solar_evidence: tuple = ()
+    expiry_source: str | None = None
 
     def __post_init__(self):
         """Require named input versions, aware validity and a validated physical problem."""
@@ -109,6 +116,14 @@ class PlanningBasis:
             raise ValueError("Future-input validity requires a timezone")
         if not isinstance(self.problem, InstallationProblem):
             raise TypeError("Future-input basis requires a validated problem")
+
+    def require_fresh(self, now: datetime) -> None:
+        """Reject an expired basis with the deadline and source it carries."""
+        if self.valid_until <= now:
+            raise InputsUnavailable(
+                "forecast_or_prices_invalid",
+                block_text=future_input_notice(self.expiry_source, self.valid_until),
+            )
 
 
 class BasisSource(Protocol):
@@ -127,6 +142,11 @@ class BasisSource(Protocol):
 
 class InputsUnavailable(ValueError):
     """A safe, visible readiness reason rather than fabricated replacement data."""
+
+    def __init__(self, reason: str, *, block_text: NoticeText | None = None):
+        """Carry the rejecting input's evidence when the boundary can identify it."""
+        super().__init__(reason)
+        self.block_text = block_text
 
 
 def capture_deadline(spec: SourceSpec, report: ObservationReport):
@@ -160,13 +180,9 @@ def _require_forecast_basis(basis, revision, now):
     """Keep availability, binding and expiry checks ahead of interval clipping."""
     if basis is None:
         raise InputsUnavailable("forecast_or_prices_unavailable")
-    if (
-        basis.config_revision != revision
-        or not basis.forecast_version
-        or not basis.price_version
-        or basis.valid_until <= now
-    ):
+    if basis.config_revision != revision or not basis.forecast_version or not basis.price_version:
         raise InputsUnavailable("forecast_or_prices_invalid")
+    basis.require_fresh(now)
 
 
 class SnapshotAssembler:
@@ -177,7 +193,9 @@ class SnapshotAssembler:
         if report.config_revision != configuration.revision:
             raise InputsUnavailable("report_configuration_mismatch")
         if not 0 <= (now - report.captured_at).total_seconds() < MAX_OBSERVATION_AGE_SECONDS:
-            raise InputsUnavailable("report_expired")
+            raise InputsUnavailable(
+                "report_expired", block_text=report_expiry_notice(report.captured_at, now)
+            )
         readings = {reading.key: reading for reading in report.readings}
         issues = {issue.key for issue in report.issues}
         deadlines = [report.captured_at + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)]
@@ -189,7 +207,10 @@ class SnapshotAssembler:
                 raise InputsUnavailable("required_measurement_unavailable")
             deadline = capture_deadline(spec, report)
             if now >= deadline:
-                raise InputsUnavailable("required_measurement_expired")
+                raise InputsUnavailable(
+                    "required_measurement_expired",
+                    block_text=required_measurement_notice(spec, deadline),
+                )
             deadlines.append(deadline)
         return min(deadlines)
 
@@ -223,4 +244,5 @@ class SnapshotAssembler:
             solar_evidence=basis.solar_evidence,
             site_location=report.location,
             future_valid_until=basis.valid_until,
+            future_expiry_source=basis.expiry_source,
         )

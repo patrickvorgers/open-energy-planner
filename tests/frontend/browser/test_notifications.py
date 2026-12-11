@@ -2,12 +2,19 @@
 
 import re
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from playwright.sync_api import expect
 
+from open_energy_planner.home_assistant.observations import SourceSpec
+from open_energy_planner.runtime.diagnostics.input_expiry import expired_input_notice
+from open_energy_planner.runtime.diagnostics.planning_notifications import (
+    PlanningStatus,
+    planning_notifications,
+)
+from open_energy_planner.synthetic import capture
 from tests.app.notifications.support import measurement_evidence, notification_document
 from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigation
 
@@ -81,6 +88,54 @@ def test_real_lifecycle_and_sensor_notices_are_short_and_actionable(app_page):
     expect(popup).not_to_contain_text("sensor.soc")
     expect(popup).not_to_contain_text("Home Assistant is restarting")
     popup.screenshot(path=f"results/ci/planning-required-sensor-{width}.png")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "expired,limit,seconds,expected,destination",
+    [
+        ("sensor", 60, 61, "Battery state of charge (sensor.example_soc)", "setup"),
+        ("interval", 1800, 901, "first planned energy transfer interval", "planning-performance"),
+    ],
+)
+def test_expired_input_notice_shows_the_source_and_deadline(
+    app_page, expired, limit, seconds, expected, destination
+):
+    """Show the actual planning diagnosis and its local recovery link in the notification center."""
+    page, url = app_page
+    measured = datetime(2026, 11, 19, 9, tzinfo=UTC)
+    blocked_since = measured + timedelta(seconds=seconds)
+    snapshot = replace(
+        capture(measured),
+        source="home_assistant",
+        maximum_input_age_s=limit,
+        source_configuration=(
+            SourceSpec("battery.example.soc", "sensor.example_soc", "soc", True, 1, 60, None),
+        ),
+    )
+    state = PlanningStatus(
+        "failed",
+        "input_expired_during_solve",
+        blocked_since,
+        block_text=expired_input_notice(snapshot, blocked_since),
+    )
+    (notice,) = planning_notifications(state, lambda _reason: None)
+    page.route(
+        "**/v1/notifications",
+        lambda route: route.fulfill(json={"notifications": [notice.document("planning")]}),
+    )
+    page.goto(url + "/quality")
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    popup = page.get_by_role("dialog", name="Notifications", exact=True)
+    expect(popup).to_contain_text(expected)
+    expect(popup).to_contain_text("Expired at:")
+    expect(popup).to_contain_text("Planning retries automatically")
+    expect(popup.get_by_role("link", name=notice.text.title, exact=True)).to_have_attribute(
+        "href", re.compile(re.escape(url) + rf"/{destination}(?:[?#]|$)")
+    )
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    width = page.viewport_size["width"]
+    popup.screenshot(path=f"results/ci/planning-expiry-{expired}-{width}.png")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -689,6 +744,8 @@ def test_malformed_status_cannot_clear_last_known_notice_or_follow_external_acti
         ("stale", "true"),
         ("fallback", "true"),
         ("since", "invalid"),
+        ("expired_at", "invalid"),
+        ("expired_at", 42),
     ):
         old_value = notice.get(field)
         notice[field] = malformed
@@ -723,16 +780,24 @@ def test_notice_time_follows_newly_discovered_home_assistant_timezone(app_page):
     page.clock.install()
     metadata = {"ingress": True, "timezone": None}
     page.route("**/setup/session", lambda route: route.fulfill(json=metadata))
-    page.route("**/v1/notifications", lambda route: route.fulfill(json=blocked()))
+    result = blocked()
+    result["notifications"][0]["expired_at"] = "2026-10-30T12:43:00+00:00"
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
     page.goto(url + "/contract")
     banner = page.get_by_role("region", name="Notifications")
-    expect(banner).to_contain_text("10/30/2026, 12:45 PM UTC")
+    expect(banner).to_contain_text("Blocked since: 10/30/2026, 12:45 PM UTC")
+    expect(banner).to_contain_text("Expired at: 10/30/2026, 12:43 PM UTC")
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    popup = page.locator("#notification-center-panel")
+    expect(popup).to_contain_text("Expired at: 10/30/2026, 12:43 PM UTC")
     page.wait_for_function(
         "document.getElementById('integration-version-status').hasAttribute('title')"
     )
     metadata["timezone"] = "Europe/Amsterdam"
     page.clock.fast_forward(16000)
     expect(banner).to_contain_text("1:45 PM")
+    expect(banner).to_contain_text("1:43 PM")
+    expect(popup).to_contain_text("1:43 PM")
     expect(banner).not_to_contain_text("12:45 UTC")
 
 

@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from open_energy_planner.appliances.ev.service import EVService, departure
+from open_energy_planner.home_assistant.observations import PlanningBasis
 from tests.app.ev.support.devices import (
     CAR,
     NOW,
@@ -201,11 +202,12 @@ def test_first_usable_ev_work_waits_for_the_next_boundary(ev_service):
     ev_service.configure(configuration, sources, NOW)
     inputs = InstallationProblem((Interval(NOW, 1, 0.3, 0, load_kwh=0),), (), (), (), 20000, 20000)
     snapshot = InputSnapshot("snapshot", "config", NOW, "measurement", "forecast", "prices", inputs)
-    future = SimpleNamespace(
+    future = PlanningBasis(
         config_revision="config",
         forecast_version="forecast",
         price_version="prices",
         valid_until=NOW + timedelta(hours=1),
+        problem=inputs,
     )
     submitted = []
     now = NOW
@@ -281,7 +283,7 @@ def test_first_usable_ev_work_waits_for_the_next_boundary(ev_service):
     assert submitted[-1].problem.ev_work == work
     assert work[0].session_id == next_session
 
-    future.price_version = "new-prices"
+    future = replace(future, price_version="new-prices")
     capture(614, identified=True, session=next_session, soc=60)
     assert len(submitted) == 3
     capture(900, identified=True, session=next_session, soc=60, tick=True)
@@ -319,12 +321,6 @@ def test_ev_connection_waits_for_fresh_work_when_a_boundary_is_busy(service):
         live = LiveInputs(planner, None, clock=lambda: now, ev=service)
         live.assembler = SimpleNamespace(expiry=lambda *_arguments: None)
         live.report = SimpleNamespace(readings=())
-        future = SimpleNamespace(
-            config_revision="config",
-            forecast_version="forecast",
-            price_version="prices",
-            valid_until=NOW + timedelta(hours=1),
-        )
 
         def capture(seconds, *, connected, duration_h=1, tick=False):
             """Admit current observations with one short or long first interval."""
@@ -354,6 +350,9 @@ def test_ev_connection_waits_for_fresh_work_when_a_boundary_is_busy(service):
                 "prices",
                 problem,
                 source="home_assistant",
+            )
+            future = PlanningBasis(
+                "config", "forecast", "prices", NOW + timedelta(hours=1), problem
             )
             live._install((now, future, snapshot), force=False, boundary=now if tick else None)
             return snapshot
@@ -402,11 +401,12 @@ def test_ev_power_deviation_waits_for_a_boundary_and_does_not_repeat(service, re
     live = LiveInputs(planner, None, clock=lambda: clock[0], ev=service)
     live.assembler = SimpleNamespace(expiry=lambda *_arguments: None)
     live.report = SimpleNamespace(readings=())
-    future = SimpleNamespace(
+    future = PlanningBasis(
         config_revision="config",
         forecast_version="forecast",
         price_version="prices",
         valid_until=NOW + timedelta(hours=1),
+        problem=inputs,
     )
 
     def assert_round_count(seconds):

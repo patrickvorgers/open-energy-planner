@@ -237,6 +237,8 @@ def test_notification_boundary_rejects_unsafe_actions_and_naive_time():
         Notification(
             "one", "cause", NoticeText("Problem", "Explanation"), since=datetime(2026, 10, 31)
         )
+    with pytest.raises(ValueError, match="expiry must include its timezone"):
+        NoticeText("Problem", "Explanation", expired_at=datetime(2026, 10, 31))
     with pytest.raises(ValueError):
         NoticeText("Problem", "Explanation", level="unexpected")
 

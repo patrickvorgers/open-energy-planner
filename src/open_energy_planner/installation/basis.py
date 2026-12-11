@@ -11,7 +11,8 @@ from open_energy_planner.solar.calculation.model import horizon, version
 from ..demand.basis import DemandEvidence
 from ..demand.basis import forecast_usable as demand_forecast_usable
 from ..optimization.domain import Interval
-from ..solar.basis import SolarEvidence, forecast_usable
+from ..runtime.diagnostics.input_expiry import future_input_notice
+from ..solar.basis import SolarEvidence, forecast_usable, solar_forecast_deadline
 from .calibration import CALIBRATION_PLANNING_WINDOW
 from .model import BatteryState, InstallationProblem, PVUnit
 
@@ -130,12 +131,13 @@ def _forecast_intervals(load, pv, sources, now):
 
 def _forecast_deadline(load, pv, source_ids):
     """Expire the basis with the earliest applicable forecast or demand-weather deadline."""
-    deadline = load.freshness_at + timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
+    maximum_age = timedelta(minutes=FORECAST_MAX_AGE_MINUTES)
+    deadlines = [(load.freshness_at + maximum_age, "Household demand forecast")]
     if source_ids:
-        deadline = min(deadline, pv.freshness_at + timedelta(minutes=FORECAST_MAX_AGE_MINUTES))
+        deadlines.append((solar_forecast_deadline(pv), "Solar production forecast"))
     if load.weather_valid_until is not None:
-        deadline = min(deadline, load.weather_valid_until)
-    return deadline
+        deadlines.append((load.weather_valid_until, "Weather forecast used for household demand"))
+    return min(deadlines, key=lambda evidence: evidence[0])
 
 
 def _basis_version(settings, load, solar_version, states):
@@ -204,7 +206,15 @@ class InstallationBasisSource:
             raise InputsUnavailable("demand_forecast_pending")
         load = demand.forecast
         if not demand_forecast_usable(demand.configuration, load, now):
-            raise InputsUnavailable("demand_forecast_expired")
+            deadline, source = _forecast_deadline(load, None, ())
+            evidence = None
+            if (
+                load.configuration_version == demand.configuration.version
+                and load.freshness_at <= now
+                and deadline <= now
+            ):
+                evidence = future_input_notice(source, deadline)
+            raise InputsUnavailable("demand_forecast_expired", block_text=evidence)
         if load.scope != "residual_household" or load.excluded_devices:
             raise InputsUnavailable("separate_load_planning_not_configured")
         return load
@@ -258,7 +268,7 @@ class InstallationBasisSource:
             if source_ids
             else ()
         )
-        deadline = _forecast_deadline(load, pv, source_ids)
+        deadline, expiry_source = _forecast_deadline(load, pv, source_ids)
         return PlanningBasis(
             configuration.revision,
             _basis_version(settings, load, pv.version if source_ids else solar.version, states),
@@ -276,4 +286,5 @@ class InstallationBasisSource:
                 ),
             ),
             solar_evidence=solar_evidence,
+            expiry_source=expiry_source,
         )

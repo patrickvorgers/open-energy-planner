@@ -112,12 +112,12 @@ class LiveInputs:
         """Report whether a submitted first calculation still owns the planner."""
         return self.planner.busy and not self.planner.first_round_finished
 
-    def invalidate(self, reason):
+    def invalidate(self, reason, *, block_text=None):
         """Revoke the current planning generation and persisted publication with a readiness reason."""
         self.current_snapshot = None
         if self.last_submission is not None:
             self.replan_requested = True
-        self.planner.invalidate(reason)
+        self.planner.invalidate(reason, block_text=block_text)
         self.repository.invalidate_plan()
         self.command_authority_changed()
 
@@ -282,7 +282,7 @@ class LiveInputs:
     def _install(self, prepared, *, force, boundary=None):
         """Recheck freshness and install completed preparation on the coordinator's thread."""
         if isinstance(prepared, InputsUnavailable):
-            self.invalidate(str(prepared))
+            self.invalidate(str(prepared), block_text=prepared.block_text)
             return
         observation = _PreparedObservation(*prepared)
         current = self._revalidate(observation.basis)
@@ -309,10 +309,9 @@ class LiveInputs:
         try:
             current = self.clock()
             self.assembler.expiry(self.configuration, self.report, current)
-            if current >= basis.valid_until:
-                raise InputsUnavailable("forecast_or_prices_invalid")
+            basis.require_fresh(current)
         except InputsUnavailable as error:
-            self.invalidate(str(error))
+            self.invalidate(str(error), block_text=error.block_text)
             return None
         return current
 

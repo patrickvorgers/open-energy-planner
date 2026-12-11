@@ -48,6 +48,7 @@ def solar_runtime(tmp_path):
         ("current", True),
         ("before_expiry", True),
         ("expiry", False),
+        ("coverage_expiry", False),
         ("future", False),
         ("missing", False),
         ("configuration", False),
@@ -62,6 +63,9 @@ def test_solar_notifications_and_planning_use_identical_admission(solar_runtime,
         now += timedelta(minutes=30, microseconds=-1)
     elif condition == "expiry":
         now += timedelta(minutes=30)
+    elif condition == "coverage_expiry":
+        now += timedelta(minutes=15)
+        runtime.forecast = replace(runtime.forecast, valid_until=now)
     elif condition == "future":
         runtime.forecast = replace(runtime.forecast, issued_at=START + timedelta(microseconds=1))
     elif condition == "missing":
@@ -77,12 +81,35 @@ def test_solar_notifications_and_planning_use_identical_admission(solar_runtime,
     assert forecast_usable(runtime.configuration, runtime.forecast, SITE, now) is usable
     notices = solar_forecast_notifications(runtime.configuration, runtime.forecast, SITE, now)
     assert bool(notices) is not usable
+    if notices:
+        expected = now if condition in ("expiry", "coverage_expiry") else None
+        assert notices[0].text.expired_at == expected
     source, configuration, report = forecast_basis(now, runtime)
     if usable:
         assert source.current(configuration, now, report=report) is not None
     else:
         with pytest.raises(InputsUnavailable, match="^solar_forecast_unavailable$"):
             source.current(configuration, now, report=report)
+
+
+@pytest.mark.parametrize("provider_deadline", [None, timedelta(seconds=15), timedelta(minutes=5)])
+def test_solar_deadline_is_the_same_in_planning_and_notifications(solar_runtime, provider_deadline):
+    """Keep admission and the user notice on the earlier deadline for the same forecast."""
+    runtime = solar_runtime
+    runtime.forecast = replace(
+        runtime.forecast,
+        checked_at=START - timedelta(minutes=29),
+        valid_until=START + provider_deadline if provider_deadline is not None else None,
+    )
+    expected = START + min(provider_deadline or timedelta(minutes=1), timedelta(minutes=1))
+    source, configuration, report = forecast_basis(START, runtime)
+    basis = source.current(configuration, START, report=report)
+    assert basis.valid_until == expected
+    assert basis.expiry_source == "Solar production forecast"
+    (notice,) = solar_forecast_notifications(
+        runtime.configuration, runtime.forecast, SITE, expected
+    )
+    assert notice.text.expired_at == expected
 
 
 def test_new_weather_cannot_clear_warning_before_forecast_recovery(solar_runtime):
@@ -198,6 +225,7 @@ def test_solar_warning_deduplicates_and_publication_recovery_remains_honest(sola
     notices = center.document()["notifications"]
     assert len(notices) == 1 and notices[0]["owner"] == "solar"
     assert notices[0]["key"] == "planning:solar_forecast_unavailable"
+    assert datetime.fromisoformat(notices[0]["expired_at"]) == now
     previous_version = runtime.forecast.version
     runtime.set_weather(SITE, weather(now))
     assert runtime.job(now) is None

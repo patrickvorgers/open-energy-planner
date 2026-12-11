@@ -241,6 +241,13 @@ Optimizer and self-consumption start with the latest successful contract valuati
 Open **Cost breakdown** to see **Import cost**, **Export income** and **Bonus income** separately for each scenario. Net electricity cost is import cost minus export income minus bonus income. A negative income increases net costs. Missing amounts remain unavailable rather than becoming zero. The same breakdown shows battery wear and stored-energy value change. Economic cost includes wear and subtracts the value change. Stored-energy value is not cash received.
 
 Selected-period amounts and their labelled component group follow the selected chart period. A successful full-plan valuation keeps its separate original horizon. The latest plan's chart starts at the current quarter. Historical plans start at their original beginning. **Full period** covers the available part of the selected plan. Its duration can be shorter than the configured horizon when time has elapsed or coverage is shorter. The caption identifies the exact start and end times without a decimal-hour total. Empty or unavailable periods do not show a zero cost.
+If input expires before OEP can publish a new plan, the notification identifies
+the limiting input and shows when it expired. A required Home Assistant reading
+includes the sensor entity ID. An expired report points to the connection with
+the integration. A forecast or market-price timeout identifies its source.
+If the first transfer interval already ended, Planning performance shows the
+duration of that attempt. OEP retries automatically.
+
 A selected historical plan stays open while new plans arrive or the list is refreshed. Choose the latest version to follow new publications again.
 
 For original-cost periods, battery value change uses the stored energy at both ends and the original plan's fixed valuation basis. A successful full-plan contract correction instead supplies its own separately calculated inventory value. It retains the original physical flows. Changing the view does not fetch new prices or optimize another plan. Earlier export still consumes bonus room even when it is outside the selected period. These are alternative scenario expectations, not values to add together. The [Savings guide](savings.md) gives a worked comparison and explains the separate retrospective reference.

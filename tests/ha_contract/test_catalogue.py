@@ -414,11 +414,11 @@ def test_energy_membership_rejects_independent_writes_and_projects_pending_devic
     live_instances = []
     original_invalidate = LiveInputs.invalidate
 
-    def track_invalidation(live, reason):
+    def track_invalidation(live, reason, *, block_text=None):
         """Record the pre-reconciliation mismatch so automatic repair cannot hide plan revocation."""
         invalidations.append((reason, live.configuration_issue()))
         live_instances.append(live)
-        original_invalidate(live, reason)
+        original_invalidate(live, reason, block_text=block_text)
 
     monkeypatch.setattr(LiveInputs, "invalidate", track_invalidation)
 

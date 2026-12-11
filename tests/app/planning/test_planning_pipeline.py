@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from custom_components.open_energy_planner.protocol import Plan
+from open_energy_planner.home_assistant.observations import SourceSpec
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
@@ -29,6 +30,10 @@ from open_energy_planner.planning import (
     PlanningOutcome,
     PlanningService,
     PublicationSuperseded,
+)
+from open_energy_planner.runtime.diagnostics.planning_notifications import (
+    PlanningStatus,
+    planning_notifications,
 )
 from open_energy_planner.synthetic import capture
 
@@ -253,6 +258,95 @@ def test_input_expiring_during_solve_is_rejected_after_validation(monkeypatch):
         assert outcome.reason == "input_expired_during_solve"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "expired,limit,seconds,expected,action",
+    [
+        ("sensor", 60, 61, "Battery state of charge (sensor.example_soc)", "/setup"),
+        ("report", 300, 301, "Home Assistant measurement report", "/setup"),
+        ("forecast", 60, 61, "Solar production forecast", "/overview"),
+        ("prices", 60, 61, "Market prices from example", "/overview"),
+        ("interval", 1800, 901, "first planned energy transfer interval", "/planning-performance"),
+    ],
+)
+@pytest.mark.parametrize("stage", ["solve", "publish"])
+def test_expiry_notice_retains_the_frozen_deadline(
+    expired, limit, seconds, expected, action, stage, caplog
+):
+    """Show the exact expired input through the coordinator without activating the plan."""
+    first = capture(NOW)
+    measurement = SourceSpec(
+        "battery.example.soc", "sensor.example_soc", "soc", True, 1, 60.0000004, None
+    )
+    advisory = replace(measurement, entity_id="sensor.optional", required=False)
+    future_source = {
+        "forecast": "Solar production forecast",
+        "prices": "Market prices from example",
+    }.get(expired)
+    deadline = NOW + timedelta(seconds=900 if expired == "interval" else limit)
+    snapshot = replace(
+        first,
+        source="home_assistant",
+        maximum_input_age_s=limit,
+        source_configuration=(measurement, advisory) if expired == "sensor" else (),
+        future_valid_until=deadline if future_source else None,
+        future_expiry_source=future_source,
+    )
+    assert "future_expiry_source" not in snapshot.record()
+
+    async def scenario():
+        """Exercise the rejection at the requested phase with the same captured snapshot."""
+        instant = NOW
+
+        def clock():
+            """Expose the time advanced by the solve or publish callback."""
+            return instant
+
+        class ClockedSolver(ImmediateSolver):
+            """Move time across the deadline only after a real solver result."""
+
+            async def solve(self, problem):
+                """Advance the clock after solving when testing the solve-time rejection."""
+                nonlocal instant
+                result = await super().solve(problem)
+                if stage == "solve":
+                    instant = NOW + timedelta(seconds=seconds)
+                return result
+
+        async def publish(document):
+            """Advance the clock at publication and raise the candidate's expiry rejection."""
+            nonlocal instant
+            instant = NOW + timedelta(seconds=seconds)
+            error = coordinator.publication_error(document, instant, snapshot)
+            assert error is not None
+            raise error
+
+        coordinator = PlanningCoordinator(service(ClockedSolver(), clock), publish, clock=clock)
+        coordinator.submit(snapshot)
+        await coordinator.wait()
+        assert coordinator.published is None
+        assert coordinator.reason == (
+            "input_expired_during_solve" if stage == "solve" else "publication_inputs_expired"
+        )
+        state = PlanningStatus(
+            coordinator.status,
+            coordinator.reason,
+            coordinator.blocked_since,
+            block_text=coordinator.block_text,
+        )
+        (notice,) = planning_notifications(state, lambda _reason: None)
+        assert expected in notice.text.title + notice.text.message
+        assert "sensor.optional" not in notice.text.message
+        assert notice.text.action_path == action
+        assert notice.document("planning")["expired_at"] == deadline.isoformat()
+        assert "Planning retries automatically" in notice.text.message
+
+    with caplog.at_level(logging.INFO, logger="open_energy_planner.planning"):
+        asyncio.run(scenario())
+    assert "Planning blocked:" in caplog.text
+    assert "A planning deadline elapsed. See Notifications for details." in caplog.text
+    assert "sensor.example_soc" not in caplog.text
 
 
 def test_fractional_command_is_rejected_instead_of_silently_rounded(caplog):
@@ -490,7 +584,14 @@ def test_current_publication_failure_remains_a_planning_error(caplog):
     assert not any("Plan published" in message for message in caplog.messages)
 
 
-def test_publication_success_is_logged_only_after_acknowledgement(caplog):
+@pytest.mark.parametrize(
+    ("blocker", "safe_category"),
+    [
+        ("required_measurement_unavailable", "Required measurements are unavailable"),
+        ("battery_calibration_unreadable", "Battery calibration progress is unavailable"),
+    ],
+)
+def test_publication_success_is_logged_only_after_acknowledgement(caplog, blocker, safe_category):
     """Retain the blocker and publish available status only after persistence acknowledges the plan."""
     from open_energy_planner.activities.events import Health
     from open_energy_planner.notifications.model import NoticeText
@@ -500,9 +601,9 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
         entered, accepted = asyncio.Event(), asyncio.Event()
         availability = []
         notice = NoticeText(
-            "Waiting for a required measurement",
-            "Check the selected battery power sensor.",
-            "Check installation",
+            "Private provider title",
+            "Private provider message",
+            "Private provider action",
             "/setup",
         )
         explanations = iter((notice, None))
@@ -520,10 +621,9 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
             start=AsyncMock(return_value=None),
             availability=lambda *event: availability.append(event),
         )
-        blocker = "required_measurement_unavailable"
         coordinator.invalidate(blocker)
         coordinator.invalidate(blocker)
-        unavailable = ("planning", Health.UNAVAILABLE, notice.message)
+        unavailable = ("planning", Health.UNAVAILABLE, safe_category)
         assert availability == [unavailable, unavailable]
         coordinator.submit(capture(NOW))
         await asyncio.wait_for(entered.wait(), 5)
@@ -548,6 +648,7 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
             ("planning", Health.AVAILABLE, "A validated plan is available."),
         ]
         messages = [message for message in caplog.messages if "Plan published" in message]
+        assert "Private provider" not in caplog.text
         assert len(messages) == 1
         assert "Validated forecast intervals: 192" in messages[0]
 

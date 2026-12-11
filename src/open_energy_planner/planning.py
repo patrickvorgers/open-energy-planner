@@ -27,9 +27,14 @@ from open_energy_planner.optimization.calculation.consumption import (
 
 from .installation.model import InstallationProblem
 from .installation.validation import DEFAULT_VALIDATION_TOLERANCE, validate
+from .notifications.model import NoticeText
 from .optimization.domain import FinancialTolerance, SolveResult, Status, Strategy
+from .runtime.diagnostics.input_expiry import expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
-from .runtime.diagnostics.planning_notifications import explain_planning_problem
+from .runtime.diagnostics.planning_notifications import (
+    explain_planning_problem,
+    planning_diagnostic,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,6 +127,8 @@ class InputSnapshot:
     UTC) that independently limits published command validity to actual forecast
     or provider expiry. When None, plan end and ``command_deadline`` determine
     that bound. It does not extend measurement admission age.
+    The limiting provider is retained for live diagnostics and excluded from
+    historical snapshot records and their hashes.
     """
 
     snapshot_id: str
@@ -154,6 +161,7 @@ class InputSnapshot:
     thermal_revision: str | None = None
     thermal_evidence: tuple = ()
     financial_tolerance: FinancialTolerance | None = None
+    future_expiry_source: str | None = None
 
     def __post_init__(self):
         """Require explicit versions, aware time, a domain problem and a positive age bound."""
@@ -184,6 +192,7 @@ class InputSnapshot:
     def record(self):
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
+        record.pop("future_expiry_source")
         if self.financial_tolerance is None:
             record.pop("financial_tolerance")
         return json.loads(json.dumps(record, default=encode, allow_nan=False))
@@ -239,6 +248,7 @@ class PlanningOutcome:
     result: SolveResult | None = None
     fallback_snapshot: InputSnapshot | None = None
     ev_fallback_attempt: EVFallbackAttempt | None = None
+    block_text: NoticeText | None = None
 
     @property
     def timeout_phase(self):
@@ -445,7 +455,9 @@ class PlanningService:
             return PlanningOutcome(None, "unsupported_strategy")
         now = self.clock()
         if not snapshot.current_at(now):
-            return PlanningOutcome(None, "stale_input")
+            return PlanningOutcome(
+                None, "stale_input", block_text=expired_input_notice(snapshot, now)
+            )
         result = None
         fallback = attempt = None
         try:
@@ -494,9 +506,9 @@ class PlanningService:
         if evidence is None:
             return PlanningOutcome(None, "consumption_objective_rejected", result)
         costs, metrics = evidence
-        document = await self._map_current_candidate(snapshot, result, costs)
+        document, expiry = await self._map_current_candidate(snapshot, result, costs)
         if document is None:
-            return PlanningOutcome(None, "input_expired_during_solve", result)
+            return PlanningOutcome(None, "input_expired_during_solve", result, block_text=expiry)
         if snapshot.strategy == Strategy.CONSUMPTION:
             document["consumption_objective"] = {
                 **asdict(metrics),
@@ -515,9 +527,12 @@ class PlanningService:
         """Only project commands while the independently validated inputs remain current."""
         now = self.clock()
         if not snapshot.current_at(now):
-            return None
+            return None, expired_input_notice(snapshot, now)
         document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
-        return document if snapshot.current_at(self.clock()) else None
+        now = self.clock()
+        if not snapshot.current_at(now):
+            return None, expired_input_notice(snapshot, now)
+        return document, None
 
 
 def _candidate_available(result):
@@ -539,6 +554,11 @@ def _consumption_proof_rejected(result, metrics):
 
 class PublicationSuperseded(Exception):
     """Publication revalidation rejected inputs that changed or expired after calculation."""
+
+    def __init__(self, reason="", *, block_text=None):
+        """Carry the exact observed cause separately from the stable audit reason."""
+        super().__init__(reason)
+        self.block_text = block_text
 
 
 def battery_dispatch_available(document, original, current):
@@ -699,7 +719,7 @@ class PlanningCoordinator:
         self.block_reason = None
         self.block_text = None
 
-    def _set_status(self, status, reason=None):
+    def _set_status(self, status, reason=None, *, block_text=None):
         """Overwrite status and reason, logging changed blockers once.
 
         The first blocker starts an episode. Later reasons retain that start.
@@ -709,16 +729,16 @@ class PlanningCoordinator:
         now = self.clock()
         text = None
         if status in {"not_ready", "failed"} and reason:
-            text = self._retain_blocker(reason, now)
+            text = self._retain_blocker(reason, now, block_text)
         elif status == "ready" and self.block_reason:
             self._clear_blocker(now)
         self.status, self.reason = status, reason
         if self.events and status != "calculating":
             self._report_availability(status, reason, text)
 
-    def _retain_blocker(self, reason, now):
+    def _retain_blocker(self, reason, now, block_text):
         """Keep the episode's first instant and use the latest known explanation for this reason."""
-        evidence = self.explain(reason)
+        evidence = block_text or self._block_explanation(reason)
         previous = self.block_reason
         if evidence is not None or reason != previous:
             self.block_text = evidence
@@ -727,14 +747,23 @@ class PlanningCoordinator:
             return text
         self.blocked_since = self.blocked_since or now
         _LOGGER.info(
-            "Planning blocked: %s (previous: %s). %s Action: %s",
+            "Planning blocked: %s (previous: %s). %s",
             reason,
             previous or "none",
-            text.message,
-            text.action_label,
+            planning_diagnostic(reason, deadline_elapsed=text.expired_at is not None),
         )
         self.block_reason = reason
         return text
+
+    def _block_explanation(self, reason):
+        """Retain frozen expiry evidence while the same reason still blocks planning."""
+        if (
+            reason == self.block_reason
+            and self.block_text is not None
+            and self.block_text.expired_at is not None
+        ):
+            return self.block_text
+        return self.explain(reason)
 
     def _clear_blocker(self, now):
         """Close the retained blocker episode after a successful publication."""
@@ -761,7 +790,12 @@ class PlanningCoordinator:
                 health = Health.UNAVAILABLE
             elif status == "failed":
                 health = Health.DEGRADED
-        self.events.availability("planning", health, text.message if text is not None else default)
+        message = (
+            planning_diagnostic(reason, deadline_elapsed=text.expired_at is not None)
+            if text is not None
+            else default
+        )
+        self.events.availability("planning", health, message)
 
     @property
     def busy(self):
@@ -776,11 +810,11 @@ class PlanningCoordinator:
         if not self.busy:
             self.task = asyncio.create_task(self._run())
 
-    def invalidate(self, reason):
+    def invalidate(self, reason, *, block_text=None):
         """Revoke the current generation and keep the supplied not-ready reason authoritative."""
         self.latest = None
         self.published = None
-        self._set_status("not_ready", reason)
+        self._set_status("not_ready", reason, block_text=block_text)
 
     def publication_rejection(self, document, now, current):
         """Keep snapshot evidence and reject hard changes or infeasible unexpired dispatch only."""
@@ -799,6 +833,17 @@ class PlanningCoordinator:
         if reason is not None:
             return reason
         return _ev_dispatch_rejection(document, original.problem, original_ev, current)
+
+    def publication_error(self, document, now, current):
+        """Identify the rejected snapshot using the same clock as publication admission."""
+        reason = self.publication_rejection(document, now, current)
+        if reason is None:
+            return None
+        text = None
+        if reason == "publication_inputs_expired":
+            expired = self.active if not self.active.current_at(now) else current
+            text = expired_input_notice(expired, now)
+        return PublicationSuperseded(reason, block_text=text)
 
     async def _run(self):
         """Drain coalesced inputs until the active round settles or the coordinator closes."""
@@ -862,7 +907,9 @@ class PlanningCoordinator:
             if snapshot is not self.latest:
                 return outcome.reason, False
             self.timeout_phase = outcome.timeout_phase
-            self._set_status("failed", outcome.reason or "no_usable_plan")
+            self._set_status(
+                "failed", outcome.reason or "no_usable_plan", block_text=outcome.block_text
+            )
             return outcome.reason, None
         await self._publish_round(snapshot, outcome, started)
         if self.closed or self.latest is None:
@@ -880,7 +927,7 @@ class PlanningCoordinator:
             else "Waiting for the next valid input refresh.",
         )
         if snapshot is self.latest:
-            self.invalidate(str(error) or "publication_inputs_expired")
+            self.invalidate(str(error) or "publication_inputs_expired", block_text=error.block_text)
 
     async def _begin_round_activity(self, snapshot):
         """Start optional progress reporting with the captured calculation horizon."""
@@ -904,9 +951,9 @@ class PlanningCoordinator:
     async def _publish_round(self, snapshot, outcome, started):
         """Validate the exact candidate basis and publish only after the current authority check."""
         self.active = outcome.fallback_snapshot or snapshot
-        reason = self.publication_rejection(outcome.document, self.service.clock(), self.latest)
-        if reason:
-            raise PublicationSuperseded(reason)
+        error = self.publication_error(outcome.document, self.service.clock(), self.latest)
+        if error is not None:
+            raise error
         await self.publish(outcome.document)
         self.published = (self.active, outcome.document)
         _LOGGER.info(

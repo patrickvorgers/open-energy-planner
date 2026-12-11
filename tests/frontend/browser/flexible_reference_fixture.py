@@ -192,7 +192,7 @@ def _zonneplan_tariff(interval, market, version):
     )
 
 
-def seed(directory, *, ere=False, zonneplan=False):
+def seed(directory, *, ere=False, zonneplan=False, idle_charge_point=False):
     """Preserve full solar/household variation and independently validate the solved flexible plan."""
     seed_household(directory, mixed_solar=zonneplan)
     repository = SqlPlanRepository(directory)
@@ -201,6 +201,14 @@ def seed(directory, *, ere=False, zonneplan=False):
         problem = _device_problem(original, ere, daylight_charging=zonneplan)
         problem, tariffs = _zonneplan_2026(original, problem) if zonneplan else (problem, ())
         snapshot = _snapshot(original, problem, tariffs)
+        if idle_charge_point:
+            snapshot = replace(
+                snapshot,
+                ev_power_bounds=(
+                    ("sensor.aaa_idle_point", 7000),
+                    ("sensor.example_car_energy", 7000),
+                ),
+            )
         result = HighsSolver().solve(problem, SolveOptions(30))
         assert result.plan is not None, result.status
         costs = validate(problem, result.plan)

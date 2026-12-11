@@ -107,6 +107,7 @@ def _reference_chart_inputs(plan, reference, without_battery):
             "problem": deepcopy(plan["input_snapshot"]["problem"]),
             "load_components": deepcopy(plan["input_snapshot"].get("load_components", [])),
             "ev_evidence": deepcopy(plan["input_snapshot"].get("ev_evidence", [])),
+            "ev_power_bounds": deepcopy(plan["input_snapshot"].get("ev_power_bounds", [])),
         }
     }
     basis = view["input_snapshot"]["problem"]
