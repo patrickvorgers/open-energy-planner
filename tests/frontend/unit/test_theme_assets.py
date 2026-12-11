@@ -29,6 +29,7 @@ ICON_NAMES = (
     "solar",
     "home",
     "battery",
+    "inverter",
 )
 
 

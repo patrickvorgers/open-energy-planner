@@ -2558,3 +2558,361 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     page.clock.fast_forward(5100)
     expect(page.locator("#strategy")).to_have_value("minimize cost")
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+
+
+@pytest.mark.parametrize("shared_converter", [True, False], ids=["shared", "separate"])
+def test_installation_diagram_follows_saved_converter_connections(app_page, shared_converter):
+    """Show the saved converter links and let a user open a specific battery editor."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter)
+    installation_area(page, 0)
+    settings = page.get_by_role("tab", name="Settings", exact=True)
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(diagram).to_be_hidden()
+    settings.focus()
+    settings.press("ArrowRight")
+    expect(diagram).to_be_visible()
+    branches = diagram.locator(".installation-diagram-branch")
+    expect(branches).to_have_count(1 if shared_converter else 2)
+    roof = diagram.get_by_role("button", name="roof")
+    expect(roof).to_be_visible()
+    expect(roof).to_have_attribute("data-connection", "dc" if shared_converter else "ac")
+    assert diagram.evaluate(
+        """(panel, hybrid) => {
+          const path = panel.querySelector(".installation-diagram-solar-wire");
+          const endpoint = path.getPointAtLength(path.getTotalLength());
+          const origin = path.ownerSVGElement.getBoundingClientRect();
+          const ac = panel.querySelector(".installation-diagram-grid").getBoundingClientRect();
+          const dc = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
+          const y = endpoint.y + origin.top;
+          if (hybrid) return y >= dc.top && y <= dc.bottom;
+          const source = panel.querySelector(".installation-diagram-solar button").getBoundingClientRect();
+          const start = path.getPointAtLength(0);
+          const straight = Math.abs(path.getTotalLength() - (endpoint.y - start.y)) < 0.1;
+          const centered = Math.abs(start.x + origin.left - (source.left + source.right) / 2) < 1;
+          return straight && centered && Math.abs(y - ac.top) <= 2;
+        }""",
+        shared_converter,
+    )
+    expect(diagram.locator(".installation-diagram-battery")).to_have_count(2)
+    assert diagram.evaluate("""panel => {
+      const paths = [...panel.querySelectorAll(".installation-diagram-ac-wire")];
+      const unique = new Set(paths.map(path => path.getAttribute("d")));
+      const edges = [...panel.querySelectorAll(".installation-diagram-battery .installation-diagram-edge")];
+      const aligned = edges.every(edge => {
+        const line = getComputedStyle(edge, "::before");
+        const arrow = getComputedStyle(edge, "::after");
+        return Math.abs(parseFloat(line.left) - parseFloat(arrow.left)) < 0.1;
+      });
+      return paths.length > 0 && paths.length === unique.size && aligned;
+    }""")
+    expect(diagram.locator(".installation-diagram-battery").first).to_contain_text("98.0% Charge")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    diagram.get_by_role("combobox", name="Route battery").select_option("1", timeout=5000)
+    route_button = diagram.get_by_role("button", name="Charge from hybrid PV", exact=True)
+    if shared_converter:
+        route_button.click()
+        expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("9.8 kWh")
+    else:
+        expect(route_button).to_be_disabled()
+    diagram.get_by_role("button", name="Grid to battery to home", exact=True).click()
+    expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("8.85 kWh")
+    captures = Path("results/ci/installation-diagram")
+    captures.mkdir(parents=True, exist_ok=True)
+    viewport = page.viewport_size
+    page.set_viewport_size({"width": viewport["width"], "height": 2100})
+    page.evaluate("window.scrollTo(0, 0)")
+    page.screenshot(
+        path=str(captures / f"{shared_converter}-{viewport['width']}.png"), full_page=True
+    )
+    page.set_viewport_size(viewport)
+    diagram.get_by_role("button", name="Battery 2 Battery storage").click()
+    expect(page.locator("#installation-battery")).to_have_value("1")
+    expect(diagram).to_be_hidden()
+
+
+def test_installation_diagram_uses_exact_efficiencies_and_saved_reassignment(app_page):
+    """Update a hybrid battery route in the running page without rounding or stale links."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 2, edit=True)
+    page.locator("#installation-battery").select_option("0")
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_label("Charge efficiency (%)", exact=True).fill("98.451")
+    editor.get_by_label("Discharge efficiency (%)", exact=True).fill("98.451")
+    editor.get_by_label("Converter connection", exact=True).select_option("standalone")
+    editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("6")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    branches = diagram.locator(".installation-diagram-branch")
+    expect(branches).to_have_count(2)
+    expect(branches.filter(has_text="Battery inverter")).to_contain_text("Battery 1")
+    expect(branches.filter(has_text="Hybrid inverter")).to_contain_text("Battery 2")
+    diagram.get_by_role("combobox", name="Route battery").select_option("0")
+    diagram.get_by_role("button", name="Grid to battery to home", exact=True).click()
+    expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("8.93 kWh")
+
+
+def test_installation_diagram_connects_wrapped_batteries_to_the_same_dc_bus(app_page):
+    """Connect both parallel batteries on a narrow board without chaining their cards."""
+    page, url = app_page
+    page.set_viewport_size({"width": 320, "height": 850})
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.locator(".installation-diagram-dc-wire")).to_have_count(1)
+    assert panel.evaluate("""panel => {
+      const line = panel.querySelector(".installation-diagram-dc-wire");
+      const origin = line.ownerSVGElement.getBoundingClientRect();
+      const inverter = panel.querySelector(".installation-diagram-converter").getBoundingClientRect();
+      const ports = [...panel.querySelectorAll(".installation-diagram-battery .installation-diagram-edge")]
+          .map(port => port.getBoundingClientRect());
+      const unrouted = ports.some(port => {
+          const center = (port.left + port.right) / 2 - origin.left;
+          return !line.isPointInStroke(new DOMPoint(center, port.top - origin.top - 3));
+      });
+      return ports[2].top > ports[0].top && !unrouted &&
+          line.isPointInStroke(new DOMPoint(
+              (inverter.left + inverter.right) / 2 - origin.left, inverter.bottom - origin.top + 1
+          ));
+    }""")
+
+
+def _view_cross_area_diagram_draft(page):
+    """Render a simulated cross-area draft while maintenance locks normal area navigation."""
+    area = page.get_by_role("combobox", name="Installation area", exact=True)
+    expect(area).to_be_disabled()
+    area.evaluate("""select => {
+        select.value = "0";
+        select.dispatchEvent(new Event("change", {bubbles: true}));
+    }""")
+    page.get_by_role("tab", name="Installation diagram").click()
+
+
+def _edit_diagram_solar_inverter(page):
+    """Open the solar converter settings and return the source editor."""
+    installation_area(page, 1, edit=True)
+    solar = page.locator("#solar-rows > fieldset").first
+    inverter_id = solar.get_by_label("Inverter ID", exact=True)
+    if not inverter_id.is_visible():
+        solar.get_by_text("Shared inverter settings", exact=True).click()
+    return solar
+
+
+@pytest.mark.parametrize("renamed", [True, False], ids=["unresolved", "whitespace"])
+def test_installation_diagram_resolves_normalized_draft_converter_links(app_page, renamed):
+    """Keep links when only whitespace changes and exclude truly unresolved converter links."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    solar = _edit_diagram_solar_inverter(page)
+    inverter_id = solar.get_by_label("Inverter ID", exact=True)
+    inverter_id.fill("renamed-hybrid" if renamed else "  summary-converter  ")
+    _view_cross_area_diagram_draft(page)
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.locator(".installation-diagram-battery")).to_have_count(0 if renamed else 2)
+    if renamed:
+        expect(
+            panel.get_by_role("button", name="Battery 1 Converter connection unresolved")
+        ).to_be_visible()
+        expect(
+            panel.get_by_role("button", name="Battery 2 Converter connection unresolved")
+        ).to_be_visible()
+        expect(panel.get_by_text("No battery routes are configured.")).to_be_visible()
+    else:
+        expect(
+            panel.get_by_role("button", name="Charge from hybrid PV", exact=True)
+        ).to_be_enabled()
+
+
+def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(app_page):
+    """A conflicting draft solar ID must never let a dedicated battery charge via hybrid DC."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    saved_id = read_settings(page, url)["installation"]["batteries"][0]["inverter_id"]
+    solar = _edit_diagram_solar_inverter(page)
+    solar.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    solar.get_by_label("Inverter ID", exact=True).fill(saved_id)
+    _view_cross_area_diagram_draft(page)
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    branches = panel.locator(".installation-diagram-branch")
+    expect(branches).to_have_count(2)
+    expect(branches.filter(has_text="Battery inverter")).to_contain_text("Battery 1")
+    expect(panel.get_by_role("button", name="Charge from hybrid PV", exact=True)).to_be_disabled()
+
+
+@pytest.mark.parametrize("control", ["picker", "cycle", "solar", "battery"])
+def test_installation_diagram_retains_route_focus_during_price_refresh(app_page, control):
+    """Keep keyboard focus on the same diagram control after a real background update."""
+    page, url = app_page
+    page.clock.install()
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    picker = panel.get_by_role("combobox", name="Route battery")
+    picker.select_option("1")
+    cycle = panel.get_by_role("button", name="Grid to battery to home", exact=True)
+    cycle.click()
+    target = {
+        "picker": picker,
+        "cycle": cycle,
+        "solar": panel.locator(".installation-diagram-solar button").first,
+        "battery": panel.locator(".installation-diagram-battery button").nth(1),
+    }[control]
+    target.focus()
+    previous = target.element_handle()
+    with page.expect_response(lambda response: response.url.endswith("/v1/prices")):
+        page.clock.fast_forward(31_000)
+    page.wait_for_function("(oldControl) => !oldControl.isConnected", arg=previous)
+    expect(target).to_be_focused()
+    expect(picker).to_have_value("1")
+    expect(cycle).to_have_attribute("aria-pressed", "true")
+
+
+def test_installation_diagram_reveals_invalid_connection_settings_before_save(app_page):
+    """Expose the invalid field and keep the draft, then save a valid value from the diagram."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 0, edit=True)
+    grid_import = page.get_by_label("Maximum grid import (kW)", exact=True)
+    grid_import.fill("")
+    diagram = page.get_by_role("tab", name="Installation diagram")
+    settings = page.get_by_role("tab", name="Settings", exact=True)
+    save = page.get_by_role("button", name="Save installation", exact=True)
+    diagram.click()
+    expect(grid_import).to_be_hidden()
+    save.click()
+    expect(settings).to_have_attribute("aria-selected", "true")
+    expect(grid_import).to_be_visible()
+    expect(grid_import).to_have_value("")
+    grid_import.fill("7")
+    diagram.click()
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert read_settings(page, url)["installation"]["import_limit_w"] == 7000
+
+
+def _configure_shared_solar_inverter(page, index, converter_id, hybrid, rating):
+    """Edit a solar converter through its own first-run wizard controls."""
+    page.locator("#installation-solar").select_option(str(index))
+    editor = page.locator("#solar-rows > fieldset").nth(index)
+    converter = editor.get_by_label("Inverter ID", exact=True)
+    if not converter.is_visible():
+        editor.get_by_text("Shared inverter settings", exact=True).click()
+    converter.fill(converter_id)
+    editor.get_by_label("Hybrid inverter with battery connection", exact=True).set_checked(hybrid)
+    editor.get_by_label("Inverter AC rating (kW)", exact=True).fill(rating)
+
+
+@pytest.mark.parametrize(
+    ("hybrid", "rating", "wires"),
+    [(False, "3", 0), (True, "4", 0), (True, "3", 2)],
+    ids=["hybrid-mismatch", "rating-mismatch", "matching-settings"],
+)
+def test_installation_diagram_reports_conflicting_solar_inverter_drafts(
+    app_page, hybrid, rating, wires
+):
+    """Match Setup's shared inverter validation in the normal first-run wizard."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "solar", 3)
+    connect(page)
+    grid(page)
+    _configure_shared_solar_inverter(page, 0, "shared", True, "3")
+    _configure_shared_solar_inverter(page, 1, " shared ", hybrid, rating)
+    _configure_shared_solar_inverter(page, 2, "independent", False, "3")
+    page.get_by_role("button", name="Connection", exact=True).click()
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.get_by_text("Conflicting inverter settings", exact=True)).to_have_count(2 - wires)
+    expect(panel.locator(".installation-diagram-converter")).to_have_count(wires // 2)
+    paths = panel.locator(".installation-diagram-solar-wire")
+    expect(paths).to_have_count(wires + 1)
+    roof = panel.locator(".installation-diagram-solar .installation-diagram-node").nth(2)
+    assert paths.last.evaluate(
+        """(path, card) => {
+        const origin = path.ownerSVGElement.getBoundingClientRect();
+        const source = card.getBoundingClientRect();
+        const start = path.getPointAtLength(0);
+        return Math.abs(origin.left + start.x - (source.left + source.right) / 2) < 1;
+    }""",
+        roof.element_handle(),
+    )
+
+
+@pytest.mark.parametrize("hybrid_first", [True, False])
+def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_page, hybrid_first):
+    """Keep the AC and DC routes distinguishable past unresolved cards on the second row."""
+    page, url = app_page
+    page.set_viewport_size({"width": 390, "height": 844})
+    _discovered_installation_devices(page, url, "solar", 4)
+    connect(page)
+    grid(page)
+    _configure_shared_solar_inverter(page, 0, "first", hybrid_first, "3")
+    _configure_shared_solar_inverter(page, 1, "second", not hybrid_first, "3")
+    _configure_shared_solar_inverter(page, 2, "conflict", True, "3")
+    _configure_shared_solar_inverter(page, 3, "conflict", False, "3")
+    page.get_by_role("button", name="Connection", exact=True).click()
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.get_by_text("Conflicting inverter settings", exact=True)).to_have_count(2)
+    paths = panel.locator(".installation-diagram-solar-wire")
+    expect(paths).to_have_count(2)
+
+    assert _solar_wires_are_distinct(paths)
+
+
+def _solar_wires_are_distinct(paths):
+    """Compare the orthogonal SVG segments from independently wired solar cards."""
+    return paths.evaluate_all(
+        """paths => {
+            const segments = path => {
+                const [start, ...commands] = path.getAttribute("d").split(" ");
+                let [x, y] = start.slice(1).split(",").map(Number);
+                return commands.map(command => {
+                    const axis = command[0];
+                    const next = Number(command.slice(1));
+                    const segment = axis === "H" ? [axis, y, x, next] : [axis, x, y, next];
+                    if (axis === "H") x = next;
+                    else y = next;
+                    return segment;
+                });
+            };
+            const routes = paths.map(segments);
+            return routes.every((route, index) => !route.some(([axis, fixed, start, end]) =>
+                routes.slice(index + 1).flat().some(([otherAxis, otherFixed, otherStart, otherEnd]) =>
+                    axis === otherAxis && Math.abs(fixed - otherFixed) < 0.5 &&
+                    Math.min(Math.max(start, end), Math.max(otherStart, otherEnd)) -
+                        Math.max(Math.min(start, end), Math.min(otherStart, otherEnd)) > 1
+                )
+            ));
+        }"""
+    )
+
+
+def test_installation_diagram_keeps_distinct_hybrid_inverter_rails(app_page):
+    """Keep distinct DC buses separate when several hybrid inverters share a side."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "solar", 5)
+    connect(page)
+    grid(page)
+    for index in range(5):
+        _configure_shared_solar_inverter(page, index, f"inverter-{index}", index < 4, "3")
+    page.get_by_role("button", name="Connection", exact=True).click()
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(panel.locator(".installation-diagram-converter")).to_have_count(4)
+    paths = panel.locator(".installation-diagram-solar-wire")
+    expect(paths).to_have_count(5)
+    assert _solar_wires_are_distinct(paths)
+    assert paths.evaluate_all(
+        """paths => paths.slice(0, 4).every(path => {
+            const length = path.getTotalLength();
+            const tip = path.getPointAtLength(length);
+            const approach = path.getPointAtLength(length - 6);
+            return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 5.9;
+        })"""
+    )
