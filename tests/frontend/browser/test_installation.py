@@ -162,7 +162,11 @@ def _configure_summary_capacities(page, url, battery_count, shared_converter):
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": "Bearer " + TOKEN}, data=metadata
     ).ok
-    connect(page)
+    if urlsplit(url).path:
+        page.reload()
+        page.get_by_role("button", name="Continue", exact=True).click()
+    else:
+        connect(page)
     grid(page)
     solar = page.locator("#solar-rows > fieldset").first
     solar.get_by_label("Panel capacity (kWp)", exact=True).fill("16.5")
@@ -2701,6 +2705,102 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     diagram.get_by_role("button", name="Battery 2 Battery storage").click()
     expect(page.locator("#installation-battery")).to_have_value("1")
     expect(diagram).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_installation_diagram_animates_positive_energy_route_flow(app_page):
+    """Animate only powered lines and follow the selected direction and source power."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    source = diagram.get_by_role("combobox", name="Source", exact=True)
+    target = diagram.get_by_role("combobox", name="Destination", exact=True)
+    watts = diagram.get_by_role("spinbutton", name="Source power (W)")
+    traces = diagram.locator(".is-flowing + .installation-diagram-flow-wire")
+    active_lines = diagram.locator("svg .is-active")
+    board = diagram.locator(".installation-diagram-board")
+
+    expect(traces).to_have_count(0)
+    source.select_option("grid")
+    target.select_option("battery-1")
+    watts.fill("0")
+    expect(active_lines).to_have_count(2)
+    expect(traces).to_have_count(0)
+
+    watts.fill("1000")
+    board.scroll_into_view_if_needed()
+    expect(traces).to_have_count(2)
+    expect(traces.first).to_have_css("animation-name", "installation-wire-flow")
+    slow = traces.evaluate_all(
+        "paths => paths.map(path => parseFloat(getComputedStyle(path).animationDuration))"
+    )
+    assert slow[0] == slow[1] > 0
+    for trace in traces.all():
+        expect(trace).to_have_css("animation-direction", "normal")
+    assert traces.evaluate_all(
+        "paths => paths.every(path => path.getAttribute('d') === "
+        "path.previousElementSibling.getAttribute('d'))"
+    )
+    initial_offset = traces.first.evaluate("path => getComputedStyle(path).strokeDashoffset")
+    page.wait_for_function(
+        """offset => {
+            const trace = document.querySelector(".is-flowing + .installation-diagram-flow-wire");
+            return trace && getComputedStyle(trace).strokeDashoffset !== offset;
+        }""",
+        arg=initial_offset,
+    )
+
+    watts.fill("4000")
+    board.scroll_into_view_if_needed()
+    expect(traces.first).to_have_css("animation-name", "installation-wire-flow")
+    fast = traces.evaluate_all(
+        "paths => paths.map(path => parseFloat(getComputedStyle(path).animationDuration))"
+    )
+    assert 0 < fast[0] == fast[1] < slow[0]
+    if not urlsplit(url).path:
+        _capture_installation_flow(page, diagram, traces.first)
+
+    watts.fill("7000")
+    expect(active_lines).to_have_count(2)
+    expect(traces).to_have_count(0)
+    watts.fill("0")
+    expect(active_lines).to_have_count(2)
+    expect(traces).to_have_count(0)
+
+    source.select_option("battery-1")
+    target.select_option("home")
+    watts.fill("1000")
+    board.scroll_into_view_if_needed()
+    expect(traces).to_have_count(2)
+    for trace in traces.all():
+        expect(trace).to_have_css("animation-direction", "reverse")
+
+    source.select_option("solar-0")
+    target.select_option("battery-1")
+    board.scroll_into_view_if_needed()
+    solar_trace = diagram.locator(".installation-diagram-solar-wire.is-flowing + path")
+    expect(solar_trace).to_have_css("animation-name", "installation-wire-flow")
+    expect(solar_trace).to_have_css("animation-direction", "normal")
+
+    source.select_option(label="No route selected")
+    expect(active_lines).to_have_count(0)
+    expect(traces).to_have_count(0)
+
+
+def _capture_installation_flow(page, diagram, trace):
+    """Keep the sticky controls outside the screenshot of the running route."""
+    captures = Path("results/ci/installation-diagram")
+    captures.mkdir(parents=True, exist_ok=True)
+    viewport = page.viewport_size
+    page.set_viewport_size({"width": viewport["width"], "height": 2100})
+    try:
+        page.evaluate("window.scrollTo(0, 0)")
+        expect(trace).to_have_css("animation-name", "installation-wire-flow")
+        diagram.screenshot(path=str(captures / f"flow-{viewport['width']}.png"))
+    finally:
+        page.set_viewport_size(viewport)
 
 
 def test_installation_diagram_uses_exact_efficiencies_and_saved_reassignment(app_page):

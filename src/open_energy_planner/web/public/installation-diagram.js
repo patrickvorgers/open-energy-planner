@@ -8,7 +8,7 @@ const dcRailInset = 6;
 const dcArrowClearance = 14;
 const junctionRise = 10;
 const branchClearance = 14;
-const directionWires = new WeakMap();
+const routeWires = new WeakMap();
 
 /** Create a diagram element with its CSS role and label or child elements. */
 function element(tag, className, ...children) {
@@ -181,9 +181,18 @@ function routeEdge({port, edge}, branches) {
     return group?.children[charging ? 0 : group.children.length - 1];
 }
 
-function showRouteEdge(edge, active, efficiency) {
+/** Keep the moving trace in sync with its solid route line, including after a redraw. */
+function showRouteWire(node, active, watts) {
+    const flowing = active && Number.isFinite(watts) && watts > 0;
+    node.classList.toggle("is-flowing", flowing);
+    const line = routeWires.get(node);
+    line?.classList.toggle("is-active", active);
+    line?.classList.toggle("is-flowing", flowing);
+}
+
+function showRouteEdge(edge, active, efficiency, watts) {
     edge.classList.toggle("is-active", active);
-    directionWires.get(edge)?.classList.toggle("is-active", active);
+    showRouteWire(edge, active, watts);
     const label = edge.firstElementChild;
     label.textContent = active
         ? efficiency === null ? label.dataset.stageTitle : `${percentage(efficiency * 100)} ${label.dataset.stageTitle}`
@@ -206,16 +215,22 @@ function highlightRouteCards(board, branches, steps, endpoints) {
 }
 
 /** Highlight selected devices, directional lines and the actual conversion efficiencies. */
-function highlightRoute(board, branches, steps, source, target) {
+function highlightRoute(board, branches, wiring, steps, source, target) {
+    const watts = steps[0]?.watts;
+    if (watts > 0) {
+        // Use the source power for every trace, approaching a fixed maximum speed.
+        board.style.setProperty("--installation-flow-duration", `${560 + 1240 / (1 + watts / 1000)}ms`);
+    } else {
+        board.style.removeProperty("--installation-flow-duration");
+    }
     for (const edge of board.querySelectorAll(".installation-diagram-edge.is-active")) showRouteEdge(edge, false);
     for (const step of steps) {
         const edge = routeEdge(step, branches);
-        if (edge) showRouteEdge(edge, true, step.efficiency);
+        if (edge) showRouteEdge(edge, true, step.efficiency, step.watts);
     }
     highlightRouteCards(board, branches, steps, steps.length ? [source, target] : []);
-    const selectedSolar = steps.length && source?.kind === "solar" ? String(source.index) : "";
-    for (const wire of board.querySelectorAll("[data-solar-index]")) {
-        wire.classList.toggle("is-active", wire.dataset.solarIndex === selectedSolar);
+    for (const {node} of wiring) {
+        showRouteWire(node, node.classList.contains("is-on-route"), watts);
     }
 }
 
@@ -260,9 +275,18 @@ function wire(svg, path, direction) {
     return line;
 }
 
+/** Overlay a trace on the same geometry without replacing the solid stroke or its arrow. */
+function bindRouteWire(svg, node, line) {
+    routeWires.set(node, line);
+    line.classList.toggle("is-flowing", node.classList.contains("is-flowing"));
+    const trace = wire(svg, line.getAttribute("d"), false);
+    trace.classList.add("installation-diagram-flow-wire");
+    trace.classList.toggle("is-return", node.classList.contains("is-return"));
+}
+
 /** Connect a source to its AC or DC endpoint using geometry relative to the board. */
 function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, dcSpacing, dcCount, dcEntries}, location, index) {
-    const {node, target, source} = location;
+    const {node, target} = location;
     const ac = target === grid;
     const start = bounds(node);
     const destination = bounds(target);
@@ -286,9 +310,9 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
         path = `M${start.center},${start.bottom} V${exit} H${rail} V${dcEntries.get(location)} H${targetX}`;
     }
     const line = wire(svg, path, true);
-    line.dataset.solarIndex = String(source.index);
     line.classList.toggle("is-active", node.classList.contains("is-on-route"));
     line.setAttribute("marker-end", "url(#installation-diagram-arrow)");
+    bindRouteWire(svg, node, line);
 }
 
 /** Declare the SVG marker shared by all directional solar lines on the board. */
@@ -318,7 +342,7 @@ function directionWire(svg, edge, bounds, junction, ac = false) {
     line.classList.add("installation-diagram-direction-wire");
     if (ac) line.classList.add("installation-diagram-ac-wire");
     line.classList.toggle("is-active", edge.classList.contains("is-active"));
-    directionWires.set(edge, line);
+    bindRouteWire(svg, edge, line);
 }
 
 /** Join converter AC ports with one trunk and route separately when cards stack. */
@@ -447,13 +471,13 @@ function solarConnections(topology, branches, grid, navigate) {
         if (!inverter) {
             const node = deviceCard(source, "Conflicting inverter settings", navigate);
             node.dataset.connection = "unresolved";
-            return {node, target: null, source};
+            return {node, target: null};
         }
         const node = deviceCard(source,
             `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
         const connectedToDc = solarStartsOnDc(source, inverter);
         node.dataset.connection = connectedToDc ? "dc" : "ac";
-        return {node, target: connectedToDc ? branches.get(inverter).node : grid, source};
+        return {node, target: connectedToDc ? branches.get(inverter).node : grid};
     });
 }
 
@@ -466,6 +490,11 @@ export class InstallationDiagram {
         this.selection = {};
         this.observer = new ResizeObserver(() => this.draw?.());
         this.observer.observe(container);
+        const board = container.querySelector(".installation-diagram-board");
+        this.visibilityObserver = new IntersectionObserver(([entry]) => {
+            board.classList.toggle("has-visible-flow", entry.isIntersecting);
+        });
+        this.visibilityObserver.observe(board);
     }
 
     /** Rebuild the diagram from current controls and the supplied saved configuration. */
@@ -498,6 +527,6 @@ export class InstallationDiagram {
                 ?.focus({preventScroll: true});
         }
         mountRouteInspector(this.container.querySelector("#installation-route"), topology, this.selection,
-            (steps, source, target) => highlightRoute(board, branchesByConverter, steps, source, target));
+            (steps, source, target) => highlightRoute(board, branchesByConverter, wiring, steps, source, target));
     }
 }

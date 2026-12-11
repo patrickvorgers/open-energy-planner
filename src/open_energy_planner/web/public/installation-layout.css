@@ -164,3 +164,20 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 }
 .installation-diagram-board > svg .installation-diagram-solar-wire.is-active { stroke:var(--oep-teal,#21836d); stroke-width:2; }
 .installation-diagram-board > svg .installation-diagram-direction-wire.is-active { stroke:var(--oep-teal,#21836d); }
+.installation-diagram-board > svg .installation-diagram-flow-wire { display:none; }
+.installation-diagram-board.has-visible-flow > svg .is-flowing + .installation-diagram-flow-wire {
+    display:inline;
+    stroke:color-mix(in srgb,var(--oep-teal,#21836d) 48%,white);
+    stroke-width:2.5;
+    stroke-dasharray:3 10;
+    stroke-linecap:round;
+    pointer-events:none;
+    animation:installation-wire-flow var(--installation-flow-duration) linear infinite;
+}
+.installation-diagram-board.has-visible-flow > svg .is-flowing + .installation-diagram-flow-wire.is-return {
+    animation-direction:reverse;
+}
+@keyframes installation-wire-flow {
+    from { stroke-dashoffset:0; }
+    to { stroke-dashoffset:-13px; }
+}
