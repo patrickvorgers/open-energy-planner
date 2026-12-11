@@ -31,7 +31,7 @@ function readRows(kind, container, selector) {
         const value = key => readValue(row, key);
         return {
             kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
-            connection: value(kind === "solar" ? "inverter_id" : "connection"),
+            connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
             hybrid: value("hybrid"),
             efficiency: ratio(value("efficiency")),
             charge: ratio(value("charge_efficiency_percent"), 100),
@@ -74,16 +74,19 @@ function addBatteries(converters, batteries, installation) {
     const savedByEntity = new Map((installation?.batteries || []).map(battery => [battery.energy_entity, battery]));
     const savedInverters = new Map((installation?.inverters || []).map(inverter => [inverter.inverter_id, inverter]));
     const unresolved = [];
+    const standalone = new Map();
     for (const battery of batteries) {
         const saved = savedByEntity.get(battery.entity);
         const key = batteryConverterKey(battery, saved, savedInverters);
-        if (battery.connection !== "standalone" && !converters.get(key)?.hybrid) {
+        const isStandalone = battery.connection === "standalone";
+        if (!isStandalone && !converters.get(key)?.hybrid) {
             unresolved.push(battery);
             continue;
         }
-        attachBattery(converters, key, battery, saved?.dc_efficiency ?? 1);
+        const target = isStandalone ? standalone : converters;
+        attachBattery(target, key, battery, saved?.dc_efficiency ?? 1);
     }
-    return unresolved;
+    return {standalone, unresolved};
 }
 
 /** Build topology from current controls and use saved configuration for meter boundaries and DC factors. */
@@ -91,8 +94,8 @@ function collectTopology(config) {
     const solar = readRows("solar", "solar-rows", "installation-solar");
     const batteries = readRows("battery", "battery-rows", "installation-battery");
     const converters = solarConverters(solar, config.solar?.sources || []);
-    const unresolved = addBatteries(converters, batteries, config.installation);
-    return {solar, converters: [...converters.values()], unresolved};
+    const {standalone, unresolved} = addBatteries(converters, batteries, config.installation);
+    return {solar, converters: [...converters.values(), ...standalone.values()], unresolved};
 }
 
 /** Create a labelled OEP device card and make it navigable when a settings callback exists. */

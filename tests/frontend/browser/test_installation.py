@@ -2682,17 +2682,8 @@ def test_installation_diagram_connects_wrapped_batteries_to_the_same_dc_bus(app_
     }""")
 
 
-def test_installation_diagram_marks_removed_draft_converter_as_unresolved(app_page):
-    """Expose the stale draft assignment without calculating a route through it."""
-    page, url = app_page
-    _configure_summary_capacities(page, url, 2, shared_converter=True)
-    installation_area(page, 1, edit=True)
-    solar = page.locator("#solar-rows > fieldset").first
-    inverter_id = solar.get_by_label("Inverter ID", exact=True)
-    if not inverter_id.is_visible():
-        solar.get_by_text("Shared inverter settings", exact=True).click()
-    inverter_id.fill("renamed-hybrid")
-    # Simulate a stale cross-area draft explicitly. Maintenance locks its area picker during edits.
+def _view_cross_area_diagram_draft(page):
+    """Render a simulated cross-area draft while maintenance locks normal area navigation."""
     area = page.get_by_role("combobox", name="Installation area", exact=True)
     expect(area).to_be_disabled()
     area.evaluate("""select => {
@@ -2700,15 +2691,57 @@ def test_installation_diagram_marks_removed_draft_converter_as_unresolved(app_pa
         select.dispatchEvent(new Event("change", {bubbles: true}));
     }""")
     page.get_by_role("tab", name="Installation diagram").click()
+
+
+def _edit_diagram_solar_inverter(page):
+    """Open the solar converter settings and return the source editor."""
+    installation_area(page, 1, edit=True)
+    solar = page.locator("#solar-rows > fieldset").first
+    inverter_id = solar.get_by_label("Inverter ID", exact=True)
+    if not inverter_id.is_visible():
+        solar.get_by_text("Shared inverter settings", exact=True).click()
+    return solar
+
+
+@pytest.mark.parametrize("renamed", [True, False], ids=["unresolved", "whitespace"])
+def test_installation_diagram_resolves_normalized_draft_converter_links(app_page, renamed):
+    """Keep links when only whitespace changes and exclude truly unresolved converter links."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    solar = _edit_diagram_solar_inverter(page)
+    inverter_id = solar.get_by_label("Inverter ID", exact=True)
+    inverter_id.fill("renamed-hybrid" if renamed else "  summary-converter  ")
+    _view_cross_area_diagram_draft(page)
     panel = page.get_by_role("tabpanel", name="Installation diagram")
-    expect(panel.locator(".installation-diagram-battery")).to_have_count(0)
-    expect(
-        panel.get_by_role("button", name="Battery 1 Converter connection unresolved")
-    ).to_be_visible()
-    expect(
-        panel.get_by_role("button", name="Battery 2 Converter connection unresolved")
-    ).to_be_visible()
-    expect(panel.get_by_text("No battery routes are configured.")).to_be_visible()
+    expect(panel.locator(".installation-diagram-battery")).to_have_count(0 if renamed else 2)
+    if renamed:
+        expect(
+            panel.get_by_role("button", name="Battery 1 Converter connection unresolved")
+        ).to_be_visible()
+        expect(
+            panel.get_by_role("button", name="Battery 2 Converter connection unresolved")
+        ).to_be_visible()
+        expect(panel.get_by_text("No battery routes are configured.")).to_be_visible()
+    else:
+        expect(
+            panel.get_by_role("button", name="Charge from hybrid PV", exact=True)
+        ).to_be_enabled()
+
+
+def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(app_page):
+    """A conflicting draft solar ID must never let a dedicated battery charge via hybrid DC."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    saved_id = read_settings(page, url)["installation"]["batteries"][0]["inverter_id"]
+    solar = _edit_diagram_solar_inverter(page)
+    solar.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    solar.get_by_label("Inverter ID", exact=True).fill(saved_id)
+    _view_cross_area_diagram_draft(page)
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    branches = panel.locator(".installation-diagram-branch")
+    expect(branches).to_have_count(2)
+    expect(branches.filter(has_text="Battery inverter")).to_contain_text("Battery 1")
+    expect(panel.get_by_role("button", name="Charge from hybrid PV", exact=True)).to_be_disabled()
 
 
 @pytest.mark.parametrize("focus_picker", [True, False], ids=["picker", "button"])
