@@ -33,12 +33,20 @@ function readRows(kind, container, selector) {
             kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
             connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
             hybrid: value("hybrid"),
+            rating: Number(value("rating")),
             efficiency: ratio(value("efficiency")),
             charge: ratio(value("charge_efficiency_percent"), 100),
             discharge: ratio(value("discharge_efficiency_percent"), 100),
             entity: value(kind === "solar" ? "entity_id" : "energy_entity"),
         };
     });
+}
+
+/** Match the converter settings that Setup compares for solar sources that share an ID. */
+function sameSolarConverter(converter, source) {
+    return converter.hybrid === source.hybrid
+        && Object.is(converter.rating, source.rating)
+        && converter.efficiency === source.efficiency;
 }
 
 /** Group draft solar rows by converter and annotate each source with its saved meter boundary. */
@@ -50,6 +58,9 @@ function solarConverters(solar, savedSources) {
         if (!converters.has(key)) converters.set(key, {...source, sources: [], batteries: []});
         converters.get(key).sources.push(source);
         source.boundary = boundaries.get(source.entity) || "ac";
+    }
+    for (const [key, converter] of converters) {
+        if (converter.sources.some(source => !sameSolarConverter(converter, source))) converters.delete(key);
     }
     return converters;
 }
@@ -415,6 +426,11 @@ function drawWires(board, svg, grid, branches, sources) {
 function solarConnections(topology, branches, grid, navigate) {
     return topology.solar.map(source => {
         const inverter = topology.converters.find(candidate => candidate.sources.includes(source));
+        if (!inverter) {
+            const node = diagramNode("solar", source.name, "Conflicting inverter settings", () => navigate(source));
+            node.dataset.connection = "unresolved";
+            return {node, target: null};
+        }
         const node = diagramNode("solar", source.name,
             `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`,
             () => navigate(source));
@@ -454,7 +470,8 @@ export class InstallationDiagram {
         if (branches.length) board.append(element("div", "installation-diagram-branches",
             ...branches.map(converter => converter.branch)));
         if (topology.unresolved.length) board.append(unresolvedBatteries(topology.unresolved, this.navigate));
-        this.draw = () => drawWires(board, svg, grid, branches, wiring);
+        const connected = wiring.filter(({target}) => target);
+        this.draw = () => drawWires(board, svg, grid, branches, connected);
         this.draw();
         updateRoute(this.container.querySelector("#installation-route"), topology, branchesByConverter, this.selection);
     }
