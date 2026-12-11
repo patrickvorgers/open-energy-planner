@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from aiohttp import web
 
 from open_energy_planner.installation.model import shared_inverter_ids
-from open_energy_planner.installation.storage import document, parse, sources
+from open_energy_planner.installation.storage import document, parse_edit, sources
 
 INSTALLATION_SETTINGS = web.AppKey("installation_settings", Callable)
 
@@ -150,8 +150,9 @@ def register(app, store, solar, live, lock, persist, snapshot, membership):
     async def preview(request):
         """Validate a prospective installation without changing forecasting or current settings."""
         try:
-            candidate = parse(await request.json())
+            body = await request.json()
             async with lock:
+                candidate = parse_edit(body, store.current)
                 validate_links(candidate)
             return web.json_response({"configuration": document(candidate)})
         except (ValueError, TypeError, KeyError, OverflowError):
@@ -165,11 +166,14 @@ def register(app, store, solar, live, lock, persist, snapshot, membership):
             raise web.HTTPConflict(text="Installation settings require Home Assistant mode")
         try:
             body = await request.json()
-            candidate = parse(body)
-            measurement = sources(candidate)
         except (ValueError, TypeError, KeyError, OverflowError):
             raise web.HTTPBadRequest(text="Invalid installation settings") from None
         async with lock:
+            try:
+                candidate = parse_edit(body, store.current)
+                measurement = sources(candidate)
+            except (ValueError, TypeError, KeyError, OverflowError):
+                raise web.HTTPBadRequest(text="Invalid installation settings") from None
             try:
                 membership.validate_membership("installation", candidate)
                 validate_links(candidate)

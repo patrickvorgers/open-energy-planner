@@ -16,6 +16,12 @@ from open_energy_planner.home_assistant.names import display_devices
 from open_energy_planner.home_assistant.solar_panels import validate_panel_settings
 from open_energy_planner.home_assistant.source_choices import SourceChoices
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
+from open_energy_planner.installation.calculation.battery_efficiency import (
+    LOOKBACK_DAYS,
+    BatteryEvidenceBinding,
+    battery_efficiency_estimates,
+    exclusive_battery_meters,
+)
 from open_energy_planner.solar.wire import validate_configuration_suggestions
 
 from ..demand.wire import parse_configuration as parse_demand
@@ -67,7 +73,7 @@ def _valid_area(area):
 
 def _validate_catalogue_header(body):
     """Validate the catalogue envelope and optional location metadata."""
-    if not isinstance(body, dict) or set(body) - {"country", "areas"} != {
+    if not isinstance(body, dict) or set(body) - {"country", "areas", "battery_history"} != {
         "entities",
         "suggestions",
         "timezone",
@@ -423,6 +429,44 @@ def _validate_energy_owned_battery(battery, hint):
         )
 
 
+def _public_catalogue(body):
+    """Keep the received metadata object unless it contains transient battery evidence."""
+    if "battery_history" not in body:
+        return body
+    metadata = body.copy()
+    del metadata["battery_history"]
+    return metadata
+
+
+def _signed_energy_sources(hints):
+    """Compare Energy authority independently of the order of its terms."""
+    return {(term["entity_id"], term["sign"]) for term in hints["terms"]}
+
+
+def _battery_evidence_bindings(hints) -> tuple[BatteryEvidenceBinding, ...]:
+    """Map validated Energy suggestion keys to the calculation input."""
+    return tuple(
+        BatteryEvidenceBinding(
+            discharge_meter=battery["energy_entity"],
+            charge_meter=battery["charge_energy_entity"],
+            soc_sensor=battery["soc_entity"],
+            capacity_kwh=battery["capacity_kwh"],
+        )
+        for battery in hints["batteries"]
+    )
+
+
+def _exclusive_evidence_bindings(hints):
+    """Keep only bindings with independently assigned charge and discharge energy."""
+    bindings = _battery_evidence_bindings(hints)
+    exclusive = exclusive_battery_meters(bindings)
+    return {
+        binding.discharge_meter: binding
+        for binding in bindings
+        if binding.discharge_meter in exclusive
+    }
+
+
 class HACatalogue:
     """Keep bounded metadata and compact setup statistics in memory, separate from forecast training evidence."""
 
@@ -435,6 +479,7 @@ class HACatalogue:
         self.requested = None
         self._refresh_started = None
         self.refresh_failed = False
+        self.battery_efficiencies = {}
         self.transfer = CatalogueTransfer()
         self.choices = SourceChoices()
 
@@ -449,10 +494,13 @@ class HACatalogue:
         hints = body["suggestions"]
         _validate_energy_hints(hints, body["timezone"])
         annual_estimate(hints["terms"], body["history"])
+        efficiencies = self._accept_battery_evidence(body, hints, now)
         validate_configuration_suggestions(
             hints.get("solar_configurations", []), hints["solar_sources"]
         )
-        self.value, self.updated = body, now
+        self.value = _public_catalogue(body)
+        self.updated = now
+        self.battery_efficiencies = efficiencies
         self.confirmed = now
         self.revision = hashlib.sha256(
             json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
@@ -460,6 +508,41 @@ class HACatalogue:
         self.requested = None
         self._refresh_started = None
         self.refresh_failed = False
+
+    def _accept_battery_evidence(self, body, hints, now):
+        """Keep estimates only while the authoritative balance and their bindings still match."""
+        if "battery_history" in body:
+            return battery_efficiency_estimates(
+                body["battery_history"],
+                _battery_evidence_bindings(hints),
+                now,
+                estimate=hints["energy_status"] == "ready",
+            )
+        if hints["energy_status"] != "ready":
+            return {}
+        if self.value is None:
+            return {}
+        previous = self.value["suggestions"]
+        if previous["energy_status"] != "ready" or _signed_energy_sources(
+            previous
+        ) != _signed_energy_sources(hints):
+            return {}
+        previous_bindings = _exclusive_evidence_bindings(previous)
+        current_bindings = _exclusive_evidence_bindings(hints)
+        return {
+            meter: summary
+            for meter, summary in self.current_battery_efficiencies(now).items()
+            if meter in current_bindings and current_bindings[meter] == previous_bindings.get(meter)
+        }
+
+    def current_battery_efficiencies(self, now):
+        """Expose only summaries whose original evidence is still within the review window."""
+        cutoff = now - timedelta(days=LOOKBACK_DAYS)
+        return {
+            meter: summary
+            for meter, summary in self.battery_efficiencies.items()
+            if datetime.fromisoformat(summary["start"]) >= cutoff
+        }
 
     def confirm(self, revision, now):
         """Confirm an unchanged published revision without relabelling its original publication time.

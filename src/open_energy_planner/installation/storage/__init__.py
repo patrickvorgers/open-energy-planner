@@ -7,6 +7,7 @@ from open_energy_planner.home_assistant.observation_wire import parse_configurat
 from open_energy_planner.installation.calibration import BatteryCalibration
 from open_energy_planner.installation.calibration import definition as calibration_definition
 from open_energy_planner.installation.model import (
+    DEFAULT_NEW_CELL_EFFICIENCY,
     Installation,
     InstalledBattery,
 )
@@ -15,7 +16,7 @@ from open_energy_planner.solar.calculation.model import SolarInverter
 ARCHIVE_HASH_LENGTH = 64
 
 
-def parse(body):
+def parse(body, *, existing_batteries=None):
     """Read only declared installation fields, rejecting unknown executable/provider configuration."""
     if not isinstance(body, dict):
         raise TypeError("Installation settings required")
@@ -27,7 +28,8 @@ def parse(body):
             raise TypeError("Invalid installation collection")
     data["inverters"] = tuple(SolarInverter(**inverter) for inverter in data.get("inverters", []))
     data["batteries"] = tuple(
-        InstalledBattery(**battery_item) for battery_item in data.get("batteries", [])
+        _parse_battery(battery_item, existing_batteries)
+        for battery_item in data.get("batteries", [])
     )
     for field in ("additional_grid_power_entities", "additional_grid_export_entities"):
         if field in data:
@@ -37,6 +39,30 @@ def parse(body):
     settings = Installation(**data)
     sources(settings)
     return settings
+
+
+def parse_edit(body, current):
+    """Use creation defaults only for new batteries and retain existing coefficients on edits."""
+    batteries = {battery.device_id: battery for battery in (current.batteries if current else ())}
+    return parse(body, existing_batteries=batteries)
+
+
+def _parse_battery(body, existing_batteries):
+    """Distinguish a setup edit or creation from a historical document decode."""
+    if existing_batteries is None:
+        return InstalledBattery(**body)
+    if not isinstance(body, dict):
+        raise TypeError("Invalid battery configuration")
+    previous = existing_batteries.get(body.get("device_id"))
+    default_charge = previous.charge_efficiency if previous else DEFAULT_NEW_CELL_EFFICIENCY
+    default_discharge = previous.discharge_efficiency if previous else DEFAULT_NEW_CELL_EFFICIENCY
+    return InstalledBattery(
+        **{
+            "charge_efficiency": default_charge,
+            "discharge_efficiency": default_discharge,
+            **body,
+        }
+    )
 
 
 def document(settings):

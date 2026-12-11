@@ -78,13 +78,27 @@ def _admit_raw_query(coordinator, entity, power_entity):
     return future
 
 
+class RecorderQueryUnavailable(RuntimeError):
+    """Report a native Recorder storage failure without exposing database details."""
+
+
+async def recorder_result(read):
+    """Translate only the native Recorder storage error at the existing adapter boundary."""
+    try:
+        return await read
+    except SQLAlchemyError:
+        raise RecorderQueryUnavailable("Recorder query unavailable") from None
+
+
 async def _await_raw_query(future):
     """A cancelled observer or elapsed timeout leaves the retained native query admitted."""
     try:
-        result = await asyncio.wait_for(asyncio.shield(future), RAW_QUERY_TIMEOUT_SECONDS)
+        result = await recorder_result(
+            asyncio.wait_for(asyncio.shield(future), RAW_QUERY_TIMEOUT_SECONDS)
+        )
     except TimeoutError:
         return None
-    except SQLAlchemyError:
+    except RecorderQueryUnavailable:
         _LOGGER.debug(
             "Raw appliance Recorder query unavailable. Retaining statistics and continuing historical scan. Retrying on the next history refresh"
         )
