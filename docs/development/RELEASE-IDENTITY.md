@@ -69,6 +69,16 @@ See the [Home Assistant 2026.11.0 Marketplace source][marketplace-source].
 Marketplace installs the integration. The app store installs the planner app.
 See the [installation guide](../users/install.md) for both routes.
 
+The [Marketplace validation workflow][marketplace-validation] runs HACS
+validation without ignored checks and runs Hassfest. For inclusion in the
+default catalog, verify both jobs on the intended release commit before
+publishing a new stable release. The catalog submission goes to
+[hacs/default][marketplace-catalog] and links to the stable release and both
+successful jobs. Users can add OEP from its GitHub link before catalog inclusion.
+
+[marketplace-validation]: https://github.com/patrickvorgers/open-energy-planner/actions/workflows/marketplace-validation.yaml
+[marketplace-catalog]: https://hacs.xyz/docs/publish/include/
+
 The supported minimum is **Home Assistant Core 2026.11.0**. Full HA tests and
 provisioning use the same pinned stable Core image and digest, currently
 **2026.12.1**. Checks that select the real HA test lane also run the existing

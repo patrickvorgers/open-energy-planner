@@ -5,9 +5,10 @@ import {renderConnectionCheck} from "./connection-check.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
-import {sourceRefresh} from "./source-refresh.js";
+import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
 import {batteryEfficiencyEditor, efficiencyPercent} from "./battery-efficiency.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
+import {showEnergySetupHelp} from "./energy-setup.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
 const $ = (id) => document.getElementById(id);
 const MAX_PANEL_NAME_LENGTH = 200;
@@ -847,9 +848,11 @@ function revealInvalidSource(area, input) {
     layout.selectDevice(selector, container);
 }
 const PRICE_STATUS_REFRESH_MS = 30000;
+const STRATEGY_RETRY_MS = 30000;
 const CENTS_PER_EURO = 100;
 const PERCENT_SCALE = 100;
 let priceTimer, priceRequestVersion = 0;
+let strategyRetryTimer;
 /** Poll price status and update the source panels without applying stale responses.
  * Clear published coverage and active rows on failed reads. Refresh related strategy
  * status and schedule the next poll after completion. Preserve editable source drafts.
@@ -943,18 +946,6 @@ function refreshSourceLabels(entities) {
         const metadata = entities.find(row => row.entity_id === label.dataset.sourceEntity);
         if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, "Sensor")} (${label.dataset.sourceEntity}): `;
     }
-}
-
-/** Report the Energy fields which must be completed in Home Assistant. */
-function missingEnergyFields(hints) {
-    const missing = [];
-    if (hints.grid_power_entities && !hints.grid_power_entities.length) missing.push("net grid power");
-    for (const battery of hints.batteries) {
-        for (const key of ["soc_entity", "power_entity", "capacity_kwh", "charge_energy_entity"]) {
-            if (Object.hasOwn(battery, "capacity_kwh") && battery[key] == null) missing.push(`${battery.energy_entity}: ${key.replaceAll("_", " ")}`);
-        }
-    }
-    return missing;
 }
 
 /** Apply the read-only grid sensor selections from the accepted Energy catalogue. */
@@ -1054,15 +1045,27 @@ async function load(refresh = false, discard = false, signal) {
         throw new Error("Installation setup requires Home Assistant mode.");
     config = nextConfig;
     installationReady = false;
-    // Explicit reloads settle both baselines before SaveBar unlocks or confirms a discard.
-    if (refresh || discard) await refreshStrategy(true, signal);
-    else refreshStrategy(false, signal);
+    await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
     applyInstallationCatalogue(config.catalogue, discard);
 }
 
+/** Settle confirmed preferences for explicit reloads without overwriting an independent draft. */
+async function refreshInstallationPreferences(refresh, discard, signal) {
+    if (!discard && (!refresh || saveState.dirty)) {
+        void refreshStrategy();
+        return;
+    }
+    // Bounded Energy recovery does not wait for, or cancel, a separate preference read.
+    const preference = refreshStrategy(true, {preserveDraft: Boolean(signal)});
+    if (!signal) await preference;
+}
+
 /** Show the confirmed editor or keep discovery retrying while the catalogue is unavailable. */
 function applyInstallationCatalogue(catalogue, discard) {
+    const energyHelp = $("energy-setup-help");
+    energyHelp.hidden = true;
+    $("reload").hidden = false;
     const waiting = waitingForCatalogue(catalogue);
     if (waiting) {
         $("connect").hidden = true;
@@ -1074,10 +1077,18 @@ function applyInstallationCatalogue(catalogue, discard) {
         );
         return;
     }
+    const energyProblem = showEnergySetupHelp(energyHelp, catalogue.data, ingressSession);
+    if (energyProblem) {
+        $("connect").hidden = true;
+        $("reload").hidden = true;
+        clearTimeout(discoveryTimer);
+        showUnavailableInstallation(energyProblem, discard);
+        return;
+    }
     loadConfirmedInstallation(catalogue, discard);
 }
 
-/** Explain why the Energy source catalogue cannot yet be used. */
+/** Explain why the Home Assistant source catalogue cannot yet be read. */
 function waitingForCatalogue(catalogue) {
     if (!catalogue.data || catalogue.stale) {
         return "Waiting for Home Assistant. Install the Open Energy Planner integration from Home Assistant Marketplace. For a standalone installation, approve the matching connection request here. Check local discovery networking if no request appears.";
@@ -1085,12 +1096,7 @@ function waitingForCatalogue(catalogue) {
     if (catalogue.refresh_pending) {
         return "Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings.";
     }
-    const energyStatus = catalogue.data.suggestions.energy_status;
-    if (energyStatus === "ready") return null;
-    if (energyStatus === "missing") {
-        return "Configure the Home Assistant Energy dashboard first: Settings > Dashboards > Energy. Add grid import and any solar, grid export and battery charge/discharge meters.";
-    }
-    return "The Home Assistant Energy dashboard is incomplete or unsupported. Check all energy meters and units, include grid export when solar or storage is present, and use a complete electricity balance (up to 16 meter channels).";
+    return null;
 }
 
 /** Hide an unusable editor while keeping the setup and strategy areas available. */
@@ -1109,14 +1115,6 @@ function loadConfirmedInstallation(catalogue, discard) {
     $("solar-rows").replaceChildren();
     $("battery-rows").replaceChildren();
     const hints = catalogue.data.suggestions;
-    const missing = missingEnergyFields(hints);
-    if (missing.length) {
-        showUnavailableInstallation(
-            `Complete Settings > Dashboards > Energy in Home Assistant: ${missing.join(": ")}: These settings are read-only here. Refresh after correcting them.`,
-            discard,
-        );
-        return;
-    }
     loadConnectionFields(catalogue, hints);
     const membershipChanged = loadDetectedDevices(hints);
     $("connect").hidden = true;
@@ -1253,6 +1251,24 @@ async function refreshInstallation(discard) {
     showStep(step);
 }
 $("reload").onclick = () => refreshInstallation(false);
+
+/** Recheck Energy while retaining independent preference drafts and showing retry feedback. */
+async function refreshEnergySetup() {
+    if (saveState.busy) return;
+    const button = $("energy-setup-refresh");
+    const progress = "Refreshing Home Assistant data…";
+    button.disabled = true;
+    saveState.begin(progress);
+    status(progress);
+    try { await load(true, false, AbortSignal.timeout(SOURCE_WAIT_MS)); }
+    catch { status("Could not refresh Home Assistant data. Try again."); }
+    finally {
+        saveState.end();
+        button.disabled = false;
+        layout.sync();
+    }
+}
+$("energy-setup-refresh").onclick = refreshEnergySetup;
 $("discard-installation").onclick = () => refreshInstallation(true);
 $("back").onclick = () => {
     if (!busy) showStep(step - 1);
@@ -1437,17 +1453,33 @@ async function initializeIngress() {
 initializeIngress();
 
 /** Load the independent preference without delaying installation rendering or reporting aborted reads. */
-async function refreshStrategy(updateChoice = false, signal) {
+async function refreshStrategy(updateChoice = false, {preserveDraft = false} = {}) {
     // A save owns its preference baseline even when pairing triggers an explicit reload.
     if (busy) return;
     if (!updateChoice && (saveState.busy || strategyPendingRequest)) return;
-    const pending = loadStrategy(updateChoice, signal);
+    const pending = loadStrategy(updateChoice, AbortSignal.timeout(SOURCE_WAIT_MS));
     const requestVersion = strategyRequestVersion;
     try { await pending; }
-    catch {
-        if (signal?.aborted || requestVersion !== strategyRequestVersion) return;
-        showStrategyReadFailure(updateChoice);
-    }
+    catch { reportStrategyReadFailure(requestVersion, updateChoice, preserveDraft); }
+}
+
+/** Leave newer reads and drafts in charge when an independent read fails. */
+function reportStrategyReadFailure(requestVersion, updateChoice, preserveDraft) {
+    if (requestVersion !== strategyRequestVersion) return;
+    const invalidateBaseline = updateChoice && (!preserveDraft || !hasEditedStrategy());
+    showStrategyReadFailure(invalidateBaseline);
+    if (requestedStrategy === null) scheduleStrategyRetry();
+}
+
+/** Recover an unavailable strategy even while price or source discovery is stalled. */
+function scheduleStrategyRetry() {
+    clearTimeout(strategyRetryTimer);
+    strategyRetryTimer = setTimeout(() => {
+        if (requestedStrategy !== null) return;
+        // A save can supersede this read while the baseline is still unavailable.
+        scheduleStrategyRetry();
+        void refreshStrategy();
+    }, STRATEGY_RETRY_MS);
 }
 
 /** Show the unavailable state and invalidate a baseline only when an explicit reload fails. */
@@ -1461,7 +1493,9 @@ function showStrategyReadFailure(updateChoice) {
     }
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
-    $("strategy-status").textContent = "Strategy settings unavailable. Retrying automatically.";
+    $("strategy-status").textContent = requestedStrategy === null
+        ? "Strategy settings unavailable. Retrying automatically."
+        : "Could not refresh the planning strategy. Your current settings and edits are retained.";
 }
 /** Synchronize saved intent only on initial load, explicit reload or successful save. */
 async function loadStrategy(updateChoice = true, signal) {
