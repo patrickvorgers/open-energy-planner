@@ -22,6 +22,7 @@ from open_energy_planner.installation.storage import document, parse_edit, sourc
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.optimization.domain import Interval
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
+from open_energy_planner.solar.wire import document as solar_document
 from open_energy_planner.solar.wire import parse_configuration as parse_solar
 from open_energy_planner.solar.wire import validate_configuration_dates
 from open_energy_planner.storage.writes import complete_write
@@ -206,7 +207,7 @@ def register(
         """Project canonical settings without reading unrelated operational state."""
         return {
             "installation": document(installation.current),
-            "solar": {**asdict(solar.store.current), "version": solar.store.current.version}
+            "solar": {**solar_document(solar.store.current), "version": solar.store.current.version}
             if solar.store.current
             else None,
             "demand": {**asdict(demand.store.current), "version": demand.store.current.version}
