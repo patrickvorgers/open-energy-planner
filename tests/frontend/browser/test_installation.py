@@ -2558,3 +2558,41 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     page.clock.fast_forward(5100)
     expect(page.locator("#strategy")).to_have_value("minimize cost")
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+
+
+@pytest.mark.parametrize("shared_converter", [True, False], ids=["shared", "separate"])
+def test_installation_diagram_follows_saved_converter_connections(app_page, shared_converter):
+    """Show the saved converter links and let a user open a specific battery editor."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter)
+    installation_area(page, 0)
+    settings = page.get_by_role("tab", name="Settings", exact=True)
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(diagram).to_be_hidden()
+    settings.focus()
+    settings.press("ArrowRight")
+    expect(diagram).to_be_visible()
+    branches = diagram.locator(".installation-diagram-branch")
+    expect(branches).to_have_count(1 if shared_converter else 3)
+    expect(diagram.get_by_role("button", name="roof")).to_be_visible()
+    expect(diagram.locator(".installation-diagram-battery")).to_have_count(2)
+    expect(diagram.locator(".installation-diagram-battery").first).to_contain_text("98.0% Charge")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    diagram.get_by_role("combobox", name="Route battery").select_option("1", timeout=5000)
+    route_button = diagram.get_by_role("button", name="Charge from hybrid PV", exact=True)
+    if shared_converter:
+        route_button.click()
+        expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("9.8 kWh")
+    else:
+        expect(route_button).to_be_disabled()
+    diagram.get_by_role("button", name="Grid to battery to home", exact=True).click()
+    expect(diagram.get_by_role("list", name="Energy at each step")).to_contain_text("8.85 kWh")
+    captures = Path("results/ci/installation-diagram")
+    captures.mkdir(parents=True, exist_ok=True)
+    viewport = page.viewport_size
+    page.set_viewport_size({"width": viewport["width"], "height": 2100})
+    diagram.screenshot(path=str(captures / f"{shared_converter}-{viewport['width']}.png"))
+    page.set_viewport_size(viewport)
+    diagram.get_by_role("button", name="Battery 2 Battery storage").click()
+    expect(page.locator("#installation-battery")).to_have_value("1")
+    expect(diagram).to_be_hidden()

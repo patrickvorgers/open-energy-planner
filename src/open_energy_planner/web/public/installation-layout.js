@@ -1,3 +1,4 @@
+import {InstallationDiagram} from "./installation-diagram.js";
 import {configuredRate, money, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {azimuthLabel} from "./solar-geometry.js";
@@ -224,6 +225,21 @@ export class InstallationLayout {
         // Capture this static field before read-only rendering can disable it.
         this.controls = new Map([[find("export"), find("export").disabled]]);
         this.config = null;
+        this.diagram = new InstallationDiagram(find("installation-diagram"), device => this.#visitDiagramDevice(device));
+        this.connectionTab = "settings";
+        for (const tab of find("installation-connection-tabs").querySelectorAll('[role="tab"]')) {
+            tab.addEventListener("click", () => this.#selectConnectionTab(tab));
+            tab.addEventListener("keydown", event => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                event.preventDefault();
+                const settings = find("installation-connection-settings-tab");
+                const diagram = find("installation-connection-diagram-tab");
+                const target = event.key === "Home" ? settings
+                    : event.key === "End" ? diagram : tab === settings ? diagram : settings;
+                this.#selectConnectionTab(target);
+                target.focus();
+            });
+        }
         bindSettingsActions();
         find("installation-area").onchange = event => this.select(Number(event.target.value));
         for (const button of document.querySelectorAll("[data-review-area]")) button.onclick = () => this.select(Number(button.dataset.reviewArea));
@@ -232,6 +248,7 @@ export class InstallationLayout {
         find("installation-sources-shortcut").onclick = () => this.select(5);
         find("edit-installation").onclick = () => {
             this.editing = true;
+            if (this.area === 0) this.connectionTab = "settings";
             this.sync();
             const control = document.querySelector(`[data-step="${this.area}"] input:not(:disabled), [data-step="${this.area}"] select:not(:disabled)`);
             control?.focus({preventScroll: this.area === 5});
@@ -493,6 +510,59 @@ export class InstallationLayout {
         });
     }
 
+    /** Follow a device link through the same local setup navigation as the area and device selectors. */
+    #visitDiagramDevice(device) {
+        if (this.saveState.busy) return;
+        const solar = device.kind === "solar";
+        this.select(solar ? 1 : 2);
+        const selector = solar ? "installation-solar" : "installation-battery";
+        const container = solar ? "solar-rows" : "battery-rows";
+        find(selector).value = String(device.index);
+        this.selectDevice(selector, container);
+        const focus = this.editing ? find(selector) : find("installation-summary-content").querySelector("h2");
+        if (focus?.tagName === "H2") focus.tabIndex = -1;
+        focus?.focus();
+    }
+
+    /** Switch views while leaving the existing setup draft and SaveBar in place. */
+    #selectConnectionTab(button) {
+        this.connectionTab = button.id === "installation-connection-diagram-tab" ? "diagram" : "settings";
+        this.sync();
+    }
+
+    /** Keep the instrument panel visible only on the Connection and household diagram tab. */
+    #renderDiagram() {
+        const tabs = find("installation-connection-tabs");
+        const settingsTab = find("installation-connection-settings-tab");
+        const diagramTab = find("installation-connection-diagram-tab");
+        const editor = find("installation-connection-editor");
+        const summary = find("installation-summary");
+        const diagram = find("installation-diagram");
+        tabs.hidden = !this.ready || this.area !== 0;
+        const showDiagram = !tabs.hidden && this.connectionTab === "diagram";
+        const settings = this.editing ? editor : summary;
+        settingsTab.setAttribute("aria-controls", settings.id);
+        for (const [tab, active] of [[settingsTab, !showDiagram], [diagramTab, showDiagram]]) {
+            tab.setAttribute("aria-selected", String(active));
+            tab.tabIndex = active ? 0 : -1;
+        }
+        for (const panel of [editor, summary]) {
+            if (!tabs.hidden && panel === settings) {
+                panel.setAttribute("role", "tabpanel");
+                panel.setAttribute("aria-labelledby", settingsTab.id);
+            } else {
+                panel.removeAttribute("role");
+                panel.removeAttribute("aria-labelledby");
+            }
+        }
+        diagram.hidden = !showDiagram;
+        if (!showDiagram) return;
+        editor.hidden = true;
+        summary.hidden = true;
+        find("installation-diagram-draft").hidden = !this.editing;
+        this.diagram.render(this.config);
+    }
+
     /** Render a text-only summary of the selected saved editor. Unknown numeric values stay unknown. */
     summary() {
         const exportLimit = find("export").value;
@@ -503,6 +573,7 @@ export class InstallationLayout {
         const summary = find("installation-summary-content");
         const visible = this.ready && !this.editing && physicalAreas.includes(this.area);
         panel.hidden = !visible;
+        this.#renderDiagram();
         if (!visible) return;
         summary.replaceChildren();
         const tag = document.createElement("span"), heading = document.createElement("h2"), list = document.createElement("dl");

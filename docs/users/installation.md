@@ -58,6 +58,12 @@ OEP can estimate annual household use from a common complete history period. A s
 
 *The limits describe the connection. The annual consumption figure describes household scale. They have different units and purposes. All displayed values are synthetic examples.*
 
+### Installation diagram
+
+Under **Connection and household**, open **Installation diagram** to see the shared AC bus, the configured solar sources and the inverter connections. Batteries are grouped under their own inverter. Arrows show the supported direction and configured efficiency. Charge and discharge at the battery show the effective DC efficiency, including the DC connection setting.
+
+Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. Use **Inspect an energy route** to choose a battery and follow a 10 kWh example through the configured efficiencies. Direct hybrid PV charging appears only for batteries with a local solar source. The example uses configured values.
+
 ## Solar production
 
 Review every detected solar source. Confirm its physical properties and inverter relationship rather than treating a production meter as a complete panel model. OEP needs the correct production boundary and the properties required by the selected forecast route.

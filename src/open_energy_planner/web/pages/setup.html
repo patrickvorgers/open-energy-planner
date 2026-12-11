@@ -46,7 +46,17 @@
 <div class="settings-actions"><button type="button" id="installation-return" class="secondary" hidden>Back to setup</button><button type="button" id="edit-installation" class="secondary">Edit installation</button>
 <div id="installation-save-bar"><span id="installation-save-state"></span><button id="save" type="button" form="wizard">Save installation</button><button id="discard-installation" type="button" form="wizard" class="secondary">Cancel</button></div></div></section>
 <div class="settings-layout"><div>
+<div id="installation-connection-tabs" class="section-tabs" role="tablist" aria-label="Connection and household" hidden>
+    <button id="installation-connection-settings-tab" type="button" role="tab" aria-selected="true" aria-controls="installation-summary">Settings</button>
+    <button id="installation-connection-diagram-tab" type="button" role="tab" aria-selected="false" aria-controls="installation-diagram" tabindex="-1">Installation diagram</button>
+</div>
 <section id="installation-summary" class="chart-card" hidden><div id="installation-device-toolbar"></div><div id="installation-summary-content"></div></section>
+<section id="installation-diagram" class="chart-card" role="tabpanel" aria-labelledby="installation-connection-diagram-tab" hidden>
+    <h2 id="installation-diagram-heading">Installation diagram</h2>
+    <p id="installation-diagram-draft" class="installation-note" hidden>Installation draft</p>
+    <div class="installation-diagram-board"></div>
+    <div id="installation-route"></div>
+</section>
 <form id="wizard" class="panel-stack" hidden>
 <section class="installation-editor chart-card" data-step="-1"><span class="settings-tag" id="ha-installation-state">Home Assistant</span><h2>Home Assistant</h2><p>The Energy dashboard provides your meters, source membership, battery capacity, power direction and timezone.</p><dl id="ha-installation-facts" class="settings-summary"></dl><p id="ha-installation-summary" class="installation-note"></p>
             <p id="pairing-read-status" role="status" hidden></p>
@@ -62,7 +72,7 @@
 <header><div><h2 id="connection-check-heading">Home Assistant connection check</h2><p class="muted">Reads meters, current targets and measured feedback. Sends no commands.</p></div><button id="run-connection-check" type="button">Run connection check</button></header>
 <p id="connection-check-status" role="status"></p><div id="connection-check-rows"></div>
 </section>
-<section class="installation-editor chart-card" data-step="0"><h2>Connection and household</h2>
+<section id="installation-connection-editor" class="installation-editor chart-card" data-step="0"><h2>Connection and household</h2>
 <p>Confirm the physical connection limits. Energy sources and direction come from Home Assistant.</p>
 <div class="settings-fields">
 <label>Maximum grid import (kW)<input id="import" aria-label="Maximum grid import (kW)" aria-describedby="import-help" type="number" min="0" max="10000" step="any" required><small id="import-help">Maximum total connection import in kW, from your installation documentation, not current consumption.</small></label>

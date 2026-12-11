@@ -1,0 +1,296 @@
+import {percentage} from "./display.js";
+
+const svgNamespace = "http://www.w3.org/2000/svg";
+const formatting = {charge: "Charge", discharge: "Discharge"};
+
+function element(tag, className, ...children) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.append(...children);
+    return node;
+}
+
+function readValue(row, key) {
+    const control = row.querySelector(`[data-key="${key}"]`);
+    return control?.type === "checkbox" ? control.checked : control?.value;
+}
+
+function ratio(value, scale = 1) {
+    if (value == null || value === "") return null;
+    const number = Number(value) / scale;
+    return number > 0 && number <= 1 ? number : null;
+}
+
+function readRows(kind, container, selector) {
+    const choices = document.getElementById(selector).options;
+    return [...document.getElementById(container).children].map((row, index) => {
+        const value = key => readValue(row, key);
+        return {
+            kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
+            connection: value(kind === "solar" ? "inverter_id" : "connection"),
+            hybrid: value("hybrid"),
+            efficiency: ratio(value("efficiency")),
+            charge: ratio(value("charge_efficiency_percent"), 100),
+            discharge: ratio(value("discharge_efficiency_percent"), 100),
+            entity: value(kind === "solar" ? "entity_id" : "energy_entity"),
+        };
+    });
+}
+
+function collectTopology(config) {
+    const solar = readRows("solar", "solar-rows", "installation-solar");
+    const batteries = readRows("battery", "battery-rows", "installation-battery");
+    const converters = new Map();
+    for (const source of solar) {
+        const key = source.connection || source;
+        if (!converters.has(key)) converters.set(key, {...source, sources: [], batteries: []});
+        converters.get(key).sources.push(source);
+        const saved = config.solar?.sources?.find(item => item.entity_id === source.entity);
+        source.boundary = saved?.measurement_boundary || "ac";
+    }
+    for (const battery of batteries) {
+        const saved = config.installation?.batteries?.find(item => item.energy_entity === battery.entity);
+        const dcEfficiency = saved?.dc_efficiency ?? 1;
+        if (battery.charge !== null) battery.charge *= dcEfficiency;
+        if (battery.discharge !== null) battery.discharge *= dcEfficiency;
+        const key = battery.connection === "standalone" ? (saved?.inverter_id || battery) : battery.connection || battery;
+        if (!converters.has(key)) converters.set(key, {...battery, connection: null, sources: [], batteries: []});
+        converters.get(key).batteries.push(battery);
+    }
+    return {solar, converters: [...converters.values()]};
+}
+
+function diagramNode(icon, title, detail, visit = null) {
+    const picture = document.createElement("img");
+    picture.src = new URL(`icons/${icon}.svg`, import.meta.url).href;
+    picture.alt = "";
+    const text = element("span", "installation-diagram-label",
+        element("strong", "", title), element("small", "", detail));
+    const node = element(visit ? "button" : "div", "installation-diagram-node", picture, text);
+    if (visit) {
+        node.classList.add("secondary");
+        node.type = "button";
+        node.addEventListener("click", visit);
+    }
+    return node;
+}
+
+function efficiencyEdge(value, title, reverse) {
+    return element("div", `installation-diagram-edge${reverse ? " is-return" : ""}`,
+        element("span", "", value === null ? title : `${percentage(value * 100)} ${title}`));
+}
+
+function doubleEdge(charge, discharge, labels = formatting) {
+    return element("div", "installation-diagram-edges",
+        efficiencyEdge(charge, labels.charge, false), efficiencyEdge(discharge, labels.discharge, true));
+}
+
+const scenarios = [
+    ["grid", "Charge from grid"],
+    ["solar", "Charge from hybrid PV"],
+    ["acSolar", "Charge from AC solar"],
+    ["discharge", "Discharge to home"],
+    ["cycle", "Grid to battery to home"],
+];
+
+
+function routeSteps(name, converter, battery) {
+    const toDc = ["Inverter DC bus", converter.efficiency];
+    const toAc = ["Home AC", converter.efficiency];
+    const charge = ["Stored in battery", battery.charge];
+    const discharge = ["Inverter DC bus", battery.discharge];
+    if (name === "solar") return [["Available on DC bus", 1], charge];
+    if (name === "discharge") return [["Stored in battery", 1], discharge, toAc];
+    if (name === "cycle") return [["Grid AC", 1], toDc, charge, discharge, toAc];
+    return [[name === "acSolar" ? "Solar AC output" : "Grid AC", 1], toDc, charge];
+}
+
+function routeAvailable(name, converter, topology) {
+    if (name === "solar") return converter.hybrid && converter.sources.length > 0;
+    if (name === "acSolar") return topology.converters.some(candidate => candidate !== converter && candidate.sources.length > 0);
+    return true;
+}
+
+function routeResult(result, name, converter, battery) {
+    let energy = 10;
+    const steps = routeSteps(name, converter, battery).map(([label, efficiency], index) => {
+        energy = energy === null || efficiency === null ? null : energy * efficiency;
+        return element("li", "installation-route-step",
+            element("small", "", label),
+            element("strong", "", energy === null ? "Unavailable" : `${energy.toLocaleString(undefined, {maximumFractionDigits:2})} kWh`),
+            element("small", "", index === 0 ? "Starting point" : percentage(efficiency === null ? null : 100 * efficiency)));
+    });
+    const text = name === "solar"
+        ? "The example starts on the inverter DC bus after solar input conversion."
+        : "This example uses the configured efficiencies and assumes that 10 kWh can enter the selected route.";
+    const list = element("ol", "installation-route-steps", ...steps);
+    list.setAttribute("aria-label", "Energy at each step");
+    result.replaceChildren(list, element("p", "installation-note", text));
+}
+
+function highlightRoute(name, converter, battery, branches, topology) {
+    branches.forEach(({branch, ac, batteryEdges}, index) => {
+        const selected = topology.converters[index] === converter;
+        ac.children[0]?.classList.toggle("is-active", selected && ["grid", "acSolar", "cycle"].includes(name));
+        ac.children[1]?.classList.toggle("is-active", selected && ["discharge", "cycle"].includes(name));
+        branch.classList.toggle("installation-route-active", selected);
+        batteryEdges.forEach((edges, item) => {
+            const matching = selected && converter.batteries[item] === battery;
+            edges.children[0].classList.toggle("is-active", matching && name !== "discharge");
+            edges.children[1].classList.toggle("is-active", matching && ["discharge", "cycle"].includes(name));
+        });
+    });
+}
+
+function updateRoute(container, topology, branches, selection) {
+    const options = topology.converters.flatMap(converter => converter.batteries.map(battery => ({battery, converter})));
+    const heading = element("h3", "", "Inspect an energy route");
+    if (!options.length) {
+        container.replaceChildren(heading, element("p", "installation-note", "No battery routes are configured."));
+        return;
+    }
+    const picker = element("select", "");
+    picker.setAttribute("data-view-control", "");
+    picker.id = "installation-route-battery";
+    picker.append(...options.map(({battery}) => {
+        const option = element("option", "", battery.name);
+        option.value = String(battery.index);
+        return option;
+    }));
+    picker.value = options.some(({battery}) => String(battery.index) === selection.battery) ? selection.battery : picker.options[0].value;
+    const result = element("div", "installation-route-result");
+    result.setAttribute("aria-live", "polite");
+    const controls = element("div", "installation-route-buttons");
+    const buttons = scenarios.map(([name, label]) => {
+        const button = element("button", "secondary", label);
+        button.type = "button";
+        button.addEventListener("click", () => { selection.route = name; show(); });
+        controls.append(button);
+        return button;
+    });
+    const show = () => {
+        selection.battery = picker.value;
+        const {battery, converter} = options.find(option => String(option.battery.index) === picker.value);
+        if (!routeAvailable(selection.route, converter, topology)) selection.route = "grid";
+        scenarios.forEach(([name], index) => {
+            buttons[index].disabled = !routeAvailable(name, converter, topology);
+            buttons[index].setAttribute("aria-pressed", String(selection.route === name));
+        });
+        routeResult(result, selection.route, converter, battery);
+        highlightRoute(selection.route, converter, battery, branches, topology);
+    };
+    picker.addEventListener("input", event => event.stopPropagation());
+    picker.addEventListener("change", event => { event.stopPropagation(); show(); });
+    const label = element("label", "", "Route battery");
+    label.htmlFor = picker.id;
+    label.hidden = options.length === 1;
+    picker.hidden = label.hidden;
+    container.replaceChildren(heading, label, picker, controls, result);
+    show();
+}
+
+function converterBranch(converter, navigate) {
+    const bidirectional = converter.batteries.length > 0;
+    const ac = bidirectional
+        ? doubleEdge(converter.efficiency, converter.efficiency, {charge:"AC to DC", discharge:"DC to AC"})
+        : element("div", "installation-diagram-edges",
+            efficiencyEdge(converter.efficiency, "DC to AC", true));
+    const identity = converter.connection && !/^solar_[0-9a-f]{24,}$/.test(converter.connection)
+        ? converter.connection : bidirectional ? "Battery inverter" : "Solar inverter";
+    const detail = converter.hybrid ? "Hybrid inverter: DC bus" : bidirectional ? "Battery inverter: DC bus" : "Solar inverter";
+    const node = diagramNode("inverter", identity, detail);
+    node.classList.add("installation-diagram-converter");
+    const branch = element("div", "installation-diagram-branch", ac, node);
+    const batteryEdges = [];
+    if (bidirectional) {
+        const batteries = converter.batteries.map(battery => {
+            const edges = doubleEdge(battery.charge, battery.discharge);
+            batteryEdges.push(edges);
+            return element("div", "installation-diagram-battery", edges,
+                diagramNode("battery", battery.name, "Battery storage", () => navigate(battery)));
+        });
+        branch.append(element("div", "installation-diagram-batteries", ...batteries));
+    }
+    return {branch, ac, node, batteryEdges};
+}
+
+function wire(svg, path, direction) {
+    const line = document.createElementNS(svgNamespace, "path");
+    line.setAttribute("d", path);
+    if (direction) line.setAttribute("class", "installation-diagram-solar-wire");
+    svg.append(line);
+}
+
+function drawWires(board, svg, grid, branches, sources) {
+    svg.replaceChildren();
+    const boardRect = board.getBoundingClientRect();
+    const bounds = node => {
+        const rect = node.getBoundingClientRect();
+        return {
+            center: (rect.left + rect.right) / 2 - boardRect.left,
+            left: rect.left - boardRect.left, right: rect.right - boardRect.left,
+            top: rect.top - boardRect.top, bottom: rect.bottom - boardRect.top,
+        };
+    };
+    const gridBox = bounds(grid);
+    branches.forEach(({ac}, index) => {
+        const entry = bounds(ac);
+        const row = entry.top - 10;
+        const firstRow = entry.top === bounds(branches[0].ac).top;
+        const trunk = firstRow ? gridBox.center : boardRect.width - 4;
+        if (index === 0 || !firstRow) {
+            wire(svg, `M${gridBox.right},${gridBox.bottom - 8} H${trunk} V${row}`, false);
+        }
+        for (const edge of ac.children) {
+            const port = bounds(edge).center;
+            wire(svg, `M${trunk},${row} H${port} V${entry.top}`, false);
+        }
+    });
+    sources.forEach(({node, converter}, index) => {
+        const start = bounds(node);
+        const target = bounds(converter.node);
+        const gutter = 3 + index % 4 * 3;
+        const bend = start.bottom + 5;
+        wire(svg, `M${start.center},${start.bottom} V${bend} H${gutter} V${target.top + 16} H${target.left}`, true);
+    });
+}
+
+/** Read the same draft controls as the editor. The diagram does not own or persist a second topology. */
+export class InstallationDiagram {
+    constructor(container, navigate) {
+        this.container = container;
+        this.navigate = navigate;
+        this.selection = {battery:"", route:"grid"};
+        this.observer = new ResizeObserver(() => this.draw?.());
+        this.observer.observe(container);
+    }
+
+    render(config) {
+        if (this.container.hidden) return;
+        const board = this.container.querySelector(".installation-diagram-board");
+        const topology = collectTopology(config);
+        const svg = document.createElementNS(svgNamespace, "svg");
+        svg.setAttribute("aria-hidden", "true");
+        const grid = diagramNode("home", "Shared AC bus", "Home and grid");
+        grid.classList.add("installation-diagram-grid");
+        const branches = topology.converters.map(converter => converterBranch(converter, this.navigate));
+        const wiring = [];
+        const solar = topology.solar.map(source => {
+            const index = topology.converters.findIndex(converter => converter.sources.includes(source));
+            const inverter = topology.converters[index];
+            const node = diagramNode("solar", source.name,
+                `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`,
+                () => this.navigate(source));
+            wiring.push({node, converter: branches[index]});
+            return node;
+        });
+        board.replaceChildren(svg);
+        if (solar.length) board.append(element("div", "installation-diagram-solar", ...solar));
+        board.append(grid);
+        if (branches.length) board.append(element("div", "installation-diagram-branches",
+            ...branches.map(converter => converter.branch)));
+        this.draw = () => drawWires(board, svg, grid, branches, wiring);
+        this.draw();
+        updateRoute(this.container.querySelector("#installation-route"), topology, branches, this.selection);
+    }
+}
