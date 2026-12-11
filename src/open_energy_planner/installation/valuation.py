@@ -183,15 +183,12 @@ def _discharge_opportunities(problem, samples):
         for unit in problem.batteries:
             battery = unit.battery
             inverter = inverters[unit.inverter_id]
-            dc_available = (
-                battery.discharge_limit_w * step.duration_h / WATTS_PER_KW * unit.dc_efficiency
-            )
-            conversion = inverter.efficiency
-            if inverter.discharge_stages and dc_available:
-                conversion = inverter.ac_output(dc_available, step.duration_h) / dc_available
-            efficiency = battery.discharge_efficiency * unit.dc_efficiency * conversion
-            rate = price * efficiency - battery.wear_cost_per_kwh
-            amount = limits[unit.device_id] * share / efficiency
+            allocated_ac = limits[unit.device_id] * share
+            if allocated_ac <= 0:
+                continue
+            converted_dc = inverter.dc_energy(allocated_ac, step.duration_h, charging=False)
+            amount = converted_dc / (battery.discharge_efficiency * unit.dc_efficiency)
+            rate = price * allocated_ac / amount - battery.wear_cost_per_kwh
             if rate > MIN_POSITIVE_VALUE_OR_VOLUME and amount > MIN_POSITIVE_VALUE_OR_VOLUME:
                 opportunities[unit.device_id].append((amount, rate))
     return opportunities

@@ -1,3 +1,5 @@
+import {converterOutput} from "./inverter-conversion.js";
+
 /** List source and destination ports while retaining the configured AC and DC boundaries. */
 export function energyPorts(topology) {
     const grid = {id:"grid", name:"Grid", kind:"ac"};
@@ -18,33 +20,6 @@ export function portBoundary(port) {
 
 function solarStartsOnDc(port) {
     return port.kind === "solar" && (port.converter.hybrid || port.boundary === "dc");
-}
-
-function conversionPoints(converter, charging) {
-    const stages = charging ? converter.chargeStages : converter.dischargeStages;
-    if (!stages || !(converter.ratingWatts > 0)) return null;
-    const samples = stages.length ? stages : [{power_w:converter.ratingWatts, efficiency:converter.efficiency}];
-    if (samples.length > 12 || Math.abs(samples.at(-1).power_w - converter.ratingWatts) > 0.0001) return null;
-    const points = [[0, 0]];
-    for (const {power_w, efficiency} of samples) {
-        if (!(efficiency >= 0.5 && efficiency <= 1)) return null;
-        const dcWatts = charging ? power_w * efficiency : power_w / efficiency;
-        const [input, output] = charging ? [power_w, dcWatts] : [dcWatts, power_w];
-        const [previousInput, previousOutput] = points.at(-1);
-        if (input <= previousInput || output <= previousOutput) return null;
-        points.push([input, output]);
-    }
-    return points;
-}
-
-function converterOutput(converter, watts, charging) {
-    const points = conversionPoints(converter, charging);
-    if (!points) return null;
-    const index = points.findIndex(([bound], position) => position && watts <= bound);
-    if (index < 0) return null;
-    const [lowerInput, lowerOutput] = points[index - 1];
-    const [upperInput, upperOutput] = points[index];
-    return lowerOutput + (watts - lowerInput) * (upperOutput - lowerOutput) / (upperInput - lowerInput);
 }
 
 function addTransfer(steps, label, calculate, port, edge) {

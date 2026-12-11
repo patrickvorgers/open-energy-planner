@@ -548,3 +548,25 @@ def test_future_price_selection_changes_input_version_even_when_cached_values_do
     assert before.problem.terminal_valuations[0].rate == pytest.approx(0.4)
     assert after.problem.terminal_valuations[0].rate == pytest.approx(0.5)
     assert before.price_version != after.price_version
+
+
+def test_inverter_rating_limits_volume_without_diluting_terminal_value():
+    """A lossless 1 kW inverter can serve 1 kWh of demand even with a 10 kW battery."""
+    inputs = problem(prices=(1,), loads=(1,), pv=(0,), initial=1)
+    unit = inputs.batteries[0]
+    inputs = replace(
+        inputs,
+        batteries=(
+            replace(unit, battery=replace(unit.battery, capacity_kwh=10, discharge_limit_w=10000)),
+        ),
+    )
+    staged = replace(
+        inputs,
+        inverters=(
+            replace(inputs.inverters[0], discharge_stages=({"power_w": 1000, "efficiency": 1},)),
+        ),
+    )
+    for candidate in (inputs, staged):
+        (curve,) = derive(candidate)
+        assert curve.usable_kwh == pytest.approx(1)
+        assert curve.rate == pytest.approx(1)

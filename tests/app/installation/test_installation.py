@@ -671,3 +671,17 @@ def test_soc_endpoint_limits_command_when_interval_crosses_threshold(
     battery_flow = result.plan.flows[0].batteries[0]
     assert battery_flow.end_kwh == pytest.approx(expected_end)
     assert getattr(battery_flow, f"{direction}_kwh") == pytest.approx(limit / 1000)
+
+
+@pytest.mark.planner_scenario
+def test_natural_clipping_accepts_fractional_soc_setting_in_whole_watts():
+    """A 150.5 W setting permits 150 W while the fully loaded inverter exports 1 kWh."""
+    inputs = problem(prices=(0,), loads=(0,), pv=(2,), initial=0.8)
+    unit = replace(inputs.batteries[0], charge_soc_limits=({"soc_percent": 60, "power_w": 150.5},))
+    inputs = replace(inputs, batteries=(unit,), grid_export_limit_w=1000)
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_export == pytest.approx(1)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.15)
+    assert flow.solar[0].used_kwh == pytest.approx(1.15)

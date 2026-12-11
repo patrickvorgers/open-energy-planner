@@ -89,7 +89,7 @@ def test_efficiency_review_and_manual_override(app_page):
     stages = editor.locator("details").filter(has_text="AC conversion stages")
     limits = editor.locator("details").filter(has_text="Power limits by state of charge")
     stages.locator("summary").click()
-    stages.get_by_label("Charge", exact=True).fill("1000: 85\n3000: 96")
+    stages.get_by_label("Charge", exact=True).fill("1000: 50.004000000000004\n3000: 96")
     stages.get_by_label("Discharge", exact=True).fill("1000: 88\n3000: 95")
     limits.locator("summary").click()
     limits.get_by_label("Charge", exact=True).fill("90: 1500\n98: 1000")
@@ -101,7 +101,7 @@ def test_efficiency_review_and_manual_override(app_page):
         item for item in installation["inverters"] if item["inverter_id"] == saved["inverter_id"]
     )
     assert inverter["charge_stages"] == [
-        {"power_w": 1000, "efficiency": 0.85},
+        {"power_w": 1000, "efficiency": 0.50004},
         {"power_w": 3000, "efficiency": 0.96},
     ]
     assert inverter["discharge_stages"] == [
@@ -169,12 +169,16 @@ def test_efficiency_review_and_manual_override(app_page):
     expect(discharge).to_have_value("0.00015")
     stages.locator("summary").click()
     limits.locator("summary").click()
-    expect(stages.get_by_label("Charge", exact=True)).to_have_value("1000: 85\n3000: 96")
+    expect(stages.get_by_label("Charge", exact=True)).to_have_value("1000: 50.004\n3000: 96")
     expect(stages.get_by_label("Discharge", exact=True)).to_have_value("1000: 88\n3000: 95")
     expect(limits.get_by_label("Charge", exact=True)).to_have_value("90: 1500\n98: 1000")
     expect(limits.get_by_label("Discharge", exact=True)).to_have_value("10: 250\n15: 500")
     discharge.focus()
     expect(discharge).to_have_value("0.00015")
+    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
 
 
 def test_refresh_updates_the_estimate_on_the_other_battery(app_page):

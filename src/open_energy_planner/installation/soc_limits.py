@@ -1,6 +1,7 @@
 """Translate state-of-charge limits into directional terminal power bands."""
 
 from dataclasses import dataclass
+from math import floor
 
 from open_energy_planner.core.units import FULL_SOC_PERCENT
 from open_energy_planner.solar.calculation.model import number
@@ -38,18 +39,18 @@ def normalize_soc_limits(values, maximum_w, *, charging):
 
 
 def power_bands(limits, capacity_kwh, maximum_w, *, charging):
-    """Express tightening bands in stored energy for charge, and depleted energy for discharge."""
+    """Translate SoC thresholds to stored or depleted kWh and executable whole watts."""
     thresholds = (
         [(point.soc_percent, point.power_w) for point in limits]
         if charging
         else [(FULL_SOC_PERCENT - point.soc_percent, point.power_w) for point in reversed(limits)]
     )
-    start, cap = 0.0, maximum_w
+    start, cap = 0.0, floor(maximum_w)
     bands = []
     for threshold, tightened in thresholds:
         boundary = threshold * capacity_kwh / FULL_SOC_PERCENT
         bands.append((start, boundary, cap))
-        start, cap = boundary, tightened
+        start, cap = boundary, floor(tightened)
     return (*bands, (start, capacity_kwh, cap))
 
 
@@ -59,4 +60,21 @@ def applicable_power_caps(bands, directional_kwh, tolerance):
         watts
         for start, end, watts in bands
         if start - tolerance <= directional_kwh <= end + tolerance
+    )
+
+
+def direction_caps(unit, end_kwh, tolerance, *, charging):
+    """Select the band at the directional end of the battery interval."""
+    energy = end_kwh if charging else unit.battery.capacity_kwh - end_kwh
+    return applicable_power_caps(unit.soc_bands(charging=charging), energy, tolerance)
+
+
+def soc_command_allowed(unit, power_w, end_kwh, tolerance):
+    """Check a signed whole-watt command against its configured directional SoC limit."""
+    if not power_w:
+        return True
+    charging = power_w < 0
+    limits = unit.charge_soc_limits if charging else unit.discharge_soc_limits
+    return not limits or abs(power_w) <= max(
+        direction_caps(unit, end_kwh, tolerance, charging=charging), default=0
     )

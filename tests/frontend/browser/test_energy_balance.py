@@ -853,3 +853,32 @@ def _assert_split_quarter_prices(page, start, title):
     # Arrow navigation advances to the next quarter rather than the 00:05 tariff boundary.
     prices.press("ArrowRight")
     expect(page.locator("#inspect-time")).to_have_value("2")
+
+
+def test_archived_power_stages_use_actual_ac_exchange_and_interval_duration(app_page):
+    """Retain every bar and account for distinct directional losses on the saved curves."""
+    page, url = app_page
+    plan = physical_plan()
+    converter = plan["input_snapshot"]["problem"]["inverters"][0]
+    converter.update(
+        ac_limit_w=8000,
+        charge_stages=[{"power_w": 2000, "efficiency": 0.75}, {"power_w": 8000, "efficiency": 0.9}],
+        discharge_stages=[
+            {"power_w": 6400, "efficiency": 0.8},
+            {"power_w": 8000, "efficiency": 0.85},
+        ],
+    )
+    first, second, third = plan["expected_flows"]
+    first["inverters"][0]["export_kwh"] = 1.6
+    first["grid_export"] = 0.6
+    second["inverters"][0]["export_kwh"] = 1.28
+    second["grid_import"] = 0.72
+    third["batteries"][0].update(charge_kwh=1.2, end_kwh=6.52 - 2 / 0.9 + 1.14)
+    original = deepcopy(plan)
+    for group in balances(page, url, plan):
+        assert group["missing"] == 0
+        losses = next(series for series in group["series"] if series["name"] == "Conversion losses")
+        assert [point["value"] for point in losses["intervals"]] == pytest.approx(
+            [-3.2, -0.72, -0.8]
+        )
+    assert plan == original

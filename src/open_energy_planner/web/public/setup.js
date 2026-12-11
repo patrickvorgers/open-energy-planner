@@ -539,11 +539,16 @@ function addBatteryConverterFields(node, inverterId, own) {
         own.efficiency ?? 0.96,
         { type: "number", min: "0.5", max: "1" },
     );
-    const stages = addPowerStages(node, own, "inverter");
+    addPowerStages(node, own, "inverter");
     const connection = node.querySelector('[data-key="connection"]');
-    const syncVisibility = () => { stages.hidden = connection.value !== "standalone"; };
-    connection.addEventListener("change", syncVisibility);
-    syncVisibility();
+    connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
+    syncBatteryConverterStages(node, connection);
+}
+
+/** Show standalone stage settings on either manual selection or a rebuilt hybrid list. */
+function syncBatteryConverterStages(node, connection) {
+    node.querySelector('[data-key="charge_stages"]').closest("details").hidden =
+        connection.value !== "standalone";
 }
 
 /** Scope the estimate to the exact Energy meters currently selected in this draft. */
@@ -790,6 +795,7 @@ function refreshHybridConnections() {
         select.replaceChildren();
         appendOptions(select, choices);
         select.value = [...select.options].some(option => option.value === previous) ? previous : "standalone";
+        syncBatteryConverterStages(node, select);
         if (select.value !== previous) {
             status("A hybrid connection was removed. Confirm the affected battery's converter connection before saving.");
         }

@@ -125,7 +125,7 @@ Open **AC conversion stages** under the shared solar inverter settings or under 
 
 ### Limit battery power by state of charge
 
-Open **Power limits by state of charge** for the selected battery. Enter each threshold as percent and terminal watts, for example `98: 1000` under **Charge**. Charge limits apply above a threshold and discharge limits apply below one. When a planning interval crosses a threshold, its whole-watt request respects the stricter band at the interval endpoint. A battery with a configured SoC limit uses fixed power requests, so following a grid target cannot bypass the configured limit.
+Open **Power limits by state of charge** for the selected battery. Enter each threshold as percent and terminal watts, for example `98: 1000` under **Charge**. Charge limits apply above a threshold and discharge limits apply below one. When a planning interval crosses a threshold, its whole-watt request respects the stricter band at the interval endpoint. A battery with a configured SoC limit uses fixed power requests, including during calibration. Before publishing, the planner checks the remaining request against the latest battery reading. A fractional limit is rounded down to whole watts for dispatch.
 
 ### Battery wear cost
 

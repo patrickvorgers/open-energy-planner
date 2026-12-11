@@ -1,3 +1,8 @@
+/** Use the same decimal representation for displayed points and draft comparisons. */
+function stagePercent(efficiency) {
+    return Number((efficiency * 100).toPrecision(15));
+}
+
 /** Edit optional stage pairs in local installation state. SaveBar owns all commits. */
 export function addPowerStages(parent, records, kind) {
     const details = document.createElement("details");
@@ -18,7 +23,7 @@ export function addPowerStages(parent, records, kind) {
         input.rows = 3;
         input.spellcheck = false;
         input.value = (records[key] || []).map(point => inverter
-            ? `${point.power_w}: ${Number((point.efficiency * 100).toPrecision(15))}`
+            ? `${point.power_w}: ${stagePercent(point.efficiency)}`
             : `${point.soc_percent}: ${point.power_w}`).join("\n");
         label.append(direction === "charge" ? "Charge" : "Discharge", input);
         details.append(label);
@@ -36,31 +41,26 @@ function readPair(line) {
     return parts.map(Number);
 }
 
-function powerPoints(text, inverter) {
-    return text.split(/\r?\n/).filter(line => line.trim()).map(line => {
-        const [threshold, value] = readPair(line);
-        return inverter
-            ? {power_w: threshold, efficiency: value / 100}
-            : {soc_percent: threshold, power_w: value};
-    });
+/** Read only nonempty rows while keeping each entered decimal as supplied. */
+function powerPairs(text) {
+    return text.split(/\r?\n/).filter(line => line.trim()).map(readPair);
 }
 
 /** Convert the draft for the appropriate contract, retaining optional fields only when configured. */
 export function inverterStages(draft, saved) {
     return Object.fromEntries(["charge_stages", "discharge_stages"].flatMap(key => {
-        const points = powerPoints(draft[key] || "", true).map((point, index) => {
+        const points = powerPairs(draft[key] || "").map(([power_w, percent], index) => {
             const previous = saved?.[key]?.[index];
-            return previous?.power_w === point.power_w &&
-                Number((previous.efficiency * 100).toPrecision(15)) === point.efficiency * 100
-                ? previous : point;
+            return previous?.power_w === power_w && stagePercent(previous.efficiency) === percent
+                ? previous : {power_w, efficiency: percent / 100};
         });
         return points.length ? [[key, points]] : [];
     }));
 }
 
+/** Read optional charge and discharge limits as exact threshold and watt pairs. */
 export function batterySocLimits(draft) {
-    return {
-        charge_soc_limits: powerPoints(draft.charge_soc_limits || "", false),
-        discharge_soc_limits: powerPoints(draft.discharge_soc_limits || "", false),
-    };
+    return Object.fromEntries(["charge_soc_limits", "discharge_soc_limits"].map(key => [
+        key, powerPairs(draft[key] || "").map(([soc_percent, power_w]) => ({soc_percent, power_w})),
+    ]));
 }
