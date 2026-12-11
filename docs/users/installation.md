@@ -73,7 +73,7 @@ Choose a solar source or battery to inspect its settings. In edit mode, the diag
 - **Solar array 3** connects to the hybrid inverter on the DC side. Batteries 1 and 2 share that inverter's DC bus. A Home Assistant production meter on the AC side does not change those physical connections.
 - **Battery 3** connects to the AC bus through a dedicated battery inverter. It shares the AC bus with the rest of the system and has its own DC connection to that inverter.
 
-The arrows show which way energy can flow. The blue connections are AC and the green connections are DC. The inverter percentages describe AC/DC conversion, and the battery percentages describe effective charging and discharging on the DC side. The AC solar routes start at the measured AC output, where the preceding solar inverter losses are already reflected. The percentages are illustrative settings.
+Each arrow shows the direction of its line. Connections that carry energy both ways have one line for each direction. The blue connections are AC and the green connections are DC. The inverter percentages describe AC/DC conversion, and the battery percentages describe effective charging and discharging on the DC side. The AC solar routes start at the measured AC output, where the preceding solar inverter losses are already reflected. The percentages are illustrative settings.
 
 ## Solar production
 
