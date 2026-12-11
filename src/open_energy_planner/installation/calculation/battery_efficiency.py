@@ -1,6 +1,8 @@
 """Estimate battery terminal round-trip efficiency from closed Recorder windows."""
 
 from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite, sqrt
@@ -12,6 +14,16 @@ MAX_CHUNK_ROWS = 31 * 24
 MAX_BATTERIES = 16
 MAX_CHUNKS = MAX_BATTERIES * -(-MAX_ROWS // MAX_CHUNK_ROWS)
 SOC_TOLERANCE = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class BatteryEvidenceBinding:
+    """Identify the meters, measured state of charge and capacity for DC evidence."""
+
+    discharge_meter: str
+    charge_meter: str | None
+    soc_sensor: str | None
+    capacity_kwh: float | None
 
 
 def _read_row(row):
@@ -123,10 +135,9 @@ def _estimate(rows, capacity, now):
 
 def _estimate_bound_meter(battery, rows, now):
     """Keep Recorder observations tied to a complete current Energy battery."""
-    required = ("capacity_kwh", "charge_energy_entity", "soc_entity")
-    if not all(battery.get(field) for field in required):
+    if not battery.capacity_kwh or not battery.charge_meter or not battery.soc_sensor:
         raise ValueError("Incomplete battery history binding")
-    return _estimate(rows, battery["capacity_kwh"], now)
+    return _estimate(rows, battery.capacity_kwh, now)
 
 
 def _chunk_fields(chunk):
@@ -161,24 +172,26 @@ def _collect_rows(history, by_meter):
     return grouped
 
 
-def exclusive_battery_meters(batteries):
+def exclusive_battery_meters(batteries: Sequence[BatteryEvidenceBinding]) -> set[str]:
     """Identify batteries whose charge and discharge counters have exactly one assignment."""
-    roles = ("energy_entity", "charge_energy_entity")
-    assignments = Counter(battery.get(role) for battery in batteries for role in roles)
+    assignments = Counter(
+        meter for battery in batteries for meter in (battery.discharge_meter, battery.charge_meter)
+    )
     return {
-        battery["energy_entity"]
+        battery.discharge_meter
         for battery in batteries
-        if all(battery.get(role) and assignments[battery[role]] == 1 for role in roles)
+        if battery.charge_meter
+        and assignments[battery.charge_meter] == assignments[battery.discharge_meter] == 1
     }
 
 
-def battery_efficiency_estimates(history, batteries, now):
-    """Accept bounded history and return only summaries with usable evidence."""
-    by_meter = {battery["energy_entity"]: battery for battery in batteries}
+def battery_efficiency_estimates(history, batteries: Sequence[BatteryEvidenceBinding], now):
+    """Validate all bounded history and return summaries only for exclusive bindings."""
+    by_meter = {battery.discharge_meter: battery for battery in batteries}
     exclusive = exclusive_battery_meters(batteries)
     return {
         meter: result
         for meter, rows in _collect_rows(history, by_meter).items()
-        if meter in exclusive
-        and (result := _estimate_bound_meter(by_meter[meter], rows, now)) is not None
+        if (result := _estimate_bound_meter(by_meter[meter], rows, now)) is not None
+        and meter in exclusive
     }

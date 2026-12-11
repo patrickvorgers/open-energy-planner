@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from custom_components.open_energy_planner import battery_history as recorder_history
 from custom_components.open_energy_planner.battery_history import battery_setup_history
 from open_energy_planner.installation.calculation.battery_efficiency import (
+    BatteryEvidenceBinding,
     battery_efficiency_estimates,
 )
 from tests.custom_component.support.chain import running_chain
@@ -94,7 +95,13 @@ def test_real_recorder_battery_counters_feed_dc_efficiency_estimate(age_days):
             _import_statistics(hass, BATTERY["soc_entity"], "%", [20] * 8, recent)
             await get_instance(hass).async_block_till_done()
             history = await battery_setup_history(hass, [BATTERY])
-            estimates = battery_efficiency_estimates(history, [BATTERY], now)
+            binding = BatteryEvidenceBinding(
+                BATTERY["energy_entity"],
+                BATTERY["charge_energy_entity"],
+                BATTERY["soc_entity"],
+                BATTERY["capacity_kwh"],
+            )
+            estimates = battery_efficiency_estimates(history, [binding], now)
             if age_days == 366:
                 assert len(history[0]["rows"]) == 8
                 assert estimates == {}

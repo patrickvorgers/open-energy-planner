@@ -18,6 +18,7 @@ from open_energy_planner.home_assistant.source_choices import SourceChoices
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.calculation.battery_efficiency import (
     LOOKBACK_DAYS,
+    BatteryEvidenceBinding,
     battery_efficiency_estimates,
     exclusive_battery_meters,
 )
@@ -442,17 +443,27 @@ def _signed_energy_sources(hints):
     return {(term["entity_id"], term["sign"]) for term in hints["terms"]}
 
 
-def _battery_evidence_bindings(hints):
-    """Keep only bindings with independently assigned charge and discharge energy."""
-    exclusive = exclusive_battery_meters(hints["batteries"])
-    return {
-        battery["energy_entity"]: (
-            battery["charge_energy_entity"],
-            battery["soc_entity"],
-            battery["capacity_kwh"],
+def _battery_evidence_bindings(hints) -> tuple[BatteryEvidenceBinding, ...]:
+    """Map validated Energy suggestion keys to the calculation input."""
+    return tuple(
+        BatteryEvidenceBinding(
+            discharge_meter=battery["energy_entity"],
+            charge_meter=battery["charge_energy_entity"],
+            soc_sensor=battery["soc_entity"],
+            capacity_kwh=battery["capacity_kwh"],
         )
         for battery in hints["batteries"]
-        if battery["energy_entity"] in exclusive
+    )
+
+
+def _exclusive_evidence_bindings(hints):
+    """Keep only bindings with independently assigned charge and discharge energy."""
+    bindings = _battery_evidence_bindings(hints)
+    exclusive = exclusive_battery_meters(bindings)
+    return {
+        binding.discharge_meter: binding
+        for binding in bindings
+        if binding.discharge_meter in exclusive
     }
 
 
@@ -503,7 +514,9 @@ class HACatalogue:
         if hints["energy_status"] != "ready":
             return {}
         if "battery_history" in body:
-            return battery_efficiency_estimates(body["battery_history"], hints["batteries"], now)
+            return battery_efficiency_estimates(
+                body["battery_history"], _battery_evidence_bindings(hints), now
+            )
         if self.value is None:
             return {}
         previous = self.value["suggestions"]
@@ -511,8 +524,8 @@ class HACatalogue:
             previous
         ) != _signed_energy_sources(hints):
             return {}
-        previous_bindings = _battery_evidence_bindings(previous)
-        current_bindings = _battery_evidence_bindings(hints)
+        previous_bindings = _exclusive_evidence_bindings(previous)
+        current_bindings = _exclusive_evidence_bindings(hints)
         return {
             meter: summary
             for meter, summary in self.current_battery_efficiencies(now).items()

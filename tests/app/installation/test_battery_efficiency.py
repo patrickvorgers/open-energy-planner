@@ -1,21 +1,18 @@
 """Verify battery efficiency evidence without trusting displayed charges or reference constants."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from open_energy_planner.installation.calculation.battery_efficiency import (
+    BatteryEvidenceBinding,
     battery_efficiency_estimates,
 )
 
 NOW = datetime(2026, 11, 4, tzinfo=UTC)
 METER = "sensor.test_battery_out"
-BATTERY = {
-    "energy_entity": METER,
-    "charge_energy_entity": "sensor.test_battery_in",
-    "soc_entity": "sensor.test_battery_soc",
-    "capacity_kwh": 20,
-}
+BATTERY = BatteryEvidenceBinding(METER, "sensor.test_battery_in", "sensor.test_battery_soc", 20)
 
 
 def _readings():
@@ -107,8 +104,8 @@ def test_efficiency_rejects_excess_chunks_and_batteries():
         battery_efficiency_estimates([{**chunk, "rows": chunk["rows"] * 83}], [BATTERY], NOW)
     with pytest.raises(ValueError, match="Invalid battery history"):
         battery_efficiency_estimates([chunk] * 193, [BATTERY], NOW)
-    batteries = [{**BATTERY, "energy_entity": f"sensor.out_{index}"} for index in range(17)]
-    history = [{**chunk, "meter": battery["energy_entity"]} for battery in batteries]
+    batteries = [replace(BATTERY, discharge_meter=f"sensor.out_{index}") for index in range(17)]
+    history = [{**chunk, "meter": battery.discharge_meter} for battery in batteries]
     with pytest.raises(ValueError, match="Invalid battery history"):
         battery_efficiency_estimates(history, batteries, NOW)
 
