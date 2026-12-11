@@ -184,12 +184,30 @@ function highlightRoute(name, converter, battery, branches) {
     });
 }
 
+/** Move focus only if the previous inspector owned it and its controls were replaced. */
+function restoreRouteFocus(previous, picker, buttons, selectedRoute) {
+    if (!previous) return;
+    if (previous.id === picker.id && !picker.hidden) {
+        picker.focus({preventScroll: true});
+        return;
+    }
+    const button = buttons.find(item => item.dataset.route === previous.dataset.route && !item.disabled);
+    const target = button ?? buttons.find(item => item.dataset.route === selectedRoute);
+    target?.focus({preventScroll: true});
+}
+
 /** Render the inspector and retain the user's route and battery while those choices remain available. */
 function updateRoute(container, topology, branches, selection) {
     const options = topology.converters.flatMap(converter => converter.batteries.map(battery => ({battery, converter})));
     const heading = element("h3", "", "Inspect an energy route");
+    const active = document.activeElement;
+    const previous = container.contains(active) ? active : null;
     if (!options.length) {
         container.replaceChildren(heading, element("p", "installation-note", "No battery routes are configured."));
+        if (previous) {
+            heading.tabIndex = -1;
+            heading.focus({preventScroll: true});
+        }
         return;
     }
     const picker = element("select", "");
@@ -207,6 +225,7 @@ function updateRoute(container, topology, branches, selection) {
     const buttons = scenarios.map(([name, label]) => {
         const button = element("button", "secondary", label);
         button.type = "button";
+        button.dataset.route = name;
         button.addEventListener("click", () => { selection.route = name; show(); });
         controls.append(button);
         return button;
@@ -230,6 +249,7 @@ function updateRoute(container, topology, branches, selection) {
     picker.hidden = label.hidden;
     container.replaceChildren(heading, label, picker, controls, result);
     show();
+    restoreRouteFocus(previous, picker, buttons, selection.route);
 }
 
 /** Render one inverter and the batteries that share its DC side. */

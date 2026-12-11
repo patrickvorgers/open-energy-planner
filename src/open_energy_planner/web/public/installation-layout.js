@@ -535,6 +535,11 @@ export class InstallationLayout {
         this.sync();
     }
 
+    /** Make Connection fields visible before reporting a validation failure. */
+    revealConnectionSettings() {
+        if (this.connectionTab === "diagram") this.#selectConnectionTab(find("installation-connection-settings-tab"));
+    }
+
     /** Keep the instrument panel visible only on the Connection and household diagram tab. */
     #renderDiagram() {
         const tabs = find("installation-connection-tabs");

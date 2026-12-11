@@ -2709,3 +2709,50 @@ def test_installation_diagram_marks_removed_draft_converter_as_unresolved(app_pa
         panel.get_by_role("button", name="Battery 2 Converter connection unresolved")
     ).to_be_visible()
     expect(panel.get_by_text("No battery routes are configured.")).to_be_visible()
+
+
+@pytest.mark.parametrize("focus_picker", [True, False], ids=["picker", "button"])
+def test_installation_diagram_retains_route_focus_during_price_refresh(app_page, focus_picker):
+    """Keep keyboard focus on the matching route control after a real background update."""
+    page, url = app_page
+    page.clock.install()
+    _configure_summary_capacities(page, url, 2, shared_converter=True)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    picker = panel.get_by_role("combobox", name="Route battery")
+    picker.select_option("1")
+    cycle = panel.get_by_role("button", name="Grid to battery to home", exact=True)
+    cycle.click()
+    target = picker if focus_picker else cycle
+    target.focus()
+    previous = target.element_handle()
+    with page.expect_response(lambda response: response.url.endswith("/v1/prices")):
+        page.clock.fast_forward(31_000)
+    page.wait_for_function("(oldControl) => !oldControl.isConnected", arg=previous)
+    expect(target).to_be_focused()
+    expect(picker).to_have_value("1")
+    expect(cycle).to_have_attribute("aria-pressed", "true")
+
+
+def test_installation_diagram_reveals_invalid_connection_settings_before_save(app_page):
+    """Expose the invalid field and keep the draft, then save a valid value from the diagram."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 0, edit=True)
+    grid_import = page.get_by_label("Maximum grid import (kW)", exact=True)
+    grid_import.fill("")
+    diagram = page.get_by_role("tab", name="Installation diagram")
+    settings = page.get_by_role("tab", name="Settings", exact=True)
+    save = page.get_by_role("button", name="Save installation", exact=True)
+    diagram.click()
+    expect(grid_import).to_be_hidden()
+    save.click()
+    expect(settings).to_have_attribute("aria-selected", "true")
+    expect(grid_import).to_be_visible()
+    expect(grid_import).to_have_value("")
+    grid_import.fill("7")
+    diagram.click()
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert read_settings(page, url)["installation"]["import_limit_w"] == 7000

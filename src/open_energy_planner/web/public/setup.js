@@ -834,7 +834,8 @@ function validateVisible(area = step) {
     const invalid = [...inputs].find(input => !input.checkValidity());
     if (!invalid) return true;
     if (area !== step) showStep(area);
-    revealInvalidSource(area, invalid);
+    if (area === 0) layout.revealConnectionSettings();
+    else revealInvalidSource(area, invalid);
     invalid.reportValidity();
     return false;
 }
