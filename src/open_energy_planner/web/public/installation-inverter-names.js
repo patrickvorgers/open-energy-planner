@@ -5,11 +5,12 @@ let nextDialog = 0;
 /** Present a solar inverter relationship separately from its technical identifier. */
 export function inverterConnectionSelect(parent) {
     const label = document.createElement("label");
-    label.textContent = "Connected inverter";
+    const caption = document.createElement("span");
+    caption.textContent = "Connected inverter";
     const select = document.createElement("select");
     select.dataset.inverterConnection = "";
     select.dataset.viewControl = "";
-    label.append(select);
+    label.append(caption, select);
     parent.append(label);
     return select;
 }

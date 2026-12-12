@@ -343,7 +343,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
     const heading = document.createElement("h3");
     heading.textContent = "Shared inverter settings";
     const link = document.createElement("div");
-    link.className = "solar-inverter-link";
+    link.className = "inverter-connection-fields";
     settings.append(heading, link);
     const connection = inverterConnectionSelect(link);
     const details = inverterIdentityDetails(settings);
@@ -642,8 +642,11 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         .map((item) => values(item.node))
         .filter((i) => i.hybrid)
         .map((source) => [source.inverter_id, solarName(source.entity_id)]);
-    field(
-        settings,
+    const link = document.createElement("div");
+    link.className = "inverter-connection-fields";
+    settings.append(link);
+    const connection = field(
+        link,
         "Solar connection",
         "connection",
         own.hybrid ? inverterId : "standalone",
@@ -661,8 +664,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
-    const connection = settings.querySelector('[data-key="connection"]');
-    addBatteryInverterRename(settings, connection, batteryRows.at(-1).old, own);
+    addBatteryInverterRename(link, connection, batteryRows.at(-1).old, own);
     addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],
         readLimit:() => watts(rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>

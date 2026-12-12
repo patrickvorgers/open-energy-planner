@@ -78,8 +78,12 @@ def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
     installation_area(page, 2, edit=True)
     battery = page.locator("#battery-rows > fieldset").first
     desktop = page.viewport_size["width"] > 700
+    assert_installation_columns(
+        battery.get_by_label("Solar connection", exact=True),
+        battery.get_by_role("button", name="Rename inverter", exact=True),
+        desktop=desktop,
+    )
     for left, right in (
-        ("connection", "rating"),
         ("charge_efficiency_percent", "discharge_efficiency_percent"),
         ("wear_cost_per_kwh", "calibration_enabled"),
     ):
@@ -110,6 +114,11 @@ def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     page.get_by_role("button", name="Edit installation", exact=True).click()
     page.locator("#installation-solar").select_option("1")
     source = page.locator("#solar-rows > fieldset").nth(1)
+    assert_installation_columns(
+        source.get_by_label("Connected inverter", exact=True),
+        source.get_by_role("button", name="Rename inverter", exact=True),
+        desktop=page.viewport_size["width"] > 700,
+    )
     technical_id = source.get_by_label("Inverter ID", exact=True)
     if technical_id.is_visible():
         source.get_by_text("Inverter ID details", exact=True).click()
