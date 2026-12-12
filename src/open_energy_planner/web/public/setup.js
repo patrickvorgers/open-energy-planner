@@ -426,7 +426,7 @@ function refreshSolarInverterChoices() {
     for (const row of rows) {
         const picker = row.querySelector("[data-inverter-connection]");
         picker.replaceChildren();
-        appendOptions(picker, [...choices, ["", "Add a new inverter"]]);
+        appendOptions(picker, [...choices, ["", "Use a separate inverter"]]);
         picker.value = row.querySelector('[data-key="inverter_id"]').value.trim();
     }
 }

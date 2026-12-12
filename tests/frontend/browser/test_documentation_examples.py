@@ -580,7 +580,7 @@ def test_adding_a_new_inverter_keeps_its_original_curve(app_page):
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     connection = source.get_by_role("combobox", name="Connected inverter", exact=True)
     connection.select_option(target["inverter_id"])
-    connection.select_option(label="Add a new inverter")
+    connection.select_option(label="Use a separate inverter")
     new_identity = connection.input_value()
     assert new_identity not in {target["inverter_id"], standalone["inverter_id"], ""}
     page.get_by_role("button", name="Save installation", exact=True).click()

@@ -90,6 +90,8 @@ In Home Assistant, add one Energy Dashboard source for each separately measured 
 
 In edit mode, use **Rename inverter** from the Solar or Batteries settings to give the shared inverter a display name. After saving, the name appears on both settings views and on the inverter in the Installation diagram. The inverter ID continues to identify the physical connection. The same action lets you name a dedicated battery inverter.
 
+Choose **Use a separate inverter** when a PV source has its own inverter. OEP manages the underlying inverter when you save and removes definitions that no source or battery uses.
+
 ## Solar production
 
 Review every detected solar source. Confirm its physical properties and inverter relationship rather than treating a production meter as a complete panel model. OEP needs the correct production boundary and the properties required by the selected forecast route.
