@@ -2729,11 +2729,7 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
 
     watts.fill("1000")
     board.scroll_into_view_if_needed()
-    expect(traces).to_have_count(2)
-    expect(tracks).to_have_count(2)
-    for track, trace in zip(tracks.all(), traces.all(), strict=True):
-        expect(track).to_have_css("stroke-width", "2px")
-        expect(track).to_have_attribute("d", trace.get_attribute("d"))
+    _assert_contrasting_flow_tracks(tracks, traces)
     slow = _trace_animation_durations(traces)
     assert slow[0] == slow[1] > 0
     for trace in traces.all():
@@ -2781,6 +2777,15 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     source.select_option(label="No route selected")
     expect(active_lines).to_have_count(0)
     expect(traces).to_have_count(0)
+
+
+def _assert_contrasting_flow_tracks(tracks, traces):
+    """Keep the continuous contrast track under both powered segments."""
+    expect(traces).to_have_count(2)
+    expect(tracks).to_have_count(2)
+    for track, trace in zip(tracks.all(), traces.all(), strict=True):
+        expect(track).to_have_css("stroke-width", "2px")
+        expect(track).to_have_attribute("d", trace.get_attribute("d"))
 
 
 def _assert_traces_join_at_battery_bus(page):

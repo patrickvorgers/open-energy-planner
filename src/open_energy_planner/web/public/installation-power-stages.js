@@ -462,20 +462,24 @@ function powerPairs(text) {
     return text.split(/\r?\n/).filter(line => line.trim()).map(readPair);
 }
 
-/** Convert the draft for the appropriate contract, retaining optional fields only when configured. */
+/** Keep exact coefficients for unchanged points instead of round-tripping editor percentages. */
+function inverterStageRecords(text, saved) {
+    return powerPairs(text || "").map(([power_w, percent], index) => {
+        const previous = saved?.[index];
+        return previous?.power_w === power_w && stagePercent(previous.efficiency) === percent
+            ? previous : {power_w, efficiency: percent / 100};
+    });
+}
+
+/** Serialize the active curves and keep an older unused charge curve at its original rating. */
 export function inverterStages(draft, saved, {charge = true, rating} = {}) {
-    return Object.fromEntries(["charge_stages", "discharge_stages"].flatMap(key => {
-        if (key === "charge_stages" && !charge) {
-            return saved?.ac_limit_w === rating && saved?.charge_stages?.length
-                ? [[key, saved.charge_stages]] : [];
-        }
-        const points = powerPairs(draft[key] || "").map(([power_w, percent], index) => {
-            const previous = saved?.[key]?.[index];
-            return previous?.power_w === power_w && stagePercent(previous.efficiency) === percent
-                ? previous : {power_w, efficiency: percent / 100};
-        });
-        return points.length ? [[key, points]] : [];
-    }));
+    const fromAc = charge ? inverterStageRecords(draft.charge_stages, saved?.charge_stages)
+        : saved?.ac_limit_w === rating ? saved?.charge_stages : undefined;
+    const toAc = inverterStageRecords(draft.discharge_stages, saved?.discharge_stages);
+    return {
+        ...(fromAc?.length ? {charge_stages:fromAc} : {}),
+        ...(toAc.length ? {discharge_stages:toAc} : {}),
+    };
 }
 
 /** Read optional charge and discharge limits as exact threshold and watt pairs. */

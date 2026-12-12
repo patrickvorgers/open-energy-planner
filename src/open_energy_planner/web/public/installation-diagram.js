@@ -55,21 +55,29 @@ function readRows(kind, container, selector) {
     return rows.map((row, index) => {
         const value = key => readValue(row, key);
         const inverter = kind === "solar" ? sharedSolarStagesRow(row, rows) : row;
-        const stage = key => readValue(inverter, key);
         return {
             kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
             connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
             hybrid: value("hybrid"),
-            ratingWatts: 1000 * Number(value("rating") || (kind === "battery" ? Math.max(value("charge"), value("discharge")) : 0)),
             chargeLimit: watts(value("charge")),
             dischargeLimit: watts(value("discharge")),
-            efficiency: ratio(stage("efficiency")),
-            ...diagramStages(stage, kind === "battery" || value("hybrid")),
+            ...readInverterConversion(value, inverter, kind === "battery"),
             charge: ratio(value("charge_efficiency_percent"), 100),
             discharge: ratio(value("discharge_efficiency_percent"), 100),
             entity: value(kind === "solar" ? "entity_id" : "energy_entity"),
         };
     });
+}
+
+/** Read the converter controls and their implicit rating fallback separately from the device. */
+function readInverterConversion(value, inverter, battery) {
+    const stage = key => readValue(inverter, key);
+    const fallbackRating = battery ? Math.max(value("charge"), value("discharge")) : 0;
+    return {
+        ratingWatts: 1000 * Number(value("rating") || fallbackRating),
+        efficiency: ratio(stage("efficiency")),
+        ...diagramStages(stage, battery || value("hybrid")),
+    };
 }
 
 /** Match the converter settings that Setup compares for solar sources that share an ID. */
