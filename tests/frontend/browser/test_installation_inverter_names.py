@@ -239,12 +239,41 @@ window.__testDedicatedInverterId = () => {
     assert allocated == "inv_" + "x" * 122 + "-3"
 
 
+def test_new_solar_source_keeps_its_catalogue_label_in_the_review_message(app_page):
+    """Report a newly detected PV meter while keeping the existing installation editable."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    detected = read_settings(page, url)["catalogue"]["data"]
+    suggestions = detected["suggestions"]
+    entity = next(item for item in detected["entities"] if item["entity_id"] == "sensor.roof")
+    new_entity = "sensor.new_roof"
+    detected["entities"].append({**entity, "entity_id": new_entity, "energy_name": "New roof"})
+    suggestions["solar_sources"].append(new_entity)
+    suggestions["solar_configurations"].append(
+        {"entity_id": new_entity, "providers": [], "issue": "solar_configuration_not_available"}
+    )
+    suggestions["terms"].append({"entity_id": new_entity, "sign": 1})
+    response = page.request.post(
+        url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=detected
+    )
+    assert response.ok, response.text()
+    page.reload()
+    connect(page)
+    expect(page.locator("#status")).to_contain_text(
+        "Review and save new Home Assistant solar sources: New roof."
+    )
+
+
 def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     """Reconnect another PV meter using the named inverter and save only one physical device."""
     page, url = app_page
     _save_documented_installation(page, url)
-    original = read_settings(page, url)["solar"]
+    original_setup = read_settings(page, url)
+    original = original_setup["solar"]
     target = next(item for item in original["inverters"] if item["hybrid"])
+    assert sorted(original_setup["inverter_names"]["generated"]) == sorted(
+        inverter["inverter_id"] for inverter in original["inverters"]
+    )
     installation_area(page, 1, edit=True)
     page.locator("#installation-solar").select_option("0")
     first = page.locator("#solar-rows > fieldset").first
@@ -257,6 +286,10 @@ def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     installation_area(page, 1, edit=True)
     page.locator("#installation-solar").select_option("0")
     rename_inverter(page, "Garage hybrid")
+    names = read_settings(page, url)["inverter_names"]
+    assert names["names"][target["inverter_id"]] == "Garage hybrid"
+    assert target["inverter_id"] not in names["generated"]
+    assert len(names["generated"]) == 1
     page.get_by_role("button", name="Edit installation", exact=True).click()
     page.locator("#installation-solar").select_option("1")
     source = page.locator("#solar-rows > fieldset").nth(1)

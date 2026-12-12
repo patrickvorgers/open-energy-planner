@@ -78,6 +78,7 @@ const installationValues = () => [
     installationControlValues($("wizard").elements),
     solarRows.map(editor => solarImportValues(editor.old)),
     [...inverterNames].sort(([a],[b]) => a.localeCompare(b)),
+    [...generatedSolarNames].sort(),
 ];
 /** Imported Energy members need confirmation even when their prefilled controls have not changed. */
 const installationDirty = () => installationReady && (pendingSolarSources.length > 0 || JSON.stringify(installationValues()) !== installationBaseline);
@@ -815,12 +816,16 @@ function addBattery(old = {}) {
     );
     addBatteryCalibration(node, old);
 }
+/** Show a discovered PV label without mutating its inverter's identity. */
+function solarSourceName(entity, fallback = entity) {
+    return sourceName(config.catalogue.data.entities.find(item => item.entity_id === entity), fallback);
+}
+
 /** Freeze a default name when a PV inverter first appears in the installation draft. */
 function rememberSolarInverterName(id, row) {
     if (inverterNames.has(id)) return;
     const entity = row.querySelector('[data-key="entity_id"]').value;
-    const meter = config.catalogue.data.entities.find(item => item.entity_id === entity);
-    const readable = sourceName(meter, "Solar").replace(/\(\s*sensor\.[^)]*\)/giu, "")
+    const readable = solarSourceName(entity, "Solar").replace(/\(\s*sensor\.[^)]*\)/giu, "")
         .replace(/[\p{C}\p{Z}]/gu, " ").trim();
     const label = Array.from(readable).slice(0, 100 - " inverter".length).join("").trim();
     inverterNames.set(id, `${label || "Solar"} inverter`);
@@ -990,7 +995,7 @@ function definitions() {
     const terms = config.catalogue.data.suggestions.terms;
     return {
         inverter_names: {
-            names: inverterNamesForSave(inverters, used),
+            ...inverterNamesForSave(inverters, used),
             expected_version: config.inverter_names.version,
         },
         installation: {
@@ -1022,12 +1027,22 @@ function definitions() {
         },
     };
 }
+/** Recover which prior display names were generated and can yield to explicit aliases. */
+function loadGeneratedSolarNames(state) {
+    generatedSolarNames.clear();
+    for (const id of state?.generated || []) generatedSolarNames.add(id);
+}
+
 /** Retain saved and explicit aliases before adding defaults within the name document limit. */
 function inverterNamesForSave(solar, batteries) {
     const named = [...inverterNames].filter(([id]) => solar.has(id) || batteries.has(id));
     const retained = named.filter(([id]) => !generatedSolarNames.has(id));
     const defaults = named.filter(([id]) => generatedSolarNames.has(id));
-    return Object.fromEntries([...retained, ...defaults.slice(0, Math.max(0, MAX_SAVED_INVERTER_NAMES - retained.length))]);
+    const selected = defaults.slice(0, Math.max(0, MAX_SAVED_INVERTER_NAMES - retained.length));
+    return {
+        names: Object.fromEntries([...retained, ...selected]),
+        generated: selected.map(([id]) => id).sort(),
+    };
 }
 
 /** Keep the selected converter when the solar draft still offers it. */
@@ -1316,7 +1331,7 @@ async function load(refresh = false, discard = false, signal) {
         throw new Error("Installation setup requires Home Assistant mode.");
     config = nextConfig;
     inverterNames = new Map(Object.entries(config.inverter_names?.names || {}));
-    generatedSolarNames.clear();
+    loadGeneratedSolarNames(config.inverter_names);
     installationReady = false;
     await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
@@ -1408,7 +1423,7 @@ function loadConfirmedInstallation(catalogue, discard) {
 function loadedInstallationMessage(membershipChanged) {
     if (membershipChanged) return "Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged.";
     if (layout.wizard) return "Home Assistant Energy configuration is ready. Confirm your physical ratings before saving.";
-    if (pendingSolarSources.length) return `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(solarName).join(", ")}.`;
+    if (pendingSolarSources.length) return `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(entity => solarSourceName(entity)).join(", ")}.`;
     return "Saved configuration loaded.";
 }
 $("connect").onsubmit = async (event) => {
@@ -1575,7 +1590,7 @@ function acceptSavedInstallation(result) {
     config.demand = result.demand;
     config.inverter_names = result.inverter_names;
     inverterNames = new Map(Object.entries(result.inverter_names?.names || {}));
-    generatedSolarNames.clear();
+    loadGeneratedSolarNames(result.inverter_names);
     config.solar = result.solar;
     config.installation = result.installation;
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;

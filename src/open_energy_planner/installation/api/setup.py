@@ -20,6 +20,7 @@ from open_energy_planner.installation.api import places, warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.inverter_names import (
     inverter_name_state,
+    parse_generated_names,
     parse_inverter_names,
     write_inverter_names,
 )
@@ -274,7 +275,7 @@ def register(
         edit = body.get("inverter_names")
         if "inverter_names" not in body:
             return None
-        if not isinstance(edit, dict) or set(edit) != {"names", "expected_version"}:
+        if not isinstance(edit, dict) or set(edit) - {"generated"} != {"names", "expected_version"}:
             raise ValueError("Invalid inverter name revision")
         saved = inverter_name_state(installation.documents)
         if edit["expected_version"] != saved["version"]:
@@ -287,7 +288,11 @@ def register(
         }
         if not names.keys() <= inverter_ids:
             raise ValueError("Inverter name has no configured inverter")
-        return names if names != saved["names"] else None
+        inherited = [key for key in saved["generated"] if names.get(key) == saved["names"][key]]
+        generated = parse_generated_names(edit.get("generated", inherited), names)
+        if names == saved["names"] and generated == saved["generated"]:
+            return None
+        return {"names": names, "generated": generated}
 
     def write_setup_configuration(stores, changes, names):
         """Persist the physical configuration and optional names in the same transaction."""
@@ -389,7 +394,7 @@ def register(
         if changes:
             await commit_setup(changes, names)
         elif names is not None:
-            cancellation = await complete_write(write_inverter_names, installation.documents, names)
+            cancellation = await complete_write(save_setup, {}, names)
             if cancellation is not None:
                 raise cancellation
 

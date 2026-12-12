@@ -403,8 +403,8 @@ function socRow(upper, powers, remove) {
     const boundary = stageInput(upper, 0, upper === 100 ? 100 : undefined, upper === 100);
     const range = stageCell(start);
     range.append(boundary);
-    const limits = powers.map(watts => {
-        const input = stageInput(watts / 1000, 0);
+    const limits = [0, 1].map(direction => {
+        const input = stageInput(powers[direction] / 1000, 0);
         input.required = false;
         input.placeholder = "Maximum";
         input.title = "Configured battery maximum when empty";
@@ -426,6 +426,7 @@ function readSocBands(bands, readLimit) {
         band.button?.setAttribute("aria-label", `Remove SoC boundary ${upper}%`);
         band.boundary.setCustomValidity(upper > lower && (band.boundary.readOnly || upper < 100) ? "" : "Use a unique boundary between 0% and 100%.");
         const powers = band.limits.map((input, direction) => {
+            input.setCustomValidity("");
             input.setAttribute("aria-label", `${direction ? "Max. discharge" : "Max. charge"} (kW), row ${index + 1}`);
             const maximum = readLimit(direction ? "discharge" : "charge");
             if (Number.isFinite(maximum)) input.max = String(maximum / 1000);

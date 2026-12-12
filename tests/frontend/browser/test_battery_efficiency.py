@@ -154,6 +154,15 @@ def _enter_power_settings(page, editor):
     expect(limits.get_by_label("Max. charge (kW), row 1", exact=True)).to_have_attribute(
         "placeholder", "Maximum"
     )
+    limits.get_by_label("Max. charge (kW), row 1", exact=True).fill("2.1")
+    _add_soc_boundary(limits, "50")
+    for index in (1, 2):
+        limits.get_by_label(f"Max. charge (kW), row {index}", exact=True).fill("1.5")
+    expect(limits.locator("input:invalid")).to_have_count(0)
+    limits.get_by_role("button", name="Restore default", exact=True).click()
+    expect(limits.get_by_label("Upper SoC (%), row 1", exact=True)).to_have_value("100")
+    expect(limits.get_by_label("Max. charge (kW), row 1", exact=True)).to_have_value("")
+    expect(limits.get_by_label("Max. discharge (kW), row 1", exact=True)).to_have_value("")
     for boundary in ("90", "98", "10", "15"):
         _add_soc_boundary(limits, boundary)
     power = limits.get_by_label("Max. charge (kW), row 4", exact=True)

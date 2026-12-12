@@ -708,7 +708,12 @@ to trimmed, nonempty printable display names of at most 100 characters. The
 stable IDs use the existing 1–128 character installation identity format
 (`[a-zA-Z0-9_.-]`). A missing document reads as an empty map. Setup exposes the
 map with an independent SHA-256 revision of its normalized, key-sorted JSON.
-A stale expected name revision is rejected. Physical edits and a name change
+The optional `installation/inverter-generated-names.json` retains the generated
+subset as the matching ID-to-name map. An explicit alias no longer appears in
+that subset. Setup exposes the generated IDs alongside the names and verifies
+their combined revision when the subset is present. Older readers can still
+read and write the flat alias map. Provenance is recognized only for names that
+still match. A stale expected name revision is rejected. Physical edits and a name change
 in the same setup request commit together. A name-only edit leaves the active
 physical configuration, plan and their revisions intact. The document uses
 the existing namespace and introduces no SQL schema change.
