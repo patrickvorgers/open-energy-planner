@@ -230,6 +230,7 @@ def test_annual_evidence_refresh_preserves_manual_draft_and_revision_guards(app_
     owned = page.evaluate("window.__annualDraft()")
     before = read_settings(page, url)
     response = deepcopy(before)
+    response["inverter_names"]["version"] = "new-name-revision-from-poll"
     writes = []
     page.on(
         "request",

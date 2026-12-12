@@ -59,6 +59,7 @@ function readRows(kind, container, selector) {
             kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
             connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
             hybrid: value("hybrid"),
+            standaloneInverter: row.dataset.standaloneInverter,
             chargeLimit: watts(value("charge")),
             dischargeLimit: watts(value("discharge")),
             ...readInverterConversion(value, inverter, kind === "battery"),
@@ -105,13 +106,6 @@ function solarConverters(solar, savedSources) {
     return converters;
 }
 
-/** Reuse the saved standalone ID, or reserve a separate branch for a newly detached battery. */
-function batteryConverterKey(battery, saved, savedInverters) {
-    if (battery.connection !== "standalone") return battery.connection;
-    const savedKey = saved?.inverter_id;
-    return savedKey && !savedInverters.get(savedKey)?.hybrid ? savedKey : battery;
-}
-
 /** Apply the saved DC factor and attach the battery to its resolved converter. */
 function attachBattery(converters, key, battery, dcEfficiency) {
     battery.dcEfficiency = dcEfficiency;
@@ -124,13 +118,12 @@ function attachBattery(converters, key, battery, dcEfficiency) {
 /** Attach draft batteries to valid branches and report links the solar draft can no longer resolve. */
 function addBatteries(converters, batteries, installation) {
     const savedByEntity = new Map((installation?.batteries || []).map(battery => [battery.energy_entity, battery]));
-    const savedInverters = new Map((installation?.inverters || []).map(inverter => [inverter.inverter_id, inverter]));
     const unresolved = [];
     const standalone = new Map();
     for (const battery of batteries) {
         const saved = savedByEntity.get(battery.entity);
-        const key = batteryConverterKey(battery, saved, savedInverters);
         const isStandalone = battery.connection === "standalone";
+        const key = isStandalone ? battery.standaloneInverter : battery.connection;
         if (!isStandalone && !converters.get(key)?.hybrid) {
             unresolved.push(battery);
             continue;

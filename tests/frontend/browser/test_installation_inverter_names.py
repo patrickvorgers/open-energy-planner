@@ -9,6 +9,7 @@ from tests.frontend.browser.helpers import (
     read_settings,
 )
 from tests.frontend.browser.test_documentation_examples import (
+    _fill_documented_battery_relationships,
     _save_documented_installation,
     _start_documented_installation,
 )
@@ -91,18 +92,23 @@ def test_standalone_pv_name_appears_above_the_ac_route(app_page):
     diagram.screenshot(path=f"results/ci/named-ac-pv-route-{page.viewport_size['width']}.png")
 
 
-def test_diagram_previews_unsaved_ac_inverter_name(app_page):
+def test_diagram_previews_unsaved_inverter_names(app_page):
     """The setup wizard previews a rename without writing it to the installation."""
     page, url = app_page
     _start_documented_installation(page, url, hybrid_index=0)
     page.locator("#installation-solar").select_option("1")
     names_before = read_settings(page, url)["inverter_names"]
     rename_inverter(page, "Draft roof inverter", save=False)
-    page.get_by_role("button", name="Back", exact=True).click()
+    page.get_by_role("button", name="Continue", exact=True).click()
+    _fill_documented_battery_relationships(page, hybrid_index=0)
+    rename_inverter(page, "Draft detached inverter", save=False)
+    for _ in range(2):
+        page.get_by_role("button", name="Back", exact=True).click()
     page.get_by_role("tab", name="Installation diagram", exact=True).click()
     diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
     card = diagram.locator('[data-connection="ac"]')
     expect(card.get_by_text("Draft roof inverter", exact=True)).to_be_visible()
+    expect(diagram.get_by_text("Draft detached inverter", exact=True)).to_be_visible()
     assert read_settings(page, url)["inverter_names"] == names_before
 
 

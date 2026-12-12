@@ -684,7 +684,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
-    addBatteryInverterRename(link, connection, batteryRows.at(-1).old, own);
+    addBatteryInverterRename(link, connection, batteryRows.at(-1).old, node.dataset.standaloneInverter);
     addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],
         readLimit:() => watts(rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
@@ -706,9 +706,13 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     syncBatteryConverterStages(node, connection);
 }
 
+/** Identify the battery's dedicated inverter independently of its active connection. */
+function standaloneBatteryInverter(battery, inverter) {
+    return battery.inverter_id && !inverter?.hybrid ? battery.inverter_id : `inv_${battery.device_id}`;
+}
+
 /** Rename the dedicated inverter or the exact hybrid selected by this battery. */
-function addBatteryInverterRename(settings, connection, battery, own) {
-    const standalone = battery.inverter_id && !own.hybrid ? battery.inverter_id : `inv_${battery.device_id}`;
+function addBatteryInverterRename(settings, connection, battery, standalone) {
     const selected = () => connection.value === "standalone" ? standalone : connection.value;
     const display = () => {
         if (connection.value !== "standalone") return connection.selectedOptions[0]?.textContent || "";
@@ -765,6 +769,7 @@ function addBattery(old = {}) {
             (i) => i.inverter_id === old.inverter_id,
         ) || {};
     const node = row("battery-rows", batteryRows, "Battery", old);
+    node.dataset.standaloneInverter = standaloneBatteryInverter(old, own);
     addBatteryReadings(node, old);
     const limits = addBatteryPowerControls(node, old);
     addBatteryEfficiencies(node, old);
@@ -905,7 +910,7 @@ function batteryConverter(draft, old, inverters) {
     }
     const saved = config.installation?.inverters.find(inverter => inverter.inverter_id === old.inverter_id);
     const converter = {
-        inverter_id: old.inverter_id && !saved?.hybrid ? old.inverter_id : `inv_${old.device_id}`,
+        inverter_id: standaloneBatteryInverter(old, saved),
         ac_limit_w: watts(draft.rating || Math.max(draft.charge, draft.discharge), saved?.ac_limit_w),
         efficiency: draft.efficiency,
         hybrid: false,
