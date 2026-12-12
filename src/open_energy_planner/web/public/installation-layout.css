@@ -49,6 +49,10 @@
 #installation-capacities strong { font-weight:500; font-variant-numeric:tabular-nums; }
 .installation-workspace .settings-summary ul { list-style:none; padding:0; margin:0; }
 .installation-workspace .settings-summary li + li { margin-top:8px; }
+.solar-inverter-settings,.battery-inverter-settings { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:16px; padding-top:16px; border-top:1px solid var(--oep-line); }
+.solar-inverter-settings h3,.battery-inverter-settings h3,.solar-inverter-settings > label:has(input[type=checkbox]) { grid-column:1/-1; }
+.solar-inverter-settings h3,.battery-inverter-settings h3,.solar-inverter-settings > label,.battery-inverter-settings > label { min-width:0; margin:0; }
+.solar-inverter-settings > .installation-power-stages { display:contents; }
 .solar-panel-summary { border-top:1px solid var(--oep-line); padding-top:20px; margin-top:20px; }
 .solar-panel-summary h3 { margin:0; overflow-wrap:anywhere; }
 .solar-panel-summary .settings-summary { margin-bottom:0; }
@@ -105,9 +109,33 @@
     #installation-capacities .capacity-power dd { text-align:left; }
     #installation-capacities .capacity-power dt:not(:first-child) { margin-top:4px; }
 }
-.installation-power-stages { grid-column:1/-1; }
-.installation-power-stages label { display:grid; gap:4px; margin-block:8px; }
-.installation-power-stages textarea { width:100%; resize:vertical; }
+.installation-power-stages { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding-top:12px; border-top:1px solid var(--oep-line); min-width:0; }
+.installation-power-stages[hidden] { display:none; }
+.workspace .installation-stage-dialog { position:fixed; inset:0; margin:auto; box-sizing:border-box; width:min(660px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:clamp(14px,4vw,24px); border:1px solid var(--oep-line); border-radius:12px; background:white; color:var(--oep-ink); box-shadow:0 14px 40px #19263f30; }
+.installation-stage-dialog::backdrop { background:#19263f70; }
+.installation-stage-dialog h3 { margin:0 0 12px; }
+.installation-stage-footer { display:flex; justify-content:flex-end; padding-top:10px; margin-top:12px; border-top:1px solid var(--oep-line); }
+.installation-stage-tabs,.installation-stage-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.installation-stage-tabs button[aria-selected="true"] { border-color:var(--oep-blue); color:var(--oep-blue); font-weight:600; }
+.installation-stage-panel table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums; }
+.installation-stage-panel :is(th,td) { padding:5px 8px 5px 0; border-bottom:1px solid var(--oep-line); }
+.installation-stage-panel th { font-size:12px; color:var(--oep-muted); }
+.installation-stage-panel :is(th,td):last-child { width:62px; padding-right:0; text-align:right; }
+.installation-stage-panel td input { box-sizing:border-box; width:100%; min-width:0; }
+.installation-stage-panel td input[readonly] { background:var(--oep-paper); }
+.installation-stage-panel td button { min-height:32px; padding:4px 6px; font-size:12px; }
+.installation-stage-panel input:invalid { border-color:var(--oep-danger,#a33424); }
+.installation-stage-actions { margin-top:10px; }
+.installation-stage-error { color:var(--oep-danger,#a33424); font-size:12px; }
+
+.inverter-summary-tabs { margin:16px 0; }
+.inverter-summary-curves { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.inverter-summary-curves table { width:100%; align-self:start; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.inverter-summary-curves caption { text-align:left; font-weight:600; padding:0 0 6px; }
+.inverter-summary-curves :is(th,td) { text-align:right; padding:5px 8px; border-bottom:1px solid var(--oep-line); }
+.inverter-summary-curves th { background:var(--oep-paper); color:var(--oep-muted); font-size:12px; }
+.inverter-summary-curves td { font-size:13px; }
+@media(max-width:700px) { .inverter-summary-curves { grid-template-columns:minmax(0,1fr); } }
 
 /* Installation topology uses the same device icons and tokens as the surrounding editor. */
 #installation-diagram { margin-top: 16px; }
@@ -130,6 +158,7 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 .installation-diagram-solar { row-gap:var(--installation-branch-gap); }
 .installation-diagram-solar > :only-child { grid-column:1/-1; }
 .installation-diagram-grid { justify-self:center; margin:28px 0 var(--installation-branch-gap); }
+.installation-diagram-solar:has(> :nth-child(2)) + .installation-diagram-grid { margin-top:48px; }
 .installation-diagram-branches { row-gap:20px; }
 .installation-diagram-converter { border-color:var(--oep-blue); }
 .installation-diagram-edges { display:flex; justify-content:space-around; }
