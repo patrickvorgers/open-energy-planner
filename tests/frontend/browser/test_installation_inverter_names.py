@@ -167,6 +167,10 @@ def test_detaching_battery_keeps_dedicated_branches_separate(app_page):
     for inverter in payload["installation"]["inverters"]:
         if inverter["inverter_id"] == old_id:
             inverter["inverter_id"] = colliding_id
+    payload["inverter_names"] = {
+        "expected_version": setup["inverter_names"]["version"],
+        "names": {colliding_id: "Existing garage inverter"},
+    }
     assert page.request.put(
         url + "/v1/setup", headers={"Authorization": f"Bearer {TOKEN}"}, data=payload
     ).ok
@@ -176,6 +180,7 @@ def test_detaching_battery_keeps_dedicated_branches_separate(app_page):
     page.locator("#installation-battery").select_option("0")
     battery = page.locator("#battery-rows > fieldset").first
     battery.get_by_label("Solar connection", exact=True).select_option("standalone")
+    rename_inverter(page, "New detached inverter", save=False)
     _view_cross_area_diagram_draft(page)
     diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
     batteries = diagram.locator(".installation-diagram-branch").filter(
@@ -184,6 +189,17 @@ def test_detaching_battery_keeps_dedicated_branches_separate(app_page):
     expect(batteries).to_have_count(2)
     expect(batteries.nth(0).locator(".installation-diagram-battery")).to_have_count(1)
     expect(batteries.nth(1).locator(".installation-diagram-battery")).to_have_count(1)
+    expect(diagram.get_by_text("Existing garage inverter", exact=True)).to_have_count(1)
+    expect(diagram.get_by_text("New detached inverter", exact=True)).to_have_count(1)
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)
+    new_id, existing_id = (item["inverter_id"] for item in saved["installation"]["batteries"])
+    assert new_id != colliding_id == existing_id
+    assert saved["inverter_names"]["names"] == {
+        colliding_id: "Existing garage inverter",
+        new_id: "New detached inverter",
+    }
 
 
 def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):

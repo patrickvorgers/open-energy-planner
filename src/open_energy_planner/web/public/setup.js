@@ -706,9 +706,18 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     syncBatteryConverterStages(node, connection);
 }
 
-/** Identify the battery's dedicated inverter independently of its active connection. */
+/** Allocate a dedicated ID that stays stable while the installation draft is open. */
 function standaloneBatteryInverter(battery, inverter) {
-    return battery.inverter_id && !inverter?.hybrid ? battery.inverter_id : `inv_${battery.device_id}`;
+    if (battery.inverter_id && !inverter.hybrid) return battery.inverter_id;
+    const occupied = new Set([
+        ...(config.installation?.inverters || []).map(saved => saved.inverter_id),
+        ...(config.solar?.inverters || []).map(saved => saved.inverter_id),
+        ...batteryRows.map(({node}) => node.dataset.standaloneInverter),
+    ]);
+    const base = `inv_${battery.device_id}`;
+    let id = base;
+    for (let suffix = 2; occupied.has(id); suffix++) id = `${base}-${suffix}`;
+    return id;
 }
 
 /** Rename the dedicated inverter or the exact hybrid selected by this battery. */
@@ -902,7 +911,7 @@ function requireResolvedCurveDraft(node, owner, id) {
 }
 
 /** Reuse the chosen hybrid converter or register a standalone battery inverter. */
-function batteryConverter(draft, old, inverters) {
+function batteryConverter(draft, old, inverters, standaloneInverter) {
     if (draft.connection !== "standalone") {
         const converter = inverters.get(draft.connection);
         if (!converter?.hybrid) throw new Error("Choose a connected solar inverter or Own inverter.");
@@ -910,7 +919,7 @@ function batteryConverter(draft, old, inverters) {
     }
     const saved = config.installation?.inverters.find(inverter => inverter.inverter_id === old.inverter_id);
     const converter = {
-        inverter_id: standaloneBatteryInverter(old, saved),
+        inverter_id: standaloneInverter,
         ac_limit_w: watts(draft.rating || Math.max(draft.charge, draft.discharge), saved?.ac_limit_w),
         efficiency: draft.efficiency,
         hybrid: false,
@@ -957,7 +966,7 @@ function definitions() {
     const used = new Map();
     const batteries = batteryRows.map(({node, old}) => {
         const draft = values(node);
-        const converter = batteryConverter(draft, old, inverters);
+        const converter = batteryConverter(draft, old, inverters, node.dataset.standaloneInverter);
         used.set(converter.inverter_id, converter);
         return batteryDefinition(draft, old, converter);
     });
