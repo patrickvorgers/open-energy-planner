@@ -35,6 +35,18 @@ def parse_generated_names(value, names):
     return sorted(value)
 
 
+def next_inverter_name_state(edit, saved, inverter_ids):
+    """Keep provenance for retained legacy aliases and validate the edited name map."""
+    names = parse_inverter_names(edit["names"])
+    if not names.keys() <= inverter_ids:
+        raise ValueError("Inverter name has no configured inverter")
+    inherited = [key for key in saved["generated"] if names.get(key) == saved["names"][key]]
+    generated = parse_generated_names(edit.get("generated", inherited), names)
+    updated = {"names": names, "generated": generated}
+    previous = {"names": saved["names"], "generated": saved["generated"]}
+    return None if updated == previous else updated
+
+
 def inverter_name_state(documents):
     """Read aliases, matching generated-name provenance and their independent revision."""
     try:

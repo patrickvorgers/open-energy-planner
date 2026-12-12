@@ -20,8 +20,7 @@ from open_energy_planner.installation.api import places, warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.inverter_names import (
     inverter_name_state,
-    parse_generated_names,
-    parse_inverter_names,
+    next_inverter_name_state,
     write_inverter_names,
 )
 from open_energy_planner.installation.model import InstallationProblem, PVUnit, shared_inverter_ids
@@ -280,19 +279,12 @@ def register(
         saved = inverter_name_state(installation.documents)
         if edit["expected_version"] != saved["version"]:
             raise web.HTTPConflict(text="Inverter names changed. Reload before saving")
-        names = parse_inverter_names(edit["names"])
         inverter_ids = {
             inverter.inverter_id
             for key in ("installation", "solar")
             for inverter in proposal[key].inverters
         }
-        if not names.keys() <= inverter_ids:
-            raise ValueError("Inverter name has no configured inverter")
-        inherited = [key for key in saved["generated"] if names.get(key) == saved["names"][key]]
-        generated = parse_generated_names(edit.get("generated", inherited), names)
-        if names == saved["names"] and generated == saved["generated"]:
-            return None
-        return {"names": names, "generated": generated}
+        return next_inverter_name_state(edit, saved, inverter_ids)
 
     def write_setup_configuration(stores, changes, names):
         """Persist the physical configuration and optional names in the same transaction."""

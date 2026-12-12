@@ -264,6 +264,19 @@ def test_new_solar_source_keeps_its_catalogue_label_in_the_review_message(app_pa
     )
 
 
+def _exercise_default_name_reassignment(page):
+    """Select the other PV inverter and reload the unchanged installation from the server."""
+    first = page.locator("#solar-rows > fieldset").first
+    picker = first.get_by_role("combobox", name="Connected inverter", exact=True)
+    expect(picker.locator("option:checked")).to_have_text("South roof inverter")
+    picker.select_option(label="Garden roof inverter")
+    expect(picker.locator("option:checked")).to_have_text("Garden roof inverter")
+    page.reload()
+    connect(page)
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+
+
 def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     """Reconnect another PV meter using the named inverter and save only one physical device."""
     page, url = app_page
@@ -276,15 +289,7 @@ def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     )
     installation_area(page, 1, edit=True)
     page.locator("#installation-solar").select_option("0")
-    first = page.locator("#solar-rows > fieldset").first
-    picker = first.get_by_role("combobox", name="Connected inverter", exact=True)
-    expect(picker.locator("option:checked")).to_have_text("South roof inverter")
-    picker.select_option(label="Garden roof inverter")
-    expect(picker.locator("option:checked")).to_have_text("Garden roof inverter")
-    page.reload()
-    connect(page)
-    installation_area(page, 1, edit=True)
-    page.locator("#installation-solar").select_option("0")
+    _exercise_default_name_reassignment(page)
     rename_inverter(page, "Garage hybrid")
     names = read_settings(page, url)["inverter_names"]
     assert names["names"][target["inverter_id"]] == "Garage hybrid"
