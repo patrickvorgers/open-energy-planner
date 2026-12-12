@@ -195,7 +195,7 @@ function stagePair(row, a, b, {inverter, limit, limitWatts}) {
 
 /** Bind one direction to a rating or terminal limit without changing stored legacy values on load. */
 function stageDirection(section, records, options) {
-    const {owner, inverter, direction, limitControls, readLimit} = options;
+    const {owner, inverter, direction, limitControls, readLimit, signal} = options;
     const charging = direction === "charge";
     const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
     const key = direction + (inverter ? "_stages" : "_soc_limits");
@@ -236,8 +236,8 @@ function stageDirection(section, records, options) {
         add.disabled = points.length >= MAX_POINTS;
         if (inverter) {
             // The rated endpoint follows the rating field and is compared by efficiency alone.
-            const curve = JSON.stringify(rendered.map(({pair}, index) =>
-                points[index].rated ? [pair[1]] : pair));
+            const curve = JSON.stringify([useLegacy, rendered.map(({pair}, index) =>
+                points[index].rated ? [pair[1]] : pair)]);
             savedCurve ??= curve;
             storage.toggleAttribute("data-curve-edited", curve !== savedCurve);
         }
@@ -273,7 +273,7 @@ function stageDirection(section, records, options) {
 
     if (saved.length) saved.forEach((point, index) => append(point, inverter && index === saved.length - 1));
     else restore(fallback);
-    for (const control of limitControls) control.addEventListener("input", sync);
+    for (const control of limitControls) control.addEventListener("input", sync, {signal});
     add.onclick = () => {
         const row = append(inverter ? {efficiency:fallback} : {});
         notify();
@@ -356,7 +356,7 @@ export function revealStageInput(input) {
 }
 
 /** Hold staged inputs inside the form while presenting them in an accessible modal. */
-export function addPowerStages(parent, records, kind, {limitControls, readLimit}) {
+export function addPowerStages(parent, records, kind, {limitControls, readLimit, signal}) {
     const section = element("section");
     const inverter = kind === "inverter";
     const title = inverter ? "AC/DC conversion stages" : "Power limits by state of charge";
@@ -377,7 +377,7 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit}
         ["charge", inverter ? "AC → DC" : "Charge"],
         ["discharge", inverter ? "DC → AC" : "Discharge"],
     ].map(([direction, label]) => ({
-        label, panel:stageDirection(dialog, records, {owner:section, inverter, direction, limitControls, readLimit}),
+        label, panel:stageDirection(dialog, records, {owner:section, inverter, direction, limitControls, readLimit, signal}),
     }));
     stageTabs(dialog, entries, identity);
     const done = stageButton("Done");

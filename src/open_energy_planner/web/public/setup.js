@@ -348,9 +348,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
         inverter.hybrid,
         { type: "checkbox" },
     );
-    addPowerStages(settings, inverter, "inverter", {
-        limitControls:[rating], readLimit:() => watts(rating.valueAsNumber, inverter.ac_limit_w),
-    });
+    const adoptCurve = bindSolarInverterCurve(settings, rating, inverter);
     const launcher = sharedStageButton("Edit conversion stages");
     launcher.onclick = () => {
         const owner = sharedSolarStagesRow(node, solarRows.map(item => item.node));
@@ -359,10 +357,41 @@ function addSolarInverterFields(node, inverterId, inverter) {
     settings.append(launcher);
     node.append(settings);
     node.dataset.originalInverterId = id.value;
-    id.addEventListener("input", syncSolarInverterEditors);
-    hybrid.addEventListener("change", syncSolarInverterEditors);
+    node.dataset.curveInverterId = id.value;
+    /** Adopt the saved template for a clean row joining another existing inverter. */
+    function syncConnection() {
+        const selected = id.value.trim();
+        const saved = config.solar?.inverters.find(record =>
+            record.inverter_id === selected && record.hybrid === hybrid.checked);
+        if (adoptCurve(saved)) node.dataset.curveInverterId = selected;
+        syncSolarInverterEditors();
+    }
+    id.addEventListener("input", syncConnection);
+    hybrid.addEventListener("change", syncConnection);
     syncSolarInverterEditors();
     return settings;
+}
+
+/** Replace a clean private template when its PV joins a persisted inverter group. */
+function bindSolarInverterCurve(settings, rating, record) {
+    let controller = new AbortController();
+    let panel = createPanel();
+    /** Keep rating input bound to only the currently active conversion controls. */
+    function createPanel() {
+        const signal = controller.signal;
+        return addPowerStages(settings, record, "inverter", {
+            limitControls:[rating], readLimit:() => watts(rating.valueAsNumber, record.ac_limit_w), signal,
+        });
+    }
+    return next => {
+        if (!next || next === record || panel.querySelector("[data-curve-edited]")) return false;
+        controller.abort();
+        panel.remove();
+        controller = new AbortController();
+        record = next;
+        panel = createPanel();
+        return true;
+    };
 }
 
 
@@ -752,7 +781,7 @@ function solarDefinition({node, old}, inverters) {
     const geometry = solarGeometryForSave(old, originalPanels, panels);
     const owner = sharedSolarStagesRow(node, solarRows.map(item => item.node));
     requireResolvedCurveDraft(node, owner, draft.inverter_id);
-    const saved = config.solar?.inverters.find(inverter => inverter.inverter_id === owner.dataset.originalInverterId);
+    const saved = config.solar?.inverters.find(inverter => inverter.inverter_id === owner.dataset.curveInverterId);
     const conversion = owner === node ? draft : values(owner);
     registerConverter(inverters, {
         inverter_id: draft.inverter_id,
@@ -780,7 +809,7 @@ function solarDefinition({node, old}, inverters) {
 /** Do not silently drop a source's explicit curve edits when it is regrouped. */
 function requireResolvedCurveDraft(node, owner, id) {
     if (!node.querySelector("[data-curve-edited]")) return;
-    const original = node.dataset.originalInverterId;
+    const original = node.dataset.curveInverterId;
     const stillUsed = solarRows.some(item =>
         item.node !== node && item.node.querySelector('[data-key="inverter_id"]').value.trim() === original);
     if (owner !== node || (original !== id && stillUsed)) {
@@ -1426,7 +1455,7 @@ function acceptSavedInstallation(result) {
     config.solar = result.solar;
     config.installation = result.installation;
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
-    restoreSavedSolarEditors();
+    pendingSolarSources = [];
     installationBaseline = JSON.stringify(installationValues());
     return `Installation saved. Home Assistant will provision ${result.devices.length} virtual device(s).${result.warnings.length ? " Fixed PV may exceed the configured export limit. Check the Home Assistant notification." : ""}`;
 }
@@ -1435,6 +1464,7 @@ function acceptSavedInstallation(result) {
 function restoreSavedSolarEditors() {
     loadDetectedSolar(config.catalogue.data.suggestions.solar_sources, config.solar?.sources || []);
     layout.selectDevice("installation-solar", "solar-rows");
+    installationBaseline = JSON.stringify(installationValues());
 }
 
 /** Validate the selected area before taking ownership of the draft and its saved versions. */
@@ -1542,6 +1572,7 @@ $("save").onclick = async () => {
     saveState.begin();
     layout.sync();
     status("Saving installation…");
+    let installationCommitted = false;
     try {
         if (step === 5) {
             await savePricePreferences();
@@ -1550,6 +1581,7 @@ $("save").onclick = async () => {
         let message = "Settings saved.";
         if (step !== 4 && installationDirty()) {
             message = acceptSavedInstallation(await api("/v1/setup", "PUT", definitions()));
+            installationCommitted = true;
         }
         if (hasEditedStrategy()) await saveEditedStrategy();
         showSavedSettings(message);
@@ -1560,6 +1592,7 @@ $("save").onclick = async () => {
     } finally {
         busy = false;
         saveState.end();
+        if (installationCommitted) restoreSavedSolarEditors();
         setStrategyAvailability(requestedStrategy === null);
         showStep(step);
     }

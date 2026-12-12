@@ -479,6 +479,94 @@ def test_saving_solar_curve_resets_its_reassignment_baseline(app_page):
     assert all(inverter["charge_stages"][0]["efficiency"] == 0.83 for inverter in remaining)
 
 
+def test_owner_can_leave_while_another_pv_joins_in_the_same_save(app_page):
+    """Preserve the committed curve across a move that changes both PV relationships."""
+    page, url = app_page
+    _save_documented_installation(page, url, hybrid_index=1)
+    original = read_settings(page, url)["solar"]
+    target = next(item for item in original["inverters"] if item["hybrid"])
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    source.get_by_label("Inverter ID", exact=True).fill(target["inverter_id"])
+    source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    page.locator("#installation-solar").select_option("1")
+    previous_owner = page.locator("#solar-rows > fieldset").nth(1)
+    previous_owner.get_by_label("Inverter ID", exact=True).fill("new-hybrid")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)
+    assert target in saved["solar"]["inverters"]
+    assert target in saved["installation"]["inverters"]
+
+
+def test_reset_to_fixed_efficiency_counts_as_a_curve_edit(app_page):
+    """Keep the difference between a one-point curve and an identical fixed efficiency."""
+    page, url = app_page
+    _save_documented_installation(page, url, hybrid_index=1)
+    installation_area(page, 1)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    for percent in ("95", "96"):
+        page.get_by_role("button", name="Edit installation", exact=True).click()
+        source.get_by_role("button", name="Edit conversion stages", exact=True).click()
+        dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+        charge = dialog.get_by_role("tabpanel", name="AC → DC", exact=True)
+        charge.get_by_label("Efficiency (%), row 1", exact=True).fill(percent)
+        dialog.get_by_role("button", name="Done", exact=True).click()
+        page.get_by_role("button", name="Save installation", exact=True).click()
+        expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    original = read_settings(page, url)["solar"]
+    own = next(item for item in original["inverters"] if not item["hybrid"])
+    assert own["charge_stages"] == [{"power_w": 3000, "efficiency": 0.96}]
+    page.get_by_role("button", name="Edit installation", exact=True).click()
+    source.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    charge = dialog.get_by_role("tabpanel", name="AC → DC", exact=True)
+    charge.get_by_role("button", name="Restore default", exact=True).click()
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    source.get_by_label("Inverter ID", exact=True).fill("example-inverter-1")
+    source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "Save or restore the edited inverter curve"
+    )
+    assert read_settings(page, url)["solar"] == original
+
+
+def test_solar_editor_stays_locked_during_the_rest_of_a_combined_save(app_page):
+    """Keep the original PV controls locked until both independent requests settle."""
+    page, url = app_page
+    _save_documented_installation(page, url)
+    installation_area(page, 4, edit=True)
+    page.get_by_label("Optimization goal", exact=True).select_option("minimize consumption")
+    # Carry the pending strategy through the installation area's shared save handler.
+    page.locator("#installation-area").evaluate("""select => {
+        select.value = '1';
+        select.dispatchEvent(new Event('change', {bubbles:true}));
+    }""")
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    capacity = source.get_by_label("Panel capacity (kWp)", exact=True)
+    capacity.fill("3.5")
+    paused = []
+
+    def hold_strategy(route):
+        """Hold the strategy write after the physical setup has already been saved."""
+        if route.request.method != "PUT":
+            route.continue_()
+            return
+        paused.append(route)
+        page.evaluate("window.strategyWriteHeld = true")
+
+    page.route("**/v1/strategy", hold_strategy)
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    page.wait_for_function("() => window.strategyWriteHeld === true")
+    expect(capacity).to_be_disabled()
+    paused[0].continue_()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+
+
 def test_identical_battery_names_remain_selectable_and_keep_tab_focus(app_page):
     """Keep the saved device name and keyboard focus across a passive Energy rename."""
     page, url = app_page
