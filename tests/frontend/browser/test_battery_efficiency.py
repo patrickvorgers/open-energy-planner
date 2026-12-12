@@ -68,7 +68,10 @@ def test_manual_battery_efficiencies_retained(app_page):
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
+    updated = read_settings(page, url)["installation"]
+    assert updated["inverters"] == installation["inverters"]
+    for field in ("charge_efficiency", "discharge_efficiency"):
+        assert updated["batteries"][0][field] == installation["batteries"][0][field]
 
 
 def _assert_battery_meter_labels(page, editor):
