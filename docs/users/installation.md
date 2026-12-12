@@ -95,29 +95,15 @@ Energy supplies each battery's usable capacity, state-of-charge source and norma
 
 *Usable capacity and SoC define the stored-energy basis. Power limits and reserve constrain what may be planned. Values in this image are examples, not recommended equipment settings.*
 
-Review any suggested efficiency or rating against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits.
+Review efficiency and rating defaults against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits.
 
 ### Battery efficiency
 
 Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
 and **Discharge efficiency** for the selected battery. A new battery starts at
-98.0% charge efficiency and 97.0% discharge efficiency without a history estimate. Previously saved values
-remain in effect until you edit and save them.
-
-OEP can suggest efficiencies from up to 365 days of hourly Home Assistant
-Recorder statistics. It compares the energy entering and leaving the battery
-across nonoverlapping periods that start and end at a similar state of charge.
-The hourly minimum and maximum readings must show that the charge level
-was stable at both ends.
-The result shows the estimated round-trip efficiency, the measured dates, the number
-of matched periods and the total charged energy. The two suggested directional values
-share the measured loss equally.
-
-Choose **Recalculate from history** to refresh the estimate while keeping your
-current edits. Choose **Use DC estimate** only if both configured energy
-meters measure at the battery DC terminals. This fills the draft fields.
-**Save installation** applies the values to subsequent plans. The inverter
-efficiency remains a separate setting for conversion between AC and DC.
+98.0% charge efficiency and 97.0% discharge efficiency. The charge value is the share of DC terminal energy
+stored in the battery. The discharge value is the share of stored energy supplied
+at the DC terminals. Choose **Save installation** to apply your edits.
 
 ### AC conversion stages
 

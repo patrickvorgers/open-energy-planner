@@ -7,7 +7,6 @@ import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
 import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
-import {batteryEfficiencyEditor, efficiencyPercent} from "./battery-efficiency.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
@@ -106,6 +105,8 @@ const help = {
     capacity_kwh:
         "Usable battery energy in kWh from Home Assistant Energy. Read-only here. Not current stored energy or inverter power.",
     charge: "Maximum permitted charging power at the battery terminal, in kW.",
+    charge_efficiency_percent: "Share of DC terminal energy stored in the battery.",
+    discharge_efficiency_percent: "Share of stored energy supplied at the battery DC terminals.",
     discharge:
         "Maximum permitted discharging power at the battery terminal, in kW.",
     connection:
@@ -507,6 +508,25 @@ function addBatteryPowerControls(node, old) {
     });
 }
 
+/** Project an existing fraction into percentage units without losing its editable precision. */
+function efficiencyPercent(fraction, fallback) {
+    return fraction == null ? fallback : Number((fraction * 100).toPrecision(15));
+}
+
+/** Add the manual directional efficiency settings for the battery's DC terminals. */
+function addBatteryEfficiencies(node, old) {
+    const options = {type: "number", min: "0.0001", max: "100", required: true};
+    const charge = efficiencyPercent(old.charge_efficiency, 98);
+    const discharge = efficiencyPercent(old.discharge_efficiency, 97);
+    const group = document.createElement("div");
+    group.className = "installation-battery-efficiencies";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Battery efficiency");
+    percentageInput(field(group, "Charge efficiency (%)", "charge_efficiency_percent", charge, options), charge);
+    percentageInput(field(group, "Discharge efficiency (%)", "discharge_efficiency_percent", discharge, options), discharge);
+    node.append(group);
+}
+
 /** Keep each hybrid converter option tied to its stable inverter ID. */
 function addBatteryConverterFields(node, inverterId, own) {
     const hybrids = solarRows
@@ -551,17 +571,6 @@ function syncBatteryConverterStages(node, connection) {
         connection.value !== "standalone";
 }
 
-/** Scope the estimate to the exact Energy meters currently selected in this draft. */
-function currentBatteryEfficiency(node) {
-    const selected = key => node.querySelector(`[data-key="${key}"]`)?.value;
-    const meter = selected("energy_entity");
-    const batteries = config.catalogue?.data?.suggestions?.batteries;
-    const source = meter && batteries?.find(item => item.energy_entity === meter);
-    if (!source || source.charge_energy_entity !== selected("charge_energy_entity")
-        || source.soc_entity !== selected("soc_entity")) return undefined;
-    return config.catalogue.stale ? undefined : config.battery_efficiencies?.[meter];
-}
-
 /** Build a battery editor with HA-owned measurements/capacity and app-owned limits. Hybrid labels retain stable converter option values. */
 function addBattery(old = {}) {
     old = { ...old, device_id: old.device_id || config.devices.find((d) => d.kind === "battery" && d.energy_entity === old.energy_entity).id };
@@ -572,16 +581,9 @@ function addBattery(old = {}) {
     const node = row("battery-rows", batteryRows, "Battery", old);
     addBatteryReadings(node, old);
     addBatteryPowerControls(node, old);
+    addBatteryEfficiencies(node, old);
     addBatteryConverterFields(node, old.inverter_id, own);
     addPowerStages(node, old, "battery");
-    batteryRows.at(-1).presentEfficiency = batteryEfficiencyEditor(node, {
-        field, old,
-        estimate: () => currentBatteryEfficiency(node),
-        refresh: (button, status) => sourceRefresh(
-            (path, body, signal) => api("/" + path, body === undefined ? "GET" : "POST", body, signal),
-            null, button, status, (_catalogue, signal) => refreshSourceNames(signal),
-        ),
-    });
     field(
         node,
         "Minimum state of charge (%)",
@@ -931,10 +933,6 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
     config.annual_estimate = state.annual_estimate;
-    config.battery_efficiencies = state.battery_efficiencies;
-    for (const {node, presentEfficiency} of batteryRows) {
-        if (node.isConnected) presentEfficiency();
-    }
     refreshEditorOwnership(state.panel_settings, panelsChanged);
     refreshOptionNames(state.catalogue.data.entities);
     refreshSourceLabels(state.catalogue.data.entities);

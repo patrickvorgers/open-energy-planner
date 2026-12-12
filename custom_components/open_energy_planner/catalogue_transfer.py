@@ -81,7 +81,6 @@ def _separate_collections(body):
         ("entities",),
         ("areas",),
         ("history",),
-        ("battery_history",),
         *(
             ("suggestions", field)
             for field in (

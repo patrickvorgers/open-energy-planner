@@ -42,7 +42,8 @@ def test_prepared_pages_keep_their_order_and_digest_across_two_digit_indexes(mon
     assert prepared.snapshot == original
 
 
-def test_http_discovery_publishes_only_complete_valid_membership(tmp_path):
+@pytest.mark.parametrize("legacy_history", [False, True])
+def test_http_discovery_publishes_only_complete_valid_membership(tmp_path, legacy_history):
     """Real HTTP fragments cannot change visible sources or Energy consumers until final validation."""
     import asyncio
 
@@ -57,13 +58,16 @@ def test_http_discovery_publishes_only_complete_valid_membership(tmp_path):
         async with TestClient(TestServer(application)) as client:
             headers = {"Authorization": "Bearer " + token}
             previous = setup_metadata()
-            response = await client.post("/v1/ha/catalogue", json=previous, headers=headers)
+            legacy = [{"meter": "sensor.battery_out", "rows": []}] if legacy_history else None
+            initial = {**previous, "battery_history": legacy} if legacy_history else previous
+            response = await client.post("/v1/ha/catalogue", json=initial, headers=headers)
             assert response.status == 200
             consumer_response = await client.get("/v1/consumers", headers=headers)
             prior_consumers = await consumer_response.json()
             newer = deepcopy(previous)
             newer["entities"][0]["name"] = "Refreshed grid meter"
-            pages = snapshot_pages(newer, datetime.now(UTC) + timedelta(seconds=1))
+            upload = {**newer, "battery_history": legacy} if legacy_history else newer
+            pages = snapshot_pages(upload, datetime.now(UTC) + timedelta(seconds=1))
             for page in pages[:-1]:
                 response = await client.post("/v1/ha/catalogue", json=page, headers=headers)
                 assert response.status == 200
@@ -74,7 +78,20 @@ def test_http_discovery_publishes_only_complete_valid_membership(tmp_path):
                 assert (await consumer_response.json())["version"] == prior_consumers["version"]
             response = await client.post("/v1/ha/catalogue", json=pages[-1], headers=headers)
             assert response.status == 200
-            assert (await response.json())["accepted"] is True
+            accepted = await response.json()
+            assert accepted["accepted"] is True
+            if legacy_history:
+                confirmation = await client.post(
+                    "/v1/ha/catalogue",
+                    json={"confirmed_revision": pages[-1]["transfer"]["revision"]},
+                    headers=headers,
+                )
+                assert confirmation.status == 200
+                assert (await confirmation.json())["accepted"] is True
+                setup = await client.get("/v1/setup", headers=headers)
+                setup_body = await setup.json()
+                assert "battery_efficiencies" not in setup_body
+                assert "battery_history" not in setup_body["catalogue"]["data"]
             state_response = await client.get("/v1/ev", headers=headers)
             assert (await state_response.json())["catalogue"] == newer
 
@@ -107,8 +124,13 @@ def snapshot_pages(body, captured, identity="synthetic-transfer"):
     header = deepcopy(body)
     entities = header.pop("entities")
     header["entities"] = []
+    retired_observations = header.get("battery_history")
+    if retired_observations is not None:
+        header["battery_history"] = []
     payloads = [{"header": header}]
     payloads.extend({"path": ["entities"], "items": [entity]} for entity in entities)
+    if retired_observations:
+        payloads.append({"path": ["battery_history"], "items": retired_observations})
     payloads.append({})
     return [
         {
@@ -203,35 +225,3 @@ def test_newer_transfer_supersedes_incomplete_snapshot_without_accepting_old_pag
     with pytest.raises(ValueError):
         catalogue.receive_page(old[1], now + timedelta(seconds=3))
     assert catalogue.value == previous
-
-
-def test_full_battery_history_uses_bounded_pages_and_retains_all_observations():
-    """Transfer a year of hourly data for all 16 supported batteries."""
-    from custom_components.open_energy_planner.catalogue_transfer import prepare_catalogue
-    from open_energy_planner.home_assistant.catalogue_transfer import CatalogueTransfer
-
-    now = datetime.now(UTC)
-    first = int((now - timedelta(days=365)).timestamp()) // 3600 * 3600
-    history = [
-        {
-            "meter": f"sensor.test_battery_{battery_index}_out",
-            "rows": [
-                [first + hour * 3600, [50.12345, 50.42345], 1234567.12345, 7654321.12345]
-                for hour in range(offset, min(offset + 744, 8760))
-            ],
-        }
-        for battery_index in range(16)
-        for offset in range(0, 8760, 744)
-    ]
-    body = {**setup_metadata(), "battery_history": history}
-    prepared = prepare_catalogue(body)
-    assert prepared.pages[0]["header"]["battery_history"] == []
-    wire_pages = [json.dumps(page).encode() for page in prepared.pages]
-    sizes = [len(page) for page in wire_pages]
-    assert max(sizes) <= 192 * 1024 < 1024 * 1024
-    assert 1024 * 1024 < sum(sizes) <= 32 * 1024 * 1024
-
-    receiver = CatalogueTransfer()
-    for page in wire_pages[:-1]:
-        assert receiver.receive(json.loads(page), now) is None
-    assert receiver.receive(json.loads(wire_pages[-1]), now) == body
