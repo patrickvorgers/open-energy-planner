@@ -505,7 +505,7 @@ class DailySavings:
                 priced.missing_reasons[kind] = self._problem(error)
 
     def _problem(self, error):
-        """Return owned interval guidance and preserve the first failure for runtime status."""
+        """Return interval guidance and prioritize the first actionable issue."""
         issue = settlement_issue(error)
         attention = issue != INVALID_SETTLEMENT_EVIDENCE and not isinstance(
             error, PendingSettlement
