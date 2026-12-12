@@ -411,7 +411,9 @@ def _assert_recovered_roof_can_save(
             (950, 277, 37),
         ]
     assert saved["inverters"][0]["ac_limit_w"] == 2400
-    assert saved["inverters"][0]["efficiency"] == 0.91
+    assert saved["inverters"][0]["efficiency"] == 0.96
+    assert not saved["inverters"][0].get("charge_stages")
+    assert not saved["inverters"][0].get("discharge_stages")
 
 
 def _discover_unreadable_link(page, url):
@@ -434,17 +436,8 @@ def _discover_unreadable_link(page, url):
     return body
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize("recovered_link", ["linked", "removed"])
-def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered_link):
-    """Refresh geometry and annual evidence together without overwriting the physical draft."""
-    page, url = app_page
-    page.clock.install()
-    body = _discover_unreadable_link(page, url)
-    page.reload()
-    connect_solar_setup(page, url)
-    grid(page)
-    source = page.locator("#solar-rows > fieldset").first
+def _assert_unreadable_roof_has_no_assumed_geometry(page, url, source):
+    """Verify that unverified panel geometry stays blank while the inverter is editable."""
     for label in ("Panel capacity (kWp)", "Azimuth (° clockwise from north)", "Tilt (°)"):
         expect(source.get_by_label(label, exact=True)).to_have_value("")
         expect(source.get_by_label(label, exact=True)).to_be_disabled()
@@ -456,10 +449,23 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
         full_page=True,
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize("recovered_link", ["linked", "removed"])
+def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered_link):
+    """Refresh geometry and annual evidence together without overwriting the physical draft."""
+    page, url = app_page
+    page.clock.install()
+    body = _discover_unreadable_link(page, url)
+    page.reload()
+    connect_solar_setup(page, url)
+    grid(page)
+    source = page.locator("#solar-rows > fieldset").first
+    _assert_unreadable_roof_has_no_assumed_geometry(page, url, source)
     rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
     rating.fill("2.4")
-    efficiency = source.get_by_label("Inverter efficiency (0–1)", exact=True)
-    efficiency.fill("0.91")
+    expect(source.get_by_role("button", name="Edit conversion stages")).to_be_visible()
     facts = page.locator("#ha-installation-facts")
     expect(facts).not_to_contain_text("Annual household consumption")
 
@@ -484,7 +490,6 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     expect(angle).to_have_value("82")
     expect(angle).to_be_disabled()
     expect(rating).to_have_value("2.4")
-    expect(efficiency).to_have_value("0.91")
     expect(facts).to_contain_text("3650 kWh/year. Measured over 365 complete days.")
     ownership = source.locator("[data-panel-ownership]")
     expect(ownership).to_contain_text("Managed by Home Assistant")
@@ -494,7 +499,6 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     _refresh_catalogue_with_history(page, url, body, 180, 1700, 460)
     expect(angle).to_have_value("91")
     expect(rating).to_have_value("2.4")
-    expect(efficiency).to_have_value("0.91")
     expect(facts).to_contain_text("4380 kWh/year. Extrapolated from 180 complete days")
     expect(facts).not_to_contain_text("Measured over 365 complete days")
     _assert_recovered_roof_can_save(
@@ -536,7 +540,14 @@ def _persist_legacy_roof_configuration(page, url, geometry):
                     **geometry,
                 }
             ],
-            "inverters": [{"inverter_id": "roof", "ac_limit_w": 3000}],
+            "inverters": [
+                {
+                    "inverter_id": "roof",
+                    "ac_limit_w": 3000,
+                    "charge_stages": [{"power_w": 3000, "efficiency": 0.91}],
+                    "discharge_stages": [{"power_w": 3000, "efficiency": 0.94}],
+                }
+            ],
             "expected_version": initial["version"] if initial else None,
         },
     )
