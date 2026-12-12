@@ -8,6 +8,7 @@ const dcRailInset = 6;
 const dcArrowClearance = 14;
 const junctionRise = 10;
 const branchClearance = 14;
+const solarApproach = 24;
 const routeWires = new WeakMap();
 
 /** Create a diagram element with its CSS role and label or child elements. */
@@ -41,6 +42,10 @@ function diagramStages(value) {
 }
 
 /** Read live editor rows and the matching device names from the installation selector. */
+function watts(value) {
+    return value !== "" && value != null && Number(value) >= 0 ? 1000 * Number(value) : Infinity;
+}
+
 function readRows(kind, container, selector) {
     const choices = document.getElementById(selector).options;
     return [...document.getElementById(container).children].map((row, index) => {
@@ -50,6 +55,8 @@ function readRows(kind, container, selector) {
             connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
             hybrid: value("hybrid"),
             ratingWatts: 1000 * Number(value("rating") || (kind === "battery" ? Math.max(value("charge"), value("discharge")) : 0)),
+            chargeLimit: watts(value("charge")),
+            dischargeLimit: watts(value("discharge")),
             efficiency: ratio(value("efficiency")),
             ...diagramStages(value),
             charge: ratio(value("charge_efficiency_percent"), 100),
@@ -93,6 +100,7 @@ function batteryConverterKey(battery, saved, savedInverters) {
 
 /** Apply the saved DC factor and attach the battery to its resolved converter. */
 function attachBattery(converters, key, battery, dcEfficiency) {
+    battery.dcEfficiency = dcEfficiency;
     if (battery.charge !== null) battery.charge *= dcEfficiency;
     if (battery.discharge !== null) battery.discharge *= dcEfficiency;
     if (!converters.has(key)) converters.set(key, {...battery, connection: null, sources: [], batteries: []});
@@ -125,7 +133,10 @@ function collectTopology(config) {
     const batteries = readRows("battery", "battery-rows", "installation-battery");
     const converters = solarConverters(solar, config.solar?.sources || []);
     const {standalone, unresolved} = addBatteries(converters, batteries, config.installation);
-    return {solar, converters: [...converters.values(), ...standalone.values()], unresolved};
+    const gridImport = watts(document.getElementById("import").value);
+    const gridExport = document.getElementById("allow-feed-in").checked
+        ? watts(document.getElementById("export").value) : 0;
+    return {solar, converters: [...converters.values(), ...standalone.values()], unresolved, gridImport, gridExport};
 }
 
 /** Create a labelled OEP device card and make it navigable when a settings callback exists. */
@@ -185,7 +196,7 @@ function routeEdge({port, edge}, branches) {
 function showRouteWire(node, active, watts) {
     const flowing = active && Number.isFinite(watts) && watts > 0;
     node.classList.toggle("is-flowing", flowing);
-    const line = routeWires.get(node);
+    const line = routeWires.get(node)?.line;
     line?.classList.toggle("is-active", active);
     line?.classList.toggle("is-flowing", flowing);
 }
@@ -229,6 +240,7 @@ function highlightRoute(board, branches, wiring, steps, source, target) {
         if (edge) showRouteEdge(edge, true, step.efficiency, step.watts);
     }
     highlightRouteCards(board, branches, steps, steps.length ? [source, target] : []);
+    updateBusTraces(board);
     for (const {node} of wiring) {
         showRouteWire(node, node.classList.contains("is-on-route"), watts);
     }
@@ -276,12 +288,52 @@ function wire(svg, path, direction) {
 }
 
 /** Overlay a trace on the same geometry without replacing the solid stroke or its arrow. */
-function bindRouteWire(svg, node, line) {
-    routeWires.set(node, line);
+function bindRouteWire(svg, node, line, bus, points) {
     line.classList.toggle("is-flowing", node.classList.contains("is-flowing"));
     const trace = wire(svg, line.getAttribute("d"), false);
     trace.classList.add("installation-diagram-flow-wire");
     trace.classList.toggle("is-return", node.classList.contains("is-return"));
+    routeWires.set(node, {line, trace, bus, points});
+}
+
+function tracePath(points) {
+    return points.map(([x, y], index) => (index ? "L" : "M") + x + "," + y).join(" ");
+}
+
+/** Remove the common approach when a route joins two ports on the same bus. */
+function trimCommonApproach([first, second]) {
+    const paths = [first.points.slice(), second.points.slice()];
+    while (paths.every(path => path.length > 1)) {
+        const [x, y] = paths[0][0];
+        if (x !== paths[1][0][0] || y !== paths[1][0][1]) break;
+        const [a, b] = paths.map(path => path[1]);
+        const axis = a[0] === x && b[0] === x ? 1 : a[1] === y && b[1] === y ? 0 : -1;
+        if (axis < 0) break;
+        const origin = paths[0][0][axis];
+        const distances = [a[axis] - origin, b[axis] - origin];
+        if (distances[0] * distances[1] <= 0) break;
+        const nearest = Math.abs(distances[0]) <= Math.abs(distances[1]) ? a : b;
+        paths.forEach(path => {
+            if (path[1] === nearest || path[1][axis] === nearest[axis]) path.shift();
+            else path[0] = nearest;
+        });
+    }
+    paths.forEach((path, index) => [first, second][index].trace.setAttribute("d", tracePath(path)));
+}
+
+function updateBusTraces(board) {
+    const active = new Map();
+    for (const edge of board.querySelectorAll(".installation-diagram-edge")) {
+        const route = routeWires.get(edge);
+        if (!route?.points) continue;
+        route.trace.setAttribute("d", tracePath(route.points));
+        if (!edge.classList.contains("is-flowing")) continue;
+        if (!active.has(route.bus)) active.set(route.bus, []);
+        active.get(route.bus).push(route);
+    }
+    for (const routes of active.values()) {
+        if (routes.length === 2) trimCommonApproach(routes);
+    }
 }
 
 /** Connect a source to its AC or DC endpoint using geometry relative to the board. */
@@ -294,7 +346,7 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
     if (ac && singleSource) {
         path = `M${destination.center},${start.bottom} V${destination.top - 1}`;
     } else if (ac) {
-        const junction = destination.top - 10;
+        const junction = destination.top - solarApproach;
         // Keep the wrapped AC route clear of the DC exit lane and side rails.
         const entry = start.bottom === maximumBottom
             ? `M${start.center},${start.bottom} V${junction}`
@@ -336,13 +388,16 @@ function acWire(svg, path) {
 }
 
 /** Use one continuous SVG stroke from the junction through the directional port. */
-function directionWire(svg, edge, bounds, junction, ac = false) {
+function directionWire(svg, edge, bounds, junction, bus, approach, ac = false) {
     const {center, top, bottom} = bounds(edge);
     const line = wire(svg, `M${center},${junction ?? top} V${bottom}`, false);
     line.classList.add("installation-diagram-direction-wire");
     if (ac) line.classList.add("installation-diagram-ac-wire");
     line.classList.toggle("is-active", edge.classList.contains("is-active"));
-    bindRouteWire(svg, edge, line);
+    const topPoint = [center, junction ?? top];
+    const points = [...approach, topPoint, [center, bottom]].filter((point, index, path) =>
+        index === 0 || point[0] !== path[index - 1][0] || point[1] !== path[index - 1][1]);
+    bindRouteWire(svg, edge, line, bus, points);
 }
 
 /** Join converter AC ports with one trunk and route separately when cards stack. */
@@ -367,7 +422,10 @@ function drawAcBus(boardWidth, svg, grid, branches, bounds) {
         const left = Math.min(entryX, ...ports);
         const right = Math.max(entryX, ...ports);
         if (left < right) acWire(svg, `M${left},${entryY} H${right}`);
-        for (const edge of edges) directionWire(svg, edge, bounds, entryY, true);
+        const approach = index === 0
+            ? [[grid.center, grid.bottom], [entryX, entryY]]
+            : [[grid.right, grid.bottom - 8], [rail, grid.bottom - 8], [rail, entryY]];
+        for (const edge of edges) directionWire(svg, edge, bounds, entryY, grid, approach, true);
     });
 }
 
@@ -384,7 +442,7 @@ function batteryPortsByRow(batteryEdges, bounds) {
 /** Fan out from one side rail so batteries on later grid rows stay connected to their inverter. */
 function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
     if (batteryEdges.length < 2) {
-        for (const edge of batteryEdges[0]?.children || []) directionWire(svg, edge, bounds);
+        for (const edge of batteryEdges[0]?.children || []) directionWire(svg, edge, bounds, undefined, node, []);
         return;
     }
     const inverter = bounds(node);
@@ -399,7 +457,9 @@ function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
         const junction = top - junctionRise;
         const ends = [...edges.map(edge => bounds(edge).center), wraps ? rail : inverter.center];
         paths.push(`M${Math.min(...ends)},${junction} H${Math.max(...ends)}`);
-        for (const edge of edges) directionWire(svg, edge, bounds, junction);
+        const approach = [[inverter.center, inverter.bottom], [inverter.center, firstY]];
+        if (junction !== firstY) approach.push([rail, firstY], [rail, junction]);
+        for (const edge of edges) directionWire(svg, edge, bounds, junction, node, approach);
     }
     wire(svg, paths.join(" "), false).classList.add("installation-diagram-dc-wire");
 }
@@ -462,6 +522,7 @@ function drawWires(board, svg, grid, branches, sources) {
     };
     let dcIndex = 0;
     connected.forEach(source => solarWire(svg, solarGeometry, source, source.target === grid ? 0 : dcIndex++));
+    updateBusTraces(board);
 }
 
 /** Connect each source card to its physical AC or hybrid DC destination. */

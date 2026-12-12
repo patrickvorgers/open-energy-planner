@@ -2746,8 +2746,10 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
         _capture_installation_flow(page, diagram, traces.first)
 
     watts.fill("7000")
+    expect(watts).to_have_attribute("max", "4166.6")
+    expect(watts).to_have_value("4166.6")
     expect(active_lines).to_have_count(2)
-    expect(traces).to_have_count(0)
+    expect(traces).to_have_count(2)
     watts.fill("0")
     expect(active_lines).to_have_count(2)
     expect(traces).to_have_count(0)
@@ -2767,6 +2769,19 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     expect(solar_trace).to_have_css("animation-name", "installation-wire-flow")
     expect(solar_trace).to_have_css("animation-direction", "normal")
 
+    source.select_option("battery-0")
+    target.select_option("battery-1")
+    expect(traces).to_have_count(2)
+    assert traces.evaluate_all(
+        """paths => {
+            const [a, b] = paths.map(path => path.getPointAtLength(0));
+            const inverter = paths[0].ownerSVGElement.parentElement
+                .querySelector(".installation-diagram-converter").getBoundingClientRect();
+            const origin = paths[0].ownerSVGElement.getBoundingClientRect();
+            return Math.abs(a.x - b.x) < 0.1 && Math.abs(a.y - b.y) < 0.1 &&
+                origin.top + a.y > inverter.bottom + 5;
+        }"""
+    )
     source.select_option(label="No route selected")
     expect(active_lines).to_have_count(0)
     expect(traces).to_have_count(0)
@@ -2783,8 +2798,13 @@ def _trace_animation_durations(traces):
 def _assert_traces_move_along_route_wires(page, traces):
     """Verify that the visible marks move on the existing wire geometry."""
     assert traces.evaluate_all(
-        "paths => paths.every(path => path.getAttribute('d') === "
-        "path.previousElementSibling.getAttribute('d'))"
+        """paths => paths.every(path => {
+            const port = path.previousElementSibling;
+            const tip = path.getPointAtLength(path.getTotalLength());
+            const portTip = port.getPointAtLength(port.getTotalLength());
+            return path.getTotalLength() > port.getTotalLength() + 10 &&
+                Math.hypot(tip.x - portTip.x, tip.y - portTip.y) < 0.1;
+        })"""
     )
     initial_offset = traces.first.evaluate("path => getComputedStyle(path).strokeDashoffset")
     page.wait_for_function(
@@ -2796,7 +2816,7 @@ def _assert_traces_move_along_route_wires(page, traces):
     )
 
 
-def _capture_installation_flow(page, diagram, trace):
+def _capture_installation_flow(page, diagram, trace, filename="flow"):
     """Keep the sticky controls outside the screenshot of the running route."""
     captures = Path("results/ci/installation-diagram")
     captures.mkdir(parents=True, exist_ok=True)
@@ -2805,7 +2825,7 @@ def _capture_installation_flow(page, diagram, trace):
     try:
         page.evaluate("window.scrollTo(0, 0)")
         expect(trace).to_have_css("animation-name", "installation-wire-flow")
-        diagram.screenshot(path=str(captures / f"flow-{viewport['width']}.png"))
+        diagram.screenshot(path=str(captures / f"{filename}-{viewport['width']}.png"))
     finally:
         page.set_viewport_size(viewport)
 
@@ -2870,8 +2890,9 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     ).to_have_count(0)
     source.select_option("grid")
     power.fill("6100")
-    expect(result.last).to_contain_text("Unavailable")
-    expect(total).to_have_text("Unavailable")
+    expect(power).to_have_attribute("max", "5000")
+    expect(power).to_have_value("5000")
+    expect(total).to_have_text("93.84%")
     power.fill("0")
     expect(total).to_have_text("Unavailable")
 
@@ -3092,6 +3113,27 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
     expect(paths).to_have_count(2)
 
     assert _solar_wires_are_distinct(paths)
+    ac = paths.nth(int(hybrid_first))
+    assert ac.evaluate(
+        """path => {
+            const length = path.getTotalLength();
+            const tip = path.getPointAtLength(length);
+            const approach = path.getPointAtLength(length - 22);
+            return Math.abs(tip.x - approach.x) < 0.25 && tip.y - approach.y > 21;
+        }"""
+    )
+
+    source = panel.get_by_role("combobox", name="Source", exact=True)
+    source.select_option(f"solar-{int(hybrid_first)}")
+    panel.get_by_role("combobox", name="Destination", exact=True).select_option("home")
+    power = panel.get_by_role("spinbutton", name="Source power (W)")
+    power.fill("4000")
+    expect(power).to_have_value("3000")
+    expect(panel.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
+    expect(panel.locator(".installation-diagram-direction-wire.is-active")).to_have_count(0)
+    if hybrid_first:
+        trace = panel.locator(".installation-diagram-solar-wire.is-flowing + path")
+        _capture_installation_flow(page, panel, trace, "flow-solar")
 
 
 def _solar_wires_are_distinct(paths):

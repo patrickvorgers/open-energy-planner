@@ -130,6 +130,7 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 .installation-diagram-solar { row-gap:var(--installation-branch-gap); }
 .installation-diagram-solar > :only-child { grid-column:1/-1; }
 .installation-diagram-grid { justify-self:center; margin:28px 0 var(--installation-branch-gap); }
+.installation-diagram-solar:has(> :nth-child(2)) + .installation-diagram-grid { margin-top:48px; }
 .installation-diagram-branches { row-gap:20px; }
 .installation-diagram-converter { border-color:var(--oep-blue); }
 .installation-diagram-edges { display:flex; justify-content:space-around; }
