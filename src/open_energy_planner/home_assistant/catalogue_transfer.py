@@ -16,7 +16,7 @@ COLLECTION_PATHS = {
     ("entities",),
     ("areas",),
     ("history",),
-    ("battery_history",),
+    ("battery_history",),  # Older integrations include this data in their snapshot digest.
     *(
         ("suggestions", field)
         for field in (
