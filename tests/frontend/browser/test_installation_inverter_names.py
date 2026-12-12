@@ -256,7 +256,7 @@ def test_new_solar_source_keeps_its_catalogue_label_in_the_review_message(app_pa
     response = page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=detected
     )
-    assert response.ok, response.text()
+    assert response.ok, f"Catalogue update failed with HTTP {response.status}"
     page.reload()
     connect(page)
     expect(page.locator("#status")).to_contain_text(

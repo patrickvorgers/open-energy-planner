@@ -135,6 +135,8 @@ def _enter_power_settings(page, editor):
     charging.get_by_label("Efficiency (%), row 2", exact=True).fill("96")
     charging.get_by_role("button", name="Add power point", exact=True).click()
     inserted = charging.get_by_label("AC input (kW), row 2", exact=True)
+    inserted.fill("0")
+    inserted.press("Tab")
     inserted.fill("2")
     inserted.press("Tab")
     expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("84.501")

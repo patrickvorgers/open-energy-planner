@@ -633,7 +633,7 @@ export class InstallationLayout {
 
     /** Make Connection fields visible before reporting a validation failure. */
     revealConnectionSettings() {
-        if (this.connectionTab === "diagram") this.#selectConnectionTab(find("installation-connection-settings-tab"));
+        if (this.connectionTab !== "settings") this.#selectConnectionTab(find("installation-connection-settings-tab"));
     }
 
     /** Show the diagram first in maintenance and keep connection settings first in the wizard. */

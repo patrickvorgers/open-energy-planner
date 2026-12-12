@@ -66,6 +66,7 @@ function inverterName(id, fallback = id) {
 
 /** Publish a staged presentation change through the usual Installation SaveBar. */
 function renameInverter(id, name) {
+    ++configurationGeneration;
     inverterNames.set(id, name);
     generatedSolarNames.delete(id);
     refreshSolarInverterChoices();

@@ -234,10 +234,12 @@ function stageDirection(section, records, options) {
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
         row.first.addEventListener("change", () => {
-            if (row.interpolate && Number.isFinite(row.first.valueAsNumber)) {
+            if (row.interpolate && row.first.validity.valid) {
                 const percent = insertedEfficiency(points, row, charging, readLimit(direction));
-                if (percent !== null) row.second.value = String(percent);
-                row.interpolate = false;
+                if (percent !== null) {
+                    row.second.value = String(percent);
+                    row.interpolate = false;
+                }
             }
             points.sort((left, right) => conversionSortPower(left) - conversionSortPower(right));
             points.forEach((item, index) => {
