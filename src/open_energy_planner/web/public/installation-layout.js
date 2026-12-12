@@ -731,7 +731,8 @@ export class InstallationLayout {
         facts.className = "settings-summary";
         const name = this.area === 2 && !inverter.hybrid
             ? find("installation-battery").selectedOptions[0]?.dataset.name + " inverter" : inverter.inverter_id;
-        summaryFact(facts, "Inverter", name);
+        const names = this.config.inverter_names?.names || {};
+        summaryFact(facts, "Inverter", Object.hasOwn(names, inverter.inverter_id) ? names[inverter.inverter_id] : name);
         summaryFact(facts, "Type", inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter");
         summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
         for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {

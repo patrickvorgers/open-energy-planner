@@ -3,6 +3,7 @@
 import logging
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 
 from aiohttp import web
 
@@ -17,6 +18,11 @@ from open_energy_planner.home_assistant.setup_catalogue import SetupDiscovery
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import places, warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
+from open_energy_planner.installation.inverter_names import (
+    inverter_name_state,
+    parse_inverter_names,
+    write_inverter_names,
+)
 from open_energy_planner.installation.model import InstallationProblem, PVUnit, shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse_edit, sources
 from open_energy_planner.notifications.api import NOTIFICATIONS
@@ -207,6 +213,7 @@ def register(
         """Project canonical settings without reading unrelated operational state."""
         return {
             "installation": document(installation.current),
+            "inverter_names": inverter_name_state(installation.documents),
             "solar": {**solar_document(solar.store.current), "version": solar.store.current.version}
             if solar.store.current
             else None,
@@ -245,7 +252,7 @@ def register(
             raise web.HTTPConflict(
                 text="Connect Home Assistant and complete its Energy dashboard before setup"
             )
-        if set(body) != {"installation", "solar", "demand"}:
+        if set(body) - {"inverter_names"} != {"installation", "solar", "demand"}:
             raise ValueError("Complete setup required")
         check_versions(body, required=save)
         physical = parse_edit(body["installation"], installation.current)
@@ -263,10 +270,32 @@ def register(
         _validate_setup_converters(physical, pv)
         return {"installation": physical, "solar": pv, "demand": load}
 
-    def save_setup(changes):
+    def setup_name_changes(body, proposal):
+        """Refuse stale or unrelated names without reinterpreting a device ID."""
+        edit = body.get("inverter_names")
+        if "inverter_names" not in body:
+            return None
+        if not isinstance(edit, dict) or set(edit) != {"names", "expected_version"}:
+            raise ValueError("Invalid inverter name revision")
+        saved = inverter_name_state(installation.documents)
+        if edit["expected_version"] != saved["version"]:
+            raise web.HTTPConflict(text="Inverter names changed. Reload before saving")
+        names = parse_inverter_names(edit["names"])
+        inverter_ids = {
+            inverter.inverter_id
+            for key in ("installation", "solar")
+            for inverter in proposal[key].inverters
+        }
+        if not names.keys() <= inverter_ids:
+            raise ValueError("Inverter name has no configured inverter")
+        return names if names != saved["names"] else None
+
+    def save_setup(changes, names=None):
         """Commit configuration pointers together before applying any runtime changes."""
         stores = {"installation": installation, "solar": solar.store, "demand": demand.store}
         documents = [stores[name].documents for name in changes if name != "solar"]
+        if names is not None:
+            documents.append(installation.documents)
         transaction = (
             solar.store.transaction(*documents)
             if "solar" in changes
@@ -278,6 +307,8 @@ def register(
                 progress = stores[name].write_configuration(candidate)
                 if name == "installation":
                     calibration = progress
+            if names is not None:
+                write_inverter_names(installation.documents, names)
         if "installation" in changes:
             installation.install_configuration(changes["installation"], calibration)
         for name in ("demand", "solar"):
@@ -295,7 +326,7 @@ def register(
         if "solar" in changes:
             solar.restore_committed_configuration()
 
-    async def commit_setup(changes):
+    async def commit_setup(changes, names=None):
         """Publish durable changes and revoke old commands before restoring updated forecasts."""
         measurement = sources(changes["installation"]) if "installation" in changes else None
         activated = False
@@ -315,7 +346,7 @@ def register(
 
         try:
             await persist(
-                save_setup,
+                partial(save_setup, names=names),
                 changes,
                 activate,
                 contract_input=measurement is not None,
@@ -360,6 +391,7 @@ def register(
             async with lock:
                 try:
                     proposal = validated_setup(body, save=True)
+                    names = setup_name_changes(body, proposal)
                 except (ValueError, TypeError, KeyError, OverflowError):
                     raise web.HTTPBadRequest(
                         text="Invalid setup: check units, ratings and shared inverter links"
@@ -371,7 +403,13 @@ def register(
                     if previous[name] is None or candidate.version != previous[name].version
                 }
                 if changes:
-                    await commit_setup(changes)
+                    await commit_setup(changes, names)
+                elif names is not None:
+                    cancellation = await complete_write(
+                        write_inverter_names, installation.documents, names
+                    )
+                    if cancellation is not None:
+                        raise cancellation
                 return web.json_response(
                     {
                         **setup_definitions(),

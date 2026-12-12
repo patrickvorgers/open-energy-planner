@@ -228,6 +228,14 @@ def installation_area(page, area, edit=False):
         page.get_by_role("button", name="Edit installation", exact=True).click()
 
 
+def solar_inverter_id_input(source):
+    """Open the technical ID field when a fixture needs a deterministic inverter key."""
+    identifier = source.get_by_label("Inverter ID", exact=True)
+    if not identifier.is_visible():
+        source.get_by_text("Inverter ID details", exact=True).click()
+    return identifier
+
+
 def show_installation_sources(page):
     """Open live source and model diagnostics during either first setup or maintenance."""
     expect(page.locator("#installation-shell")).to_be_visible()

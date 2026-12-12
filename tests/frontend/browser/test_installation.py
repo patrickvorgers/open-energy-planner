@@ -18,6 +18,7 @@ from tests.frontend.browser.helpers import (
     installation_area,
     physical_plan,
     read_settings,
+    solar_inverter_id_input,
     wait_for_product_reads,
 )
 
@@ -172,7 +173,7 @@ def _configure_summary_capacities(page, url, battery_count, shared_converter):
     solar.get_by_label("Panel capacity (kWp)", exact=True).fill("16.5")
     solar.get_by_label("Inverter AC rating (kW)", exact=True).fill("6")
     if shared_converter:
-        solar.get_by_label("Inverter ID", exact=True).fill("summary-converter")
+        solar_inverter_id_input(solar).fill("summary-converter")
         solar.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Continue", exact=True).click()
     ratings = [("6", "8", "6", "10"), ("4", "2", "4", "25")]
@@ -906,7 +907,7 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
         page.locator("#installation-solar").select_option(str(index))
         source = page.locator("#solar-rows > fieldset").nth(index)
         source.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
-        source.get_by_label("Inverter ID", exact=True).fill(f"converter{index}")
+        solar_inverter_id_input(source).fill(f"converter{index}")
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if index == 0:
             source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
@@ -1387,7 +1388,7 @@ def _finish_hybrid_wizard(page, url, wear_rate):
         item = page.locator("#solar-rows > fieldset").nth(index)
         expect(item.get_by_label("Production energy sensor", exact=True)).to_be_disabled()
         item.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
-        item.get_by_label("Inverter ID", exact=True).fill(name)
+        solar_inverter_id_input(item).fill(name)
         item.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if hybrid:
             item.get_by_label("Hybrid inverter with battery connection", exact=True).check()
@@ -2035,7 +2036,7 @@ def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page, exp
     for index in range(4):
         page.locator("#installation-solar").select_option(str(index))
         source = page.locator("#solar-rows > fieldset").nth(index)
-        expect(source.get_by_label("Inverter ID", exact=True)).to_be_visible()
+        expect(solar_inverter_id_input(source)).to_be_visible()
         source.get_by_label("Panel capacity (kWp)", exact=True).fill(str(index + 1))
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
     page.locator("#installation-solar").select_option("0")
@@ -2875,7 +2876,7 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     solar = _edit_diagram_solar_inverter(page)
     settings = solar.locator(".solar-inverter-settings")
     expect(settings.get_by_role("heading", name="Shared inverter settings")).to_be_visible()
-    expect(settings.get_by_label("Inverter ID", exact=True)).to_be_visible()
+    expect(solar_inverter_id_input(settings)).to_be_visible()
     evidence = Path("results/ci/power-editors")
     evidence.mkdir(parents=True, exist_ok=True)
     settings.evaluate("element => element.scrollIntoView({block: 'end'})")
@@ -3040,7 +3041,7 @@ def _edit_diagram_solar_inverter(page):
     """Open the solar converter settings and return the source editor."""
     installation_area(page, 1, edit=True)
     solar = page.locator("#solar-rows > fieldset").first
-    inverter_id = solar.get_by_label("Inverter ID", exact=True)
+    inverter_id = solar_inverter_id_input(solar)
     expect(inverter_id).to_be_visible()
     return solar
 
@@ -3051,7 +3052,7 @@ def test_installation_diagram_resolves_normalized_draft_converter_links(app_page
     page, url = app_page
     _configure_summary_capacities(page, url, 2, shared_converter=True)
     solar = _edit_diagram_solar_inverter(page)
-    inverter_id = solar.get_by_label("Inverter ID", exact=True)
+    inverter_id = solar_inverter_id_input(solar)
     inverter_id.fill("renamed-hybrid" if renamed else "  summary-converter  ")
     _view_cross_area_diagram_draft(page)
     panel = page.get_by_role("tabpanel", name="Installation diagram")
@@ -3074,7 +3075,7 @@ def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(
     saved_id = read_settings(page, url)["installation"]["batteries"][0]["inverter_id"]
     solar = _edit_diagram_solar_inverter(page)
     solar.get_by_label("Hybrid inverter with battery connection", exact=True).check()
-    solar.get_by_label("Inverter ID", exact=True).fill(saved_id)
+    solar_inverter_id_input(solar).fill(saved_id)
     _view_cross_area_diagram_draft(page)
     panel = page.get_by_role("tabpanel", name="Installation diagram")
     branches = panel.locator(".installation-diagram-branch")
@@ -3167,7 +3168,7 @@ def _configure_shared_solar_inverter(page, index, converter_id, hybrid, rating):
     """Edit a solar converter through its own first-run wizard controls."""
     page.locator("#installation-solar").select_option(str(index))
     editor = page.locator("#solar-rows > fieldset").nth(index)
-    converter = editor.get_by_label("Inverter ID", exact=True)
+    converter = solar_inverter_id_input(editor)
     expect(converter).to_be_visible()
     converter.fill(converter_id)
     editor.get_by_label("Hybrid inverter with battery connection", exact=True).set_checked(hybrid)

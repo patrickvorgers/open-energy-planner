@@ -1,4 +1,5 @@
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, sharedSolarStagesRow} from "./installation-power-stages.js";
+import {inverterConnectionSelect, inverterIdentityDetails, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
@@ -29,6 +30,7 @@ let strategyRequestVersion = 0;
 let strategyPendingRequest = null;
 let configurationGeneration = 0;
 let pendingSolarSources = [];
+let inverterNames = new Map();
 /** Capture only persisted installation fields, including values hidden by display formatting. */
 function installationControlValues(controls) {
     return [...controls]
@@ -55,9 +57,23 @@ function solarImportValues(source) {
     return [source.entity_id, imports];
 }
 
+/** Resolve user-facing names independently from the electrical identity. */
+function inverterName(id, fallback = id) {
+    return inverterNames.get(id) || fallback;
+}
+
+/** Publish a staged presentation change through the usual Installation SaveBar. */
+function renameInverter(id, name) {
+    inverterNames.set(id, name);
+    refreshSolarInverterChoices();
+    refreshHybridConnections();
+    $("wizard").dispatchEvent(new Event("input", {bubbles:true}));
+}
+
 const installationValues = () => [
     installationControlValues($("wizard").elements),
     solarRows.map(editor => solarImportValues(editor.old)),
+    [...inverterNames].sort(([a],[b]) => a.localeCompare(b)),
 ];
 /** Imported Energy members need confirmation even when their prefilled controls have not changed. */
 const installationDirty = () => installationReady && (pendingSolarSources.length > 0 || JSON.stringify(installationValues()) !== installationBaseline);
@@ -326,9 +342,13 @@ function addSolarInverterFields(node, inverterId, inverter) {
     settings.className = "solar-inverter-settings";
     const heading = document.createElement("h3");
     heading.textContent = "Shared inverter settings";
-    settings.append(heading);
+    const link = document.createElement("div");
+    link.className = "solar-inverter-link";
+    settings.append(heading, link);
+    const connection = inverterConnectionSelect(link);
+    const details = inverterIdentityDetails(settings);
     const id = field(
-        settings,
+        details,
         "Inverter ID",
         "inverter_id",
         inverterId || identity("solar"),
@@ -354,8 +374,11 @@ function addSolarInverterFields(node, inverterId, inverter) {
         const owner = sharedSolarStagesRow(node, solarRows.map(item => item.node));
         openLinkedPowerStages(owner.querySelector("[data-inverter-stages]"), launcher);
     };
-    settings.append(launcher);
+    settings.append(launcher, details);
+    inverterRenameButton(link, () => inverterName(id.value.trim()),
+        label => renameInverter(id.value.trim(), label));
     node.append(settings);
+    connection.addEventListener("change", () => selectSolarInverter(node, connection.value));
     node.dataset.originalInverterId = id.value;
     node.dataset.curveInverterId = id.value;
     /** Adopt the saved template for a clean row joining another existing inverter. */
@@ -372,6 +395,39 @@ function addSolarInverterFields(node, inverterId, inverter) {
     hybrid.addEventListener("change", syncConnection);
     syncSolarInverterEditors();
     return settings;
+}
+
+/** Bind a PV source to an existing inverter using its type and rating, or start a new one. */
+function selectSolarInverter(node, id) {
+    const rows = solarRows.map(editor => editor.node);
+    const fieldFor = (row, key) => row.querySelector(`[data-key="${key}"]`);
+    const source = rows.find(row => fieldFor(row, "inverter_id").value.trim() === id);
+    const rating = fieldFor(node, "rating");
+    if (source && source !== node) {
+        rating.value = fieldFor(source, "rating").value;
+        fieldFor(node, "hybrid").checked = fieldFor(source, "hybrid").checked;
+    }
+    const identityField = fieldFor(node, "inverter_id");
+    identityField.value = id || identity("solar");
+    identityField.dispatchEvent(new Event("input", {bubbles:true}));
+    rating.dispatchEvent(new Event("input", {bubbles:true}));
+}
+
+/** Keep compatible source rows selectable by inverter name while using IDs for the link. */
+function refreshSolarInverterChoices() {
+    const rows = solarRows.map(editor => editor.node);
+    const choices = new Map();
+    for (const row of rows) {
+        const id = row.querySelector('[data-key="inverter_id"]').value.trim();
+        const entity = row.querySelector('[data-key="entity_id"]').value;
+        if (id && !choices.has(id)) choices.set(id, inverterName(id, `${solarName(entity)} inverter`));
+    }
+    for (const row of rows) {
+        const picker = row.querySelector("[data-inverter-connection]");
+        picker.replaceChildren();
+        appendOptions(picker, [...choices, ["", "Add a new inverter"]]);
+        picker.value = row.querySelector('[data-key="inverter_id"]').value.trim();
+    }
 }
 
 /** Replace a clean private template when its PV joins a persisted inverter group. */
@@ -407,6 +463,7 @@ function syncSolarInverterEditors() {
             control.hidden = true;
         }
     }
+    refreshSolarInverterChoices();
 }
 
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
@@ -593,7 +650,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         {
             choices: [
                 ["standalone", "Own inverter"],
-                ...new Map(hybrids).entries(),
+                ...new Map(hybrids.map(([id, name]) => [id, inverterName(id, name)])).entries(),
             ],
         },
     );
@@ -609,8 +666,15 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         readLimit:() => watts(rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
             control.valueAsNumber || 0)) || NaN, own.ac_limit_w),
     });
+    const connection = settings.querySelector('[data-key="connection"]');
+    const battery = batteryRows.at(-1).old;
+    const standalone = () => battery.inverter_id && !own.hybrid ? battery.inverter_id : `inv_${battery.device_id}`;
+    const selected = () => connection.value === "standalone" ? standalone() : connection.value;
+    const ownName = () => `${sourceName(config.catalogue.data.entities.find(item =>
+        item.entity_id === battery.energy_entity), "Battery")} inverter`;
+    inverterRenameButton(settings, () => inverterName(selected(), connection.value === "standalone" ? ownName() : selected()),
+        label => renameInverter(selected(), label));
     const shared = addSharedBatteryEditor(settings);
-    const connection = node.querySelector('[data-key="connection"]');
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
     shared.onclick = () => {
         const rows = solarRows.map(({node}) => node);
@@ -881,6 +945,10 @@ function definitions() {
     });
     const terms = config.catalogue.data.suggestions.terms;
     return {
+        inverter_names: {
+            names: Object.fromEntries([...inverterNames].filter(([id]) => inverters.has(id) || used.has(id))),
+            expected_version: config.inverter_names.version,
+        },
         installation: {
             grid_power_entity: $("grid").value.trim(),
             additional_grid_power_entities: (config.catalogue.data.suggestions.grid_power_entities || []).slice(1),
@@ -915,7 +983,7 @@ function refreshHybridConnections() {
     const hybrids = solarRows.map(({node}) => values(node)).filter(source => source.hybrid);
     const choices = ["standalone", ...new Set(hybrids.map(source => source.inverter_id))].map(id => [
         id,
-        id === "standalone" ? "Own inverter" : solarName(hybrids.find(source => source.inverter_id === id).entity_id),
+        id === "standalone" ? "Own inverter" : inverterName(id, solarName(hybrids.find(source => source.inverter_id === id).entity_id)),
     ]);
     for (const {node} of batteryRows) {
         const select = node.querySelector('[data-key="connection"]');
@@ -1083,7 +1151,7 @@ function refreshOptionNames(entities) {
     for (const select of document.querySelectorAll("#wizard select[data-key]")) {
         for (const option of select.options) {
             const converter = select.dataset.key === "connection" && hybrids.find(source => source.inverter_id === option.value);
-            if (converter) { option.textContent = solarName(converter.entity_id); continue; }
+            if (converter) { option.textContent = inverterName(option.value, solarName(converter.entity_id)); continue; }
             const metadata = entities.find(row => row.entity_id === option.value);
             const batteryMeter = select.closest("#battery-rows")
                 && ["energy_entity", "charge_energy_entity"].includes(select.dataset.key);
@@ -1198,6 +1266,7 @@ async function load(refresh = false, discard = false, signal) {
     if (nextConfig.mode !== "home_assistant")
         throw new Error("Installation setup requires Home Assistant mode.");
     config = nextConfig;
+    inverterNames = new Map(Object.entries(config.inverter_names?.names || {}));
     installationReady = false;
     await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
@@ -1454,6 +1523,8 @@ $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
     config.demand = result.demand;
+    config.inverter_names = result.inverter_names;
+    inverterNames = new Map(Object.entries(result.inverter_names?.names || {}));
     config.solar = result.solar;
     config.installation = result.installation;
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;

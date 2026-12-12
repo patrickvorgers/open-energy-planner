@@ -1,0 +1,108 @@
+"""Validate display-only inverter names through the authenticated setup route."""
+
+from playwright.sync_api import expect
+
+from tests.frontend.browser.helpers import TOKEN, installation_area, read_settings
+from tests.frontend.browser.test_documentation_examples import _save_documented_installation
+from tests.frontend.browser.test_installation import _configure_summary_capacities
+
+
+def test_inverter_display_names_do_not_change_physical_revisions(app_page):
+    """Persist a rename by stable ID and reject a stale rename without replaying physical settings."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=True)
+    before = read_settings(page, url)
+    body = {
+        key: {**before[key], "expected_version": before[key]["version"]}
+        for key in ("installation", "solar", "demand")
+    }
+    for key in ("installation", "solar", "demand"):
+        del body[key]["version"]
+    body["inverter_names"] = {
+        "expected_version": before["inverter_names"]["version"],
+        "names": {"summary-converter": "Garage hybrid"},
+    }
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    response = page.request.put(url + "/v1/setup", headers=headers, data=body)
+    assert response.ok, f"Inverter name update failed with HTTP {response.status}"
+    after = read_settings(page, url)
+    assert after["inverter_names"]["names"] == {"summary-converter": "Garage hybrid"}
+    assert tuple(after[key] for key in ("installation", "solar", "demand")) == tuple(
+        before[key] for key in ("installation", "solar", "demand")
+    )
+    body["inverter_names"]["names"]["summary-converter"] = "Outdated edit"
+    assert page.request.put(url + "/v1/setup", headers=headers, data=body).status == 409
+    assert read_settings(page, url)["inverter_names"] == after["inverter_names"]
+
+
+def rename_inverter(page, name):
+    """Apply a display name through the normal edit popup and save the draft."""
+    page.get_by_role("button", name="Rename inverter", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Rename inverter", exact=True)
+    dialog.get_by_label("Display name", exact=True).fill(name)
+    dialog.get_by_role("button", name="Apply name", exact=True).click()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+
+
+def test_rename_solar_inverter_updates_linked_battery_label(app_page):
+    """Apply one name through Solar and see it in Batteries and the live diagram."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=True)
+    installation_area(page, 1, edit=True)
+    rename_inverter(page, "Garage hybrid")
+    installation_area(page, 2)
+    page.get_by_role("tab", name="Inverter", exact=True).click()
+    expect(page.get_by_role("tabpanel", name="Inverter", exact=True)).to_contain_text(
+        "Garage hybrid"
+    )
+    after = read_settings(page, url)
+    assert after["installation"]["batteries"][0]["inverter_id"] == "summary-converter"
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram", exact=True).click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
+    expect(diagram.get_by_text("Garage hybrid", exact=True)).to_be_visible()
+
+
+def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
+    """The battery can name its own inverter without creating or replacing it."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    before = read_settings(page, url)
+    inverter_id = before["installation"]["batteries"][0]["inverter_id"]
+    installation_area(page, 2, edit=True)
+    rename_inverter(page, "Battery cupboard")
+    after = read_settings(page, url)
+    assert after["inverter_names"]["names"] == {inverter_id: "Battery cupboard"}
+    assert after["installation"] == before["installation"]
+
+
+def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
+    """Reconnect another PV meter using the named inverter and save only one physical device."""
+    page, url = app_page
+    _save_documented_installation(page, url)
+    original = read_settings(page, url)["solar"]
+    target = next(item for item in original["inverters"] if item["hybrid"])
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    rename_inverter(page, "Garage hybrid")
+    page.get_by_role("button", name="Edit installation", exact=True).click()
+    page.locator("#installation-solar").select_option("1")
+    source = page.locator("#solar-rows > fieldset").nth(1)
+    technical_id = source.get_by_label("Inverter ID", exact=True)
+    if technical_id.is_visible():
+        source.get_by_text("Inverter ID details", exact=True).click()
+    expect(technical_id).to_be_hidden()
+    source.get_by_label("Inverter AC rating (kW)", exact=True).fill("2")
+    source.get_by_role("combobox", name="Connected inverter", exact=True).select_option(
+        label="Garage hybrid"
+    )
+    expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_have_value("3")
+    expect(
+        source.get_by_label("Hybrid inverter with battery connection", exact=True)
+    ).to_be_checked()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["solar"]
+    assert saved["inverters"] == [target]
+    assert {item["inverter_id"] for item in saved["sources"]} == {target["inverter_id"]}

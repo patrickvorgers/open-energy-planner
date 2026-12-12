@@ -137,10 +137,13 @@ function collectTopology(config) {
     const batteries = readRows("battery", "battery-rows", "installation-battery");
     const converters = solarConverters(solar, config.solar?.sources || []);
     const {standalone, unresolved} = addBatteries(converters, batteries, config.installation);
+    const names = new Map(Object.entries(config.inverter_names?.names || {}));
+    const branches = [...converters, ...standalone].map(([id, converter]) =>
+        ({...converter, displayName: names.get(id)}));
     const gridImport = watts(document.getElementById("import").value);
     const gridExport = document.getElementById("allow-feed-in").checked
         ? watts(document.getElementById("export").value) : 0;
-    return {solar, converters: [...converters.values(), ...standalone.values()], unresolved, gridImport, gridExport};
+    return {solar, converters: branches, unresolved, gridImport, gridExport};
 }
 
 /** Create a labelled OEP device card and make it navigable when a settings callback exists. */
@@ -266,7 +269,7 @@ function converterBranch(converter, navigate) {
     const identity = converter.connection && !/^solar_[0-9a-f]{24,}$/.test(converter.connection)
         ? converter.connection : bidirectional ? "Battery inverter" : "Solar inverter";
     const detail = converter.hybrid ? "Hybrid inverter: DC bus" : bidirectional ? "Battery inverter: DC bus" : "Solar inverter";
-    const node = diagramNode("inverter", identity, detail);
+    const node = diagramNode("inverter", converter.displayName || identity, detail);
     node.classList.add("installation-diagram-converter");
     const branch = element("div", "installation-diagram-branch", ac, node);
     const batteryEdges = [];
