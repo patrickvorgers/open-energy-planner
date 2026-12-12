@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 from tests.frontend.browser.helpers import (
     TOKEN,
     assert_installation_columns,
+    connect,
     installation_area,
     read_settings,
 )
@@ -13,7 +14,10 @@ from tests.frontend.browser.test_documentation_examples import (
     _save_documented_installation,
     _start_documented_installation,
 )
-from tests.frontend.browser.test_installation import _configure_summary_capacities
+from tests.frontend.browser.test_installation import (
+    _configure_summary_capacities,
+    _view_cross_area_diagram_draft,
+)
 
 
 def test_inverter_display_names_do_not_change_physical_revisions(app_page):
@@ -143,6 +147,43 @@ def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
     after = read_settings(page, url)
     assert after["inverter_names"]["names"] == {inverter_id: "Battery cupboard"}
     assert after["installation"] == before["installation"]
+
+
+def test_detaching_battery_keeps_dedicated_branches_separate(app_page):
+    """An existing inverter can have the same ID as another battery's draft dedicated inverter."""
+    page, url = app_page
+    _save_documented_installation(page, url)
+    setup = read_settings(page, url)
+    payload = {
+        key: {**setup[key], "expected_version": setup[key]["version"]}
+        for key in ("installation", "solar", "demand")
+    }
+    for definition in payload.values():
+        del definition["version"]
+    hybrid, own = payload["installation"]["batteries"]
+    colliding_id = f"inv_{hybrid['device_id']}"
+    old_id = own["inverter_id"]
+    own["inverter_id"] = colliding_id
+    for inverter in payload["installation"]["inverters"]:
+        if inverter["inverter_id"] == old_id:
+            inverter["inverter_id"] = colliding_id
+    assert page.request.put(
+        url + "/v1/setup", headers={"Authorization": f"Bearer {TOKEN}"}, data=payload
+    ).ok
+    page.reload()
+    connect(page)
+    installation_area(page, 2, edit=True)
+    page.locator("#installation-battery").select_option("0")
+    battery = page.locator("#battery-rows > fieldset").first
+    battery.get_by_label("Solar connection", exact=True).select_option("standalone")
+    _view_cross_area_diagram_draft(page)
+    diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
+    batteries = diagram.locator(".installation-diagram-branch").filter(
+        has=page.locator(".installation-diagram-battery")
+    )
+    expect(batteries).to_have_count(2)
+    expect(batteries.nth(0).locator(".installation-diagram-battery")).to_have_count(1)
+    expect(batteries.nth(1).locator(".installation-diagram-battery")).to_have_count(1)
 
 
 def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
