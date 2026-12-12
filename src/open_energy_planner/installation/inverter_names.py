@@ -14,9 +14,9 @@ def parse_inverter_names(value):
     names = {}
     for key, name in value.items():
         identity(key)
-        if not isinstance(name, str) or not name.strip().isprintable():
+        name = name.strip() if isinstance(name, str) else ""
+        if not name or not name.isprintable():
             raise ValueError("Invalid inverter display name")
-        name = name.strip()
         if len(name) > MAX_NAME_LENGTH:
             raise ValueError("Inverter display name is too long")
         names[key] = name

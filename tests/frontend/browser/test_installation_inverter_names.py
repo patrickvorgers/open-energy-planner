@@ -45,6 +45,10 @@ def test_inverter_display_names_do_not_change_physical_revisions(app_page):
     )
     body["inverter_names"]["names"]["summary-converter"] = "Outdated edit"
     assert page.request.put(url + "/v1/setup", headers=headers, data=body).status == 409
+    body["inverter_names"]["expected_version"] = after["inverter_names"]["version"]
+    for blank_name in ("", "   "):
+        body["inverter_names"]["names"]["summary-converter"] = blank_name
+        assert page.request.put(url + "/v1/setup", headers=headers, data=body).status == 400
     assert read_settings(page, url)["inverter_names"] == after["inverter_names"]
 
 
