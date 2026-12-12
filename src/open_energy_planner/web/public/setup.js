@@ -363,7 +363,9 @@ function addSolarInverterFields(node, inverterId, inverter) {
         const selected = id.value.trim();
         const saved = config.solar?.inverters.find(record =>
             record.inverter_id === selected && record.hybrid === hybrid.checked);
-        if (adoptCurve(saved)) node.dataset.curveInverterId = selected;
+        if (adoptCurve(saved ?? inverter)) {
+            node.dataset.curveInverterId = saved ? selected : node.dataset.originalInverterId;
+        }
         syncSolarInverterEditors();
     }
     id.addEventListener("input", syncConnection);

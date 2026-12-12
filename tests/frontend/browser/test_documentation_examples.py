@@ -567,6 +567,28 @@ def test_solar_editor_stays_locked_during_the_rest_of_a_combined_save(app_page):
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
 
 
+def test_typing_a_new_inverter_id_keeps_its_original_curve(app_page):
+    """Passing through an existing ID while typing must not copy its curve to a new inverter."""
+    page, url = app_page
+    _save_documented_installation(page, url, hybrid_index=1)
+    original = read_settings(page, url)["solar"]["inverters"]
+    target = next(item for item in original if item["hybrid"])
+    standalone = next(item for item in original if not item["hybrid"])
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    inverter_id = source.get_by_label("Inverter ID", exact=True)
+    inverter_id.fill(target["inverter_id"])
+    inverter_id.press("End")
+    inverter_id.press_sequentially("-new")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["solar"]["inverters"]
+    assert target in saved
+    assert {**standalone, "hybrid": True, "inverter_id": f"{target['inverter_id']}-new"} in saved
+
+
 def test_identical_battery_names_remain_selectable_and_keep_tab_focus(app_page):
     """Keep the saved device name and keyboard focus across a passive Energy rename."""
     page, url = app_page
