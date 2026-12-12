@@ -587,7 +587,6 @@ function addBatteryCalibration(node, old) {
     windowNote.className = "installation-note";
     windowNote.textContent = "Planning starts 24 hours before the target. Each calculation looks 24 hours ahead.";
     node.append(calibrationFields, windowNote);
-    toggle.closest("label").classList.add("calibration-toggle");
     const showCalibration = () => {
         if (!toggle.checked) {
             for (const input of calibrationFields.querySelectorAll("input")) {
@@ -661,13 +660,13 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
+    const connection = settings.querySelector('[data-key="connection"]');
+    addBatteryInverterRename(settings, connection, batteryRows.at(-1).old, own);
     addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],
         readLimit:() => watts(rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
             control.valueAsNumber || 0)) || NaN, own.ac_limit_w),
     });
-    const connection = settings.querySelector('[data-key="connection"]');
-    addBatteryInverterRename(settings, connection, batteryRows.at(-1).old, own);
     const shared = addSharedBatteryEditor(settings);
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
     shared.onclick = () => {
@@ -706,8 +705,10 @@ function addSharedBatteryEditor(node) {
     const note = document.createElement("p");
     note.className = "installation-note";
     note.textContent = "Shared by the connected PV and batteries. These stages apply only when a route crosses between AC and DC.";
-    const button = sharedStageButton("Edit shared conversion stages");
-    panel.append(title, button, note);
+    const button = sharedStageButton("Edit conversion stages");
+    const description = document.createElement("div");
+    description.append(title, note);
+    panel.append(description, button);
     node.append(panel);
     return button;
 }
@@ -776,7 +777,6 @@ function addBattery(old = {}) {
     );
     field(node, "Restore minimum reserve immediately", "recover_reserve", old.recover_reserve ?? false,
           { type: "checkbox" });
-    addBatteryCalibration(node, old);
     field(
         node,
         "Cost per kWh (optional)",
@@ -784,6 +784,7 @@ function addBattery(old = {}) {
         old.wear_cost_per_kwh ?? 0,
         { type: "number", required: true },
     );
+    addBatteryCalibration(node, old);
 }
 /** Name a converter by its detected solar source while preserving its stable internal reference. */
 function solarName(entity) {

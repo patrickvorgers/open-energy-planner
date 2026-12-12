@@ -2,7 +2,12 @@
 
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN, installation_area, read_settings
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    assert_installation_columns,
+    installation_area,
+    read_settings,
+)
 from tests.frontend.browser.test_documentation_examples import _save_documented_installation
 from tests.frontend.browser.test_installation import _configure_summary_capacities
 
@@ -71,6 +76,22 @@ def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
     before = read_settings(page, url)
     inverter_id = before["installation"]["batteries"][0]["inverter_id"]
     installation_area(page, 2, edit=True)
+    battery = page.locator("#battery-rows > fieldset").first
+    desktop = page.viewport_size["width"] > 700
+    for left, right in (
+        ("connection", "rating"),
+        ("charge_efficiency_percent", "discharge_efficiency_percent"),
+        ("wear_cost_per_kwh", "calibration_enabled"),
+    ):
+        assert_installation_columns(
+            battery.locator(f'label:has([data-key="{left}"])'),
+            battery.locator(f'label:has([data-key="{right}"])'),
+            desktop=desktop,
+        )
+    expect(battery.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_enabled()
+    battery.locator(".battery-inverter-settings").screenshot(
+        path=f"results/ci/inverter-columns-battery-{page.viewport_size['width']}.png"
+    )
     rename_inverter(page, "Battery cupboard")
     after = read_settings(page, url)
     assert after["inverter_names"]["names"] == {inverter_id: "Battery cupboard"}

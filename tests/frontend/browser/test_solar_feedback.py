@@ -5,6 +5,7 @@ from playwright.sync_api import expect
 
 from tests.frontend.browser.helpers import (
     TOKEN,
+    assert_installation_columns,
     discover,
     finish,
     grid,
@@ -66,6 +67,14 @@ def test_feedback_link_is_optional_persisted_and_independent_of_commands(app_pag
     source = solar_setup(page, url)
     feedback = source.get_by_label("Curtailment feedback sensor", exact=True)
     expect(feedback).to_have_value("")
+    expect(feedback.locator("option:checked")).to_have_text("No feedback sensor")
+    settings = source.locator(".solar-inverter-settings")
+    for left, right in [("rating", "hybrid"), ("can_curtail", "curtailment_entity_id")]:
+        assert_installation_columns(
+            settings.locator(f'label:has([data-key="{left}"])'),
+            settings.locator(f'label:has([data-key="{right}"])'),
+            desktop=page.viewport_size["width"] > 700,
+        )
     expect(source).to_contain_text("before its first valid reading")
     feedback.select_option("binary_sensor.synthetic_curtailment")
     commands = source.get_by_label("Allow proposed solar on/off commands", exact=True)

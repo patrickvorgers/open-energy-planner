@@ -228,6 +228,18 @@ def installation_area(page, area, edit=False):
         page.get_by_role("button", name="Edit installation", exact=True).click()
 
 
+def assert_installation_columns(first, second, *, desktop):
+    """Keep neighboring controls top-aligned on desktop and stacked on mobile."""
+    first_box, second_box = first.bounding_box(), second.bounding_box()
+    assert first_box is not None and second_box is not None
+    if desktop:
+        assert second_box["x"] >= first_box["x"] + first_box["width"]
+        assert abs(second_box["y"] - first_box["y"]) <= 1
+    else:
+        assert abs(second_box["x"] - first_box["x"]) <= 1
+        assert second_box["y"] >= first_box["y"] + first_box["height"]
+
+
 def solar_inverter_id_input(source):
     """Open the technical ID field when a fixture needs a deterministic inverter key."""
     identifier = source.get_by_label("Inverter ID", exact=True)

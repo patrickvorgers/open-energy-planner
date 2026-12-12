@@ -2864,8 +2864,8 @@ def _open_shared_conversion_from_battery(page):
     battery = page.locator("#battery-rows > fieldset").first
     expect(battery.get_by_label("Solar connection", exact=True)).to_have_value("summary-converter")
     expect(battery.get_by_label("Own inverter AC rating (kW)", exact=True)).to_be_hidden()
-    expect(battery.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_hidden()
-    battery.get_by_role("button", name="Edit shared conversion stages", exact=True).click()
+    expect(battery.locator(".battery-inverter-settings > [data-inverter-stages]")).to_be_hidden()
+    battery.get_by_role("button", name="Edit conversion stages", exact=True).click()
     return page.get_by_role("dialog", name="AC/DC conversion stages")
 
 

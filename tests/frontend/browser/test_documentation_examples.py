@@ -376,7 +376,7 @@ def test_linked_battery_edits_the_curve_owned_by_the_later_solar_source(app_page
     page.get_by_role("button", name="Continue", exact=True).click()
     _fill_documented_battery_relationships(page, hybrid_index=1)
     page.locator("#installation-battery").select_option("0")
-    page.get_by_role("button", name="Edit shared conversion stages", exact=True).click()
+    page.get_by_role("button", name="Edit conversion stages", exact=True).click()
     dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
     dialog.get_by_role("tab", name="AC → DC", exact=True).click()
     charge = dialog.get_by_role("tabpanel", name="AC → DC", exact=True)
