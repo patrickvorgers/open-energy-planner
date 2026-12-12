@@ -15,6 +15,8 @@ from tests.frontend.browser.helpers import (
     wait_for_product_reads,
 )
 
+SETUP_REVISION_AREAS = ("installation", "solar", "demand", "inverter_names")
+
 
 @pytest.mark.parametrize("ownership", ["managed", "missing", "editable"])
 def test_export_permission_preserves_captured_field_ownership(app_page, ownership):
@@ -139,9 +141,9 @@ def _assert_followup_uses_committed_revision(page, url, maximum, owned):
     page.locator("#save").click()
     expect(page.locator("#installation-save-state")).to_contain_text("Installation saved.")
     assert len(writes) == 1
-    assert {
-        area: writes[0][area]["expected_version"] for area in ("installation", "solar", "demand")
-    } == {area: owned[area]["version"] for area in ("installation", "solar", "demand")}
+    assert {area: definition["expected_version"] for area, definition in writes[0].items()} == {
+        area: owned[area]["version"] for area in SETUP_REVISION_AREAS
+    }
     assert read_settings(page, url)["installation"]["version"] != owned["installation"]["version"]
 
 
@@ -210,7 +212,7 @@ def test_annual_evidence_refresh_preserves_manual_draft_and_revision_guards(app_
         route.fulfill(
             response=response,
             body=response.text()
-            + "\nwindow.__annualDraft=()=>({baseline:installationBaseline,values:installationValues(),installation:config.installation,solar:config.solar,demand:config.demand});",
+            + "\nwindow.__annualDraft=()=>({baseline:installationBaseline,values:installationValues(),installation:config.installation,solar:config.solar,demand:config.demand,inverter_names:config.inverter_names});",
         )
 
     page.route("**/setup.js", expose_read_only_probe)
@@ -262,15 +264,16 @@ def test_annual_evidence_refresh_preserves_manual_draft_and_revision_guards(app_
         expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
         assert writes == []
         current = read_settings(page, url)
-        for section in ("installation", "solar", "demand"):
+        for section in SETUP_REVISION_AREAS:
             assert current[section] == before[section]
     page.unroute("**/v1/setup")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("Installation saved.")
     [write] = writes
     assert {section: definition["expected_version"] for section, definition in write.items()} == {
-        section: before[section]["version"] for section in ("demand", "solar", "installation")
+        section: before[section]["version"] for section in SETUP_REVISION_AREAS
     }
     saved = read_settings(page, url)
     assert saved["demand"]["annual_kwh"] == 4300
     assert saved["installation"]["import_limit_w"] == 7250
+    assert saved["inverter_names"] == before["inverter_names"]
