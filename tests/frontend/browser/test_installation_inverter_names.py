@@ -69,6 +69,24 @@ def test_rename_solar_inverter_updates_linked_battery_label(app_page):
     expect(diagram.get_by_text("Garage hybrid", exact=True)).to_be_visible()
 
 
+def test_standalone_pv_name_appears_above_the_ac_route(app_page):
+    """Show the saved inverter label and forecast assumption without another AC loss."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 1, edit=True)
+    rename_inverter(page, "Roof string inverter")
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram", exact=True).click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
+    card = diagram.locator('[data-connection="ac"]')
+    expect(card.get_by_text("Roof string inverter", exact=True)).to_be_visible()
+    expect(card.get_by_text("Forecast DC → AC: 96.0%", exact=True)).to_be_visible()
+    diagram.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")
+    diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
+    expect(diagram.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
+    diagram.screenshot(path=f"results/ci/named-ac-pv-route-{page.viewport_size['width']}.png")
+
+
 def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
     """The battery can name its own inverter without creating or replacing it."""
     page, url = app_page

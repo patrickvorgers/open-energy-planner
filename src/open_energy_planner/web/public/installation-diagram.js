@@ -595,8 +595,9 @@ function solarConnections(topology, branches, grid, navigate) {
             `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
         const connectedToDc = solarStartsOnDc(source, inverter);
         if (!connectedToDc) {
-            node.querySelector(".installation-diagram-label").append(
-                element("small", "", solarForecastConversion(inverter)));
+            const label = node.querySelector(".installation-diagram-label");
+            if (inverter.displayName) label.append(element("small", "", inverter.displayName));
+            label.append(element("small", "", solarForecastConversion(inverter)));
         }
         node.dataset.connection = connectedToDc ? "dc" : "ac";
         return {node, target: connectedToDc ? branches.get(inverter).node : grid};
