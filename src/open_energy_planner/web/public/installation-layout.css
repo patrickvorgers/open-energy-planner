@@ -146,6 +146,7 @@
 .installation-stage-footer { display:flex; justify-content:flex-end; padding-top:10px; margin-top:12px; border-top:1px solid var(--oep-line); }
 .installation-stage-tabs,.installation-stage-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .installation-stage-tabs button[aria-selected="true"] { border-color:var(--oep-blue); color:var(--oep-blue); font-weight:600; }
+.installation-workspace #wizard .installation-stage-fields { display:block; min-inline-size:0; margin:0; padding:0; border:0; }
 .installation-stage-panel table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums; }
 .installation-stage-panel :is(th,td) { padding:5px 8px 5px 0; border-bottom:1px solid var(--oep-line); }
 .installation-stage-panel th { font-size:12px; color:var(--oep-muted); }

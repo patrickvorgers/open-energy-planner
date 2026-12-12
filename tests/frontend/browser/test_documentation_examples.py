@@ -391,6 +391,42 @@ def test_linked_battery_edits_the_curve_owned_by_the_later_solar_source(app_page
     assert inverter in saved["installation"]["inverters"]
 
 
+def test_solar_curve_charge_controls_follow_hybrid_toggle(app_page):
+    """Keep availability independent of the installation editor's read-only lock."""
+    page, url = app_page
+    _save_documented_installation(page, url, hybrid_index=1)
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    hybrid = source.get_by_label("Hybrid inverter with battery connection", exact=True)
+    editor = source.get_by_role("button", name="Edit conversion stages", exact=True)
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    charge = dialog.get_by_role("tab", name="AC → DC", exact=True)
+    done = dialog.get_by_role("button", name="Done", exact=True)
+
+    hybrid.check()
+    editor.click()
+    charge.click()
+    efficiency = dialog.get_by_label("Efficiency (%), row 1", exact=True)
+    expect(efficiency).to_be_enabled()
+    efficiency.fill("95")
+    done.click()
+
+    hybrid.uncheck()
+    editor.click()
+    expect(charge).to_have_count(0)
+    inactive = dialog.locator(".installation-stage-panel").first
+    expect(inactive.get_by_label("Efficiency (%), row 1", exact=True)).to_be_disabled()
+    done.click()
+
+    hybrid.check()
+    editor.click()
+    charge.click()
+    expect(efficiency).to_be_enabled()
+    expect(efficiency).to_have_value("95")
+    done.click()
+
+
 def test_reverting_solar_curve_allows_reassignment(app_page):
     """A curve restored to the saved points can safely be replaced by a shared one."""
     page, url = app_page

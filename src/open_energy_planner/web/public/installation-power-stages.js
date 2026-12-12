@@ -288,7 +288,10 @@ function stageDirection(section, records, options) {
     reset.onclick = () => resetTo(DEFAULT_INVERTER_EFFICIENCY);
     if (inverter) addSavedEfficiencyReset(actions, fallback, resetTo);
     owner.append(storage);
-    panel.append(status, table, error, actions);
+    const fields = element("fieldset");
+    fields.className = "installation-stage-fields";
+    fields.append(status, table, error, actions);
+    panel.append(fields);
     section.append(panel);
     sync();
     return panel;
@@ -348,8 +351,7 @@ function stageTabs(section, entries, identity) {
     select(0);
     return enabled => {
         buttons[0].hidden = !enabled;
-        const charge = entries[0].panel;
-        for (const input of charge.querySelectorAll("input")) input.disabled = !enabled;
+        entries[0].panel.querySelector("fieldset").disabled = !enabled;
         if (!enabled) select(1);
     };
 }
