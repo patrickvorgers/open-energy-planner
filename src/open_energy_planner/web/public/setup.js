@@ -443,7 +443,7 @@ function bindSolarInverterCurve(settings, rating, record) {
         });
     }
     return next => {
-        if (!next || next === record || panel.querySelector("[data-curve-edited]:not([data-stage-inactive])")) return false;
+        if (!next || next === record || panel.querySelector("[data-curve-edited]")) return false;
         controller.abort();
         panel.remove();
         controller = new AbortController();
@@ -887,7 +887,7 @@ function solarDefinition({node, old}, inverters) {
 
 /** Do not silently drop a source's explicit curve edits when it is regrouped. */
 function requireResolvedCurveDraft(node, owner, id) {
-    if (!node.querySelector("[data-curve-edited]:not([data-stage-inactive])")) return;
+    if (!node.querySelector("[data-curve-edited]")) return;
     const original = node.dataset.curveInverterId;
     const stillUsed = solarRows.some(item =>
         item.node !== node && item.node.querySelector('[data-key="inverter_id"]').value.trim() === original);
@@ -1144,6 +1144,7 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.annual_estimate = state.annual_estimate;
     refreshEditorOwnership(state.panel_settings, panelsChanged);
     refreshOptionNames(state.catalogue.data.entities);
+    refreshSolarInverterChoices();
     refreshSourceLabels(state.catalogue.data.entities);
     layout.refreshNames(config);
 }

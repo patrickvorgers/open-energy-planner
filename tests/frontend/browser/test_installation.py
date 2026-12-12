@@ -925,6 +925,11 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
     page.clock.fast_forward(31000)
     expect(connection.locator("option:checked")).to_contain_text("South extension")
     expect(connection).to_have_value("converter0")
+    solar_connection = page.locator("#solar-rows > fieldset").first.locator(
+        "[data-inverter-connection]"
+    )
+    expect(solar_connection.locator("option:checked")).to_contain_text("South extension")
+    expect(solar_connection).to_have_value("converter0")
     assert connection.locator("option").evaluate_all(
         "options => options.map(option => option.value)"
     ) == [

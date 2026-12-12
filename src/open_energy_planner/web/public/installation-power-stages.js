@@ -359,7 +359,6 @@ function stageTabs(section, entries, identity) {
 /** Only solar inverters that share a DC bus with a battery can import AC power. */
 export function setInverterChargeAvailable(section, enabled) {
     chargeStageAvailability.get(section)(enabled);
-    section.querySelector('[data-key="charge_stages"]').toggleAttribute("data-stage-inactive", !enabled);
 }
 
 /** Show an invalid field's direction before native installation form validation focuses it. */

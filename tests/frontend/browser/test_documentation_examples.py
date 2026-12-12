@@ -404,6 +404,7 @@ def test_solar_curve_charge_controls_follow_hybrid_toggle(app_page):
     charge = dialog.get_by_role("tab", name="AC → DC", exact=True)
     done = dialog.get_by_role("button", name="Done", exact=True)
 
+    picker = source.get_by_role("combobox", name="Connected inverter", exact=True)
     hybrid.check()
     editor.click()
     charge.click()
@@ -421,7 +422,12 @@ def test_solar_curve_charge_controls_follow_hybrid_toggle(app_page):
     expect(inactive.get_by_label("Efficiency (%), row 1", exact=True)).to_be_disabled()
     done.click()
 
-    hybrid.check()
+    picker.select_option("example-inverter-1")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "Save or restore the edited inverter curve"
+    )
+    picker.select_option(label="Use a separate inverter")
     editor.click()
     charge.click()
     expect(efficiency).to_be_enabled()
