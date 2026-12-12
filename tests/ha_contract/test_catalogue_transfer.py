@@ -212,6 +212,29 @@ def test_invalid_transfer_never_replaces_last_complete_catalogue(failure):
     )
 
 
+def test_tampered_legacy_battery_observations_cannot_replace_the_catalogue():
+    """Reject altered retired observations before committing a newer source catalogue."""
+    now = datetime(2026, 11, 7, tzinfo=UTC)
+    catalogue = HACatalogue()
+    previous = setup_metadata()
+    catalogue.receive(previous, now)
+    prior_revision = catalogue.revision
+    upload = deepcopy(previous)
+    upload["entities"][0]["name"] = "Replacement grid meter"
+    upload["battery_history"] = [{"meter": "sensor.battery_out", "rows": []}]
+    pages = snapshot_pages(upload, now + timedelta(seconds=1))
+    legacy_page = next(page for page in pages if page.get("path") == ["battery_history"])
+    legacy_page["items"][0]["meter"] = "sensor.different_battery_out"
+    received = now + timedelta(seconds=2)
+    for page in pages[:-1]:
+        assert catalogue.receive_page(page, received) is None
+    with pytest.raises(ValueError, match="Invalid catalogue transfer"):
+        catalogue.receive_page(pages[-1], received)
+    assert catalogue.value == previous
+    assert catalogue.revision == prior_revision
+    assert catalogue.updated == now
+
+
 def test_newer_transfer_supersedes_incomplete_snapshot_without_accepting_old_pages():
     """A newer start replaces pending state, and delayed older fragments cannot mix into it."""
     now = datetime(2026, 11, 7, tzinfo=UTC)

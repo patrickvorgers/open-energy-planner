@@ -111,8 +111,8 @@ const help = {
     capacity_kwh:
         "Usable battery energy in kWh from Home Assistant Energy. Read-only here. Not current stored energy or inverter power.",
     charge: "Maximum permitted charging power at the battery terminal, in kW.",
-    charge_efficiency_percent: "Share of DC terminal energy stored in the battery.",
-    discharge_efficiency_percent: "Share of stored energy supplied at the battery DC terminals.",
+    charge_efficiency_percent: "This is the share of DC terminal energy stored in the battery.",
+    discharge_efficiency_percent: "This is the share of stored energy supplied at the battery DC terminals.",
     discharge:
         "Maximum permitted discharging power at the battery terminal, in kW.",
     connection:
