@@ -206,6 +206,39 @@ def test_detaching_battery_keeps_dedicated_branches_separate(app_page):
     }
 
 
+def test_dedicated_inverter_id_reserves_room_for_collision_suffixes(app_page):
+    """Check the real editor's allocator at the persisted ID length boundary."""
+    page, url = app_page
+
+    def expose_allocator(route):
+        response = route.fetch()
+        route.fulfill(
+            response=response,
+            body=response.text()
+            + """
+window.__testDedicatedInverterId = () => {
+    const device = "x".repeat(124);
+    const occupied = "inv_" + device;
+    const savedConfig = config;
+    config = {installation: {inverters: [
+        {inverter_id: occupied}, {inverter_id: occupied.slice(0, -2) + "-2"}
+    ]}};
+    try {
+        return standaloneBatteryInverter({device_id: device}, {});
+    } finally {
+        config = savedConfig;
+    }
+};
+""",
+        )
+
+    page.route("**/setup.js", expose_allocator)
+    page.goto(url + "/setup")
+    page.wait_for_function("typeof window.__testDedicatedInverterId === 'function'")
+    allocated = page.evaluate("window.__testDedicatedInverterId()")
+    assert allocated == "inv_" + "x" * 122 + "-3"
+
+
 def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     """Reconnect another PV meter using the named inverter and save only one physical device."""
     page, url = app_page
