@@ -129,6 +129,23 @@ def test_efficiency_review_and_manual_override(app_page):
     ]
     assert saved["charge_efficiency"] == pytest.approx(0.98)
     assert saved["discharge_efficiency"] == pytest.approx(0.0000015)
+    _assert_history_survives_metadata_refresh(page, url, header, body)
+
+    page.reload()
+    connect(page)
+    installation_area(page, 2, edit=True)
+    expect(discharge).to_have_value("0.00015")
+    _assert_saved_power_settings(editor)
+    discharge.focus()
+    expect(discharge).to_have_value("0.00015")
+    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
+
+
+def _assert_history_survives_metadata_refresh(page, url, header, body):
+    """Distinguish metadata refresh from missing or invalid battery history."""
     state = page.request.get(url + "/v1/setup", headers=header).json()
     assert "battery_history" not in state["catalogue"]["data"]
     estimate = state["battery_efficiencies"]
@@ -173,18 +190,6 @@ def test_efficiency_review_and_manual_override(app_page):
     response = page.request.post(url + "/v1/ha/catalogue", headers=header, data=body)
     assert response.ok, f"Restored Energy refresh failed (HTTP {response.status})"
     assert page.request.get(url + "/v1/setup", headers=header).json()["battery_efficiencies"] == {}
-
-    page.reload()
-    connect(page)
-    installation_area(page, 2, edit=True)
-    expect(discharge).to_have_value("0.00015")
-    _assert_saved_power_settings(editor)
-    discharge.focus()
-    expect(discharge).to_have_value("0.00015")
-    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
-    page.get_by_role("button", name="Save installation", exact=True).click()
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
 
 
 def _add_stage(panel, columns, index, values):

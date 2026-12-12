@@ -2882,7 +2882,7 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     settings.screenshot(
         path=str(evidence / f"solar-inverter-settings-{page.viewport_size['width']}.png")
     )
-    expect(solar.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_hidden()
+    expect(solar.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_visible()
     stages = _open_shared_conversion_from_battery(page)
     stages.get_by_role("tab", name="AC → DC").click()
     charging = stages.get_by_role("tabpanel", name="AC → DC")
@@ -2929,6 +2929,12 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     expected_curve = [{"power_w": 1000, "efficiency": 0.9}, {"power_w": 6000, "efficiency": 0.96}]
     assert saved["installation"]["inverters"][0]["charge_stages"] == expected_curve
     assert saved["solar"]["inverters"][0]["charge_stages"] == expected_curve
+    solar = _edit_diagram_solar_inverter(page)
+    solar.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    stages = page.get_by_role("dialog", name="AC/DC conversion stages")
+    charge = stages.get_by_role("tabpanel", name="AC → DC")
+    expect(charge.get_by_label("Efficiency (%), row 1", exact=True)).to_have_value("90")
+    stages.get_by_role("button", name="Done", exact=True).click()
 
 
 def test_installation_diagram_keeps_power_when_conversion_is_unavailable(app_page):
@@ -2936,7 +2942,7 @@ def test_installation_diagram_keeps_power_when_conversion_is_unavailable(app_pag
     page, url = app_page
     _configure_summary_capacities(page, url, 1, shared_converter=True)
     solar = _edit_diagram_solar_inverter(page)
-    expect(solar.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_hidden()
+    expect(solar.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_visible()
     stages = _open_shared_conversion_from_battery(page)
     for direction, label in (("AC → DC", "AC input (kW)"), ("DC → AC", "AC output (kW)")):
         stages.get_by_role("tab", name=direction).click()

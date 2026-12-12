@@ -53,7 +53,8 @@ function checkboxSummary(input, feedInDisabled) {
 
 /** Admit visible settings that contribute a fact to the saved summary. */
 function isSummaryInput(input) {
-    if (input.closest(".calibration-fields")?.hidden) return false;
+    if (input.closest(".installation-power-stages,.calibration-fields[hidden]")) return false;
+    if (input.dataset.key === "rating" && input.closest("label")?.hidden) return false;
     if (excludedSummaryIds.has(input.id) || excludedSummaryKeys.has(input.dataset.key)) return false;
     return input.type !== "hidden" && !input.hasAttribute("data-view-control");
 }
@@ -67,12 +68,93 @@ function summaryInputTitle(input) {
 }
 
 /** Append visible field values to their owning panel or the main summary. */
-function appendInputSummary(root, list, panelLists, feedInDisabled) {
+function belongsToInverter(input) {
+    return Boolean(input.closest(".solar-inverter-settings,.battery-inverter-settings"))
+        || ["can_curtail", "curtailment_entity_id"].includes(input.dataset.key);
+}
+
+/** Append the selected group of summary fields without exposing hidden editor rows. */
+function appendInputSummary(root, list, panelLists, feedInDisabled, inverter = false) {
     for (const input of root?.querySelectorAll("input,select") || []) {
-        if (!isSummaryInput(input)) continue;
+        if (!isSummaryInput(input) || belongsToInverter(input) !== inverter) continue;
         const facts = panelLists.get(input.closest(".solar-panel")) || list;
         summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, feedInDisabled));
     }
+}
+
+/** Render one compact direction table at AC-referenced power with exact displayed percentages. */
+function savedStageTable(direction, points) {
+    const table = document.createElement("table");
+    const caption = table.createCaption();
+    caption.textContent = direction;
+    const header = table.createTHead().insertRow();
+    for (const label of ["AC power (kW)", "Efficiency (%)"]) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = label;
+        header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const point of points) {
+        const row = body.insertRow();
+        row.insertCell().textContent = configuredRate(point.power_w / 1000);
+        row.insertCell().textContent = configuredRate(point.efficiency * 100);
+    }
+    return table;
+}
+
+/** Show each saved directional curve or its single rated fallback point. */
+function savedInverterCurves(inverter) {
+    const fallback = [{power_w:inverter.ac_limit_w, efficiency:inverter.efficiency}];
+    const fromAc = inverter.charge_stages?.length ? inverter.charge_stages : fallback;
+    const toAc = inverter.discharge_stages?.length ? inverter.discharge_stages : fallback;
+    const tables = document.createElement("div");
+    tables.className = "inverter-summary-curves";
+    tables.append(savedStageTable("AC → DC", fromAc), savedStageTable("DC → AC", toAc));
+    return tables;
+}
+
+/** Make a device and inverter switch that keeps the selection during summary refreshes. */
+function inverterSummaryTabs(device, inverter, deviceName, current, onSelect) {
+    const tabs = document.createElement("div");
+    tabs.className = "installation-stage-tabs inverter-summary-tabs";
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", "Saved settings");
+    const entries = [[deviceName, device], ["Inverter", inverter]];
+    const buttons = entries.map(([name, panel], index) => {
+        const button = document.createElement("button");
+        button.className = "secondary";
+        button.type = "button";
+        button.id = "saved-inverter-tab-" + index;
+        button.textContent = name;
+        button.setAttribute("role", "tab");
+        panel.id = button.id + "-panel";
+        panel.setAttribute("role", "tabpanel");
+        panel.setAttribute("aria-labelledby", button.id);
+        button.setAttribute("aria-controls", panel.id);
+        tabs.append(button);
+        return button;
+    });
+    const select = index => {
+        buttons.forEach((button, i) => {
+            button.setAttribute("aria-selected", String(i === index));
+            button.tabIndex = i === index ? 0 : -1;
+            entries[i][1].hidden = i !== index;
+        });
+        onSelect(index);
+    };
+    buttons.forEach((button, index) => {
+        button.onclick = () => select(index);
+        button.onkeydown = event => {
+            const next = {ArrowLeft:1-index, ArrowRight:1-index, Home:0, End:1}[event.key];
+            if (next === undefined) return;
+            event.preventDefault();
+            select(next);
+            buttons[next].focus();
+        };
+    });
+    select(current);
+    return tabs;
 }
 
 /** Prepare per-panel fact lists while retaining the editor's source and panel order. */
@@ -216,6 +298,7 @@ function appendBatteryCapacityCards(container, summary, ready) {
 export class InstallationLayout {
     /** Reuse SaveBar locks and the setup module's navigation and refresh boundaries. */
     constructor(saveState, select) {
+        this.inverterSummarySelection = new Map();
         this.saveState = saveState;
         this.select = select;
         this.ready = false;
@@ -596,8 +679,53 @@ export class InstallationLayout {
         const root = this.#summaryRoot(heading);
         list.className = "settings-summary";
         const panelSections = this.#appendSummaryFacts(root, list, feedInDisabled);
-        summary.append(tag, heading, list, ...panelSections);
-        this.#appendSummaryStatus(summary, root, feedInDisabled);
+        summary.append(tag, heading);
+        const device = document.createElement("div");
+        device.append(list, ...panelSections);
+        this.#appendSummaryStatus(device, root, feedInDisabled);
+        this.#appendDeviceSummary(summary, device, root);
+    }
+
+    /** Keep saved Solar and Battery facts separate from the inverter tab. */
+    #appendDeviceSummary(summary, device, root) {
+        const inverter = this.#inverterSummary(root);
+        if (!inverter) {
+            summary.append(device);
+            return;
+        }
+        const area = this.area;
+        const tabs = inverterSummaryTabs(device, inverter, area === 1 ? "Solar" : "Battery",
+            this.inverterSummarySelection.get(area) ?? 0, index => this.inverterSummarySelection.set(area, index));
+        summary.append(tabs, device, inverter);
+    }
+
+    /** Read the shared saved inverter through the selected source's stable reference. */
+    #savedInverter(root) {
+        const read = key => root.querySelector(`[data-key="${key}"]`)?.value.trim();
+        if (this.area === 1) {
+            return this.config.solar?.inverters?.find(inverter => inverter.inverter_id === read("inverter_id"));
+        }
+        const battery = this.config.installation?.batteries?.find(item => item.energy_entity === read("energy_entity"));
+        return this.config.installation?.inverters?.find(inverter => inverter.inverter_id === battery?.inverter_id);
+    }
+
+    /** Present the grouped physical settings and both saved directional curves. */
+    #inverterSummary(root) {
+        if (!root || this.area === 0) return null;
+        const inverter = this.#savedInverter(root);
+        if (!inverter) return null;
+        const panel = document.createElement("section"), facts = document.createElement("dl");
+        facts.className = "settings-summary";
+        const name = this.area === 2 && !inverter.hybrid
+            ? find("installation-battery").selectedOptions[0]?.dataset.name + " inverter" : inverter.inverter_id;
+        summaryFact(facts, "Inverter", name);
+        summaryFact(facts, "Type", inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter");
+        summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
+        for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {
+            summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, false));
+        }
+        panel.append(facts, savedInverterCurves(inverter));
+        return panel;
     }
 
     /** Collect the selected source's field, panel and ownership facts for the saved view. */

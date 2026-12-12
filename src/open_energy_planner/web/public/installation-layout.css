@@ -49,9 +49,9 @@
 #installation-capacities strong { font-weight:500; font-variant-numeric:tabular-nums; }
 .installation-workspace .settings-summary ul { list-style:none; padding:0; margin:0; }
 .installation-workspace .settings-summary li + li { margin-top:8px; }
-.solar-inverter-settings { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:16px; padding-top:16px; border-top:1px solid var(--oep-line); }
-.solar-inverter-settings h3,.solar-inverter-settings > label:has(input[type=checkbox]) { grid-column:1/-1; }
-.solar-inverter-settings h3,.solar-inverter-settings > label { min-width:0; margin:0; }
+.solar-inverter-settings,.battery-inverter-settings { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:16px; padding-top:16px; border-top:1px solid var(--oep-line); }
+.solar-inverter-settings h3,.battery-inverter-settings h3,.solar-inverter-settings > label:has(input[type=checkbox]) { grid-column:1/-1; }
+.solar-inverter-settings h3,.battery-inverter-settings h3,.solar-inverter-settings > label,.battery-inverter-settings > label { min-width:0; margin:0; }
 .solar-inverter-settings > .installation-power-stages { display:contents; }
 .solar-panel-summary { border-top:1px solid var(--oep-line); padding-top:20px; margin-top:20px; }
 .solar-panel-summary h3 { margin:0; overflow-wrap:anywhere; }
@@ -127,6 +127,15 @@
 .installation-stage-panel input:invalid { border-color:var(--oep-danger,#a33424); }
 .installation-stage-actions { margin-top:10px; }
 .installation-stage-error { color:var(--oep-danger,#a33424); font-size:12px; }
+
+.inverter-summary-tabs { margin:16px 0; }
+.inverter-summary-curves { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.inverter-summary-curves table { width:100%; align-self:start; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.inverter-summary-curves caption { text-align:left; font-weight:600; padding:0 0 6px; }
+.inverter-summary-curves :is(th,td) { text-align:right; padding:5px 8px; border-bottom:1px solid var(--oep-line); }
+.inverter-summary-curves th { background:var(--oep-paper); color:var(--oep-muted); font-size:12px; }
+.inverter-summary-curves td { font-size:13px; }
+@media(max-width:700px) { .inverter-summary-curves { grid-template-columns:minmax(0,1fr); } }
 
 /* Installation topology uses the same device icons and tokens as the surrounding editor. */
 #installation-diagram { margin-top: 16px; }

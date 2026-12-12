@@ -465,7 +465,7 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     _assert_unreadable_roof_has_no_assumed_geometry(page, url, source)
     rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
     rating.fill("2.4")
-    expect(source.get_by_role("button", name="Edit conversion stages")).to_be_hidden()
+    expect(source.get_by_role("button", name="Edit conversion stages")).to_be_visible()
     facts = page.locator("#ha-installation-facts")
     expect(facts).not_to_contain_text("Annual household consumption")
 

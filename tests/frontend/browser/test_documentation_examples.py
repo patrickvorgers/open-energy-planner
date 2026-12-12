@@ -204,6 +204,26 @@ def _fill_documented_solar_relationships(page):
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if index == 0:
             source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+            _fill_documented_inverter_curve(page, source)
+
+
+def _fill_documented_inverter_curve(page, source):
+    """Use several illustrative power points on the same saved hybrid inverter."""
+    source.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    for direction, power_label, percentages in (
+        ("AC → DC", "AC input (kW)", ("82", "91", "94")),
+        ("DC → AC", "AC output (kW)", ("78", "89", "93")),
+    ):
+        dialog.get_by_role("tab", name=direction).click()
+        panel = dialog.get_by_role("tabpanel", name=direction)
+        for index, (power, percent) in enumerate(
+            zip(("0.35", "1", "2"), percentages, strict=True), 1
+        ):
+            panel.get_by_role("button", name="Add row", exact=True).click()
+            panel.get_by_label(f"{power_label}, row {index}", exact=True).fill(power)
+            panel.get_by_label(f"Efficiency (%), row {index}", exact=True).fill(percent)
+    dialog.get_by_role("button", name="Done", exact=True).click()
 
 
 def _fill_documented_battery_relationships(page):
@@ -241,7 +261,21 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     expect(page.locator("#installation-summary")).to_contain_text("Maximum grid import")
     capture(page, "installation-connection", "#installation-shell")
     installation_area(page, 2)
+    page.locator("#installation-battery").select_option("0")
+    summary = page.locator("#installation-summary-content")
+    expect(summary.get_by_text("Energy charged into the battery", exact=True)).to_be_visible()
+    expect(summary.get_by_text("Energy discharged from the battery", exact=True)).to_be_visible()
+    expect(summary.get_by_text("0.96", exact=True)).to_have_count(0)
+    expect(summary.get_by_text("Efficiency (%), row 1", exact=True)).to_have_count(0)
     capture(page, "installation-battery", "#installation-shell")
+    _capture_installation_inverter(page, "battery")
+    installation_area(page, 1)
+    page.locator("#installation-solar").select_option("0")
+    expect(summary.get_by_role("tab", name="Solar", exact=True)).to_have_attribute(
+        "aria-selected", "true"
+    )
+    capture(page, "installation-solar", "#installation-shell")
+    _capture_installation_inverter(page, "solar")
     installation_area(page, 4)
     expect(page.locator("#installation-strategy-value dd")).to_have_text("Minimize cost")
     capture(page, "optimization-goal", "#installation-shell")
@@ -288,6 +322,21 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     relative.focus()
     expect(relative).to_have_value("0.04")
     expect(page.get_by_role("button", name="Save planning strategy", exact=True)).to_be_disabled()
+
+
+def _capture_installation_inverter(page, area):
+    """Show the same read-only directional table layout from Solar and Batteries."""
+    page.get_by_role("tab", name="Inverter", exact=True).click()
+    panel = page.get_by_role("tabpanel", name="Inverter", exact=True)
+    expect(panel.get_by_role("table", name="AC → DC", exact=True)).to_be_visible()
+    discharge = panel.get_by_role("table", name="DC → AC", exact=True)
+    expect(discharge.get_by_role("row")).to_have_count(5)
+    expect(panel.get_by_text("Hybrid", exact=True)).to_be_visible()
+    if area == "solar":
+        expect(
+            panel.get_by_text("Allow proposed solar on/off commands", exact=True)
+        ).to_be_visible()
+    capture(page, f"installation-inverter-{area}", "#installation-shell")
 
 
 def _save_documented_supplier_base_tariff(page, url):

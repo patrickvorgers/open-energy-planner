@@ -262,25 +262,26 @@ function stageDirection(section, records, options) {
         notify();
         row.first.focus();
     };
-    reset.onclick = () => {
+    const resetTo = efficiency => {
         preferFixed = true;
-        restore(DEFAULT_INVERTER_EFFICIENCY);
+        restore(efficiency);
         notify();
     };
-    if (inverter && fallback !== DEFAULT_INVERTER_EFFICIENCY) {
-        const useFixed = stageButton("Restore saved efficiency");
-        useFixed.onclick = () => {
-            preferFixed = true;
-            restore(fallback);
-            notify();
-        };
-        actions.append(useFixed);
-    }
+    reset.onclick = () => resetTo(DEFAULT_INVERTER_EFFICIENCY);
+    if (inverter) addSavedEfficiencyReset(actions, fallback, resetTo);
     owner.append(storage);
     panel.append(status, table, error, actions);
     section.append(panel);
     sync();
     return panel;
+}
+
+/** Offer the old fixed factor when restoring the standard default would change it. */
+function addSavedEfficiencyReset(actions, fallback, resetTo) {
+    if (fallback === DEFAULT_INVERTER_EFFICIENCY) return;
+    const button = stageButton("Restore saved efficiency");
+    button.onclick = () => resetTo(fallback);
+    actions.append(button);
 }
 
 /** Distinguish the maximum from the point values and explain on which side SoC limits apply. */
@@ -392,12 +393,13 @@ export function openLinkedPowerStages(section, launcher) {
     dialog.showModal();
 }
 
-/** Resolve one draft curve for PV rows that reference the same physical hybrid inverter. */
+/** Resolve one draft curve for PV rows that reference the same physical inverter. */
 export function sharedSolarStagesRow(row, rows) {
     const id = row.querySelector('[data-key="inverter_id"]').value.trim();
-    if (!id || !row.querySelector('[data-key="hybrid"]').checked) return row;
+    if (!id) return row;
+    const hybrid = row.querySelector('[data-key="hybrid"]').checked;
     return Array.from(rows).find(source =>
-        source.querySelector('[data-key="hybrid"]').checked
+        source.querySelector('[data-key="hybrid"]').checked === hybrid
         && source.querySelector('[data-key="inverter_id"]').value.trim() === id) || row;
 }
 

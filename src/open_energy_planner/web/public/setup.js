@@ -345,10 +345,17 @@ function addSolarInverterFields(node, inverterId, inverter) {
     addPowerStages(settings, inverter, "inverter", {
         limitControls:[rating], readLimit:() => rating.valueAsNumber,
     });
+    const launcher = sharedStageButton("Edit conversion stages");
+    launcher.onclick = () => {
+        const owner = sharedSolarStagesRow(node, solarRows.map(item => item.node));
+        openLinkedPowerStages(owner.querySelector("[data-inverter-stages]"), launcher);
+    };
+    settings.append(launcher);
     node.append(settings);
     id.addEventListener("input", syncSolarInverterEditors);
     hybrid.addEventListener("change", syncSolarInverterEditors);
     syncSolarInverterEditors();
+    return settings;
 }
 
 
@@ -388,9 +395,9 @@ function addSolar(old = {}) {
     geometry.setAttribute("aria-label", "Panel geometry");
     node.append(geometry);
     bindSolarGeometryOwnership(geometry, editor);
-    addSolarInverterFields(node, old.inverter_id, inverter);
+    const inverterSettings = addSolarInverterFields(node, old.inverter_id, inverter);
     field(
-        node,
+        inverterSettings,
         "Allow proposed solar on/off commands",
         "can_curtail",
         old.can_curtail,
@@ -400,7 +407,7 @@ function addSolar(old = {}) {
     learningStart.closest("label").className = "solar-learning-start";
     learningStart.max = localDate();
     learningStart.addEventListener("input", () => { learningStart.max = localDate(); });
-    field(node, "Curtailment feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
+    field(inverterSettings, "Curtailment feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
 }
 /** Use a meter's own name underneath the Energy Dashboard battery display name. */
 function batteryMeterLabel(entity, metadata = config.catalogue?.data?.entities?.find(item => item.entity_id === entity)) {
@@ -422,11 +429,11 @@ function addBatteryReadings(node, old) {
     reserveNote.textContent = "Reserve status at last refresh: " + (reserveLabels[device?.reserve_status] || reserveLabels.measurement_unavailable);
     node.append(reserveNote);
     field(node, "Energy discharged from the battery", "energy_entity", old.energy_entity, {
-        choices: [[old.energy_entity, old.energy_entity]],
+        choices: [[old.energy_entity, batteryMeterLabel(old.energy_entity)]],
         required: true,
     }).disabled = true;
     field(node, "Energy charged into the battery", "charge_energy_entity", old.charge_energy_entity, {
-        choices: [[old.charge_energy_entity, old.charge_energy_entity]], required: true,
+        choices: [[old.charge_energy_entity, batteryMeterLabel(old.charge_energy_entity)]], required: true,
     }).disabled = true;
     field(node, "State of charge sensor", "soc_entity", old.soc_entity, {
         list: "soc",
@@ -530,12 +537,18 @@ function addBatteryPowerControls(node, old) {
 
 /** Keep each hybrid converter option tied to its stable inverter ID. */
 function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
+    const settings = document.createElement("section");
+    settings.className = "battery-inverter-settings";
+    const heading = document.createElement("h3");
+    heading.textContent = "Inverter";
+    settings.append(heading);
+    node.append(settings);
     const hybrids = solarRows
         .map((item) => values(item.node))
         .filter((i) => i.hybrid)
         .map((source) => [source.inverter_id, solarName(source.entity_id)]);
     field(
-        node,
+        settings,
         "Solar connection",
         "connection",
         own.hybrid ? inverterId : "standalone",
@@ -547,18 +560,18 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         },
     );
     const rating = field(
-        node,
+        settings,
         "Own inverter AC rating (kW)",
         "rating",
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
-    addPowerStages(node, own.hybrid ? {} : own, "inverter", {
+    addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],
         readLimit:() => rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
             control.valueAsNumber || 0)) || NaN,
     });
-    const shared = addSharedBatteryEditor(node);
+    const shared = addSharedBatteryEditor(settings);
     const connection = node.querySelector('[data-key="connection"]');
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
     shared.onclick = () => {
@@ -581,13 +594,19 @@ function addSharedBatteryEditor(node) {
     const note = document.createElement("p");
     note.className = "installation-note";
     note.textContent = "Shared by the connected PV and batteries. These stages apply only when a route crosses between AC and DC.";
+    const button = sharedStageButton("Edit shared conversion stages");
+    panel.append(title, button, note);
+    node.append(panel);
+    return button;
+}
+
+/** Launch the same physical inverter's dialog from either linked card. */
+function sharedStageButton(label) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary";
-    button.textContent = "Edit shared conversion stages";
+    button.textContent = label;
     button.setAttribute("aria-haspopup", "dialog");
-    panel.append(title, button, note);
-    node.append(panel);
     return button;
 }
 
