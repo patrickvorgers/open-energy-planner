@@ -2714,6 +2714,7 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     target = diagram.get_by_role("combobox", name="Destination", exact=True)
     watts = diagram.get_by_role("spinbutton", name="Source power (W)")
     traces = diagram.locator(".is-flowing + .installation-diagram-flow-wire")
+    tracks = diagram.locator(".installation-diagram-flow-track:has(+ .is-flowing)")
     active_lines = diagram.locator("svg .is-active")
     board = diagram.locator(".installation-diagram-board")
 
@@ -2727,6 +2728,10 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     watts.fill("1000")
     board.scroll_into_view_if_needed()
     expect(traces).to_have_count(2)
+    expect(tracks).to_have_count(2)
+    for track, trace in zip(tracks.all(), traces.all(), strict=True):
+        expect(track).to_have_css("stroke-width", "2px")
+        expect(track).to_have_attribute("d", trace.get_attribute("d"))
     slow = _trace_animation_durations(traces)
     assert slow[0] == slow[1] > 0
     for trace in traces.all():
@@ -2763,6 +2768,10 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     solar_trace = diagram.locator(".installation-diagram-solar-wire.is-flowing + path")
     expect(solar_trace).to_have_css("animation-name", "installation-wire-flow")
     expect(solar_trace).to_have_css("animation-direction", "normal")
+    solar_track = diagram.locator(
+        ".installation-diagram-flow-track:has(+ .installation-diagram-solar-wire.is-flowing)"
+    )
+    expect(solar_track).to_have_attribute("d", solar_trace.get_attribute("d"))
 
     source.select_option("battery-0")
     target.select_option("battery-1")
@@ -3247,6 +3256,17 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
     power.fill("4000")
     expect(power).to_have_value("3000")
     expect(panel.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
+    forecast_assumption = panel.locator('[data-connection="ac"]').get_by_text(
+        "Forecast DC → AC: 96.0%", exact=True
+    )
+    expect(forecast_assumption).to_be_visible()
+    assert ac.evaluate(
+        """path => {
+            const first = path.getPointAtLength(0);
+            const approach = path.getPointAtLength(22);
+            return Math.abs(first.x - approach.x) < 0.25 && approach.y - first.y > 21;
+        }"""
+    )
     expect(panel.locator(".installation-diagram-direction-wire.is-active")).to_have_count(0)
     if hybrid_first:
         trace = panel.locator(".installation-diagram-solar-wire.is-flowing + path")

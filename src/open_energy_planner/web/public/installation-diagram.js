@@ -32,9 +32,11 @@ function ratio(value, scale = 1) {
     return number > 0 && number <= 1 ? number : null;
 }
 
-function diagramStages(value) {
+function diagramStages(value, charge) {
     try {
-        const stages = inverterStages({charge_stages:value("charge_stages"), discharge_stages:value("discharge_stages")});
+        const stages = inverterStages(
+            {charge_stages:value("charge_stages"), discharge_stages:value("discharge_stages")},
+            undefined, {charge});
         return {chargeStages:stages.charge_stages || [], dischargeStages:stages.discharge_stages || []};
     } catch {
         return {chargeStages:null, dischargeStages:null};
@@ -62,7 +64,7 @@ function readRows(kind, container, selector) {
             chargeLimit: watts(value("charge")),
             dischargeLimit: watts(value("discharge")),
             efficiency: ratio(stage("efficiency")),
-            ...diagramStages(stage),
+            ...diagramStages(stage, kind === "battery" || value("hybrid")),
             charge: ratio(value("charge_efficiency_percent"), 100),
             discharge: ratio(value("discharge_efficiency_percent"), 100),
             entity: value(kind === "solar" ? "entity_id" : "energy_entity"),
@@ -297,15 +299,26 @@ function wire(svg, path, direction) {
 /** Overlay a trace on the same geometry without replacing the solid stroke or its arrow. */
 function bindRouteWire(svg, node, line, bus, points) {
     line.classList.toggle("is-flowing", node.classList.contains("is-flowing"));
-    const trace = wire(svg, line.getAttribute("d"), false);
+    const path = line.getAttribute("d");
+    const track = wire(svg, path, false);
+    track.classList.add("installation-diagram-flow-track");
+    line.before(track);
+    const trace = wire(svg, path, false);
     trace.classList.add("installation-diagram-flow-wire");
     trace.classList.toggle("is-return", node.classList.contains("is-return"));
-    routeWires.set(node, {line, trace, bus, points});
+    routeWires.set(node, {line, track, trace, bus, points});
 }
 
 /** Write board-relative pixel coordinates as one continuous SVG path. */
 function tracePath(points) {
     return points.map(([x, y], index) => (index ? "L" : "M") + x + "," + y).join(" ");
+}
+
+/** Give each animated pulse a continuous contrasting track along the same route. */
+function setTracePath({track, trace}, points) {
+    const path = tracePath(points);
+    track.setAttribute("d", path);
+    trace.setAttribute("d", path);
 }
 
 /** Advance to the first bend two orthogonal paths share, even inside a longer span. */
@@ -332,7 +345,7 @@ function trimCommonApproach(routes) {
             else path[0] = bend;
         }
     }
-    paths.forEach((path, index) => routes[index].trace.setAttribute("d", tracePath(path)));
+    paths.forEach((path, index) => setTracePath(routes[index], path));
 }
 
 /** Refresh the overlay geometry and remove the common approach of two flowing ports on one bus. */
@@ -341,7 +354,7 @@ function updateBusTraces(board) {
     for (const edge of board.querySelectorAll(".installation-diagram-edge")) {
         const route = routeWires.get(edge);
         if (!route?.points) continue;
-        route.trace.setAttribute("d", tracePath(route.points));
+        setTracePath(route, route.points);
         if (!edge.classList.contains("is-flowing")) continue;
         if (!active.has(route.bus)) active.set(route.bus, []);
         active.get(route.bus).push(route);
@@ -365,7 +378,7 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
         // Keep the wrapped AC route clear of the DC exit lane and side rails.
         const entry = start.bottom === maximumBottom
             ? `M${start.center},${start.bottom} V${junction}`
-            : `M${start.center},${start.bottom} V${start.bottom + 18} H3 V${junction}`;
+            : `M${start.center},${start.bottom} V${start.bottom + 22} H3 V${junction}`;
         path = `${entry} H${destination.center} V${destination.top - 1}`;
     } else {
         const gutter = dcRailInset + index * dcSpacing;
@@ -552,6 +565,15 @@ function drawWires(board, svg, grid, branches, sources) {
     updateBusTraces(board);
 }
 
+/** Keep the forecast assumption on the source card, outside the measured AC route. */
+function solarForecastConversion(inverter) {
+    const stages = inverter.dischargeStages;
+    if (!stages) return "Forecast DC → AC: unavailable";
+    if (stages.length > 1) return "Forecast DC → AC curve";
+    const efficiency = stages[0]?.efficiency ?? inverter.efficiency;
+    return `Forecast DC → AC: ${efficiency === null ? "unavailable" : percentage(efficiency * 100)}`;
+}
+
 /** Connect each source card to its physical AC or hybrid DC destination. */
 function solarConnections(topology, branches, grid, navigate) {
     return topology.solar.map(source => {
@@ -564,6 +586,10 @@ function solarConnections(topology, branches, grid, navigate) {
         const node = deviceCard(source,
             `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
         const connectedToDc = solarStartsOnDc(source, inverter);
+        if (!connectedToDc) {
+            node.querySelector(".installation-diagram-label").append(
+                element("small", "", solarForecastConversion(inverter)));
+        }
         node.dataset.connection = connectedToDc ? "dc" : "ac";
         return {node, target: connectedToDc ? branches.get(inverter).node : grid};
     });

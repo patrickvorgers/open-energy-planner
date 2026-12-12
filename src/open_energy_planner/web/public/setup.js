@@ -1,4 +1,4 @@
-import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, sharedSolarStagesRow} from "./installation-power-stages.js";
+import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterIdentityDetails, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
@@ -442,7 +442,7 @@ function bindSolarInverterCurve(settings, rating, record) {
         });
     }
     return next => {
-        if (!next || next === record || panel.querySelector("[data-curve-edited]")) return false;
+        if (!next || next === record || panel.querySelector("[data-curve-edited]:not([disabled])")) return false;
         controller.abort();
         panel.remove();
         controller = new AbortController();
@@ -458,6 +458,7 @@ function syncSolarInverterEditors() {
     const rows = solarRows.map(({node}) => node);
     for (const row of rows) {
         const stages = row.querySelector("[data-inverter-stages]");
+        setInverterChargeAvailable(stages, row.querySelector('[data-key="hybrid"]').checked);
         stages.hidden = sharedSolarStagesRow(row, rows) !== row;
         for (const control of stages.querySelectorAll(".installation-stage-summary,.installation-stage-launch")) {
             control.hidden = true;
@@ -856,12 +857,13 @@ function solarDefinition({node, old}, inverters) {
     requireResolvedCurveDraft(node, owner, draft.inverter_id);
     const saved = config.solar?.inverters.find(inverter => inverter.inverter_id === owner.dataset.curveInverterId);
     const conversion = owner === node ? draft : values(owner);
+    const rating = watts(draft.rating, saved?.ac_limit_w);
     registerConverter(inverters, {
         inverter_id: draft.inverter_id,
-        ac_limit_w: watts(draft.rating, saved?.ac_limit_w),
+        ac_limit_w: rating,
         efficiency: conversion.efficiency,
         hybrid: draft.hybrid,
-        ...inverterStages(conversion, saved),
+        ...inverterStages(conversion, saved, {charge:draft.hybrid, rating}),
     });
     return {
         ...old,
@@ -881,7 +883,7 @@ function solarDefinition({node, old}, inverters) {
 
 /** Do not silently drop a source's explicit curve edits when it is regrouped. */
 function requireResolvedCurveDraft(node, owner, id) {
-    if (!node.querySelector("[data-curve-edited]")) return;
+    if (!node.querySelector("[data-curve-edited]:not([disabled])")) return;
     const original = node.dataset.curveInverterId;
     const stillUsed = solarRows.some(item =>
         item.node !== node && item.node.querySelector('[data-key="inverter_id"]').value.trim() === original);
