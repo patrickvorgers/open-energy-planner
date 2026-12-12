@@ -407,7 +407,9 @@ def test_solar_curve_charge_controls_follow_hybrid_toggle(app_page):
     hybrid.check()
     editor.click()
     charge.click()
-    efficiency = dialog.get_by_label("Efficiency (%), row 1", exact=True)
+    efficiency = dialog.get_by_role("tabpanel", name="AC → DC").get_by_label(
+        "Efficiency (%), row 1", exact=True
+    )
     expect(efficiency).to_be_enabled()
     efficiency.fill("95")
     done.click()
