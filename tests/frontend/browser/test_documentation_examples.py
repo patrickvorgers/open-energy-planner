@@ -404,7 +404,7 @@ def test_reverting_solar_curve_allows_reassignment(app_page):
     discharge_tab = dialog.get_by_role("tab", name="DC → AC", exact=True)
     discharge_tab.press("Home")
     discharge_tab.press("ArrowLeft")
-    expect(discharge_tab).to_have_focus()
+    expect(discharge_tab).to_be_focused()
     expect(discharge_tab).to_have_attribute("aria-selected", "true")
     discharge = dialog.get_by_role("tabpanel", name="DC → AC", exact=True)
     efficiency = discharge.get_by_label("Efficiency (%), row 1", exact=True)
