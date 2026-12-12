@@ -117,7 +117,7 @@ const help = {
     learning_start:
         "Optional. Choose a date after replacing panels, changing the meter or another fundamental installation change. Uses midnight in Home Assistant time. Older history is kept but does not train or validate this source.",
     curtailment_entity_id:
-        "Optional actual feedback. On, true or 1 means curtailed. Off, false or 0 means not curtailed. Without a sensor, and before its first valid reading, production is assumed not curtailed. After that reading, unknown feedback is excluded from learning and accuracy checks. A proposed command is not actual feedback.",
+        "Optional. Use a Home Assistant binary sensor that reports actual curtailment. OEP excludes curtailed periods from forecast training and accuracy checks.",
     soc_entity:
         "Battery state of charge in percent. Managed read-only in Home Assistant Energy.",
     power_entity:

@@ -75,7 +75,10 @@ def test_feedback_link_is_optional_persisted_and_independent_of_commands(app_pag
             settings.locator(f'label:has([data-key="{right}"])'),
             desktop=page.viewport_size["width"] > 700,
         )
-    expect(source).to_contain_text("before its first valid reading")
+    expect(feedback).to_have_accessible_description(
+        "Optional. Use a Home Assistant binary sensor that reports actual curtailment. "
+        "OEP excludes curtailed periods from forecast training and accuracy checks."
+    )
     feedback.select_option("binary_sensor.synthetic_curtailment")
     commands = source.get_by_label("Allow proposed solar on/off commands", exact=True)
     commands.check()
