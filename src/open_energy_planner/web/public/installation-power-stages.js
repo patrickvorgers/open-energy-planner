@@ -444,7 +444,9 @@ function bindSocBoundaryEntry(boundary, add, readBands, append, order) {
         const bands = readBands();
         const upper = boundary.valueAsNumber;
         const including = bands.find(band => band.boundary.valueAsNumber >= upper);
-        if (!including || !(upper > 0 && upper < 100) || including.boundary.valueAsNumber === upper) {
+        const interior = upper > 0 && upper < 100;
+        const unique = including && including.boundary.valueAsNumber !== upper;
+        if (!interior || !unique) {
             boundary.setCustomValidity("Enter a new SoC boundary between 0% and 100%.");
             boundary.reportValidity();
             return;
