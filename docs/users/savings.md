@@ -118,6 +118,11 @@ comparable evidence produces **Not available**, never a fictional EUR 0.00.
 Connection failures clear the old amounts until the selected period is loaded
 successfully. Configuration problems retain their specific recovery guidance.
 
+If a quarter has invalid stored evidence, Savings shows the gap and can check
+that quarter again while the day is provisional. Home Assistant shows a warning
+if the same quarter fails three consecutive evaluations, or if two or more
+quarters fail in one evaluation. A clean evaluation clears the warning.
+
 ## Provisional and finalized days
 
 Only completed Home Assistant local days are evaluated. After midnight, yesterday

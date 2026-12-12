@@ -2,14 +2,18 @@
 
 import asyncio
 import logging
+from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.savings import api as savings_api
+from open_energy_planner.savings import daily
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.app.savings.support.scenarios import START, bindings, contract, frame, prices
 
 PRIVATE_EVIDENCE = (
     "postgresql://private-user:SECRET_PASSWORD@private.invalid/archive?token=SECRET_TOKEN"
@@ -63,3 +67,71 @@ def test_archive_maintenance_failure_does_not_report_a_financial_failure(
         assert "SECRET_TOKEN" not in caplog.text
     finally:
         repository.close()
+
+
+@pytest.mark.parametrize(
+    ("invalid_rounds", "warnings"),
+    [
+        ([(0,), (0,), (), (0,)], [False, False, False, False]),
+        ([(0,), (0,), (0,), (0,), ()], [False, False, True, True, False]),
+        ([(0, 1), (1,), ()], [True, True, False]),
+        ([(0,), (1,), (1,), (1,)], [False, False, False, True]),
+    ],
+)
+def test_daily_invalid_quarters_keep_coverage_visible_and_delay_warning(
+    monkeypatch, invalid_rounds, warnings
+):
+    """Report each excluded quarter immediately and alert only for sustained or wider faults."""
+    measured = [frame(start=START + timedelta(minutes=15 * index)) for index in range(3)]
+    market = [price for interval in measured for price in prices(interval.start)]
+    store = SimpleNamespace(
+        published=lambda *_: market,
+        context_plan=lambda *_: None,
+        activations=lambda *_: (),
+    )
+    runtime = SimpleNamespace(
+        store=store,
+        documents=None,
+        plans=SimpleNamespace(day_plan=lambda *_: None),
+        issue=None,
+        attention=False,
+    )
+    savings = daily.DailySavings(runtime)
+    selected_contract = contract()
+    after_midnight = START.replace(hour=0) + timedelta(days=1)
+    day = START.date().isoformat()
+    for attempt, (invalid, warn) in enumerate(zip(invalid_rounds, warnings, strict=True)):
+        rows = []
+        for index, interval in enumerate(measured):
+            selected = bindings()
+            if index in invalid:
+                selected["terms"].append(selected["terms"][0])
+            rows.append(
+                (
+                    interval,
+                    {
+                        "context": {
+                            "bindings": selected,
+                            "location": None,
+                            "market_identity": {"currency": "EUR", "market_area": "NL"},
+                        }
+                    },
+                )
+            )
+        monkeypatch.setattr(daily, "_measured_rows", lambda *_, rows=rows: iter(rows))
+        report = savings.calculate(
+            day, "UTC", selected_contract, after_midnight + timedelta(seconds=30 * attempt), START
+        )
+        assert report["cash"]["coverage_seconds"] == 900 * (3 - len(invalid))
+        gaps = report["scenarios"]["actual"]["missing"]
+        for index in invalid:
+            assert any(
+                gap["start"] <= measured[index].start.isoformat() < gap["end"]
+                and gap["reason"] == "Required prices or physical evidence are unavailable."
+                for gap in gaps
+            )
+        assert runtime.attention is warn
+        if invalid:
+            assert runtime.issue.startswith("Retained settlement evidence is invalid.")
+        else:
+            assert runtime.issue is None
