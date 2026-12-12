@@ -113,9 +113,15 @@ def _assert_saved_battery_power_contract(installation):
 
 def _add_stage(panel, columns, index, values):
     """Populate one newly added power point through its labelled editor cells."""
-    panel.get_by_role("button", name="Add row", exact=True).click()
+    panel.get_by_role("button", name="Add power point", exact=True).click()
     for label, value in zip(columns, values, strict=True):
         panel.get_by_label(f"{label}, row {index}", exact=True).fill(value)
+
+
+def _add_soc_boundary(dialog, percent):
+    """Split the band containing the entered state of charge."""
+    dialog.get_by_label("New SoC boundary (%)", exact=True).fill(percent)
+    dialog.get_by_role("button", name="Add SoC boundary", exact=True).click()
 
 
 def _enter_power_settings(page, editor):
@@ -127,6 +133,12 @@ def _enter_power_settings(page, editor):
     expect(charging.get_by_label("Efficiency (%), row 1")).to_have_value("96")
     _add_stage(charging, ("AC input (kW)", "Efficiency (%)"), 1, ("1", "50.004000000000004"))
     charging.get_by_label("Efficiency (%), row 2", exact=True).fill("96")
+    charging.get_by_role("button", name="Add power point", exact=True).click()
+    inserted = charging.get_by_label("AC input (kW), row 2", exact=True)
+    inserted.fill("2")
+    inserted.press("Tab")
+    expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("84.501")
+    charging.get_by_role("button", name="Remove row 2", exact=True).click()
     _capture_power_editor(page, stages, "ac-dc")
     stages.get_by_role("tab", name="DC → AC").click()
     discharging = stages.get_by_role("tabpanel", name="DC → AC")
@@ -138,20 +150,28 @@ def _enter_power_settings(page, editor):
 
     editor.get_by_role("button", name="Edit SoC limits", exact=True).click()
     limits = editor.get_by_role("dialog", name="Power limits by state of charge")
-    charge = limits.get_by_role("tabpanel", name="Charge", exact=True)
-    columns = ("State of charge (%)", "Maximum power (kW)")
-    _add_stage(charge, columns, 1, ("90", "2.1"))
-    power = charge.get_by_label("Maximum power (kW), row 1", exact=True)
+    expect(limits.get_by_label("Upper SoC (%), row 1", exact=True)).to_have_value("100")
+    expect(limits.get_by_label("Max. charge (kW), row 1", exact=True)).to_have_attribute(
+        "placeholder", "Maximum"
+    )
+    for boundary in ("90", "98", "10", "15"):
+        _add_soc_boundary(limits, boundary)
+    power = limits.get_by_label("Max. charge (kW), row 4", exact=True)
+    power.fill("2.1")
     expect(power).to_have_attribute("max", "2")
-    expect(charge.get_by_text("Use a power within the configured maximum.")).to_be_visible()
+    expect(
+        limits.get_by_text("Keep each direction within its configured maximum.", exact=False)
+    ).to_be_visible()
     power.fill("1.5")
-    _add_stage(charge, columns, 2, ("98", "1"))
-    _capture_power_editor(page, limits, "soc-charge")
-    limits.get_by_role("tab", name="Discharge").click()
-    discharge = limits.get_by_role("tabpanel", name="Discharge", exact=True)
-    _add_stage(discharge, columns, 1, ("10", "0.25"))
-    _add_stage(discharge, columns, 2, ("15", "0.5"))
-    _capture_power_editor(page, limits, "soc-discharge")
+    limits.get_by_label("Max. charge (kW), row 5", exact=True).fill("1")
+    limits.get_by_label("Max. discharge (kW), row 1", exact=True).fill("0.25")
+    limits.get_by_label("Max. discharge (kW), row 2", exact=True).fill("0.5")
+    _add_soc_boundary(limits, "95")
+    expect(limits.get_by_label("Upper SoC (%), row 4", exact=True)).to_have_value("95")
+    expect(limits.get_by_label("Max. charge (kW), row 4", exact=True)).to_have_value("1.5")
+    expect(limits.get_by_label("Max. charge (kW), row 5", exact=True)).to_have_value("1.5")
+    limits.get_by_role("button", name="Remove SoC boundary 95%", exact=True).click()
+    _capture_power_editor(page, limits, "soc-limits")
     limits.get_by_role("button", name="Done", exact=True).click()
 
 
@@ -167,12 +187,9 @@ def _assert_saved_power_settings(editor):
     stages.get_by_role("button", name="Done", exact=True).click()
     editor.get_by_role("button", name="Edit SoC limits", exact=True).click()
     limits = editor.get_by_role("dialog", name="Power limits by state of charge")
-    charge = limits.get_by_role("tabpanel", name="Charge", exact=True)
-    expect(charge.get_by_label("State of charge (%), row 2", exact=True)).to_have_value("98")
-    expect(charge.get_by_label("Maximum power (kW), row 1", exact=True)).to_have_value("1.5")
-    limits.get_by_role("tab", name="Discharge").click()
-    discharge = limits.get_by_role("tabpanel", name="Discharge", exact=True)
-    expect(discharge.get_by_label("Maximum power (kW), row 1", exact=True)).to_have_value("0.25")
+    expect(limits.get_by_label("Upper SoC (%), row 4", exact=True)).to_have_value("98")
+    expect(limits.get_by_label("Max. charge (kW), row 4", exact=True)).to_have_value("1.5")
+    expect(limits.get_by_label("Max. discharge (kW), row 1", exact=True)).to_have_value("0.25")
     limits.get_by_role("button", name="Done", exact=True).click()
 
 
@@ -265,12 +282,8 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     converter.get_by_role("button", name="Done", exact=True).click()
     editor.get_by_role("button", name="Edit SoC limits", exact=True).click()
     soc = editor.get_by_role("dialog", name="Power limits by state of charge")
-    _add_stage(
-        soc.get_by_role("tabpanel", name="Charge", exact=True),
-        ("State of charge (%)", "Maximum power (kW)"),
-        1,
-        ("90", "2.007"),
-    )
+    _add_soc_boundary(soc, "90")
+    soc.get_by_label("Max. charge (kW), row 2", exact=True).fill("2.0069")
     soc.get_by_role("button", name="Done", exact=True).click()
     save.click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -278,7 +291,8 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     inverter = installation["inverters"][0]
     battery = installation["batteries"][0]
     assert inverter["charge_stages"][0]["power_w"] == inverter["ac_limit_w"] == 1001
-    assert battery["charge_soc_limits"][0]["power_w"] == battery["charge_limit_w"] == 2007
+    assert battery["charge_soc_limits"][0]["power_w"] == pytest.approx(2006.9)
+    assert battery["charge_limit_w"] == 2007
 
 
 def _capture_battery_editor(page, group):

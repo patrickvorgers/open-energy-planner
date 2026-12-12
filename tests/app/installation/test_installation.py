@@ -674,6 +674,28 @@ def test_soc_endpoint_limits_command_when_interval_crosses_threshold(
 
 
 @pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("direction", "initial", "price", "load", "threshold", "expected_end"),
+    [("charge", 0.1, -1, 0, 0, 0.3), ("discharge", 1, 1, 1, 100, 0.8)],
+)
+def test_soc_limits_cover_the_whole_battery_range(
+    direction, initial, price, load, threshold, expected_end
+):
+    """A 200 W cap bounds the whole one-hour interval, including the outermost band."""
+    inputs = problem(prices=(price,), loads=(load,), pv=(0,), initial=initial)
+    unit = replace(
+        inputs.batteries[0],
+        **{f"{direction}_soc_limits": ({"soc_percent": threshold, "power_w": 200},)},
+    )
+    assert unit.soc_bands(charging=direction == "charge") == ((0, 1, 200),)
+    result = solve(replace(inputs, batteries=(unit,)))
+    assert result.plan
+    flow = result.plan.flows[0].batteries[0]
+    assert getattr(flow, f"{direction}_kwh") == pytest.approx(0.2)
+    assert flow.end_kwh == pytest.approx(expected_end)
+
+
+@pytest.mark.planner_scenario
 def test_natural_clipping_accepts_fractional_soc_setting_in_whole_watts():
     """A 150.5 W setting permits 150 W while the fully loaded inverter exports 1 kWh."""
     inputs = problem(prices=(0,), loads=(0,), pv=(2,), initial=0.8)

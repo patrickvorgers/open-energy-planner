@@ -1,3 +1,5 @@
+import {converterOutput} from "./inverter-conversion.js";
+
 /** Edit directional installation power settings in kW and serialize the existing watt contracts. */
 
 const DEFAULT_INVERTER_EFFICIENCY = 0.96;
@@ -100,11 +102,6 @@ function conversionInputs(point, rated) {
     ];
 }
 
-/** Create the threshold and battery-terminal power inputs for a SoC band. */
-function socInputs(point) {
-    return [stageInput(point.soc_percent, 0, 100), stageInput(point.power_w / 1000, 0)];
-}
-
 /** Place an editor control in a table cell. */
 function stageCell(control) {
     const cell = element("td");
@@ -113,14 +110,14 @@ function stageCell(control) {
 }
 
 /** Make a point row with optional calculated power and a removable non-endpoint. */
-function pointRow(point, inverter, rated, remove) {
+function pointRow(point, rated, remove) {
     const tr = element("tr");
-    const [first, second] = inverter ? conversionInputs(point, rated) : socInputs(point);
-    const computed = inverter ? stageCell() : null;
+    const [first, second] = conversionInputs(point, rated);
+    const computed = stageCell();
     const button = rated ? null : stageButton("Remove");
     if (button) button.onclick = () => remove(tr);
     tr.append(stageCell(first), stageCell(second));
-    if (computed) tr.append(computed);
+    tr.append(computed);
     tr.append(stageCell(button));
     return {tr, first, second, computed, button, rated, oldWatts:point.power_w};
 }
@@ -140,70 +137,45 @@ function conversionPointError(ac, percent, previous, {charging, limit}) {
         ? "AC and DC power must increase in every row." : "";
 }
 
-/** Check if an ascending SoC threshold relaxes the wrong side of a power limit. */
-function weakensSocLimit(power, previousPower, charging) {
-    return charging ? power > previousPower : power < previousPower;
-}
-
-/** Enforce the terminal rating and tightening limits near the relevant SoC extreme. */
-function socPointError(soc, power, previous, {charging, limit}) {
-    if (soc <= 0 || soc >= 100) return "Use an SoC greater than 0% and below 100%.";
-    if (!within(power, 0, limit)) return "Use a power within the configured maximum.";
-    if (previous && soc <= previous.a) return "SoC thresholds must increase in every row.";
-    if (previous && weakensSocLimit(power, previous.b, charging)) {
-        return "Tighten the power limit as the battery approaches its limit.";
-    }
-    return "";
-}
-
 /** Report limits and ordering against the same physical constraints as the app. */
 function pointError({first, second, rated}, previous, state) {
     const a = first.valueAsNumber, b = second.valueAsNumber;
     if (rated && !Number.isFinite(a)) return "Set the inverter AC rating.";
     if (!Number.isFinite(a) || !Number.isFinite(b)) return "Complete both values for the row.";
-    return state.inverter ? conversionPointError(a, b, previous, state)
-        : socPointError(a, b, previous, state);
+    return conversionPointError(a, b, previous, state);
 }
 
 /** Display actual native input limits and store the two values at the original API boundaries. */
 function renderRow(row, labels, index, state, previous) {
     const {first, second, rated, computed, button} = row;
-    const {inverter, charging, limit} = state;
+    const {charging, limit, limitWatts} = state;
     if (rated) first.value = Number.isFinite(limit) ? String(limit) : "";
-    const bounded = inverter ? first : second;
-    if (Number.isFinite(limit)) bounded.max = String(limit);
-    else bounded.removeAttribute("max");
+    if (Number.isFinite(limit)) first.max = String(limit);
+    else first.removeAttribute("max");
     first.setAttribute("aria-label", labels[0] + ", row " + (index + 1));
     second.setAttribute("aria-label", labels[1] + ", row " + (index + 1));
     button?.setAttribute("aria-label", "Remove row " + (index + 1));
     const a = first.valueAsNumber, b = second.valueAsNumber;
     const dc = charging ? a * b / 100 : a * 100 / b;
-    if (computed) computed.textContent = formatPower(dc);
+    computed.textContent = formatPower(dc);
     const error = pointError(row, previous, state);
     second.setCustomValidity(error);
     return {
         a, b, dc, error,
-        pair: stagePair(row, a, b, state),
+        pair: [rated ? limitWatts : originalWatts(first, row.oldWatts), b],
     };
-}
-
-/** Reuse the exact rating or terminal limit when the editor value equals that boundary. */
-function stagePair(row, a, b, {inverter, limit, limitWatts}) {
-    const {first, second, rated, oldWatts} = row;
-    if (inverter) return [rated ? limitWatts : originalWatts(first, oldWatts), b];
-    return [a, b === limit ? limitWatts : originalWatts(second, oldWatts)];
 }
 
 /** Bind one direction to a rating or terminal limit without changing stored legacy values on load. */
 function stageDirection(section, records, options) {
-    const {owner, inverter, direction, limitControls, readLimit, signal} = options;
+    const {owner, direction, limitControls, readLimit, signal} = options;
     const charging = direction === "charge";
     const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
-    const key = direction + (inverter ? "_stages" : "_soc_limits");
+    const key = direction + "_stages";
     const saved = records[key] || [];
     const panel = element("div");
     panel.className = "installation-stage-panel";
-    const labels = inverter ? conversionColumns(charging) : ["State of charge (%)", "Maximum power (kW)"];
+    const labels = conversionColumns(charging);
     const {table, rows} = stagesTable(labels);
     const storage = serializedField(key);
     const status = element("p");
@@ -211,7 +183,7 @@ function stageDirection(section, records, options) {
     const error = element("p");
     error.className = "installation-stage-error";
     error.setAttribute("aria-live", "polite");
-    const add = stageButton("Add row");
+    const add = stageButton("Add power point");
     const reset = stageButton("Restore default");
     const actions = element("div");
     actions.className = "installation-stage-actions";
@@ -223,25 +195,23 @@ function stageDirection(section, records, options) {
     /** Update validation, calculated cells and the canonical draft before the form sees the event. */
     function sync() {
         const limitWatts = readLimit(direction);
-        const state = {inverter, charging, limit:limitWatts / 1000, limitWatts};
+        const state = {charging, limit:limitWatts / 1000, limitWatts};
         const rendered = [];
         points.forEach((row, index) => rendered.push(renderRow(row, labels, index, state, rendered.at(-1))));
         const problem = rendered.find(point => point.error);
         error.textContent = problem?.error || "";
         error.hidden = !problem;
         table.hidden = points.length === 0;
-        status.textContent = stageStatus(state, points.length);
-        const useLegacy = inverter && preferFixed && points.length === 1
+        status.textContent = Number.isFinite(state.limit) ? "Configured maximum: " + formatPower(state.limit) + " kW." : "";
+        const useLegacy = preferFixed && points.length === 1
             && rendered[0].b === stagePercent(fallback);
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
         add.disabled = points.length >= MAX_POINTS;
-        if (inverter) {
-            // The rated endpoint follows the rating field and is compared by efficiency alone.
-            const curve = JSON.stringify([useLegacy, rendered.map(({pair}, index) =>
-                points[index].rated ? [pair[1]] : pair)]);
-            savedCurve ??= curve;
-            storage.toggleAttribute("data-curve-edited", curve !== savedCurve);
-        }
+        // The rated endpoint follows the rating field and is compared by efficiency alone.
+        const curve = JSON.stringify([useLegacy, rendered.map(({pair}, index) =>
+            points[index].rated ? [pair[1]] : pair)]);
+        savedCurve ??= curve;
+        storage.toggleAttribute("data-curve-edited", curve !== savedCurve);
     }
 
     /** Send native form notifications when a row is added, removed or reset by a button. */
@@ -252,31 +222,45 @@ function stageDirection(section, records, options) {
 
     /** Insert one editor row, keeping the inverter's rated-power endpoint last. */
     function append(point, rated = false) {
-        const row = pointRow(point, inverter, rated, tr => {
+        const row = pointRow(point, rated, tr => {
             points = points.filter(item => item.tr !== tr);
             tr.remove();
             notify();
             add.focus();
         });
         row.tr.addEventListener("input", sync);
-        const endpoint = inverter && !rated ? points.find(item => item.rated) : null;
+        row.second.addEventListener("input", () => { row.interpolate = false; });
+        const endpoint = rated ? null : points.find(item => item.rated);
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
+        row.first.addEventListener("change", () => {
+            if (row.interpolate && Number.isFinite(row.first.valueAsNumber)) {
+                const percent = insertedEfficiency(points, row, charging, readLimit(direction));
+                if (percent !== null) row.second.value = String(percent);
+                row.interpolate = false;
+            }
+            points.sort((left, right) => conversionSortPower(left) - conversionSortPower(right));
+            points.forEach((item, index) => {
+                if (rows.children[index] !== item.tr) rows.insertBefore(item.tr, rows.children[index]);
+            });
+            notify();
+        });
         return row;
     }
 
-    /** Restore one rated inverter sample or the battery's ordinary unrestricted power bands. */
+    /** Restore one rated inverter sample. */
     function restore(efficiency) {
         points = [];
         rows.replaceChildren();
-        if (inverter) append({efficiency}, true);
+        append({efficiency}, true);
     }
 
-    if (saved.length) saved.forEach((point, index) => append(point, inverter && index === saved.length - 1));
+    if (saved.length) saved.forEach((point, index) => append(point, index === saved.length - 1));
     else restore(fallback);
     for (const control of limitControls) control.addEventListener("input", sync, {signal});
     add.onclick = () => {
-        const row = append(inverter ? {efficiency:fallback} : {});
+        const row = append({efficiency:fallback});
+        row.interpolate = true;
         notify();
         row.first.focus();
     };
@@ -286,7 +270,7 @@ function stageDirection(section, records, options) {
         notify();
     };
     reset.onclick = () => resetTo(DEFAULT_INVERTER_EFFICIENCY);
-    if (inverter) addSavedEfficiencyReset(actions, fallback, resetTo);
+    addSavedEfficiencyReset(actions, fallback, resetTo);
     owner.append(storage);
     const fields = element("fieldset");
     fields.className = "installation-stage-fields";
@@ -305,12 +289,24 @@ function addSavedEfficiencyReset(actions, fallback, resetTo) {
     actions.append(button);
 }
 
-/** Distinguish the maximum from the point values and explain on which side SoC limits apply. */
-function stageStatus({inverter, charging, limit}, count) {
-    const maximum = Number.isFinite(limit) ? "Configured maximum: " + formatPower(limit) + " kW." : "";
-    if (inverter) return maximum;
-    const condition = charging ? "Charge limits apply above each threshold." : "Discharge limits apply below each threshold.";
-    return [count ? condition : "No state-of-charge limits set.", maximum].filter(Boolean).join(" ");
+/** Sort completed kW samples while keeping blank samples before the fixed rated endpoint. */
+function conversionSortPower(row) {
+    if (row.rated) return Infinity;
+    return row.first.valueAsNumber || Number.MAX_VALUE;
+}
+
+/** Sample DC watts at an AC-coordinate on the existing directional curve. */
+function insertedEfficiency(points, inserted, charging, ratingWatts) {
+    const samples = points.filter(row => row !== inserted && row.first.validity.valid)
+        .map(row => ({
+            power_w: row.rated ? ratingWatts : originalWatts(row.first, row.oldWatts),
+            efficiency: row.second.valueAsNumber / 100,
+        })).sort((left, right) => left.power_w - right.power_w);
+    const acWatts = inserted.first.valueAsNumber * 1000;
+    const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
+    const dcWatts = converterOutput(converter, acWatts, charging, {inverse:!charging});
+    if (!(dcWatts > 0) || !(acWatts > 0)) return null;
+    return stagePercent(Math.min(1, Math.max(0.5, charging ? dcWatts / acWatts : acWatts / dcWatts)));
 }
 
 /** Connect tab focus and selection without emitting an installation change. */
@@ -370,6 +366,211 @@ export function revealStageInput(input) {
     if (!dialog.open) dialog.showModal();
 }
 
+/** Read both directional schedules onto one ordered list of SoC boundaries. */
+function socRows(records) {
+    const charge = records.charge_soc_limits || [];
+    const discharge = records.discharge_soc_limits || [];
+    const boundaries = [...new Set([100, ...charge.map(point => point.soc_percent),
+        ...discharge.map(point => point.soc_percent)].filter(value => value > 0))].sort((a, b) => a - b);
+    let lower = 0;
+    return boundaries.map(upper => {
+        const row = {upper, powers:[charge.findLast(point => point.soc_percent <= lower)?.power_w,
+            discharge.find(point => point.soc_percent >= upper)?.power_w]};
+        lower = upper;
+        return row;
+    });
+}
+
+/** Convert visible bands to existing directional thresholds, omitting redundant limits. */
+function socThresholds(rows, direction, maximum) {
+    const charge = direction === 0;
+    const ordered = charge ? rows : [...rows].reverse();
+    let previous = maximum;
+    const thresholds = [];
+    for (const row of ordered) {
+        const watts = row.powers[direction] ?? maximum;
+        if (watts > previous || !within(watts, 0, maximum)) return null;
+        if (watts !== previous) thresholds.push([charge ? row.lower : row.upper, watts]);
+        previous = watts;
+    }
+    return charge ? thresholds : thresholds.reverse();
+}
+
+/** Create one band below an editable split, or up to the fixed 100% endpoint. */
+function socRow(upper, powers, remove) {
+    const tr = element("tr");
+    const start = element("span");
+    const boundary = stageInput(upper, 0, upper === 100 ? 100 : undefined, upper === 100);
+    const range = stageCell(start);
+    range.append(boundary);
+    const limits = powers.map(watts => {
+        const input = stageInput(watts / 1000, 0);
+        input.required = false;
+        input.placeholder = "Maximum";
+        input.title = "Configured battery maximum when empty";
+        return input;
+    });
+    const button = upper === 100 ? null : stageButton("Remove");
+    if (button) button.onclick = remove;
+    tr.append(range, ...limits.map(stageCell), stageCell(button));
+    return {tr, start, boundary, limits, button, powers};
+}
+
+/** Update the range labels and read the independently configured power caps. */
+function readSocBands(bands, readLimit) {
+    let lower = 0;
+    return bands.map((band, index) => {
+        const upper = band.boundary.valueAsNumber;
+        band.start.textContent = `${lower}% – `;
+        band.boundary.setAttribute("aria-label", `Upper SoC (%), row ${index + 1}`);
+        band.button?.setAttribute("aria-label", `Remove SoC boundary ${upper}%`);
+        band.boundary.setCustomValidity(upper > lower && (band.boundary.readOnly || upper < 100) ? "" : "Use a unique boundary between 0% and 100%.");
+        const powers = band.limits.map((input, direction) => {
+            input.setAttribute("aria-label", `${direction ? "Max. discharge" : "Max. charge"} (kW), row ${index + 1}`);
+            const maximum = readLimit(direction ? "discharge" : "charge");
+            if (Number.isFinite(maximum)) input.max = String(maximum / 1000);
+            else input.removeAttribute("max");
+            return input.value === "" ? undefined : originalWatts(input, band.powers[direction]);
+        });
+        const result = {lower, upper, powers};
+        lower = upper;
+        return result;
+    });
+}
+
+/** Insert an ordered split and retain the enclosing band's configured limits. */
+function bindSocBoundaryEntry(boundary, add, readBands, append, order) {
+    add.onclick = () => {
+        const bands = readBands();
+        const upper = boundary.valueAsNumber;
+        const including = bands.find(band => band.boundary.valueAsNumber >= upper);
+        if (!including || !(upper > 0 && upper < 100) || including.boundary.valueAsNumber === upper) {
+            boundary.setCustomValidity("Enter a new SoC boundary between 0% and 100%.");
+            boundary.reportValidity();
+            return;
+        }
+        const powers = including.limits.map((input, direction) =>
+            input.value === "" ? undefined : originalWatts(input, including.powers[direction]));
+        const band = append(upper, powers);
+        boundary.value = "";
+        order();
+        band.limits[0].focus();
+    };
+    boundary.addEventListener("input", () => boundary.setCustomValidity(""));
+    boundary.addEventListener("blur", () => boundary.setCustomValidity(""));
+    boundary.addEventListener("keydown", event => {
+        if (event.key === "Enter") { event.preventDefault(); add.click(); }
+    });
+}
+
+/** Keep the fixed range endpoint after every editable row, including invalid drafts. */
+function socSortBoundary(band) {
+    return band.boundary.readOnly ? Infinity : band.boundary.valueAsNumber || 0;
+}
+
+/** Edit a common SoC partition while retaining independent directional terminal limits. */
+function appendSocEditor(dialog, owner, records, {limitControls, readLimit, signal}) {
+    const panel = element("div");
+    panel.className = "installation-stage-panel";
+    const {table, rows} = stagesTable(["SoC range (%)", "Charge limit (kW)", "Discharge limit (kW)"]);
+    const storage = ["charge_soc_limits", "discharge_soc_limits"].map(key => serializedField(key));
+    owner.append(...storage);
+    const add = stageButton("Add SoC boundary");
+    const reset = stageButton("Restore default");
+    const boundary = stageInput(undefined, 0, 100);
+    boundary.required = false;
+    boundary.setAttribute("aria-label", "New SoC boundary (%)");
+    boundary.placeholder = "SoC (%)";
+    const actions = element("div");
+    actions.className = "installation-stage-actions";
+    actions.append(boundary, add, reset);
+    const maxima = element("p");
+    maxima.className = "installation-note";
+    const error = element("p");
+    error.className = "installation-stage-error";
+    error.setAttribute("aria-live", "polite");
+    panel.classList.add("installation-soc-panel");
+    let bands = [];
+    let savedSchedules;
+    let restoringDefaults = false;
+
+    /** Keep each configured schedule byte-for-byte when no effective powers changed. */
+    function sync() {
+        const values = readSocBands(bands, readLimit);
+        const maximum = [readLimit("charge"), readLimit("discharge")];
+        maxima.textContent = `Battery maximum: ${formatPower(maximum[0] / 1000)} kW charge · ${formatPower(maximum[1] / 1000)} kW discharge.`;
+        const schedules = maximum.map((watts, index) => socThresholds(values, index, watts));
+        const invalid = schedules.some(schedule => !schedule || schedule.length > MAX_POINTS);
+        error.textContent = invalid ? "Keep each direction within its configured maximum. Charge limits can only decrease and discharge limits can only increase as SoC rises. Use up to 12 changes per direction." : "";
+        error.hidden = !invalid;
+        bands[0].limits[0].setCustomValidity(invalid ? error.textContent : "");
+        const serialized = schedules.map(schedule => schedule?.map(pair => pair.join(":")).join("\n"));
+        savedSchedules ??= serialized;
+        storage.forEach((field, index) => {
+            const saved = records[field.dataset.key] || [];
+            field.value = !restoringDefaults && serialized[index] === savedSchedules[index]
+                ? saved.map(point => [point.soc_percent, point.power_w].join(":")).join("\n")
+                : serialized[index] ?? "";
+        });
+    }
+
+    function notify() {
+        sync();
+        storage[0].dispatchEvent(new Event("input", {bubbles:true}));
+    }
+
+    function order() {
+        bands.sort((left, right) => socSortBoundary(left) - socSortBoundary(right));
+        bands.forEach((band, index) => {
+            if (rows.children[index] !== band.tr) rows.insertBefore(band.tr, rows.children[index]);
+        });
+        notify();
+    }
+
+    function append(upper, powers) {
+        const band = socRow(upper, powers, () => {
+            const index = bands.indexOf(band);
+            const next = bands[index + 1];
+            // Retain the stricter cap of each direction when joining adjacent bands.
+            band.limits.forEach((input, direction) => {
+                if (input.value !== "" && (next.limits[direction].value === ""
+                    || input.valueAsNumber < next.limits[direction].valueAsNumber)) {
+                    next.limits[direction].value = input.value;
+                    next.powers[direction] = originalWatts(input, band.powers[direction]);
+                }
+            });
+            bands.splice(index, 1);
+            band.tr.remove();
+            notify();
+            boundary.focus();
+        });
+        band.tr.addEventListener("input", sync);
+        band.boundary.addEventListener("change", order);
+        bands.push(band);
+        rows.append(band.tr);
+        return band;
+    }
+
+    bindSocBoundaryEntry(boundary, add, () => bands, append, order);
+    reset.onclick = () => {
+        restoringDefaults = true;
+        bands = [];
+        rows.replaceChildren();
+        boundary.value = "";
+        boundary.setCustomValidity("");
+        append(100, []);
+        notify();
+    };
+    socRows(records).forEach(({upper, powers}) => append(upper, powers));
+    for (const control of limitControls) control.addEventListener("input", sync, {signal});
+    panel.append(maxima, table, error, actions);
+    const fields = element("fieldset");
+    fields.className = "installation-stage-fields";
+    fields.append(panel);
+    dialog.append(fields);
+    sync();
+}
+
 /** Hold staged inputs inside the form while presenting them in an accessible modal. */
 export function addPowerStages(parent, records, kind, {limitControls, readLimit, signal}) {
     const section = element("section");
@@ -388,14 +589,15 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit,
     heading.id = "stage-editor-" + identity;
     dialog.setAttribute("aria-labelledby", heading.id);
     dialog.append(heading);
-    const entries = [
-        ["charge", inverter ? "AC → DC" : "Charge"],
-        ["discharge", inverter ? "DC → AC" : "Discharge"],
-    ].map(([direction, label]) => ({
-        label, panel:stageDirection(dialog, records, {owner:section, inverter, direction, limitControls, readLimit, signal}),
-    }));
-    const setChargeAvailable = stageTabs(dialog, entries, identity);
-    if (inverter) chargeStageAvailability.set(section, setChargeAvailable);
+    if (inverter) {
+        const entries = [["charge", "AC → DC"], ["discharge", "DC → AC"]]
+            .map(([direction, label]) => ({
+                label, panel:stageDirection(dialog, records, {owner:section, direction, limitControls, readLimit, signal}),
+            }));
+        chargeStageAvailability.set(section, stageTabs(dialog, entries, identity));
+    } else {
+        appendSocEditor(dialog, section, records, {limitControls, readLimit, signal});
+    }
     const done = stageButton("Done");
     done.onclick = () => dialog.close();
     const footer = element("div");

@@ -4,7 +4,7 @@ import {bindSettingsActions} from "./settings-actions.js";
 import {azimuthLabel} from "./solar-geometry.js";
 
 const find = id => document.getElementById(id);
-const areas = [[-1, "Home Assistant"], [0, "Connection and household"], [1, "Solar production"], [2, "Batteries"], [3, "Review"], [4, "Planning strategy"], [5, "Price sources"]];
+const areas = [[-1, "Home Assistant"], [0, "Overview"], [1, "Solar production"], [2, "Batteries"], [3, "Review"], [4, "Planning strategy"], [5, "Price sources"]];
 const wizardAreas = [-1, 0, 1, 2, 3];
 
 /** Append one text-only fact. Provider names and sensor identifiers remain unmodified. */
@@ -322,7 +322,7 @@ export class InstallationLayout {
         this.controls = new Map([[find("export"), find("export").disabled]]);
         this.config = null;
         this.diagram = new InstallationDiagram(find("installation-diagram"), device => this.#visitDiagramDevice(device));
-        this.connectionTab = "settings";
+        this.connectionTab = null;
         this.#bindConnectionTabs();
         bindSettingsActions();
         find("installation-area").onchange = event => this.select(Number(event.target.value));
@@ -617,8 +617,8 @@ export class InstallationLayout {
                 event.preventDefault();
                 const settings = find("installation-connection-settings-tab");
                 const diagram = find("installation-connection-diagram-tab");
-                const target = event.key === "Home" ? settings
-                    : event.key === "End" ? diagram : tab === settings ? diagram : settings;
+                const target = event.key === "Home" ? diagram
+                    : event.key === "End" ? settings : tab === settings ? diagram : settings;
                 this.#selectConnectionTab(target);
                 target.focus();
             });
@@ -636,7 +636,7 @@ export class InstallationLayout {
         if (this.connectionTab === "diagram") this.#selectConnectionTab(find("installation-connection-settings-tab"));
     }
 
-    /** Keep the instrument panel visible only on the Connection and household diagram tab. */
+    /** Show the diagram first in maintenance and keep connection settings first in the wizard. */
     #renderDiagram() {
         const tabs = find("installation-connection-tabs");
         const settingsTab = find("installation-connection-settings-tab");
@@ -645,7 +645,7 @@ export class InstallationLayout {
         const summary = find("installation-summary");
         const diagram = find("installation-diagram");
         tabs.hidden = !this.ready || this.area !== 0;
-        const showDiagram = !tabs.hidden && this.connectionTab === "diagram";
+        const showDiagram = !tabs.hidden && (this.connectionTab ?? (this.wizard ? "settings" : "diagram")) === "diagram";
         const settings = this.editing ? editor : summary;
         this.#labelConnectionTabs(settingsTab, diagramTab, settings, [editor, summary], !tabs.hidden, showDiagram);
         diagram.hidden = !showDiagram;
@@ -653,7 +653,7 @@ export class InstallationLayout {
         editor.hidden = true;
         summary.hidden = true;
         find("installation-diagram-draft").hidden = !this.editing;
-        this.diagram.render(this.config, this.editing ? this.draftInverterNames() : undefined);
+        this.diagram.render(this.config, this.draftInverterNames());
     }
 
     #labelConnectionTabs(settingsTab, diagramTab, settings, panels, visible, showDiagram) {
@@ -743,8 +743,8 @@ export class InstallationLayout {
 
     /** Display the shared alias or the default name the source chooser uses. */
     #inverterTitle(root, inverter) {
-        const names = this.config.inverter_names?.names || {};
-        if (Object.hasOwn(names, inverter.inverter_id)) return names[inverter.inverter_id];
+        const name = this.draftInverterNames().get(inverter.inverter_id);
+        if (name) return name;
         if (this.area === 1 || inverter.hybrid) {
             return root.querySelector(".inverter-connection-fields select")?.selectedOptions[0]?.textContent
                 || "Inverter";
