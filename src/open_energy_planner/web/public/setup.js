@@ -16,6 +16,7 @@ const MAX_PANEL_NAME_LENGTH = 200;
 const DEFAULT_CALIBRATION_INTERVAL_DAYS = 14;
 const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
 const PAIRING_STATUS_TIMEOUT_MILLISECONDS = 5000;
+const MAX_INVERTER_ID_LENGTH = 128;
 let token = "", ingressSession = false,
     config,
     step = 0,
@@ -715,8 +716,11 @@ function standaloneBatteryInverter(battery, inverter) {
         ...batteryRows.map(({node}) => node.dataset.standaloneInverter),
     ]);
     const base = `inv_${battery.device_id}`;
-    let id = base;
-    for (let suffix = 2; occupied.has(id); suffix++) id = `${base}-${suffix}`;
+    let id = base.slice(0, MAX_INVERTER_ID_LENGTH);
+    for (let suffix = 2; occupied.has(id); suffix++) {
+        const ending = `-${suffix}`;
+        id = base.slice(0, MAX_INVERTER_ID_LENGTH - ending.length) + ending;
+    }
     return id;
 }
 
