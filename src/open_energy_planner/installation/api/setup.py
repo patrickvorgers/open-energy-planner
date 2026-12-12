@@ -290,12 +290,12 @@ def register(
             raise ValueError("Inverter name has no configured inverter")
         return names if names != saved["names"] else None
 
-    def save_setup(changes, names=None):
-        """Commit configuration pointers together before applying any runtime changes."""
-        stores = {"installation": installation, "solar": solar.store, "demand": demand.store}
-        documents = [stores[name].documents for name in changes if name != "solar"]
+    def write_setup_configuration(stores, changes, names):
+        """Persist the physical configuration and optional names in the same transaction."""
+        document_owners = dict.fromkeys(changes)
         if names is not None:
-            documents.append(installation.documents)
+            document_owners["installation"] = None
+        documents = [stores[name].documents for name in document_owners if name != "solar"]
         transaction = (
             solar.store.transaction(*documents)
             if "solar" in changes
@@ -309,6 +309,12 @@ def register(
                     calibration = progress
             if names is not None:
                 write_inverter_names(installation.documents, names)
+        return calibration
+
+    def save_setup(changes, names=None):
+        """Adopt only durably written configuration before restoring forecast owners."""
+        stores = {"installation": installation, "solar": solar.store, "demand": demand.store}
+        calibration = write_setup_configuration(stores, changes, names)
         if "installation" in changes:
             installation.install_configuration(changes["installation"], calibration)
         for name in ("demand", "solar"):
@@ -379,6 +385,15 @@ def register(
                 text="Invalid setup: check units, ratings and shared inverter links"
             ) from None
 
+    async def persist_setup_updates(changes, names):
+        """Commit display names alone without invalidating the current energy plan."""
+        if changes:
+            await commit_setup(changes, names)
+        elif names is not None:
+            cancellation = await complete_write(write_inverter_names, installation.documents, names)
+            if cancellation is not None:
+                raise cancellation
+
     async def configure(request):
         """Save only changed definitions and acknowledge without a planning or settlement read."""
         if live is None:
@@ -402,14 +417,7 @@ def register(
                     for name, candidate in proposal.items()
                     if previous[name] is None or candidate.version != previous[name].version
                 }
-                if changes:
-                    await commit_setup(changes, names)
-                elif names is not None:
-                    cancellation = await complete_write(
-                        write_inverter_names, installation.documents, names
-                    )
-                    if cancellation is not None:
-                        raise cancellation
+                await persist_setup_updates(changes, names)
                 return web.json_response(
                     {
                         **setup_definitions(),

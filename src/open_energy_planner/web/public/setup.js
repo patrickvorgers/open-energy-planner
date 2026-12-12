@@ -667,13 +667,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
             control.valueAsNumber || 0)) || NaN, own.ac_limit_w),
     });
     const connection = settings.querySelector('[data-key="connection"]');
-    const battery = batteryRows.at(-1).old;
-    const standalone = () => battery.inverter_id && !own.hybrid ? battery.inverter_id : `inv_${battery.device_id}`;
-    const selected = () => connection.value === "standalone" ? standalone() : connection.value;
-    const ownName = () => `${sourceName(config.catalogue.data.entities.find(item =>
-        item.entity_id === battery.energy_entity), "Battery")} inverter`;
-    inverterRenameButton(settings, () => inverterName(selected(), connection.value === "standalone" ? ownName() : selected()),
-        label => renameInverter(selected(), label));
+    addBatteryInverterRename(settings, connection, batteryRows.at(-1).old, own);
     const shared = addSharedBatteryEditor(settings);
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
     shared.onclick = () => {
@@ -688,6 +682,18 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         }
     };
     syncBatteryConverterStages(node, connection);
+}
+
+/** Rename the dedicated inverter or the exact hybrid selected by this battery. */
+function addBatteryInverterRename(settings, connection, battery, own) {
+    const standalone = battery.inverter_id && !own.hybrid ? battery.inverter_id : `inv_${battery.device_id}`;
+    const selected = () => connection.value === "standalone" ? standalone : connection.value;
+    const display = () => {
+        if (connection.value !== "standalone") return inverterName(selected());
+        const meter = config.catalogue.data.entities.find(entity => entity.entity_id === battery.energy_entity);
+        return inverterName(standalone, `${sourceName(meter, "Battery")} inverter`);
+    };
+    inverterRenameButton(settings, display, label => renameInverter(selected(), label));
 }
 
 /** Show where the linked battery gets its conversion settings. */

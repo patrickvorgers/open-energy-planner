@@ -729,10 +729,7 @@ export class InstallationLayout {
         if (!inverter) return null;
         const panel = document.createElement("section"), facts = document.createElement("dl");
         facts.className = "settings-summary";
-        const name = this.area === 2 && !inverter.hybrid
-            ? find("installation-battery").selectedOptions[0]?.dataset.name + " inverter" : inverter.inverter_id;
-        const names = this.config.inverter_names?.names || {};
-        summaryFact(facts, "Inverter", Object.hasOwn(names, inverter.inverter_id) ? names[inverter.inverter_id] : name);
+        summaryFact(facts, "Inverter", this.#inverterTitle(inverter));
         summaryFact(facts, "Type", inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter");
         summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
         for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {
@@ -740,6 +737,15 @@ export class InstallationLayout {
         }
         panel.append(facts, savedInverterCurves(inverter));
         return panel;
+    }
+
+    /** Display the shared alias or fall back to the dedicated battery or physical ID. */
+    #inverterTitle(inverter) {
+        const names = this.config.inverter_names?.names || {};
+        if (Object.hasOwn(names, inverter.inverter_id)) return names[inverter.inverter_id];
+        if (this.area !== 2 || inverter.hybrid) return inverter.inverter_id;
+        const battery = find("installation-battery").selectedOptions[0]?.dataset.name;
+        return battery ? battery + " inverter" : inverter.inverter_id;
     }
 
     /** Collect the selected source's field, panel and ownership facts for the saved view. */
