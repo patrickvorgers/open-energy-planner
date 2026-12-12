@@ -442,7 +442,7 @@ function bindSolarInverterCurve(settings, rating, record) {
         });
     }
     return next => {
-        if (!next || next === record || panel.querySelector("[data-curve-edited]:not([disabled])")) return false;
+        if (!next || next === record || panel.querySelector("[data-curve-edited]:not([data-stage-inactive])")) return false;
         controller.abort();
         panel.remove();
         controller = new AbortController();
@@ -885,7 +885,7 @@ function solarDefinition({node, old}, inverters) {
 
 /** Do not silently drop a source's explicit curve edits when it is regrouped. */
 function requireResolvedCurveDraft(node, owner, id) {
-    if (!node.querySelector("[data-curve-edited]:not([disabled])")) return;
+    if (!node.querySelector("[data-curve-edited]:not([data-stage-inactive])")) return;
     const original = node.dataset.curveInverterId;
     const stillUsed = solarRows.some(item =>
         item.node !== node && item.node.querySelector('[data-key="inverter_id"]').value.trim() === original);

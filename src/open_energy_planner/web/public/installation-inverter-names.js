@@ -8,6 +8,7 @@ export function inverterConnectionSelect(parent) {
     const caption = document.createElement("span");
     caption.textContent = "Connected inverter";
     const select = document.createElement("select");
+    select.setAttribute("aria-label", caption.textContent);
     select.dataset.inverterConnection = "";
     select.dataset.viewControl = "";
     label.append(caption, select);
