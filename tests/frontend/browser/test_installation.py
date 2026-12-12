@@ -2093,7 +2093,7 @@ def test_installation_is_usable_before_strategy_preference_arrives(app_page):
 
 
 def test_installation_duplicate_solar_names_keep_distinct_hybrid_choices(app_page):
-    """Equal HA names retain unique meter labels and exact inverter option values without writing configuration."""
+    """Equal HA names have distinct meter and inverter labels without writing configuration."""
     page, url = app_page
     body = discover(page, url, devices=True)
     for entity in body["entities"]:
@@ -2124,9 +2124,9 @@ def test_installation_duplicate_solar_names_keep_distinct_hybrid_choices(app_pag
         "Solar connection", exact=True
     )
     expect(connection.locator("option")).to_have_text(
-        ["Own inverter", "Solar (sensor.roof)", "Solar (sensor.shed)"]
+        ["Own inverter", "Solar inverter", "Solar inverter 2"]
     )
-    connection.select_option(label="Solar (sensor.shed)")
+    connection.select_option(label="Solar inverter 2")
     expect(connection).to_have_value(inverter)
     assert read_settings(page, url)["installation"] is None
 

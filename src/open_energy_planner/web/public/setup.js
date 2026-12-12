@@ -828,8 +828,16 @@ function rememberSolarInverterName(id, row) {
     const entity = row.querySelector('[data-key="entity_id"]').value;
     const readable = solarSourceName(entity, "Solar").replace(/\(\s*sensor\.[^)]*\)/giu, "")
         .replace(/[\p{C}\p{Z}]/gu, " ").trim();
-    const label = Array.from(readable).slice(0, 100 - " inverter".length).join("").trim();
-    inverterNames.set(id, `${label || "Solar"} inverter`);
+    const characters = Array.from(readable || "Solar");
+    const activeIds = solarRows.filter(({node}) => node !== row)
+        .map(({node}) => node.querySelector('[data-key="inverter_id"]').value.trim());
+    const reserved = new Set(activeIds.map(activeId => inverterName(activeId).toLowerCase()));
+    const withSuffix = suffix => characters.slice(0, 100 - suffix.length).join("").trimEnd() + suffix;
+    let name = withSuffix(" inverter");
+    for (let number = 2; reserved.has(name.toLowerCase()); number++) {
+        name = withSuffix(` inverter ${number}`);
+    }
+    inverterNames.set(id, name);
     generatedSolarNames.add(id);
 }
 
