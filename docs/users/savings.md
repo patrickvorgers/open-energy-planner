@@ -119,9 +119,9 @@ Connection failures clear the old amounts until the selected period is loaded
 successfully. Configuration problems retain their specific recovery guidance.
 
 If a quarter has invalid stored evidence, Savings shows the gap and can check
-that quarter again while the day is provisional. Home Assistant shows a warning
-if the same quarter fails three consecutive evaluations, or if two or more
-quarters fail in one evaluation. A clean evaluation clears the warning.
+that quarter again while the day is provisional. Unclassified evidence gaps
+stay in Savings even when they recur. Home Assistant notifications identify
+specific issues with recovery guidance, such as a missing contract setting.
 
 ## Provisional and finalized days
 

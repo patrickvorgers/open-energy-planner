@@ -5,7 +5,6 @@ import logging
 from datetime import timedelta
 from types import SimpleNamespace
 
-import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -69,19 +68,8 @@ def test_archive_maintenance_failure_does_not_report_a_financial_failure(
         repository.close()
 
 
-@pytest.mark.parametrize(
-    ("invalid_rounds", "warnings"),
-    [
-        ([(0,), (0,), (), (0,)], [False, False, False, False]),
-        ([(0,), (0,), (0,), (0,), ()], [False, False, True, True, False]),
-        ([(0, 1), (1,), ()], [True, True, False]),
-        ([(0,), (1,), (1,), (1,)], [False, False, False, True]),
-    ],
-)
-def test_daily_invalid_quarters_keep_coverage_visible_and_delay_warning(
-    monkeypatch, invalid_rounds, warnings
-):
-    """Report each excluded quarter immediately and alert only for sustained or wider faults."""
+def test_daily_invalid_quarters_keep_coverage_visible_without_action_required(monkeypatch):
+    """Recurring invalid evidence stays visible as missing coverage without a Home Assistant alert."""
     measured = [frame(start=START + timedelta(minutes=15 * index)) for index in range(3)]
     market = [price for interval in measured for price in prices(interval.start)]
     store = SimpleNamespace(
@@ -100,7 +88,7 @@ def test_daily_invalid_quarters_keep_coverage_visible_and_delay_warning(
     selected_contract = contract()
     after_midnight = START.replace(hour=0) + timedelta(days=1)
     day = START.date().isoformat()
-    for attempt, (invalid, warn) in enumerate(zip(invalid_rounds, warnings, strict=True)):
+    for attempt, invalid in enumerate(((0,), (0,), (0,), (0, 1), (), (1,))):
         rows = []
         for index, interval in enumerate(measured):
             selected = bindings()
@@ -130,8 +118,19 @@ def test_daily_invalid_quarters_keep_coverage_visible_and_delay_warning(
                 and gap["reason"] == "Required prices or physical evidence are unavailable."
                 for gap in gaps
             )
-        assert runtime.attention is warn
+        assert runtime.attention is False
         if invalid:
             assert runtime.issue.startswith("Retained settlement evidence is invalid.")
         else:
             assert runtime.issue is None
+
+
+def test_daily_contract_gap_still_requests_action_after_an_unknown_evidence_failure():
+    """A specific contract issue still reaches Home Assistant after a generic gap."""
+    runtime = SimpleNamespace(store=None, documents=None, issue=None, attention=False)
+    savings = daily.DailySavings(runtime)
+    savings._problem(ValueError(PRIVATE_EVIDENCE))
+    assert runtime.attention is False
+    savings._problem(ValueError("Contract coverage is missing"))
+    assert runtime.attention is True
+    assert runtime.issue == "Contract coverage is missing"

@@ -26,15 +26,12 @@ from .runtime import (
     INVALID_SETTLEMENT_EVIDENCE,
     PENDING_SETTLEMENT_MESSAGES,
     capture_start,
-    quarter,
     settlement_issue,
     version,
 )
 from .storage.adapters.sqlalchemy import TOTAL_KEYS, stamp
 
 RECOVERY_CALENDAR_DAYS = 3
-INVALID_EVIDENCE_WARNING_ATTEMPTS = 3
-INVALID_EVIDENCE_WARNING_QUARTERS = 2
 DAILY_POLICY_VERSION = CASH_POLICY_VERSION
 SCENARIOS = ("actual", "without_battery")
 MISSING_ACCOUNT = "Required prices or physical evidence are unavailable."
@@ -113,19 +110,6 @@ class _FrameAccounting:
     price_versions: set[str]
     accepted: dict = field(default_factory=dict)
     missing_reasons: dict = field(default_factory=dict)
-    issue: tuple[str, bool] | None = None
-    invalid_evidence: bool = False
-
-    def problem(self, error):
-        """Keep fixed guidance and distinguish invalid evidence from missing prerequisites."""
-        issue = settlement_issue(error)
-        if issue == INVALID_SETTLEMENT_EVIDENCE:
-            self.invalid_evidence = True
-        else:
-            attention = not isinstance(error, PendingSettlement)
-            if self.issue is None or (attention and not self.issue[1]):
-                self.issue = issue, attention
-        return PENDING_SETTLEMENT_MESSAGES.get(issue, MISSING_ACCOUNT)
 
 
 class _MeasuredTotals:
@@ -147,8 +131,6 @@ class _MeasuredTotals:
             for key in ("grid_import", "grid_export", "household", "solar_ac")
         }
         self.price_versions = set()
-        self.issue = None
-        self.invalid_quarters = set()
 
     def _include_matched_cash(self, accepted, frame, estimated):
         """Count only time and cash shared by both valid scenarios."""
@@ -170,10 +152,6 @@ class _MeasuredTotals:
 
     def record(self, frame, priced):
         """Accumulate accepted scenario totals and track unmatched or reconstructed coverage."""
-        if priced.issue and (self.issue is None or (priced.issue[1] and not self.issue[1])):
-            self.issue = priced.issue
-        if priced.invalid_evidence:
-            self.invalid_quarters.add(quarter(frame.start))
         accepted = priced.accepted
         estimated = frame.quality != "recorded" or any(
             len(result["tariffs"]) > 1 for result in accepted.values()
@@ -303,8 +281,6 @@ class DailySavings:
         self.runtime = runtime
         self.store = runtime.store
         self.documents = runtime.documents
-        self._previous_invalid_quarters = set()
-        self._invalid_attempts = 0
 
     def overview(self, start, end):
         """Read matching measured-cash totals without mixing legacy economic/reference policies."""
@@ -427,6 +403,7 @@ class DailySavings:
         Apply the dated bonus rate and payment conditions without the export
         volume cap. Missing evidence affects only the quarter that requires it.
         """
+        self.runtime.issue, self.runtime.attention = None, False
         start, end = day_window(day, timezone)
         market_rows = self.store.published(start, end, contract.market_area, contract.currency)
         totals = _MeasuredTotals()
@@ -451,7 +428,6 @@ class DailySavings:
         if cursor < end:
             _record_missing_interval(totals.scenarios, cursor, end, MISSING_MEASUREMENTS)
         expected = _complete_measured_coverage(totals.scenarios, start, end)
-        self._report_issue(totals)
         return {
             "day": day,
             "timezone": timezone,
@@ -486,7 +462,7 @@ class DailySavings:
             check_market(context, frame.start, contract)
             self._bill_frame(frame, context, (contract, market_rows), priced)
         except (ValueError, KeyError, TypeError) as error:
-            reason = priced.problem(error)
+            reason = self._problem(error)
             priced.missing_reasons = dict.fromkeys(SCENARIOS, reason)
         return priced
 
@@ -502,7 +478,7 @@ class DailySavings:
         try:
             flows.update(measured_cash_flows(frame, bindings))
         except (ValueError, KeyError, TypeError) as error:
-            priced.missing_reasons["without_battery"] = priced.problem(error)
+            priced.missing_reasons["without_battery"] = self._problem(error)
         frame_start, frame_end = stamp(frame.start), stamp(frame.end)
         prices = [
             price
@@ -526,23 +502,17 @@ class DailySavings:
                     tariff["source_version"] for tariff in result["tariffs"]
                 )
             except (ValueError, KeyError, TypeError) as error:
-                priced.missing_reasons[kind] = priced.problem(error)
+                priced.missing_reasons[kind] = self._problem(error)
 
-    def _report_issue(self, totals):
-        """Update notice state once per evaluation and keep invalid quarters visible."""
-        quarters = totals.invalid_quarters
-        if len(quarters) >= INVALID_EVIDENCE_WARNING_QUARTERS:
-            self._invalid_attempts = INVALID_EVIDENCE_WARNING_ATTEMPTS
-        elif quarters & self._previous_invalid_quarters:
-            self._invalid_attempts += 1
-        else:
-            self._invalid_attempts = int(bool(quarters))
-        self._previous_invalid_quarters = quarters
-        issue, attention = totals.issue or (None, False)
-        if quarters and not attention:
-            issue = INVALID_SETTLEMENT_EVIDENCE
-            attention = self._invalid_attempts >= INVALID_EVIDENCE_WARNING_ATTEMPTS
-        self.runtime.issue, self.runtime.attention = issue, attention
+    def _problem(self, error):
+        """Return owned interval guidance and preserve the first failure for runtime status."""
+        issue = settlement_issue(error)
+        attention = issue != INVALID_SETTLEMENT_EVIDENCE and not isinstance(
+            error, PendingSettlement
+        )
+        if self.runtime.issue is None or (attention and not self.runtime.attention):
+            self.runtime.issue, self.runtime.attention = issue, attention
+        return PENDING_SETTLEMENT_MESSAGES.get(issue, MISSING_ACCOUNT)
 
 
 def _measured_energy_terms(bindings):
