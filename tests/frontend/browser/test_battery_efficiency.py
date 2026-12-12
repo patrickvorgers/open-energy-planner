@@ -62,13 +62,7 @@ def test_efficiency_review_and_manual_override(app_page):
     grid(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     editor = page.locator("#battery-rows > fieldset").first
-    expect(page.locator("#installation-battery option").first).to_have_text("Home battery bank")
-    expect(
-        editor.get_by_label("Energy charged into the battery").locator("option")
-    ).to_contain_text("Battery charge total")
-    expect(
-        editor.get_by_label("Energy discharged from the battery").locator("option")
-    ).to_contain_text("Battery discharge total")
+    _assert_battery_meter_labels(page, editor)
     editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
@@ -121,6 +115,17 @@ def test_efficiency_review_and_manual_override(app_page):
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
+
+
+def _assert_battery_meter_labels(page, editor):
+    """Distinguish the HA display name from the separate energy meter names."""
+    expect(page.locator("#installation-battery option").first).to_have_text("Home battery bank")
+    expect(
+        editor.get_by_label("Energy charged into the battery").locator("option")
+    ).to_contain_text("Battery charge total")
+    expect(
+        editor.get_by_label("Energy discharged from the battery").locator("option")
+    ).to_contain_text("Battery discharge total")
 
 
 def _assert_saved_battery_power_contract(installation):
