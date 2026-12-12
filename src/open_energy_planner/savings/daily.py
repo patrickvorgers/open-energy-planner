@@ -22,7 +22,13 @@ from .model import (
     PendingSettlement,
     parse_frame,
 )
-from .runtime import PENDING_SETTLEMENT_MESSAGES, capture_start, settlement_issue, version
+from .runtime import (
+    INVALID_SETTLEMENT_EVIDENCE,
+    PENDING_SETTLEMENT_MESSAGES,
+    capture_start,
+    settlement_issue,
+    version,
+)
 from .storage.adapters.sqlalchemy import TOTAL_KEYS, stamp
 
 RECOVERY_CALENDAR_DAYS = 3
@@ -499,11 +505,13 @@ class DailySavings:
                 priced.missing_reasons[kind] = self._problem(error)
 
     def _problem(self, error):
-        """Return owned interval guidance and preserve the first failure for runtime status."""
+        """Return interval guidance and prioritize the first actionable issue."""
         issue = settlement_issue(error)
-        if self.runtime.issue is None:
-            self.runtime.issue = issue
-            self.runtime.attention = not isinstance(error, PendingSettlement)
+        attention = issue != INVALID_SETTLEMENT_EVIDENCE and not isinstance(
+            error, PendingSettlement
+        )
+        if self.runtime.issue is None or (attention and not self.runtime.attention):
+            self.runtime.issue, self.runtime.attention = issue, attention
         return PENDING_SETTLEMENT_MESSAGES.get(issue, MISSING_ACCOUNT)
 
 

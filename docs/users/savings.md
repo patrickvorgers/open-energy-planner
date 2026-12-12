@@ -118,6 +118,12 @@ comparable evidence produces **Not available**, never a fictional EUR 0.00.
 Connection failures clear the old amounts until the selected period is loaded
 successfully. Configuration problems retain their specific recovery guidance.
 
+If Savings can read a quarter but cannot validate the evidence for its
+comparison, it shows the gap and can check again while the day is provisional.
+An unexplained gap in that comparison stays in Savings even when it recurs.
+A specific issue such as a missing contract tariff can still trigger a Home
+Assistant notification.
+
 ## Provisional and finalized days
 
 Only completed Home Assistant local days are evaluated. After midnight, yesterday

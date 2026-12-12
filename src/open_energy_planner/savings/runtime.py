@@ -32,6 +32,10 @@ PENDING_SETTLEMENT_MESSAGES = {
     "Published price coverage is missing": "Published electricity prices are missing for this measurement interval.",
 }
 SETTLEMENT_VALIDATION_MESSAGES = ("Contract coverage is missing",)
+INVALID_SETTLEMENT_EVIDENCE = (
+    "Retained settlement evidence is invalid. Check recorded meter data and published prices. "
+    "Existing successful results are retained"
+)
 
 
 def settlement_issue(error):
@@ -49,10 +53,7 @@ def settlement_issue(error):
             "Settlement is waiting for complete validated evidence. "
             "Existing successful results are retained"
         )
-    return (
-        "Retained settlement evidence is invalid. Check recorded meter data and published prices. "
-        "Existing successful results are retained"
-    )
+    return INVALID_SETTLEMENT_EVIDENCE
 
 
 def version(value):
