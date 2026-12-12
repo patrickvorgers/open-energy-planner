@@ -142,12 +142,11 @@ function addBatteries(converters, batteries, installation) {
 }
 
 /** Build topology from current controls and use saved configuration for meter boundaries and DC factors. */
-function collectTopology(config) {
+function collectTopology(config, names) {
     const solar = readRows("solar", "solar-rows", "installation-solar");
     const batteries = readRows("battery", "battery-rows", "installation-battery");
     const converters = solarConverters(solar, config.solar?.sources || []);
     const {standalone, unresolved} = addBatteries(converters, batteries, config.installation);
-    const names = new Map(Object.entries(config.inverter_names?.names || {}));
     const branches = [...converters, ...standalone].map(([id, converter]) =>
         ({...converter, displayName: names.get(id)}));
     const gridImport = watts(document.getElementById("import").value);
@@ -620,13 +619,13 @@ export class InstallationDiagram {
         this.visibilityObserver.observe(board);
     }
 
-    /** Rebuild the diagram from current controls and the supplied saved configuration. */
-    render(config) {
+    /** Rebuild the diagram from current controls, including presentation drafts. */
+    render(config, names = new Map(Object.entries(config.inverter_names?.names || {}))) {
         if (this.container.hidden) return;
         const board = this.container.querySelector(".installation-diagram-board");
         const active = document.activeElement;
         const focusedDevice = board.contains(active) ? active.dataset.diagramDevice : undefined;
-        const topology = collectTopology(config);
+        const topology = collectTopology(config, names);
         const svg = document.createElementNS(svgNamespace, "svg");
         svg.setAttribute("aria-hidden", "true");
         const grid = diagramNode("home", "Home and grid", "Shared AC bus");

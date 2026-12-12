@@ -309,7 +309,8 @@ function appendBatteryCapacityCards(container, summary, ready) {
 /** Present the existing setup draft without owning validation, writes or HA discovery. */
 export class InstallationLayout {
     /** Reuse SaveBar locks and the setup module's navigation and refresh boundaries. */
-    constructor(saveState, select) {
+    constructor(saveState, select, draftInverterNames) {
+        this.draftInverterNames = draftInverterNames;
         this.inverterSummarySelection = new Map();
         this.saveState = saveState;
         this.select = select;
@@ -652,7 +653,7 @@ export class InstallationLayout {
         editor.hidden = true;
         summary.hidden = true;
         find("installation-diagram-draft").hidden = !this.editing;
-        this.diagram.render(this.config);
+        this.diagram.render(this.config, this.editing ? this.draftInverterNames() : undefined);
     }
 
     #labelConnectionTabs(settingsTab, diagramTab, settings, panels, visible, showDiagram) {

@@ -8,7 +8,10 @@ from tests.frontend.browser.helpers import (
     installation_area,
     read_settings,
 )
-from tests.frontend.browser.test_documentation_examples import _save_documented_installation
+from tests.frontend.browser.test_documentation_examples import (
+    _save_documented_installation,
+    _start_documented_installation,
+)
 from tests.frontend.browser.test_installation import _configure_summary_capacities
 
 
@@ -40,14 +43,15 @@ def test_inverter_display_names_do_not_change_physical_revisions(app_page):
     assert read_settings(page, url)["inverter_names"] == after["inverter_names"]
 
 
-def rename_inverter(page, name):
-    """Apply a display name through the normal edit popup and save the draft."""
+def rename_inverter(page, name, *, save=True):
+    """Apply a display name through the normal edit popup."""
     page.get_by_role("button", name="Rename inverter", exact=True).click()
     dialog = page.get_by_role("dialog", name="Rename inverter", exact=True)
     dialog.get_by_label("Display name", exact=True).fill(name)
     dialog.get_by_role("button", name="Apply name", exact=True).click()
-    page.get_by_role("button", name="Save installation", exact=True).click()
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    if save:
+        page.get_by_role("button", name="Save installation", exact=True).click()
+        expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
 
 
 def test_rename_solar_inverter_updates_linked_battery_label(app_page):
@@ -85,6 +89,21 @@ def test_standalone_pv_name_appears_above_the_ac_route(app_page):
     diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
     expect(diagram.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
     diagram.screenshot(path=f"results/ci/named-ac-pv-route-{page.viewport_size['width']}.png")
+
+
+def test_diagram_previews_unsaved_ac_inverter_name(app_page):
+    """The setup wizard previews a rename without writing it to the installation."""
+    page, url = app_page
+    _start_documented_installation(page, url, hybrid_index=0)
+    page.locator("#installation-solar").select_option("1")
+    names_before = read_settings(page, url)["inverter_names"]
+    rename_inverter(page, "Draft roof inverter", save=False)
+    page.get_by_role("button", name="Back", exact=True).click()
+    page.get_by_role("tab", name="Installation diagram", exact=True).click()
+    diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
+    card = diagram.locator('[data-connection="ac"]')
+    expect(card.get_by_text("Draft roof inverter", exact=True)).to_be_visible()
+    assert read_settings(page, url)["inverter_names"] == names_before
 
 
 def test_rename_standalone_battery_inverter_preserves_its_link(app_page):

@@ -82,7 +82,7 @@ const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", sav
     ...(hasEditedStrategy() ? [["strategy", strategyValues()]] : []),
     ...(priceSettings.dirty ? [["price-sources", priceSettings.values]] : []),
 ]});
-const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); });
+const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames);
 $("allow-feed-in").addEventListener("change", () => {
     const limit = $("export");
     if ($("allow-feed-in").checked) limit.value = limit.dataset.previousLimit || "";
