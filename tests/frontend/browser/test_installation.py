@@ -2763,13 +2763,7 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     source.select_option("solar-0")
     target.select_option("battery-1")
     board.scroll_into_view_if_needed()
-    solar_trace = diagram.locator(".installation-diagram-solar-wire.is-flowing + path")
-    expect(solar_trace).to_have_css("animation-name", "installation-wire-flow")
-    expect(solar_trace).to_have_css("animation-direction", "normal")
-    solar_track = diagram.locator(
-        ".installation-diagram-flow-track:has(+ .installation-diagram-solar-wire.is-flowing)"
-    )
-    expect(solar_track).to_have_attribute("d", solar_trace.get_attribute("d"))
+    _assert_solar_trace_animates(diagram)
 
     source.select_option("battery-0")
     target.select_option("battery-1")
@@ -2786,6 +2780,17 @@ def _assert_contrasting_flow_tracks(tracks, traces):
     for track, trace in zip(tracks.all(), traces.all(), strict=True):
         expect(track).to_have_css("stroke-width", "2px")
         expect(track).to_have_attribute("d", trace.get_attribute("d"))
+
+
+def _assert_solar_trace_animates(diagram):
+    """Keep the original solar line animated with the same contrast treatment."""
+    trace = diagram.locator(".installation-diagram-solar-wire.is-flowing + path")
+    track = diagram.locator(
+        ".installation-diagram-flow-track:has(+ .installation-diagram-solar-wire.is-flowing)"
+    )
+    expect(trace).to_have_css("animation-name", "installation-wire-flow")
+    expect(trace).to_have_css("animation-direction", "normal")
+    expect(track).to_have_attribute("d", trace.get_attribute("d"))
 
 
 def _assert_traces_join_at_battery_bus(page):
