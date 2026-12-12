@@ -582,11 +582,15 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     const connection = node.querySelector('[data-key="connection"]');
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
     shared.onclick = () => {
-        const source = solarRows.find(({node}) => {
+        const rows = solarRows.map(({node}) => node);
+        const source = rows.find(node => {
             const id = node.querySelector('[data-key="inverter_id"]').value.trim();
             return node.querySelector('[data-key="hybrid"]').checked && id === connection.value;
         });
-        if (source) openLinkedPowerStages(source.node.querySelector("[data-inverter-stages]"), shared);
+        if (source) {
+            const owner = sharedSolarStagesRow(source, rows);
+            openLinkedPowerStages(owner.querySelector("[data-inverter-stages]"), shared);
+        }
     };
     syncBatteryConverterStages(node, connection);
 }
@@ -777,10 +781,9 @@ function solarDefinition({node, old}, inverters) {
 function requireResolvedCurveDraft(node, owner, id) {
     if (!node.querySelector("[data-curve-edited]")) return;
     const original = node.dataset.originalInverterId;
-    if (original === id) return;
     const stillUsed = solarRows.some(item =>
         item.node !== node && item.node.querySelector('[data-key="inverter_id"]').value.trim() === original);
-    if (owner !== node || stillUsed) {
+    if (owner !== node || (original !== id && stillUsed)) {
         throw new Error("Save or restore the edited inverter curve before changing its shared connection.");
     }
 }

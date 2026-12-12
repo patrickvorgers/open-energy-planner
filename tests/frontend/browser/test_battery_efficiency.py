@@ -343,7 +343,7 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     response = page.request.put(
         url + "/v1/installation", headers={"Authorization": f"Bearer {TOKEN}"}, data=physical
     )
-    assert response.ok, response.text()
+    assert response.ok, f"Installation update failed with HTTP {response.status}"
     page.reload()
     connect(page)
     save = page.get_by_role("button", name="Save installation", exact=True)

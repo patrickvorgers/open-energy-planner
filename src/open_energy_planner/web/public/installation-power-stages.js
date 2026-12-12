@@ -217,6 +217,7 @@ function stageDirection(section, records, options) {
     actions.append(add, reset);
     let points = [];
     let preferFixed = !saved.length;
+    let savedCurve;
 
     /** Update validation, calculated cells and the canonical draft before the form sees the event. */
     function sync() {
@@ -233,17 +234,18 @@ function stageDirection(section, records, options) {
             && rendered[0].b === stagePercent(fallback);
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
         add.disabled = points.length >= MAX_POINTS;
-    }
-
-    /** Record explicit point edits independently from rating-driven rebinding. */
-    function editPoints() {
-        if (inverter) owner.dataset.curveEdited = "";
-        sync();
+        if (inverter) {
+            // The rated endpoint follows the rating field and is compared by efficiency alone.
+            const curve = JSON.stringify(rendered.map(({pair}, index) =>
+                points[index].rated ? [pair[1]] : pair));
+            savedCurve ??= curve;
+            storage.toggleAttribute("data-curve-edited", curve !== savedCurve);
+        }
     }
 
     /** Send native form notifications when a row is added, removed or reset by a button. */
     function notify() {
-        editPoints();
+        sync();
         storage.dispatchEvent(new Event("input", {bubbles:true}));
     }
 
@@ -255,7 +257,7 @@ function stageDirection(section, records, options) {
             notify();
             add.focus();
         });
-        row.tr.addEventListener("input", editPoints);
+        row.tr.addEventListener("input", sync);
         const endpoint = inverter && !rated ? points.find(item => item.rated) : null;
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);

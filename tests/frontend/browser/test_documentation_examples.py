@@ -243,8 +243,8 @@ def _fill_documented_battery_relationships(page, hybrid_index):
             battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("2")
 
 
-def _save_documented_installation(page, url, hybrid_index=0):
-    """Persist the normal wizard settings with one hybrid and one independent inverter."""
+def _start_documented_installation(page, url, hybrid_index):
+    """Populate the household and PV steps of the documented installation."""
     _publish_named_installation_example(page, url)
     connect(page)
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
@@ -252,6 +252,11 @@ def _save_documented_installation(page, url, hybrid_index=0):
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
     page.get_by_role("button", name="Continue", exact=True).click()
     _fill_documented_solar_relationships(page, hybrid_index)
+
+
+def _save_documented_installation(page, url, hybrid_index=0):
+    """Persist the normal wizard settings with one hybrid and one independent inverter."""
+    _start_documented_installation(page, url, hybrid_index)
     page.get_by_role("button", name="Continue", exact=True).click()
     _fill_documented_battery_relationships(page, hybrid_index)
     finish(page)
@@ -350,6 +355,87 @@ def test_linking_earlier_pv_source_preserves_the_existing_inverter_curve(app_pag
     assert target in saved["installation"]["inverters"]
 
 
+def test_linked_battery_edits_the_curve_owned_by_the_later_solar_source(app_page):
+    """Open and save the same curve from the battery while the PV link is still a draft."""
+    page, url = app_page
+    _start_documented_installation(page, url, hybrid_index=1)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    source.get_by_label("Inverter ID", exact=True).fill("example-inverter-1")
+    source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    page.get_by_role("button", name="Continue", exact=True).click()
+    _fill_documented_battery_relationships(page, hybrid_index=1)
+    page.locator("#installation-battery").select_option("0")
+    page.get_by_role("button", name="Edit shared conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    dialog.get_by_role("tab", name="AC → DC", exact=True).click()
+    charge = dialog.get_by_role("tabpanel", name="AC → DC", exact=True)
+    efficiency = charge.get_by_label("Efficiency (%), row 1", exact=True)
+    expect(efficiency).to_have_value("82")
+    efficiency.fill("83")
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    finish(page)
+    saved = read_settings(page, url)
+    (inverter,) = saved["solar"]["inverters"]
+    assert inverter["charge_stages"][0] == {"power_w": 350, "efficiency": 0.83}
+    assert inverter in saved["installation"]["inverters"]
+
+
+def test_reverting_solar_curve_allows_reassignment(app_page):
+    """A curve restored to the saved points can safely be replaced by a shared one."""
+    page, url = app_page
+    _save_documented_installation(page, url, hybrid_index=1)
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    source.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    dialog.get_by_role("tab", name="AC → DC", exact=True).click()
+    charge = dialog.get_by_role("tabpanel", name="AC → DC", exact=True)
+    efficiency = charge.get_by_label("Efficiency (%), row 1", exact=True)
+    initial = efficiency.input_value()
+    efficiency.fill("95")
+    efficiency.fill(initial)
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    source.get_by_label("Inverter ID", exact=True).fill("example-inverter-1")
+    source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    (inverter,) = read_settings(page, url)["solar"]["inverters"]
+    assert inverter["charge_stages"][0] == {"power_w": 350, "efficiency": 0.82}
+
+
+def test_restoring_inverter_id_cannot_discard_edited_curve(app_page):
+    """Keep an edited curve visible when another PV has taken ownership of its inverter."""
+    page, url = app_page
+    _start_documented_installation(page, url, hybrid_index=0)
+    page.locator("#installation-solar").select_option("1")
+    other = page.locator("#solar-rows > fieldset").nth(1)
+    other.get_by_label("Inverter ID", exact=True).fill("example-inverter-0")
+    other.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    page.get_by_role("button", name="Continue", exact=True).click()
+    _fill_documented_battery_relationships(page, hybrid_index=0)
+    finish(page)
+    original = read_settings(page, url)["solar"]
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    source.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    dialog.get_by_role("tab", name="AC → DC", exact=True).click()
+    charge = dialog.get_by_role("tabpanel", name="AC → DC", exact=True)
+    charge.get_by_label("Efficiency (%), row 1", exact=True).fill("83")
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    inverter = source.get_by_label("Inverter ID", exact=True)
+    inverter.fill("temporary-inverter")
+    inverter.fill("example-inverter-0")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "Save or restore the edited inverter curve"
+    )
+    assert read_settings(page, url)["solar"] == original
+
+
 def test_identical_battery_names_remain_selectable_and_keep_tab_focus(app_page):
     """Keep the saved device name and keyboard focus across a passive Energy rename."""
     page, url = app_page
@@ -365,7 +451,7 @@ def test_identical_battery_names_remain_selectable_and_keep_tab_focus(app_page):
     response = page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=catalogue
     )
-    assert response.ok, response.text()
+    assert response.ok, f"Catalogue update failed with HTTP {response.status}"
     page.clock.fast_forward(31_000)
     choices = page.locator("#installation-battery option")
     expect(choices).to_have_text(
