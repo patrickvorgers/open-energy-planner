@@ -79,6 +79,14 @@ Choose a solar source or battery to inspect its settings. In edit mode, the diag
 
 Each arrow shows the direction of its line. Connections that carry energy both ways have one line for each direction. The blue connections are AC and the green connections are DC. The inverter percentages describe AC/DC conversion, and the battery percentages describe effective charging and discharging on the DC side. The AC solar routes start at the measured AC output, where the preceding solar inverter losses are already reflected. The percentages are illustrative settings.
 
+#### Configure a shared hybrid inverter
+
+In Home Assistant, add one Energy Dashboard source for each separately measured PV output and one battery entry for each battery or bank with its own charge and discharge meters. OEP reuses these entries and their display names. Then connect the sources to the physical inverter in Installation.
+
+1. For two separately metered PV sources on one 12 kW hybrid inverter, give both PV sources the same **Inverter ID**, such as `hybrid-garage`. Enter **12 kW** for both AC ratings and enable **Hybrid inverter with battery connection** for both. The repeated value represents one shared 12 kW AC limit. If multiple panel groups share one production meter, configure them within that one PV source.
+2. For two separately measured batteries on the same hybrid inverter, open each battery and choose that inverter under **Solar connection**. Keep the individual capacity, SoC, reserve, DC efficiencies and power limits for each battery. **Edit shared conversion stages** on either battery opens the same AC/DC curve. If one set of Energy meters and one SoC cover the entire bank, use one battery entry with the usable capacity of that bank.
+3. Save, then open the [Installation diagram](#installation-diagram) under **Connection and household**. Check that the PV sources and batteries connect to the same hybrid inverter and that the inverter has one connection to the shared AC bus. Use **Inspect an energy route** to compare solar to home, solar to battery and battery to home. Direct PV charging on the shared DC bus uses the battery charge efficiency and bypasses AC/DC conversion.
+
 ## Solar production
 
 Review every detected solar source. Confirm its physical properties and inverter relationship rather than treating a production meter as a complete panel model. OEP needs the correct production boundary and the properties required by the selected forecast route.
