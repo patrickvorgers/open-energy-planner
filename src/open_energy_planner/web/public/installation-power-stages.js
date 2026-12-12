@@ -89,33 +89,47 @@ function stagesTable(labels) {
     return {table, rows};
 }
 
-/** Make the two editable cells and the optional derived DC cell of one point. */
+/** Create the AC-power and efficiency inputs for a conversion point. */
+function conversionInputs(point, rated) {
+    return [
+        stageInput(point.power_w / 1000, 0.001, undefined, rated),
+        stageInput(stagePercent(point.efficiency), 50, 100),
+    ];
+}
+
+/** Create the threshold and battery-terminal power inputs for a SoC band. */
+function socInputs(point) {
+    return [stageInput(point.soc_percent, 0, 100), stageInput(point.power_w / 1000, 0)];
+}
+
+/** Place an editor control in a table cell. */
+function stageCell(control) {
+    const cell = element("td");
+    if (control) cell.append(control);
+    return cell;
+}
+
+/** Make a point row with optional calculated power and a removable non-endpoint. */
 function pointRow(point, inverter, rated, remove) {
     const tr = element("tr");
-    const first = stageInput(inverter ? point?.power_w / 1000 : point?.soc_percent,
-        inverter ? 0.001 : 0, inverter ? undefined : 100, rated);
-    const second = stageInput(inverter ? stagePercent(point.efficiency) : point?.power_w / 1000,
-        inverter ? 50 : 0, inverter ? 100 : undefined);
-    const computed = inverter ? element("td") : null;
-    const action = element("td");
+    const [first, second] = inverter ? conversionInputs(point, rated) : socInputs(point);
+    const computed = inverter ? stageCell() : null;
     const button = rated ? null : stageButton("Remove");
-    if (button) {
-        button.onclick = () => remove(tr);
-        action.append(button);
-    }
-    for (const input of [first, second]) {
-        const cell = element("td");
-        cell.append(input);
-        tr.append(cell);
-    }
+    if (button) button.onclick = () => remove(tr);
+    tr.append(stageCell(first), stageCell(second));
     if (computed) tr.append(computed);
-    tr.append(action);
-    return {tr, first, second, computed, button, rated, oldWatts:point?.power_w};
+    tr.append(stageCell(button));
+    return {tr, first, second, computed, button, rated, oldWatts:point.power_w};
+}
+
+/** Test a closed interval shared by the conversion and battery power bounds. */
+function within(value, minimum, maximum) {
+    return value >= minimum && value <= maximum;
 }
 
 /** Enforce the rated AC bound and an increasing physical curve on both sides. */
 function conversionPointError(ac, percent, previous, {charging, limit}) {
-    if (ac < 0.001 || ac > limit || percent < 50 || percent > 100) {
+    if (!within(ac, 0.001, limit) || !within(percent, 50, 100)) {
         return "Use the displayed power and efficiency limits.";
     }
     const dc = charging ? ac * percent / 100 : ac * 100 / percent;
@@ -123,12 +137,17 @@ function conversionPointError(ac, percent, previous, {charging, limit}) {
         ? "AC and DC power must increase in every row." : "";
 }
 
+/** Check if an ascending SoC threshold relaxes the wrong side of a power limit. */
+function weakensSocLimit(power, previousPower, charging) {
+    return charging ? power > previousPower : power < previousPower;
+}
+
 /** Enforce the terminal rating and tightening limits near the relevant SoC extreme. */
 function socPointError(soc, power, previous, {charging, limit}) {
     if (soc <= 0 || soc >= 100) return "Use an SoC greater than 0% and below 100%.";
-    if (power < 0 || power > limit) return "Use a power within the configured maximum.";
+    if (!within(power, 0, limit)) return "Use a power within the configured maximum.";
     if (previous && soc <= previous.a) return "SoC thresholds must increase in every row.";
-    if (previous && (charging ? power > previous.b : power < previous.b)) {
+    if (previous && weakensSocLimit(power, previous.b, charging)) {
         return "Tighten the power limit as the battery approaches its limit.";
     }
     return "";

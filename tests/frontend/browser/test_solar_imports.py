@@ -436,17 +436,8 @@ def _discover_unreadable_link(page, url):
     return body
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize("recovered_link", ["linked", "removed"])
-def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered_link):
-    """Refresh geometry and annual evidence together without overwriting the physical draft."""
-    page, url = app_page
-    page.clock.install()
-    body = _discover_unreadable_link(page, url)
-    page.reload()
-    connect_solar_setup(page, url)
-    grid(page)
-    source = page.locator("#solar-rows > fieldset").first
+def _assert_unreadable_roof_has_no_assumed_geometry(page, url, source):
+    """Verify that unverified panel geometry stays blank while the inverter is editable."""
     for label in ("Panel capacity (kWp)", "Azimuth (° clockwise from north)", "Tilt (°)"):
         expect(source.get_by_label(label, exact=True)).to_have_value("")
         expect(source.get_by_label(label, exact=True)).to_be_disabled()
@@ -458,6 +449,20 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
         full_page=True,
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize("recovered_link", ["linked", "removed"])
+def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered_link):
+    """Refresh geometry and annual evidence together without overwriting the physical draft."""
+    page, url = app_page
+    page.clock.install()
+    body = _discover_unreadable_link(page, url)
+    page.reload()
+    connect_solar_setup(page, url)
+    grid(page)
+    source = page.locator("#solar-rows > fieldset").first
+    _assert_unreadable_roof_has_no_assumed_geometry(page, url, source)
     rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
     rating.fill("2.4")
     open_stages = source.get_by_role("button", name="Edit conversion stages", exact=True)
