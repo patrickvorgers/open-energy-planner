@@ -50,10 +50,25 @@ def test_efficiency_review_and_manual_override(app_page):
     page, url = app_page
     body = _discovered_installation_devices(page, url, "battery", 1)
     header = {"Authorization": "Bearer " + TOKEN}
+    meters = body["suggestions"]["batteries"][0]
+    for key, name in (
+        ("energy_entity", "Battery discharge total"),
+        ("charge_energy_entity", "Battery charge total"),
+    ):
+        entity = next(record for record in body["entities"] if record["entity_id"] == meters[key])
+        entity.update(energy_name="Home battery bank", name=name)
+    assert page.request.post(url + "/v1/ha/catalogue", headers=header, data=body).ok
     connect(page)
     grid(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     editor = page.locator("#battery-rows > fieldset").first
+    expect(page.locator("#installation-battery option").first).to_have_text("Home battery bank")
+    expect(
+        editor.get_by_label("Energy charged into the battery").locator("option")
+    ).to_contain_text("Battery charge total")
+    expect(
+        editor.get_by_label("Energy discharged from the battery").locator("option")
+    ).to_contain_text("Battery discharge total")
     editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
@@ -290,6 +305,16 @@ def test_conversion_editor_reveals_invalid_direction_and_restores_default(app_pa
     inverter = read_settings(page, url)["installation"]["inverters"][0]
     assert inverter["charge_stages"] == [{"power_w": 12000, "efficiency": 0.97}]
     assert not inverter.get("discharge_stages")
+
+    installation_area(page, 2, edit=True)
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    charging.get_by_role("button", name="Restore default", exact=True).click()
+    stages.get_by_role("button", name="Done", exact=True).click()
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    inverter = read_settings(page, url)["installation"]["inverters"][0]
+    assert not inverter.get("charge_stages")
+    assert inverter["efficiency"] == 0.96
 
 
 def test_refresh_updates_the_estimate_on_the_other_battery(app_page):

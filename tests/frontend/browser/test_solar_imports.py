@@ -412,7 +412,7 @@ def _assert_recovered_roof_can_save(
         ]
     assert saved["inverters"][0]["ac_limit_w"] == 2400
     assert saved["inverters"][0]["efficiency"] == 0.96
-    assert saved["inverters"][0]["charge_stages"] == [{"power_w": 2400, "efficiency": 0.91}]
+    assert not saved["inverters"][0].get("charge_stages")
     assert not saved["inverters"][0].get("discharge_stages")
 
 
@@ -465,14 +465,7 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     _assert_unreadable_roof_has_no_assumed_geometry(page, url, source)
     rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
     rating.fill("2.4")
-    open_stages = source.get_by_role("button", name="Edit conversion stages", exact=True)
-    open_stages.click()
-    stages = source.get_by_role("dialog", name="AC/DC conversion stages")
-    efficiency = stages.get_by_role("tabpanel", name="AC → DC").get_by_label(
-        "Efficiency (%), row 1", exact=True
-    )
-    efficiency.fill("91")
-    stages.get_by_role("button", name="Done", exact=True).click()
+    expect(source.get_by_role("button", name="Edit conversion stages")).to_be_hidden()
     facts = page.locator("#ha-installation-facts")
     expect(facts).not_to_contain_text("Annual household consumption")
 
@@ -497,9 +490,6 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     expect(angle).to_have_value("82")
     expect(angle).to_be_disabled()
     expect(rating).to_have_value("2.4")
-    open_stages.click()
-    expect(efficiency).to_have_value("91")
-    stages.get_by_role("button", name="Done", exact=True).click()
     expect(facts).to_contain_text("3650 kWh/year. Measured over 365 complete days.")
     ownership = source.locator("[data-panel-ownership]")
     expect(ownership).to_contain_text("Managed by Home Assistant")
@@ -509,9 +499,6 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     _refresh_catalogue_with_history(page, url, body, 180, 1700, 460)
     expect(angle).to_have_value("91")
     expect(rating).to_have_value("2.4")
-    open_stages.click()
-    expect(efficiency).to_have_value("91")
-    stages.get_by_role("button", name="Done", exact=True).click()
     expect(facts).to_contain_text("4380 kWh/year. Extrapolated from 180 complete days")
     expect(facts).not_to_contain_text("Measured over 365 complete days")
     _assert_recovered_roof_can_save(
@@ -553,7 +540,14 @@ def _persist_legacy_roof_configuration(page, url, geometry):
                     **geometry,
                 }
             ],
-            "inverters": [{"inverter_id": "roof", "ac_limit_w": 3000}],
+            "inverters": [
+                {
+                    "inverter_id": "roof",
+                    "ac_limit_w": 3000,
+                    "charge_stages": [{"power_w": 3000, "efficiency": 0.91}],
+                    "discharge_stages": [{"power_w": 3000, "efficiency": 0.94}],
+                }
+            ],
             "expected_version": initial["version"] if initial else None,
         },
     )

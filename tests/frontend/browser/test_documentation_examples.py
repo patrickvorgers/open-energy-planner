@@ -200,7 +200,6 @@ def _fill_documented_solar_relationships(page):
         page.locator("#installation-solar").select_option(str(index))
         source = page.locator("#solar-rows > fieldset").nth(index)
         source.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
-        source.get_by_text("Shared inverter settings", exact=True).click()
         source.get_by_label("Inverter ID", exact=True).fill(f"example-inverter-{index}")
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if index == 0:
@@ -217,9 +216,7 @@ def _fill_documented_battery_relationships(page):
         battery.get_by_label("Minimum state of charge (%)", exact=True).fill("20")
         battery.get_by_label("Cost per kWh (optional)", exact=True).fill("0.02")
         if index == 0:
-            battery.get_by_label("Converter connection", exact=True).select_option(
-                "example-inverter-0"
-            )
+            battery.get_by_label("Solar connection", exact=True).select_option("example-inverter-0")
         else:
             battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("2")
 

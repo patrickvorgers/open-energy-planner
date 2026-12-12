@@ -186,7 +186,7 @@ function renderRow(row, labels, index, state, previous) {
 
 /** Bind one direction to a rating or terminal limit without changing stored legacy values on load. */
 function stageDirection(section, records, options) {
-    const {inverter, direction, limitControls, readLimit} = options;
+    const {owner, inverter, direction, limitControls, readLimit} = options;
     const charging = direction === "charge";
     const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
     const key = direction + (inverter ? "_stages" : "_soc_limits");
@@ -207,6 +207,7 @@ function stageDirection(section, records, options) {
     actions.className = "installation-stage-actions";
     actions.append(add, reset);
     let points = [];
+    let preferFixed = !saved.length;
 
     /** Update validation, calculated cells and the canonical draft before the form sees the event. */
     function sync() {
@@ -219,7 +220,7 @@ function stageDirection(section, records, options) {
         error.hidden = !problem;
         table.hidden = points.length === 0;
         status.textContent = stageStatus(state, points.length);
-        const useLegacy = inverter && !saved.length && points.length === 1
+        const useLegacy = inverter && preferFixed && points.length === 1
             && rendered[0].b === stagePercent(fallback);
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
         add.disabled = points.length >= MAX_POINTS;
@@ -262,10 +263,21 @@ function stageDirection(section, records, options) {
         row.first.focus();
     };
     reset.onclick = () => {
+        preferFixed = true;
         restore(DEFAULT_INVERTER_EFFICIENCY);
         notify();
     };
-    panel.append(status, table, error, actions, storage);
+    if (inverter && fallback !== DEFAULT_INVERTER_EFFICIENCY) {
+        const useFixed = stageButton("Restore saved efficiency");
+        useFixed.onclick = () => {
+            preferFixed = true;
+            restore(fallback);
+            notify();
+        };
+        actions.append(useFixed);
+    }
+    owner.append(storage);
+    panel.append(status, table, error, actions);
     section.append(panel);
     sync();
     return panel;
@@ -347,7 +359,7 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit}
         ["charge", inverter ? "AC → DC" : "Charge"],
         ["discharge", inverter ? "DC → AC" : "Discharge"],
     ].map(([direction, label]) => ({
-        label, panel:stageDirection(dialog, records, {inverter, direction, limitControls, readLimit}),
+        label, panel:stageDirection(dialog, records, {owner:section, inverter, direction, limitControls, readLimit}),
     }));
     stageTabs(dialog, entries, identity);
     const done = stageButton("Done");
@@ -358,11 +370,35 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit}
     dialog.append(footer);
 
     const launch = stageButton(inverter ? "Edit conversion stages" : "Edit SoC limits");
+    launch.classList.add("installation-stage-launch");
     launch.setAttribute("aria-haspopup", "dialog");
     launch.onclick = () => dialog.showModal();
-    section.append(element("strong", title), launch, dialog);
+    const summary = element("strong", title);
+    summary.className = "installation-stage-summary";
+    section.append(summary, launch, dialog);
     parent.append(section);
     return section;
+}
+
+/** Open a shared inverter editor from a battery while retaining the source's draft fields. */
+export function openLinkedPowerStages(section, launcher) {
+    const dialog = section.querySelector("dialog");
+    if (dialog.open) return;
+    launcher.closest("form").append(dialog);
+    dialog.addEventListener("close", () => {
+        section.append(dialog);
+        launcher.focus();
+    }, {once:true});
+    dialog.showModal();
+}
+
+/** Resolve one draft curve for PV rows that reference the same physical hybrid inverter. */
+export function sharedSolarStagesRow(row, rows) {
+    const id = row.querySelector('[data-key="inverter_id"]').value.trim();
+    if (!id || !row.querySelector('[data-key="hybrid"]').checked) return row;
+    return Array.from(rows).find(source =>
+        source.querySelector('[data-key="hybrid"]').checked
+        && source.querySelector('[data-key="inverter_id"]').value.trim() === id) || row;
 }
 
 /** Decode one canonical draft row and reject any incomplete numeric pair. */

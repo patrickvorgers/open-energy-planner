@@ -299,7 +299,7 @@ export class InstallationLayout {
             option.dataset.entity = entity || "";
             const name = sourceName(config.catalogue?.data?.entities?.find(item => item.entity_id === entity), `${optionLabel(kind)} ${index + 1}`);
             option.dataset.name = name;
-            option.textContent = entity && name !== entity ? `${name} (${entity})` : name;
+            option.textContent = kind === "solar" && entity && name !== entity ? `${name} (${entity})` : name;
             return option;
         });
         find(selector).replaceChildren(...choices);

@@ -49,6 +49,10 @@
 #installation-capacities strong { font-weight:500; font-variant-numeric:tabular-nums; }
 .installation-workspace .settings-summary ul { list-style:none; padding:0; margin:0; }
 .installation-workspace .settings-summary li + li { margin-top:8px; }
+.solar-inverter-settings { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:16px; padding-top:16px; border-top:1px solid var(--oep-line); }
+.solar-inverter-settings h3,.solar-inverter-settings > label:has(input[type=checkbox]) { grid-column:1/-1; }
+.solar-inverter-settings h3,.solar-inverter-settings > label { min-width:0; margin:0; }
+.solar-inverter-settings > .installation-power-stages { display:contents; }
 .solar-panel-summary { border-top:1px solid var(--oep-line); padding-top:20px; margin-top:20px; }
 .solar-panel-summary h3 { margin:0; overflow-wrap:anywhere; }
 .solar-panel-summary .settings-summary { margin-bottom:0; }

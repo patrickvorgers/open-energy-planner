@@ -41,11 +41,10 @@ function sharesDcBus(source, target) {
 /** Translate a downstream limit through the converter without exceeding its AC rating. */
 function converterInputLimit(converter, downstream, charging) {
     const rating = converter.ratingWatts;
-    if (!(rating > 0)) return downstream;
+    if (!(rating > 0)) return null;
     const ratedOutput = charging ? converterOutput(converter, rating, true) : rating;
-    if (ratedOutput === null) return Math.min(rating, downstream);
-    return converterOutput(converter, Math.min(downstream, ratedOutput), charging, {inverse:true})
-        ?? Math.min(rating, downstream);
+    if (ratedOutput === null) return null;
+    return converterOutput(converter, Math.min(downstream, ratedOutput), charging, {inverse:true});
 }
 
 /** Translate a terminal or AC limit to the input of the receiving side, in watts. */
@@ -57,6 +56,7 @@ function destinationInputLimit(target, sameBus) {
 
 /** Express the downstream and local limits at the selected source boundary, in watts. */
 function sourceOutputLimit(source, downstream, sameBus) {
+    if (downstream === null) return null;
     if (source.kind === "ac") return Math.min(downstream, source.limitWatts);
     const dcSource = source.kind === "battery" || solarStartsOnDc(source);
     if (!dcSource) {
@@ -64,7 +64,7 @@ function sourceOutputLimit(source, downstream, sameBus) {
         return Math.min(downstream, rating);
     }
     const limit = sameBus ? downstream : converterInputLimit(source.converter, downstream, false);
-    if (source.kind !== "battery") return limit;
+    if (limit === null || source.kind !== "battery") return limit;
     const terminal = source.dischargeLimit * source.dcEfficiency;
     // The source is reported at internal storage; the discharge setting is at the terminal.
     return Math.min(limit, terminal) / (source.discharge ?? source.dcEfficiency);
@@ -74,7 +74,7 @@ function sourceOutputLimit(source, downstream, sameBus) {
 function routePowerLimit(source, target) {
     const sameBus = sharesDcBus(source, target);
     const limit = sourceOutputLimit(source, destinationInputLimit(target, sameBus), sameBus);
-    return Math.floor(limit * 10) / 10;
+    return limit === null ? null : Math.floor(limit * 10) / 10;
 }
 
 /** Trace the configured ports and apply each conversion once at the actual operating point. */
@@ -211,7 +211,9 @@ export function mountRouteInspector(container, topology, selection, highlight) {
             }) + " W. The planner applies state-of-charge limits separately.";
         } else {
             powerField.removeAttribute("max");
-            note.textContent = "The estimate uses the selected source boundary.";
+            note.textContent = limit === null
+                ? "Maximum source power unavailable. Check the conversion settings."
+                : "The estimate uses the selected source boundary.";
         }
         selection.watts = powerField.value;
         const steps = ready ? evaluateEnergyRoute(source, target, powerField.valueAsNumber) : [];

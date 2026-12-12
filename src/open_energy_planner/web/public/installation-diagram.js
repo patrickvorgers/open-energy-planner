@@ -1,6 +1,6 @@
 import {percentage} from "./display.js";
 import {mountRouteInspector, solarStartsOnDc} from "./installation-energy-route.js";
-import {inverterStages} from "./installation-power-stages.js";
+import {inverterStages, sharedSolarStagesRow} from "./installation-power-stages.js";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 const formatting = {charge: "Charge", discharge: "Discharge"};
@@ -49,8 +49,11 @@ function watts(value) {
 /** Read live editor rows and the matching device names from the installation selector. */
 function readRows(kind, container, selector) {
     const choices = document.getElementById(selector).options;
-    return [...document.getElementById(container).children].map((row, index) => {
+    const rows = [...document.getElementById(container).children];
+    return rows.map((row, index) => {
         const value = key => readValue(row, key);
+        const inverter = kind === "solar" ? sharedSolarStagesRow(row, rows) : row;
+        const stage = key => readValue(inverter, key);
         return {
             kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
             connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
@@ -58,8 +61,8 @@ function readRows(kind, container, selector) {
             ratingWatts: 1000 * Number(value("rating") || (kind === "battery" ? Math.max(value("charge"), value("discharge")) : 0)),
             chargeLimit: watts(value("charge")),
             dischargeLimit: watts(value("discharge")),
-            efficiency: ratio(value("efficiency")),
-            ...diagramStages(value),
+            efficiency: ratio(stage("efficiency")),
+            ...diagramStages(stage),
             charge: ratio(value("charge_efficiency_percent"), 100),
             discharge: ratio(value("discharge_efficiency_percent"), 100),
             entity: value(kind === "solar" ? "entity_id" : "energy_entity"),
@@ -488,7 +491,7 @@ function batteryBusApproach(inverter, firstY, rail, junction) {
 /** Let users fix a missing converter link without showing a nonexistent electrical route. */
 function unresolvedBatteries(batteries, navigate) {
     return element("div", "installation-diagram-unresolved", ...batteries.map(battery =>
-        deviceCard(battery, "Converter connection unresolved", navigate)));
+        deviceCard(battery, "Inverter connection unresolved", navigate)));
 }
 
 /** Use centered inverter inputs, separating paths that share the same row and side. */

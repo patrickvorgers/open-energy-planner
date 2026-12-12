@@ -99,7 +99,7 @@ Review any suggested efficiency or rating against the manufacturer's information
 
 ### Battery efficiency
 
-Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
+The battery selector uses the Home Assistant Energy Dashboard display name. **Energy charged into the battery** and **Energy discharged from the battery** identify the two read-only energy meters. Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
 and **Discharge efficiency** for the selected battery. A new battery starts at
 98.0% charge efficiency and 97.0% discharge efficiency without a history estimate. Previously saved values
 remain in effect until you edit and save them.
@@ -121,7 +121,7 @@ efficiency remains a separate setting for conversion between AC and DC.
 
 ### AC/DC conversion stages
 
-Choose **Edit conversion stages** beside the AC rating to open **AC/DC conversion stages** on the solar inverter or a battery using its own inverter. The **AC → DC** tab shows entered AC input and calculated DC output. **DC → AC** shows entered AC output and the required DC input. Power is entered in kW and efficiency in percent. For example, a 12 kW DC-to-AC point at 96% requires 12.5 kW DC. The last row follows the AC rating. The editor shows the previously saved curve or one row using the saved fixed efficiency. Add a row to enter a lower operating point. **Restore default** keeps only the rated point at 96% for the selected direction in the draft. **Done** closes the editor. Use **Save installation** to apply the draft. The planner interpolates AC and DC power between adjacent samples. Direct solar and battery exchange on one DC bus bypasses both curves.
+In a solar source, **Shared inverter settings** shows the inverter ID, AC rating and hybrid connection. Use **Solar connection** in the battery settings to link the battery to the hybrid inverter and open **Edit shared conversion stages**. All batteries on that inverter use the same curve. With **Own inverter**, enter its AC rating and choose **Edit conversion stages**. The **AC → DC** tab shows entered AC input and calculated DC output. **DC → AC** shows entered AC output and the required DC input. Power is entered in kW and efficiency in percent. For example, a 12 kW DC-to-AC point at 96% requires 12.5 kW DC. The last row follows the AC rating. The editor shows the previously saved curve or one row using the saved fixed efficiency. Add a row to enter a lower operating point. **Restore default** keeps only the rated point at 96% for the selected direction in the draft. If the stored fallback differs from 96%, **Restore saved efficiency** returns the selected direction to that value and clears its explicit curve. **Done** closes the editor. Use **Save installation** to apply the draft. The planner interpolates AC and DC power between adjacent samples. Direct solar and battery exchange on one DC bus bypasses both curves.
 
 ### Limit battery power by state of charge
 
