@@ -3,14 +3,17 @@ import {converterOutput} from "./inverter-conversion.js";
 /** List source and destination ports while retaining the configured AC and DC boundaries. */
 export function energyPorts(topology) {
     const grid = {id:"grid", name:"Grid", kind:"ac"};
-    const home = {id:"home", name:"Home", kind:"ac"};
+    const home = {id:"home", name:"Home", kind:"ac", limitWatts:Infinity};
     const solar = topology.converters.flatMap(converter => converter.sources.map(device => ({
         ...device, id:`solar-${device.index}`, converter,
     })));
     const batteries = topology.converters.flatMap(converter => converter.batteries.map(device => ({
         ...device, id:`battery-${device.index}`, kind:"battery", converter,
     })));
-    return {sources:[grid, ...solar, ...batteries], targets:[home, grid, ...batteries]};
+    return {
+        sources:[{...grid, limitWatts:topology.gridImport}, ...solar, ...batteries],
+        targets:[home, {...grid, limitWatts:topology.gridExport}, ...batteries],
+    };
 }
 
 export function portBoundary(port) {
@@ -29,18 +32,62 @@ function addTransfer(steps, label, calculate, port, edge) {
     steps.push({label, watts, efficiency:input > 0 && watts !== null ? watts / input : null, port, edge});
 }
 
+/** Identify routes that can transfer power directly on one converter's DC side. */
+function sharesDcBus(source, target) {
+    return target.kind === "battery" && source.converter === target.converter
+        && (source.kind === "battery" || solarStartsOnDc(source));
+}
+
+/** Translate a downstream limit through the converter without exceeding its AC rating. */
+function converterInputLimit(converter, downstream, charging) {
+    const rating = converter.ratingWatts;
+    if (!(rating > 0)) return null;
+    const ratedOutput = charging ? converterOutput(converter, rating, true) : rating;
+    if (ratedOutput === null) return null;
+    return converterOutput(converter, Math.min(downstream, ratedOutput), charging, {inverse:true});
+}
+
+/** Translate a terminal or AC limit to the input of the receiving side, in watts. */
+function destinationInputLimit(target, sameBus) {
+    if (target.kind !== "battery") return target.limitWatts;
+    if (target.charge === null) return null;
+    const dcLimit = target.chargeLimit / target.dcEfficiency;
+    return sameBus ? dcLimit : converterInputLimit(target.converter, dcLimit, true);
+}
+
+/** Express the downstream and local limits at the selected source boundary, in watts. */
+function sourceOutputLimit(source, downstream, sameBus) {
+    if (downstream === null) return null;
+    if (source.kind === "ac") return Math.min(downstream, source.limitWatts);
+    const dcSource = source.kind === "battery" || solarStartsOnDc(source);
+    if (!dcSource) {
+        const rating = source.ratingWatts > 0 ? source.ratingWatts : Infinity;
+        return Math.min(downstream, rating);
+    }
+    const limit = sameBus ? downstream : converterInputLimit(source.converter, downstream, false);
+    return source.kind === "battery" ? batteryStorageLimit(source, limit) : limit;
+}
+
+/** Translate the discharge limit at the battery terminal back to internal storage power. */
+function batteryStorageLimit(source, limit) {
+    if (limit === null || source.discharge === null) return null;
+    const terminal = source.dischargeLimit * source.dcEfficiency;
+    return Math.min(limit, terminal) / source.discharge;
+}
+
+/** Work backwards to the source boundary using the same conversion curves as the estimate. */
+function routePowerLimit(source, target) {
+    const sameBus = sharesDcBus(source, target);
+    const limit = sourceOutputLimit(source, destinationInputLimit(target, sameBus), sameBus);
+    return limit === null ? null : Math.floor(limit * 10) / 10;
+}
+
 /** Trace the configured ports and apply each conversion once at the actual operating point. */
 export function evaluateEnergyRoute(source, target, powerWatts) {
     if (!Number.isFinite(powerWatts) || powerWatts < 0) return [];
     const steps = [{label:source.name, watts:powerWatts, efficiency:null}];
-    const dcSource = source.kind === "battery" || solarStartsOnDc(source);
-    const sameBus = dcSource && target.kind === "battery" && source.converter === target.converter;
-    if (source.kind === "battery") {
-        addTransfer(steps, "Inverter DC bus", watts => source.discharge === null ? null : watts * source.discharge, source, "batteryDischarge");
-    }
-    if (dcSource && !sameBus) {
-        addTransfer(steps, "Shared AC bus", watts => converterOutput(source.converter, watts, false), source, "inverterDischarge");
-    }
+    const sameBus = sharesDcBus(source, target);
+    addSourceTransfers(steps, source, sameBus);
     if (target.kind === "battery") {
         addBatteryDestination(steps, target, sameBus);
     } else {
@@ -49,6 +96,17 @@ export function evaluateEnergyRoute(source, target, powerWatts) {
         else last.label = target.name;
     }
     return steps;
+}
+
+/** Convert stored battery power and cross the inverter only if the route leaves its DC bus. */
+function addSourceTransfers(steps, source, sameBus) {
+    const dcSource = source.kind === "battery" || solarStartsOnDc(source);
+    if (source.kind === "battery") {
+        addTransfer(steps, "Inverter DC bus", watts => source.discharge === null ? null : watts * source.discharge, source, "batteryDischarge");
+    }
+    if (dcSource && !sameBus) {
+        addTransfer(steps, "Shared AC bus", watts => converterOutput(source.converter, watts, false), source, "inverterDischarge");
+    }
 }
 
 function addBatteryDestination(steps, target, sameBus) {
@@ -114,6 +172,22 @@ function showSteps(result, steps) {
     result.replaceChildren(list, summary);
 }
 
+/** Clamp a known limit and tell the user when conversion cannot establish a maximum. */
+function showSourceLimit(powerField, note, limit) {
+    if (Number.isFinite(limit)) {
+        powerField.max = String(limit);
+        if (powerField.valueAsNumber > limit) powerField.value = String(limit);
+        note.textContent = "Maximum source power: " + limit.toLocaleString(undefined, {
+            maximumFractionDigits:1,
+        }) + " W. The planner applies state-of-charge limits separately.";
+    } else {
+        powerField.removeAttribute("max");
+        note.textContent = limit === null
+            ? "Maximum source power unavailable. Check the conversion settings."
+            : "The estimate uses the selected source boundary.";
+    }
+}
+
 /** Show an estimated power transfer without changing any saved or draft installation settings. */
 export function mountRouteInspector(container, topology, selection, highlight) {
     const active = document.activeElement;
@@ -134,7 +208,9 @@ export function mountRouteInspector(container, topology, selection, highlight) {
         control("Destination", targetField, "installation-route-target"), powerLabel);
     const result = create("div");
     result.setAttribute("aria-live", "polite");
-    const note = create("p", "The estimate uses the selected source boundary. Steps above the inverter rating are unavailable. The planner applies state-of-charge limits separately.");
+    const note = create("p");
+    note.id = "installation-route-limit";
+    powerField.setAttribute("aria-describedby", note.id);
     note.className = "installation-note";
     container.replaceChildren(heading, fields, result, note);
     options(sourceField, sources, selection.source, "No route selected");
@@ -145,7 +221,6 @@ export function mountRouteInspector(container, topology, selection, highlight) {
     const renderRoute = () => {
         selection.source = sourceField.value;
         selection.target = targetField.value;
-        selection.watts = powerField.value;
         const source = sources.find(port => port.id === selection.source);
         const target = targets.find(port => port.id === selection.target);
         const ready = Boolean(source && target);
@@ -153,6 +228,9 @@ export function mountRouteInspector(container, topology, selection, highlight) {
         note.hidden = !ready;
         powerLabel.firstChild.textContent = source
             ? `Source power (W): ${portBoundary(source)}` : "Source power (W)";
+        const limit = ready ? routePowerLimit(source, target) : Infinity;
+        showSourceLimit(powerField, note, limit);
+        selection.watts = powerField.value;
         const steps = ready ? evaluateEnergyRoute(source, target, powerField.valueAsNumber) : [];
         if (ready) showSteps(result, steps);
         else result.replaceChildren();
