@@ -94,14 +94,18 @@ relevant events. Explicit refresh is handled on the next normal synchronization.
 The wizard can reload saved settings/suggestions. No current state values, arbitrary attributes, credentials or full Recorder history are copied into this catalogue. A bounded history summary contains exactly two shared UTC cumulative-sum endpoints for every Energy balance meter, converted by HA to kWh. The endpoints bound the widest common period within the last 365 complete UTC days. It is memory-only setup assistance, not planning evidence. Missing/stale discovery blocks the setup wizard until the integration reconnects. Missing or incomplete Energy preferences show an actionable HA setup message. There is no manual entity-ID or parallel household-balance editor. A transient metadata refresh failure retains the last confirmed Energy membership and does not revoke an otherwise valid plan. Production startup waits for its first Energy discovery. A confirmed membership/balance change blocks incompatible plans immediately.
 The authenticated catalogue route retains a dedicated 1 MiB request limit. Complete active discoveries use ordered bounded pages with typed validation and aggregate transfer budgets. There are no entity-count or configured-device cutoffs. See [event-driven discovery and complete transfers](ENERGY-DASHBOARD.md#event-driven-source-discovery) for active watches, temporary editor candidates and freshness confirmation.
 
+For compatibility during upgrades, the app verifies the original transfer
+digest from older integrations that still send battery observations, then
+discards those observations when publishing the catalogue.
+
 The HA time zone is reused automatically. Every requested field has explanatory help. Sensor dropdowns use only the connected instance, filtered by device class, supported units and cumulative energy state class. Unambiguous detected links are summarized with a change action, not requested again.
 
 For a new standalone battery, the editor initially suggests its largest terminal
 power rating as the AC converter rating and uses 96% converter efficiency.
-The battery's separate charge and discharge efficiencies start at 98% each.
-Confirm the AC rating and converter efficiency, then edit the battery
-efficiencies or apply a supported estimate in the editor before saving. Setup
-API requests that omit the coefficients use those defaults for new batteries
+The battery's charge efficiency starts at 98% and its discharge efficiency at 97%.
+Confirm the AC rating and converter efficiency, then enter the battery efficiencies
+for the DC terminal paths before saving. Setup API requests that omit the
+coefficients use those defaults for new batteries
 and preserve saved coefficients for existing batteries. Prior stored documents
 with omitted coefficients retain their original 95% interpretation.
 
@@ -164,44 +168,6 @@ sequenceDiagram
     else Validation fails
         API-->>Browser: Report the validation error
     end
-```
-
-### Suggesting battery efficiencies
-
-The integration reads up to 365 days of hourly state-of-charge minima and
-maxima and cumulative charge and discharge readings from Recorder. At most 16 batteries
-contribute observations in one catalogue. Samples are sent as chunks of at
-most 744 rows using the existing catalogue page and total byte limits.
-The app validates each chunk against the current Energy battery and splits the
-evidence at gaps and counter resets. It estimates a DC round-trip efficiency from
-nonoverlapping periods whose boundary hours have SoC ranges that together
-fit within the stability tolerance. Missing minima or maxima cannot prove a stable
-boundary. A timed-out query retains its Recorder slot until its worker finishes.
-Metadata-only refreshes retain each eligible app summary when its battery
-binding and the complete signed Energy balance remain valid. Both energy
-meters must remain exclusive to that battery. They do not
-resend raw observations. Incomplete Energy settings or changed meter roles
-invalidate retained evidence. Explicit captures can clear the summaries when
-no usable evidence remains.
-The estimated directional efficiencies are the square root of the round-trip
-value. The browser receives a summary only. The observations stay transient.
-
-```mermaid
-sequenceDiagram
-    participant Browser
-    participant API as Setup API
-    participant HA as HA integration
-    participant Recorder
-    Browser->>API: Recalculate from history
-    API-->>HA: Request catalogue refresh
-    HA->>Recorder: Read recent Energy battery counters and SoC
-    Recorder-->>HA: Return aligned hourly statistics
-    HA->>API: Publish catalogue with bounded battery observations
-    API->>API: Validate bindings and estimate efficiency
-    Browser->>API: Read refreshed setup
-    API-->>Browser: Return estimate or unavailable
-    Browser->>Browser: Apply estimate to draft on request
-    Browser->>API: Save the installation to adopt the values
 ```
 
 ## Modules and responsibilities
