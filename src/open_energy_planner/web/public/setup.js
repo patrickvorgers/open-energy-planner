@@ -1122,6 +1122,8 @@ function matchesSavedBattery(battery, hint) {
 
 /** Populate the solar editor in catalogue order and report saved sources that disappeared. */
 function loadDetectedSolar(entities, savedSources) {
+    solarRows.splice(0);
+    $("solar-rows").replaceChildren();
     pendingSolarSources = [];
     const sources = entities.map(entity => {
         const saved = savedSources.find(source => source.entity_id === entity);
@@ -1231,9 +1233,7 @@ function showUnavailableInstallation(message, discard) {
 /** Rebuild physical editors and their saved baseline from one confirmed configuration. */
 function loadConfirmedInstallation(catalogue, discard) {
     clearTimeout(discoveryTimer);
-    solarRows.splice(0);
     batteryRows.splice(0);
-    $("solar-rows").replaceChildren();
     $("battery-rows").replaceChildren();
     const hints = catalogue.data.suggestions;
     loadConnectionFields(catalogue, hints);
@@ -1426,9 +1426,15 @@ function acceptSavedInstallation(result) {
     config.solar = result.solar;
     config.installation = result.installation;
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
-    pendingSolarSources = [];
+    restoreSavedSolarEditors();
     installationBaseline = JSON.stringify(installationValues());
     return `Installation saved. Home Assistant will provision ${result.devices.length} virtual device(s).${result.warnings.length ? " Fixed PV may exceed the configured export limit. Check the Home Assistant notification." : ""}`;
+}
+
+/** Rebuild each PV editor from the committed shared inverter, retaining the current PV selection. */
+function restoreSavedSolarEditors() {
+    loadDetectedSolar(config.catalogue.data.suggestions.solar_sources, config.solar?.sources || []);
+    layout.selectDevice("installation-solar", "solar-rows");
 }
 
 /** Validate the selected area before taking ownership of the draft and its saved versions. */
