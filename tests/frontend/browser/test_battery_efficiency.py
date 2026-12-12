@@ -107,6 +107,24 @@ def test_efficiency_review_and_manual_override(app_page):
     _enter_power_settings(page, editor)
     finish(page)
     installation = read_settings(page, url)["installation"]
+    _assert_saved_battery_power_contract(installation)
+    _assert_history_survives_metadata_refresh(page, url, header, body)
+
+    page.reload()
+    connect(page)
+    installation_area(page, 2, edit=True)
+    expect(discharge).to_have_value("0.00015")
+    _assert_saved_power_settings(editor)
+    discharge.focus()
+    expect(discharge).to_have_value("0.00015")
+    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
+
+
+def _assert_saved_battery_power_contract(installation):
+    """Check exact API values for both inverter curves and battery limits."""
     saved = installation["batteries"][0]
     inverter = next(
         item for item in installation["inverters"] if item["inverter_id"] == saved["inverter_id"]
@@ -129,19 +147,6 @@ def test_efficiency_review_and_manual_override(app_page):
     ]
     assert saved["charge_efficiency"] == pytest.approx(0.98)
     assert saved["discharge_efficiency"] == pytest.approx(0.0000015)
-    _assert_history_survives_metadata_refresh(page, url, header, body)
-
-    page.reload()
-    connect(page)
-    installation_area(page, 2, edit=True)
-    expect(discharge).to_have_value("0.00015")
-    _assert_saved_power_settings(editor)
-    discharge.focus()
-    expect(discharge).to_have_value("0.00015")
-    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
-    page.get_by_role("button", name="Save installation", exact=True).click()
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
 
 
 def _assert_history_survives_metadata_refresh(page, url, header, body):

@@ -701,6 +701,7 @@ export class InstallationLayout {
 
     /** Read the shared saved inverter through the selected source's stable reference. */
     #savedInverter(root) {
+        if (!root || this.area === 0) return null;
         const read = key => root.querySelector(`[data-key="${key}"]`)?.value.trim();
         if (this.area === 1) {
             return this.config.solar?.inverters?.find(inverter => inverter.inverter_id === read("inverter_id"));
@@ -711,7 +712,6 @@ export class InstallationLayout {
 
     /** Present the grouped physical settings and both saved directional curves. */
     #inverterSummary(root) {
-        if (!root || this.area === 0) return null;
         const inverter = this.#savedInverter(root);
         if (!inverter) return null;
         const panel = document.createElement("section"), facts = document.createElement("dl");
