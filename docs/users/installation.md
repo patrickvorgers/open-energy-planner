@@ -104,33 +104,22 @@ Energy supplies each battery's usable capacity, state-of-charge source and norma
 
 *Usable capacity and SoC define the stored-energy basis. Power limits and reserve constrain what may be planned. Values in this image are examples, not recommended equipment settings.*
 
-Review any suggested efficiency or rating against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits.
+Review efficiency and rating defaults against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits.
 
 ### Battery efficiency
 
-The battery selector uses the Home Assistant Energy Dashboard display name. **Energy charged into the battery** and **Energy discharged from the battery** identify the two read-only energy meters. Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
+Open **Installation → Batteries → Edit installation** to set **Charge efficiency**
 and **Discharge efficiency** for the selected battery. A new battery starts at
-98.0% charge efficiency and 97.0% discharge efficiency without a history estimate. Previously saved values
-remain in effect until you edit and save them.
-
-OEP can suggest efficiencies from up to 365 days of hourly Home Assistant
-Recorder statistics. It compares the energy entering and leaving the battery
-across nonoverlapping periods that start and end at a similar state of charge.
-The hourly minimum and maximum readings must show that the charge level
-was stable at both ends.
-The result shows the estimated round-trip efficiency, the measured dates, the number
-of matched periods and the total charged energy. The two suggested directional values
-share the measured loss equally.
-
-Choose **Recalculate from history** to refresh the estimate while keeping your
-current edits. Choose **Use DC estimate** only if both configured energy
-meters measure at the battery DC terminals. This fills the draft fields.
-**Save installation** applies the values to subsequent plans. The inverter
-efficiency remains a separate setting for conversion between AC and DC.
+98.0% charge efficiency and 97.0% discharge efficiency. The charge value is the
+share of DC terminal energy stored in the battery. The discharge value is the
+share of stored energy supplied at the DC terminals. Choose **Save installation**
+to apply your edits.
 
 ### AC/DC conversion stages
 
 The saved **Solar** or **Battery** tab shows the source or battery settings. The **Inverter** tab shows its type, AC rating and two directional tables. For a solar source, the tab also shows the permission for on/off commands and the curtailment feedback sensor for that source. This permission belongs to the source, so only enable it when its Home Assistant automation can safely control that source.
+
+[![Inverter tab for a synthetic hybrid inverter, with separate AC-to-DC and DC-to-AC efficiency tables.](../assets/installation-battery-inverter.png)](../assets/installation-battery-inverter.png)
 
 In edit mode, **Shared inverter settings** on the PV card shows the inverter ID, AC rating and hybrid connection. Use **Edit conversion stages** to open the inverter curve. Under **Batteries**, use **Solar connection** to link to a hybrid inverter and open the same curve with **Edit shared conversion stages**. Updates from either editor apply to every PV source and battery linked to that inverter. With **Own inverter**, enter its AC rating and choose **Edit conversion stages**. The **AC → DC** tab shows entered AC input and calculated DC output. **DC → AC** shows entered AC output and the required DC input. Power is entered in kW and efficiency in percent. For example, a 12 kW DC-to-AC point at 96% requires 12.5 kW DC. The last row follows the AC rating. The editor shows the previously saved curve or one row using the saved fixed efficiency. Add a row to enter a lower operating point. **Restore default** keeps only the rated point at 96% for the selected direction in the draft. If the stored fallback differs from 96%, **Restore saved efficiency** returns the selected direction to that value and clears its explicit curve. **Done** closes the editor. Use **Save installation** to apply the draft. The planner interpolates AC and DC power between adjacent samples. Direct solar and battery exchange on one DC bus bypasses both curves.
 

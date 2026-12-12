@@ -15,6 +15,8 @@
 .installation-workspace #wizard fieldset > legend { font-family:Outfit,system-ui,sans-serif; font-size:18px; margin-bottom:20px; }
 .installation-workspace #wizard fieldset > p { grid-column:1/-1; }
 .installation-workspace #wizard fieldset > label { min-width:0; margin:0; }
+.installation-battery-efficiencies { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:16px; }
+.installation-battery-efficiencies > label { min-width:0; margin:0; }
 .installation-workspace #wizard label > input:not([type=checkbox]),.installation-workspace #wizard label > select { width:100%; box-sizing:border-box; }
 .installation-workspace .installation-device-selector { display:grid; gap:8px; margin:20px 0; }
 .installation-workspace #installation-steps { display:flex; gap:6px; list-style:none; padding:0; margin:0 0 24px; }
@@ -33,14 +35,6 @@
 #mcp-details dd { text-align:left; }
 .installation-workspace #status:empty { display:none; }
 .installation-workspace .installation-note { font-size:12px; line-height:1.6; color:var(--oep-muted); }
-.battery-efficiency { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:8px 16px; padding-top:16px; border-top:1px solid var(--oep-line); }
-.battery-efficiency h3,.battery-efficiency p,.battery-efficiency > div { grid-column:1/-1; margin:0; }
-.battery-efficiency > label { margin:0; }
-.battery-efficiency > label small:empty { display:none; }
-.battery-efficiency > label input { max-width:100%; }
-.battery-efficiency > div { display:flex; flex-wrap:wrap; gap:8px; }
-.battery-efficiency > div button { min-height:44px; }
-.battery-efficiency [role=status]:empty { display:none; }
 .installation-workspace #strategy-status:not(:empty) { border-top:1px solid var(--oep-line); padding-top:16px; margin-top:20px; }
 #installation-capacities { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:20px 0; }
 #installation-capacities > div { min-width:0; background:#f5fbff; border-radius:8px; padding:14px 10px; }

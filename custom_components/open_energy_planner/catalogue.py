@@ -487,7 +487,7 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
         for state in states
         if (metadata := catalogue_entity(hass, state, names)) is not None
     ]
-    from .setup_history import setup_histories
+    from .setup_history import setup_history
 
     body = {
         "entities": ordered_entities(hass, entities, suggestions),
@@ -495,7 +495,9 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
         "timezone": hass.config.time_zone,
         "country": hass.config.country,
         "areas": catalogue_areas(hass),
-        **await setup_histories(hass, suggestions, enabled=include_history and hass.is_running),
+        "history": await setup_history(hass, suggestions["terms"])
+        if include_history and hass.is_running
+        else [],
     }
     return body
 
