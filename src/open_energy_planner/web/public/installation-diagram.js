@@ -32,9 +32,11 @@ function ratio(value, scale = 1) {
     return number > 0 && number <= 1 ? number : null;
 }
 
-function diagramStages(value) {
+function diagramStages(value, charge) {
     try {
-        const stages = inverterStages({charge_stages:value("charge_stages"), discharge_stages:value("discharge_stages")});
+        const stages = inverterStages(
+            {charge_stages:value("charge_stages"), discharge_stages:value("discharge_stages")},
+            undefined, {charge});
         return {chargeStages:stages.charge_stages || [], dischargeStages:stages.discharge_stages || []};
     } catch {
         return {chargeStages:null, dischargeStages:null};
@@ -53,21 +55,30 @@ function readRows(kind, container, selector) {
     return rows.map((row, index) => {
         const value = key => readValue(row, key);
         const inverter = kind === "solar" ? sharedSolarStagesRow(row, rows) : row;
-        const stage = key => readValue(inverter, key);
         return {
             kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
             connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
             hybrid: value("hybrid"),
-            ratingWatts: 1000 * Number(value("rating") || (kind === "battery" ? Math.max(value("charge"), value("discharge")) : 0)),
+            standaloneInverter: row.dataset.standaloneInverter,
             chargeLimit: watts(value("charge")),
             dischargeLimit: watts(value("discharge")),
-            efficiency: ratio(stage("efficiency")),
-            ...diagramStages(stage),
+            ...readInverterConversion(value, inverter, kind === "battery"),
             charge: ratio(value("charge_efficiency_percent"), 100),
             discharge: ratio(value("discharge_efficiency_percent"), 100),
             entity: value(kind === "solar" ? "entity_id" : "energy_entity"),
         };
     });
+}
+
+/** Read the converter controls and their implicit rating fallback separately from the device. */
+function readInverterConversion(value, inverter, battery) {
+    const stage = key => readValue(inverter, key);
+    const fallbackRating = battery ? Math.max(value("charge"), value("discharge")) : 0;
+    return {
+        ratingWatts: 1000 * Number(value("rating") || fallbackRating),
+        efficiency: ratio(stage("efficiency")),
+        ...diagramStages(stage, battery || value("hybrid")),
+    };
 }
 
 /** Match the converter settings that Setup compares for solar sources that share an ID. */
@@ -132,15 +143,17 @@ function addBatteries(converters, batteries, installation) {
 }
 
 /** Build topology from current controls and use saved configuration for meter boundaries and DC factors. */
-function collectTopology(config) {
+function collectTopology(config, names) {
     const solar = readRows("solar", "solar-rows", "installation-solar");
     const batteries = readRows("battery", "battery-rows", "installation-battery");
     const converters = solarConverters(solar, config.solar?.sources || []);
     const {standalone, unresolved} = addBatteries(converters, batteries, config.installation);
+    const branches = [...converters, ...standalone].map(([id, converter]) =>
+        ({...converter, displayName: names.get(converter.standaloneInverter ?? id)}));
     const gridImport = watts(document.getElementById("import").value);
     const gridExport = document.getElementById("allow-feed-in").checked
         ? watts(document.getElementById("export").value) : 0;
-    return {solar, converters: [...converters.values(), ...standalone.values()], unresolved, gridImport, gridExport};
+    return {solar, converters: branches, unresolved, gridImport, gridExport};
 }
 
 /** Create a labelled OEP device card and make it navigable when a settings callback exists. */
@@ -263,10 +276,10 @@ function converterAcEdges(converter, bidirectional) {
 function converterBranch(converter, navigate) {
     const bidirectional = converter.batteries.length > 0;
     const ac = converterAcEdges(converter, bidirectional);
-    const identity = converter.connection && !/^solar_[0-9a-f]{24,}$/.test(converter.connection)
-        ? converter.connection : bidirectional ? "Battery inverter" : "Solar inverter";
+    const identity = converter.sources[0] ? converter.sources[0].name + " inverter"
+        : bidirectional ? "Battery inverter" : "Solar inverter";
     const detail = converter.hybrid ? "Hybrid inverter: DC bus" : bidirectional ? "Battery inverter: DC bus" : "Solar inverter";
-    const node = diagramNode("inverter", identity, detail);
+    const node = diagramNode("inverter", converter.displayName || identity, detail);
     node.classList.add("installation-diagram-converter");
     const branch = element("div", "installation-diagram-branch", ac, node);
     const batteryEdges = [];
@@ -294,15 +307,26 @@ function wire(svg, path, direction) {
 /** Overlay a trace on the same geometry without replacing the solid stroke or its arrow. */
 function bindRouteWire(svg, node, line, bus, points) {
     line.classList.toggle("is-flowing", node.classList.contains("is-flowing"));
-    const trace = wire(svg, line.getAttribute("d"), false);
+    const path = line.getAttribute("d");
+    const track = wire(svg, path, false);
+    track.classList.add("installation-diagram-flow-track");
+    line.before(track);
+    const trace = wire(svg, path, false);
     trace.classList.add("installation-diagram-flow-wire");
     trace.classList.toggle("is-return", node.classList.contains("is-return"));
-    routeWires.set(node, {line, trace, bus, points});
+    routeWires.set(node, {line, track, trace, bus, points});
 }
 
 /** Write board-relative pixel coordinates as one continuous SVG path. */
 function tracePath(points) {
     return points.map(([x, y], index) => (index ? "L" : "M") + x + "," + y).join(" ");
+}
+
+/** Give each animated pulse a continuous contrasting track along the same route. */
+function setTracePath({track, trace}, points) {
+    const path = tracePath(points);
+    track.setAttribute("d", path);
+    trace.setAttribute("d", path);
 }
 
 /** Advance to the first bend two orthogonal paths share, even inside a longer span. */
@@ -329,7 +353,7 @@ function trimCommonApproach(routes) {
             else path[0] = bend;
         }
     }
-    paths.forEach((path, index) => routes[index].trace.setAttribute("d", tracePath(path)));
+    paths.forEach((path, index) => setTracePath(routes[index], path));
 }
 
 /** Refresh the overlay geometry and remove the common approach of two flowing ports on one bus. */
@@ -338,7 +362,7 @@ function updateBusTraces(board) {
     for (const edge of board.querySelectorAll(".installation-diagram-edge")) {
         const route = routeWires.get(edge);
         if (!route?.points) continue;
-        route.trace.setAttribute("d", tracePath(route.points));
+        setTracePath(route, route.points);
         if (!edge.classList.contains("is-flowing")) continue;
         if (!active.has(route.bus)) active.set(route.bus, []);
         active.get(route.bus).push(route);
@@ -362,7 +386,7 @@ function solarWire(svg, {boardWidth, bounds, grid, maximumBottom, singleSource, 
         // Keep the wrapped AC route clear of the DC exit lane and side rails.
         const entry = start.bottom === maximumBottom
             ? `M${start.center},${start.bottom} V${junction}`
-            : `M${start.center},${start.bottom} V${start.bottom + 18} H3 V${junction}`;
+            : `M${start.center},${start.bottom} V${start.bottom + 22} H3 V${junction}`;
         path = `${entry} H${destination.center} V${destination.top - 1}`;
     } else {
         const gutter = dcRailInset + index * dcSpacing;
@@ -549,6 +573,15 @@ function drawWires(board, svg, grid, branches, sources) {
     updateBusTraces(board);
 }
 
+/** Keep the forecast assumption on the source card, outside the measured AC route. */
+function solarForecastConversion(inverter) {
+    const stages = inverter.dischargeStages;
+    if (!stages) return "Forecast DC → AC: unavailable";
+    if (stages.length > 1) return "Forecast DC → AC curve";
+    const efficiency = stages[0]?.efficiency ?? inverter.efficiency;
+    return `Forecast DC → AC: ${efficiency === null ? "unavailable" : percentage(efficiency * 100)}`;
+}
+
 /** Connect each source card to its physical AC or hybrid DC destination. */
 function solarConnections(topology, branches, grid, navigate) {
     return topology.solar.map(source => {
@@ -561,6 +594,11 @@ function solarConnections(topology, branches, grid, navigate) {
         const node = deviceCard(source,
             `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
         const connectedToDc = solarStartsOnDc(source, inverter);
+        if (!connectedToDc) {
+            const label = node.querySelector(".installation-diagram-label");
+            if (inverter.displayName) label.append(element("small", "", inverter.displayName));
+            label.append(element("small", "", solarForecastConversion(inverter)));
+        }
         node.dataset.connection = connectedToDc ? "dc" : "ac";
         return {node, target: connectedToDc ? branches.get(inverter).node : grid};
     });
@@ -582,13 +620,13 @@ export class InstallationDiagram {
         this.visibilityObserver.observe(board);
     }
 
-    /** Rebuild the diagram from current controls and the supplied saved configuration. */
-    render(config) {
+    /** Rebuild the diagram from current controls, including presentation drafts. */
+    render(config, names = new Map(Object.entries(config.inverter_names?.names || {}))) {
         if (this.container.hidden) return;
         const board = this.container.querySelector(".installation-diagram-board");
         const active = document.activeElement;
         const focusedDevice = board.contains(active) ? active.dataset.diagramDevice : undefined;
-        const topology = collectTopology(config);
+        const topology = collectTopology(config, names);
         const svg = document.createElementNS(svgNamespace, "svg");
         svg.setAttribute("aria-hidden", "true");
         const grid = diagramNode("home", "Home and grid", "Shared AC bus");

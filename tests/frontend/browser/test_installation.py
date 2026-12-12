@@ -18,6 +18,7 @@ from tests.frontend.browser.helpers import (
     installation_area,
     physical_plan,
     read_settings,
+    set_solar_inverter_id,
     wait_for_product_reads,
 )
 
@@ -172,7 +173,7 @@ def _configure_summary_capacities(page, url, battery_count, shared_converter):
     solar.get_by_label("Panel capacity (kWp)", exact=True).fill("16.5")
     solar.get_by_label("Inverter AC rating (kW)", exact=True).fill("6")
     if shared_converter:
-        solar.get_by_label("Inverter ID", exact=True).fill("summary-converter")
+        set_solar_inverter_id(solar, "summary-converter")
         solar.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Continue", exact=True).click()
     ratings = [("6", "8", "6", "10"), ("4", "2", "4", "25")]
@@ -906,7 +907,7 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
         page.locator("#installation-solar").select_option(str(index))
         source = page.locator("#solar-rows > fieldset").nth(index)
         source.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
-        source.get_by_label("Inverter ID", exact=True).fill(f"converter{index}")
+        set_solar_inverter_id(source, f"converter{index}")
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if index == 0:
             source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
@@ -924,6 +925,11 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
     page.clock.fast_forward(31000)
     expect(connection.locator("option:checked")).to_contain_text("South extension")
     expect(connection).to_have_value("converter0")
+    solar_connection = page.locator("#solar-rows > fieldset").first.locator(
+        "[data-inverter-connection]"
+    )
+    expect(solar_connection.locator("option:checked")).to_contain_text("South extension")
+    expect(solar_connection).to_have_value("converter0")
     assert connection.locator("option").evaluate_all(
         "options => options.map(option => option.value)"
     ) == [
@@ -1387,7 +1393,7 @@ def _finish_hybrid_wizard(page, url, wear_rate):
         item = page.locator("#solar-rows > fieldset").nth(index)
         expect(item.get_by_label("Production energy sensor", exact=True)).to_be_disabled()
         item.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
-        item.get_by_label("Inverter ID", exact=True).fill(name)
+        set_solar_inverter_id(item, name)
         item.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if hybrid:
             item.get_by_label("Hybrid inverter with battery connection", exact=True).check()
@@ -2035,7 +2041,9 @@ def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page, exp
     for index in range(4):
         page.locator("#installation-solar").select_option(str(index))
         source = page.locator("#solar-rows > fieldset").nth(index)
-        expect(source.get_by_label("Inverter ID", exact=True)).to_be_visible()
+        expect(
+            source.get_by_role("combobox", name="Connected inverter", exact=True)
+        ).to_be_visible()
         source.get_by_label("Panel capacity (kWp)", exact=True).fill(str(index + 1))
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
     page.locator("#installation-solar").select_option("0")
@@ -2713,6 +2721,7 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     target = diagram.get_by_role("combobox", name="Destination", exact=True)
     watts = diagram.get_by_role("spinbutton", name="Source power (W)")
     traces = diagram.locator(".is-flowing + .installation-diagram-flow-wire")
+    tracks = diagram.locator(".installation-diagram-flow-track:has(+ .is-flowing)")
     active_lines = diagram.locator("svg .is-active")
     board = diagram.locator(".installation-diagram-board")
 
@@ -2725,7 +2734,7 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
 
     watts.fill("1000")
     board.scroll_into_view_if_needed()
-    expect(traces).to_have_count(2)
+    _assert_contrasting_flow_tracks(tracks, traces)
     slow = _trace_animation_durations(traces)
     assert slow[0] == slow[1] > 0
     for trace in traces.all():
@@ -2759,9 +2768,7 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     source.select_option("solar-0")
     target.select_option("battery-1")
     board.scroll_into_view_if_needed()
-    solar_trace = diagram.locator(".installation-diagram-solar-wire.is-flowing + path")
-    expect(solar_trace).to_have_css("animation-name", "installation-wire-flow")
-    expect(solar_trace).to_have_css("animation-direction", "normal")
+    _assert_solar_trace_animates(diagram)
 
     source.select_option("battery-0")
     target.select_option("battery-1")
@@ -2769,6 +2776,26 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     source.select_option(label="No route selected")
     expect(active_lines).to_have_count(0)
     expect(traces).to_have_count(0)
+
+
+def _assert_contrasting_flow_tracks(tracks, traces):
+    """Keep the continuous contrast track under both powered segments."""
+    expect(traces).to_have_count(2)
+    expect(tracks).to_have_count(2)
+    for track, trace in zip(tracks.all(), traces.all(), strict=True):
+        expect(track).to_have_css("stroke-width", "2px")
+        expect(track).to_have_attribute("d", trace.get_attribute("d"))
+
+
+def _assert_solar_trace_animates(diagram):
+    """Keep the original solar line animated with the same contrast treatment."""
+    trace = diagram.locator(".installation-diagram-solar-wire.is-flowing + path")
+    track = diagram.locator(
+        ".installation-diagram-flow-track:has(+ .installation-diagram-solar-wire.is-flowing)"
+    )
+    expect(trace).to_have_css("animation-name", "installation-wire-flow")
+    expect(trace).to_have_css("animation-direction", "normal")
+    expect(track).to_have_attribute("d", trace.get_attribute("d"))
 
 
 def _assert_traces_join_at_battery_bus(page):
@@ -2863,8 +2890,8 @@ def _open_shared_conversion_from_battery(page):
     battery = page.locator("#battery-rows > fieldset").first
     expect(battery.get_by_label("Solar connection", exact=True)).to_have_value("summary-converter")
     expect(battery.get_by_label("Own inverter AC rating (kW)", exact=True)).to_be_hidden()
-    expect(battery.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_hidden()
-    battery.get_by_role("button", name="Edit shared conversion stages", exact=True).click()
+    expect(battery.locator(".battery-inverter-settings > [data-inverter-stages]")).to_be_hidden()
+    battery.get_by_role("button", name="Edit conversion stages", exact=True).click()
     return page.get_by_role("dialog", name="AC/DC conversion stages")
 
 
@@ -2875,7 +2902,7 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     solar = _edit_diagram_solar_inverter(page)
     settings = solar.locator(".solar-inverter-settings")
     expect(settings.get_by_role("heading", name="Shared inverter settings")).to_be_visible()
-    expect(settings.get_by_label("Inverter ID", exact=True)).to_be_visible()
+    expect(settings.get_by_role("combobox", name="Connected inverter", exact=True)).to_be_visible()
     evidence = Path("results/ci/power-editors")
     evidence.mkdir(parents=True, exist_ok=True)
     settings.evaluate("element => element.scrollIntoView({block: 'end'})")
@@ -3040,8 +3067,7 @@ def _edit_diagram_solar_inverter(page):
     """Open the solar converter settings and return the source editor."""
     installation_area(page, 1, edit=True)
     solar = page.locator("#solar-rows > fieldset").first
-    inverter_id = solar.get_by_label("Inverter ID", exact=True)
-    expect(inverter_id).to_be_visible()
+    expect(solar.get_by_role("combobox", name="Connected inverter", exact=True)).to_be_visible()
     return solar
 
 
@@ -3051,8 +3077,7 @@ def test_installation_diagram_resolves_normalized_draft_converter_links(app_page
     page, url = app_page
     _configure_summary_capacities(page, url, 2, shared_converter=True)
     solar = _edit_diagram_solar_inverter(page)
-    inverter_id = solar.get_by_label("Inverter ID", exact=True)
-    inverter_id.fill("renamed-hybrid" if renamed else "  summary-converter  ")
+    set_solar_inverter_id(solar, "renamed-hybrid" if renamed else "  summary-converter  ")
     _view_cross_area_diagram_draft(page)
     panel = page.get_by_role("tabpanel", name="Installation diagram")
     expect(panel.locator(".installation-diagram-battery")).to_have_count(0 if renamed else 2)
@@ -3074,7 +3099,7 @@ def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(
     saved_id = read_settings(page, url)["installation"]["batteries"][0]["inverter_id"]
     solar = _edit_diagram_solar_inverter(page)
     solar.get_by_label("Hybrid inverter with battery connection", exact=True).check()
-    solar.get_by_label("Inverter ID", exact=True).fill(saved_id)
+    set_solar_inverter_id(solar, saved_id)
     _view_cross_area_diagram_draft(page)
     panel = page.get_by_role("tabpanel", name="Installation diagram")
     branches = panel.locator(".installation-diagram-branch")
@@ -3167,9 +3192,7 @@ def _configure_shared_solar_inverter(page, index, converter_id, hybrid, rating):
     """Edit a solar converter through its own first-run wizard controls."""
     page.locator("#installation-solar").select_option(str(index))
     editor = page.locator("#solar-rows > fieldset").nth(index)
-    converter = editor.get_by_label("Inverter ID", exact=True)
-    expect(converter).to_be_visible()
-    converter.fill(converter_id)
+    set_solar_inverter_id(editor, converter_id)
     editor.get_by_label("Hybrid inverter with battery connection", exact=True).set_checked(hybrid)
     editor.get_by_label("Inverter AC rating (kW)", exact=True).fill(rating)
 
@@ -3246,6 +3269,17 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
     power.fill("4000")
     expect(power).to_have_value("3000")
     expect(panel.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
+    forecast_assumption = panel.locator('[data-connection="ac"]').get_by_text(
+        "Forecast DC → AC: 96.0%", exact=True
+    )
+    expect(forecast_assumption).to_be_visible()
+    assert ac.evaluate(
+        """path => {
+            const first = path.getPointAtLength(0);
+            const approach = path.getPointAtLength(22);
+            return Math.abs(first.x - approach.x) < 0.25 && approach.y - first.y > 21;
+        }"""
+    )
     expect(panel.locator(".installation-diagram-direction-wire.is-active")).to_have_count(0)
     if hybrid_first:
         trace = panel.locator(".installation-diagram-solar-wire.is-flowing + path")

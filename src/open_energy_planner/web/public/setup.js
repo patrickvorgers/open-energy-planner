@@ -1,4 +1,5 @@
-import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, sharedSolarStagesRow} from "./installation-power-stages.js";
+import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
+import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
@@ -15,6 +16,7 @@ const MAX_PANEL_NAME_LENGTH = 200;
 const DEFAULT_CALIBRATION_INTERVAL_DAYS = 14;
 const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
 const PAIRING_STATUS_TIMEOUT_MILLISECONDS = 5000;
+const MAX_INVERTER_ID_LENGTH = 128;
 let token = "", ingressSession = false,
     config,
     step = 0,
@@ -28,6 +30,7 @@ let strategyRequestVersion = 0;
 let strategyPendingRequest = null;
 let configurationGeneration = 0;
 let pendingSolarSources = [];
+let inverterNames = new Map();
 /** Capture only persisted installation fields, including values hidden by display formatting. */
 function installationControlValues(controls) {
     return [...controls]
@@ -54,9 +57,23 @@ function solarImportValues(source) {
     return [source.entity_id, imports];
 }
 
+/** Resolve user-facing names independently from the electrical identity. */
+function inverterName(id, fallback = id) {
+    return inverterNames.get(id) || fallback;
+}
+
+/** Publish a staged presentation change through the usual Installation SaveBar. */
+function renameInverter(id, name) {
+    inverterNames.set(id, name);
+    refreshSolarInverterChoices();
+    refreshHybridConnections();
+    $("wizard").dispatchEvent(new Event("input", {bubbles:true}));
+}
+
 const installationValues = () => [
     installationControlValues($("wizard").elements),
     solarRows.map(editor => solarImportValues(editor.old)),
+    [...inverterNames].sort(([a],[b]) => a.localeCompare(b)),
 ];
 /** Imported Energy members need confirmation even when their prefilled controls have not changed. */
 const installationDirty = () => installationReady && (pendingSolarSources.length > 0 || JSON.stringify(installationValues()) !== installationBaseline);
@@ -66,7 +83,7 @@ const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", sav
     ...(hasEditedStrategy() ? [["strategy", strategyValues()]] : []),
     ...(priceSettings.dirty ? [["price-sources", priceSettings.values]] : []),
 ]});
-const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); });
+const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames);
 $("allow-feed-in").addEventListener("change", () => {
     const limit = $("export");
     if ($("allow-feed-in").checked) limit.value = limit.dataset.previousLimit || "";
@@ -89,8 +106,6 @@ const help = {
         "Total panel nameplate capacity in kWp. Ten 400 W panels are 4 kWp.",
     orientation:
         "Choose the main panel direction. East-west means panels split across those directions.",
-    inverter_id:
-        "A stable name for this converter. Reuse it only for sources on the same physical inverter.",
     rating: "Maximum AC power in kW from the inverter specification. A hybrid shares this limit between solar and battery.",
     efficiency:
         "Conversion efficiency as a fraction: 0.96 means 96.0%. Retain the default unless you know a better value.",
@@ -100,7 +115,7 @@ const help = {
     learning_start:
         "Optional. Choose a date after replacing panels, changing the meter or another fundamental installation change. Uses midnight in Home Assistant time. Older history is kept but does not train or validate this source.",
     curtailment_entity_id:
-        "Optional actual feedback. On, true or 1 means curtailed. Off, false or 0 means not curtailed. Without a sensor, and before its first valid reading, production is assumed not curtailed. After that reading, unknown feedback is excluded from learning and accuracy checks. A proposed command is not actual feedback.",
+        "Optional. Use a Home Assistant binary sensor that reports actual curtailment. OEP excludes curtailed periods from forecast training and accuracy checks.",
     soc_entity:
         "Battery state of charge in percent. Managed read-only in Home Assistant Energy.",
     power_entity:
@@ -327,14 +342,15 @@ function addSolarInverterFields(node, inverterId, inverter) {
     settings.className = "solar-inverter-settings";
     const heading = document.createElement("h3");
     heading.textContent = "Shared inverter settings";
-    settings.append(heading);
-    const id = field(
-        settings,
-        "Inverter ID",
-        "inverter_id",
-        inverterId || identity("solar"),
-        { required: true },
-    );
+    const link = document.createElement("div");
+    link.className = "inverter-connection-fields";
+    settings.append(heading, link);
+    const connection = inverterConnectionSelect(link);
+    const id = document.createElement("input");
+    id.type = "hidden";
+    id.dataset.key = "inverter_id";
+    id.value = inverterId || identity("solar");
+    settings.append(id);
     const rating = field(
         settings,
         "Inverter AC rating (kW)",
@@ -355,8 +371,16 @@ function addSolarInverterFields(node, inverterId, inverter) {
         const owner = sharedSolarStagesRow(node, solarRows.map(item => item.node));
         openLinkedPowerStages(owner.querySelector("[data-inverter-stages]"), launcher);
     };
-    settings.append(launcher);
+    const stages = document.createElement("div");
+    stages.className = "installation-inverter-action";
+    const stageLabel = document.createElement("strong");
+    stageLabel.textContent = "Conversion stages";
+    stages.append(stageLabel, launcher);
+    settings.append(stages);
+    inverterRenameButton(link, () => connection.selectedOptions[0]?.textContent || "",
+        label => renameInverter(id.value.trim(), label));
     node.append(settings);
+    connection.addEventListener("change", () => selectSolarInverter(node, connection.value));
     node.dataset.originalInverterId = id.value;
     node.dataset.curveInverterId = id.value;
     /** Adopt the saved template for a clean row joining another existing inverter. */
@@ -373,6 +397,39 @@ function addSolarInverterFields(node, inverterId, inverter) {
     hybrid.addEventListener("change", syncConnection);
     syncSolarInverterEditors();
     return settings;
+}
+
+/** Bind a PV source to an existing inverter using its type and rating, or start a new one. */
+function selectSolarInverter(node, id) {
+    const rows = solarRows.map(editor => editor.node);
+    const fieldFor = (row, key) => row.querySelector(`[data-key="${key}"]`);
+    const source = rows.find(row => fieldFor(row, "inverter_id").value.trim() === id);
+    const rating = fieldFor(node, "rating");
+    if (source && source !== node) {
+        rating.value = fieldFor(source, "rating").value;
+        fieldFor(node, "hybrid").checked = fieldFor(source, "hybrid").checked;
+    }
+    const identityField = fieldFor(node, "inverter_id");
+    identityField.value = id || identity("solar");
+    identityField.dispatchEvent(new Event("input", {bubbles:true}));
+    rating.dispatchEvent(new Event("input", {bubbles:true}));
+}
+
+/** Keep compatible source rows selectable by inverter name while using IDs for the link. */
+function refreshSolarInverterChoices() {
+    const rows = solarRows.map(editor => editor.node);
+    const choices = new Map();
+    for (const row of rows) {
+        const id = row.querySelector('[data-key="inverter_id"]').value.trim();
+        const entity = row.querySelector('[data-key="entity_id"]').value;
+        if (id && !choices.has(id)) choices.set(id, inverterName(id, `${solarName(entity)} inverter`));
+    }
+    for (const row of rows) {
+        const picker = row.querySelector("[data-inverter-connection]");
+        picker.replaceChildren();
+        appendOptions(picker, [...choices, ["", "Use a separate inverter"]]);
+        picker.value = row.querySelector('[data-key="inverter_id"]').value.trim();
+    }
 }
 
 /** Replace a clean private template when its PV joins a persisted inverter group. */
@@ -403,11 +460,13 @@ function syncSolarInverterEditors() {
     const rows = solarRows.map(({node}) => node);
     for (const row of rows) {
         const stages = row.querySelector("[data-inverter-stages]");
+        setInverterChargeAvailable(stages, row.querySelector('[data-key="hybrid"]').checked);
         stages.hidden = sharedSolarStagesRow(row, rows) !== row;
         for (const control of stages.querySelectorAll(".installation-stage-summary,.installation-stage-launch")) {
             control.hidden = true;
         }
     }
+    refreshSolarInverterChoices();
 }
 
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
@@ -531,7 +590,6 @@ function addBatteryCalibration(node, old) {
     windowNote.className = "installation-note";
     windowNote.textContent = "Planning starts 24 hours before the target. Each calculation looks 24 hours ahead.";
     node.append(calibrationFields, windowNote);
-    toggle.closest("label").classList.add("calibration-toggle");
     const showCalibration = () => {
         if (!toggle.checked) {
             for (const input of calibrationFields.querySelectorAll("input")) {
@@ -605,15 +663,18 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         .map((item) => values(item.node))
         .filter((i) => i.hybrid)
         .map((source) => [source.inverter_id, solarName(source.entity_id)]);
-    field(
-        settings,
+    const link = document.createElement("div");
+    link.className = "inverter-connection-fields";
+    settings.append(link);
+    const connection = field(
+        link,
         "Solar connection",
         "connection",
         own.hybrid ? inverterId : "standalone",
         {
             choices: [
                 ["standalone", "Own inverter"],
-                ...new Map(hybrids).entries(),
+                ...new Map(hybrids.map(([id, name]) => [id, inverterName(id, name)])).entries(),
             ],
         },
     );
@@ -624,13 +685,13 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
+    addBatteryInverterRename(link, connection, batteryRows.at(-1).old, node.dataset.standaloneInverter);
     addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],
         readLimit:() => watts(rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
             control.valueAsNumber || 0)) || NaN, own.ac_limit_w),
     });
     const shared = addSharedBatteryEditor(settings);
-    const connection = node.querySelector('[data-key="connection"]');
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
     shared.onclick = () => {
         const rows = solarRows.map(({node}) => node);
@@ -646,6 +707,34 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     syncBatteryConverterStages(node, connection);
 }
 
+/** Allocate a dedicated ID that stays stable while the installation draft is open. */
+function standaloneBatteryInverter(battery, inverter) {
+    if (battery.inverter_id && !inverter.hybrid) return battery.inverter_id;
+    const occupied = new Set([
+        ...(config.installation?.inverters || []).map(saved => saved.inverter_id),
+        ...(config.solar?.inverters || []).map(saved => saved.inverter_id),
+        ...batteryRows.map(({node}) => node.dataset.standaloneInverter),
+    ]);
+    const base = `inv_${battery.device_id}`;
+    let id = base.slice(0, MAX_INVERTER_ID_LENGTH);
+    for (let suffix = 2; occupied.has(id); suffix++) {
+        const ending = `-${suffix}`;
+        id = base.slice(0, MAX_INVERTER_ID_LENGTH - ending.length) + ending;
+    }
+    return id;
+}
+
+/** Rename the dedicated inverter or the exact hybrid selected by this battery. */
+function addBatteryInverterRename(settings, connection, battery, standalone) {
+    const selected = () => connection.value === "standalone" ? standalone : connection.value;
+    const display = () => {
+        if (connection.value !== "standalone") return connection.selectedOptions[0]?.textContent || "";
+        const meter = config.catalogue.data.entities.find(entity => entity.entity_id === battery.energy_entity);
+        return inverterName(standalone, `${sourceName(meter, "Battery")} inverter`);
+    };
+    inverterRenameButton(settings, display, label => renameInverter(selected(), label));
+}
+
 /** Show where the linked battery gets its conversion settings. */
 function addSharedBatteryEditor(node) {
     const panel = document.createElement("section");
@@ -656,8 +745,10 @@ function addSharedBatteryEditor(node) {
     const note = document.createElement("p");
     note.className = "installation-note";
     note.textContent = "Shared by the connected PV and batteries. These stages apply only when a route crosses between AC and DC.";
-    const button = sharedStageButton("Edit shared conversion stages");
-    panel.append(title, button, note);
+    const button = sharedStageButton("Edit conversion stages");
+    const description = document.createElement("div");
+    description.append(title, note);
+    panel.append(description, button);
     node.append(panel);
     return button;
 }
@@ -691,6 +782,7 @@ function addBattery(old = {}) {
             (i) => i.inverter_id === old.inverter_id,
         ) || {};
     const node = row("battery-rows", batteryRows, "Battery", old);
+    node.dataset.standaloneInverter = standaloneBatteryInverter(old, own);
     addBatteryReadings(node, old);
     const limits = addBatteryPowerControls(node, old);
     addBatteryEfficiencies(node, old);
@@ -708,7 +800,6 @@ function addBattery(old = {}) {
     );
     field(node, "Restore minimum reserve immediately", "recover_reserve", old.recover_reserve ?? false,
           { type: "checkbox" });
-    addBatteryCalibration(node, old);
     field(
         node,
         "Cost per kWh (optional)",
@@ -716,6 +807,7 @@ function addBattery(old = {}) {
         old.wear_cost_per_kwh ?? 0,
         { type: "number", required: true },
     );
+    addBatteryCalibration(node, old);
 }
 /** Name a converter by its detected solar source while preserving its stable internal reference. */
 function solarName(entity) {
@@ -787,12 +879,13 @@ function solarDefinition({node, old}, inverters) {
     requireResolvedCurveDraft(node, owner, draft.inverter_id);
     const saved = config.solar?.inverters.find(inverter => inverter.inverter_id === owner.dataset.curveInverterId);
     const conversion = owner === node ? draft : values(owner);
+    const rating = watts(draft.rating, saved?.ac_limit_w);
     registerConverter(inverters, {
         inverter_id: draft.inverter_id,
-        ac_limit_w: watts(draft.rating, saved?.ac_limit_w),
+        ac_limit_w: rating,
         efficiency: conversion.efficiency,
         hybrid: draft.hybrid,
-        ...inverterStages(conversion, saved),
+        ...inverterStages(conversion, saved, {charge:draft.hybrid, rating}),
     });
     return {
         ...old,
@@ -822,7 +915,7 @@ function requireResolvedCurveDraft(node, owner, id) {
 }
 
 /** Reuse the chosen hybrid converter or register a standalone battery inverter. */
-function batteryConverter(draft, old, inverters) {
+function batteryConverter(draft, old, inverters, standaloneInverter) {
     if (draft.connection !== "standalone") {
         const converter = inverters.get(draft.connection);
         if (!converter?.hybrid) throw new Error("Choose a connected solar inverter or Own inverter.");
@@ -830,7 +923,7 @@ function batteryConverter(draft, old, inverters) {
     }
     const saved = config.installation?.inverters.find(inverter => inverter.inverter_id === old.inverter_id);
     const converter = {
-        inverter_id: old.inverter_id && !saved?.hybrid ? old.inverter_id : `inv_${old.device_id}`,
+        inverter_id: standaloneInverter,
         ac_limit_w: watts(draft.rating || Math.max(draft.charge, draft.discharge), saved?.ac_limit_w),
         efficiency: draft.efficiency,
         hybrid: false,
@@ -877,12 +970,16 @@ function definitions() {
     const used = new Map();
     const batteries = batteryRows.map(({node, old}) => {
         const draft = values(node);
-        const converter = batteryConverter(draft, old, inverters);
+        const converter = batteryConverter(draft, old, inverters, node.dataset.standaloneInverter);
         used.set(converter.inverter_id, converter);
         return batteryDefinition(draft, old, converter);
     });
     const terms = config.catalogue.data.suggestions.terms;
     return {
+        inverter_names: {
+            names: Object.fromEntries([...inverterNames].filter(([id]) => inverters.has(id) || used.has(id))),
+            expected_version: config.inverter_names.version,
+        },
         installation: {
             grid_power_entity: $("grid").value.trim(),
             additional_grid_power_entities: (config.catalogue.data.suggestions.grid_power_entities || []).slice(1),
@@ -917,7 +1014,7 @@ function refreshHybridConnections() {
     const hybrids = solarRows.map(({node}) => values(node)).filter(source => source.hybrid);
     const choices = ["standalone", ...new Set(hybrids.map(source => source.inverter_id))].map(id => [
         id,
-        id === "standalone" ? "Own inverter" : solarName(hybrids.find(source => source.inverter_id === id).entity_id),
+        id === "standalone" ? "Own inverter" : inverterName(id, solarName(hybrids.find(source => source.inverter_id === id).entity_id)),
     ]);
     for (const {node} of batteryRows) {
         const select = node.querySelector('[data-key="connection"]');
@@ -1065,6 +1162,7 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.annual_estimate = state.annual_estimate;
     refreshEditorOwnership(state.panel_settings, panelsChanged);
     refreshOptionNames(state.catalogue.data.entities);
+    refreshSolarInverterChoices();
     refreshSourceLabels(state.catalogue.data.entities);
     layout.refreshNames(config);
 }
@@ -1081,7 +1179,7 @@ function refreshOptionNames(entities) {
     for (const select of document.querySelectorAll("#wizard select[data-key]")) {
         for (const option of select.options) {
             const converter = select.dataset.key === "connection" && hybrids.find(source => source.inverter_id === option.value);
-            if (converter) { option.textContent = solarName(converter.entity_id); continue; }
+            if (converter) { option.textContent = inverterName(option.value, solarName(converter.entity_id)); continue; }
             const metadata = entities.find(row => row.entity_id === option.value);
             const batteryMeter = select.closest("#battery-rows")
                 && ["energy_entity", "charge_energy_entity"].includes(select.dataset.key);
@@ -1196,6 +1294,7 @@ async function load(refresh = false, discard = false, signal) {
     if (nextConfig.mode !== "home_assistant")
         throw new Error("Installation setup requires Home Assistant mode.");
     config = nextConfig;
+    inverterNames = new Map(Object.entries(config.inverter_names?.names || {}));
     installationReady = false;
     await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
@@ -1452,6 +1551,8 @@ $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
     config.demand = result.demand;
+    config.inverter_names = result.inverter_names;
+    inverterNames = new Map(Object.entries(result.inverter_names?.names || {}));
     config.solar = result.solar;
     config.installation = result.installation;
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;

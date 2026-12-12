@@ -3,6 +3,7 @@
 const DEFAULT_INVERTER_EFFICIENCY = 0.96;
 const MAX_POINTS = 12;
 const stagePanels = new WeakMap();
+const chargeStageAvailability = new WeakMap();
 const solarInverterOwners = new WeakMap();
 let nextEditorId = 0;
 
@@ -287,7 +288,10 @@ function stageDirection(section, records, options) {
     reset.onclick = () => resetTo(DEFAULT_INVERTER_EFFICIENCY);
     if (inverter) addSavedEfficiencyReset(actions, fallback, resetTo);
     owner.append(storage);
-    panel.append(status, table, error, actions);
+    const fields = element("fieldset");
+    fields.className = "installation-stage-fields";
+    fields.append(status, table, error, actions);
+    panel.append(fields);
     section.append(panel);
     sync();
     return panel;
@@ -335,7 +339,8 @@ function stageTabs(section, entries, identity) {
         button.onkeydown = event => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
             event.preventDefault();
-            const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : 1 - index;
+            const first = buttons[0].hidden ? 1 : 0;
+            const next = event.key === "Home" ? first : event.key === "End" ? 1 : Math.max(first, 1 - index);
             select(next);
             buttons[next].focus();
         };
@@ -344,6 +349,16 @@ function stageTabs(section, entries, identity) {
     });
     section.querySelector("h3").after(tabs);
     select(0);
+    return enabled => {
+        buttons[0].hidden = !enabled;
+        entries[0].panel.querySelector("fieldset").disabled = !enabled;
+        if (!enabled) select(1);
+    };
+}
+
+/** Only solar inverters that share a DC bus with a battery can import AC power. */
+export function setInverterChargeAvailable(section, enabled) {
+    chargeStageAvailability.get(section)(enabled);
 }
 
 /** Show an invalid field's direction before native installation form validation focuses it. */
@@ -379,7 +394,8 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit,
     ].map(([direction, label]) => ({
         label, panel:stageDirection(dialog, records, {owner:section, inverter, direction, limitControls, readLimit, signal}),
     }));
-    stageTabs(dialog, entries, identity);
+    const setChargeAvailable = stageTabs(dialog, entries, identity);
+    if (inverter) chargeStageAvailability.set(section, setChargeAvailable);
     const done = stageButton("Done");
     done.onclick = () => dialog.close();
     const footer = element("div");
@@ -447,16 +463,24 @@ function powerPairs(text) {
     return text.split(/\r?\n/).filter(line => line.trim()).map(readPair);
 }
 
-/** Convert the draft for the appropriate contract, retaining optional fields only when configured. */
-export function inverterStages(draft, saved) {
-    return Object.fromEntries(["charge_stages", "discharge_stages"].flatMap(key => {
-        const points = powerPairs(draft[key] || "").map(([power_w, percent], index) => {
-            const previous = saved?.[key]?.[index];
-            return previous?.power_w === power_w && stagePercent(previous.efficiency) === percent
-                ? previous : {power_w, efficiency: percent / 100};
-        });
-        return points.length ? [[key, points]] : [];
-    }));
+/** Keep exact coefficients for unchanged points instead of round-tripping editor percentages. */
+function inverterStageRecords(text, saved) {
+    return powerPairs(text || "").map(([power_w, percent], index) => {
+        const previous = saved?.[index];
+        return previous?.power_w === power_w && stagePercent(previous.efficiency) === percent
+            ? previous : {power_w, efficiency: percent / 100};
+    });
+}
+
+/** Serialize the active curves and keep an older unused charge curve at its original rating. */
+export function inverterStages(draft, saved, {charge = true, rating} = {}) {
+    const fromAc = charge ? inverterStageRecords(draft.charge_stages, saved?.charge_stages)
+        : saved?.ac_limit_w === rating ? saved?.charge_stages : undefined;
+    const toAc = inverterStageRecords(draft.discharge_stages, saved?.discharge_stages);
+    return {
+        ...(fromAc?.length ? {charge_stages:fromAc} : {}),
+        ...(toAc.length ? {discharge_stages:toAc} : {}),
+    };
 }
 
 /** Read optional charge and discharge limits as exact threshold and watt pairs. */

@@ -43,10 +43,30 @@
 #installation-capacities strong { font-weight:500; font-variant-numeric:tabular-nums; }
 .installation-workspace .settings-summary ul { list-style:none; padding:0; margin:0; }
 .installation-workspace .settings-summary li + li { margin-top:8px; }
-.solar-inverter-settings,.battery-inverter-settings { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:16px; padding-top:16px; border-top:1px solid var(--oep-line); }
-.solar-inverter-settings h3,.battery-inverter-settings h3,.solar-inverter-settings > label:has(input[type=checkbox]) { grid-column:1/-1; }
+.solar-inverter-settings,.battery-inverter-settings { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:16px; padding-top:16px; border-top:1px solid var(--oep-line); }
+.solar-inverter-settings h3,.battery-inverter-settings h3 { grid-column:1/-1; }
 .solar-inverter-settings h3,.battery-inverter-settings h3,.solar-inverter-settings > label,.battery-inverter-settings > label { min-width:0; margin:0; }
 .solar-inverter-settings > .installation-power-stages { display:contents; }
+.inverter-connection-fields {
+    grid-column:1/-1;
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-rows:auto auto auto;
+    align-items:start;
+    gap:6px 12px;
+}
+.inverter-connection-fields > label { display:grid; grid-row:1 / span 3; grid-template-rows:subgrid; min-width:0; margin:0; }
+.installation-workspace .inverter-connection-fields > label > select { min-height:44px; margin-top:0; }
+.inverter-connection-fields > button { grid-column:2; grid-row:2; justify-self:start; margin:0; }
+.solar-inverter-settings > p { min-width:0; margin:0; overflow-wrap:anywhere; }
+.installation-inverter-action { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 16px; align-items:center; }
+.installation-inverter-action button { justify-self:start; }
+@media(max-width:700px) {
+    .solar-inverter-settings,.battery-inverter-settings,.installation-inverter-action { grid-template-columns:minmax(0,1fr); }
+    .inverter-connection-fields { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; gap:8px; }
+    .inverter-connection-fields > label { grid-row:auto; grid-template-rows:none; gap:6px; }
+    .inverter-connection-fields > button { grid-column:1; grid-row:auto; }
+}
 .solar-panel-summary { border-top:1px solid var(--oep-line); padding-top:20px; margin-top:20px; }
 .solar-panel-summary h3 { margin:0; overflow-wrap:anywhere; }
 .solar-panel-summary .settings-summary { margin-bottom:0; }
@@ -57,7 +77,7 @@
 .installation-workspace .settings-toolbar { box-shadow:none; padding:18px 22px; border-radius:16px; }
 .installation-workspace .settings-toolbar .save-bar [role=status] { max-width:none; }
 .installation-workspace #installation-summary { margin:0; }
-.installation-workspace .calibration-toggle,.installation-workspace .calibration-fields,.installation-workspace .calibration-status { grid-column:1/-1; }
+.installation-workspace .calibration-fields,.installation-workspace .calibration-status { grid-column:1/-1; }
 .installation-workspace #wizard .calibration-fields { margin:0; }
 .installation-workspace .calibration-fields:not([hidden]) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; }
 @media(max-width:700px) { .installation-workspace .calibration-fields:not([hidden]) { grid-template-columns:1fr; } }
@@ -105,12 +125,28 @@
 }
 .installation-power-stages { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding-top:12px; border-top:1px solid var(--oep-line); min-width:0; }
 .installation-power-stages[hidden] { display:none; }
+#battery-rows fieldset > .installation-power-stages:not([hidden]),
+.battery-inverter-settings > .installation-power-stages:not([hidden]) {
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr));
+    align-items:start;
+    gap:8px 16px;
+}
+#battery-rows .installation-power-stages > button { justify-self:start; }
+#battery-rows .installation-power-stages .installation-note { margin:4px 0 0; }
+.installation-workspace #wizard .installation-battery-efficiencies { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+@media(max-width:700px) {
+    #battery-rows fieldset > .installation-power-stages:not([hidden]),
+    .battery-inverter-settings > .installation-power-stages:not([hidden]),
+    .installation-workspace #wizard .installation-battery-efficiencies { grid-template-columns:minmax(0,1fr); }
+}
 .workspace .installation-stage-dialog { position:fixed; inset:0; margin:auto; box-sizing:border-box; width:min(660px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:clamp(14px,4vw,24px); border:1px solid var(--oep-line); border-radius:12px; background:white; color:var(--oep-ink); box-shadow:0 14px 40px #19263f30; }
 .installation-stage-dialog::backdrop { background:#19263f70; }
 .installation-stage-dialog h3 { margin:0 0 12px; }
 .installation-stage-footer { display:flex; justify-content:flex-end; padding-top:10px; margin-top:12px; border-top:1px solid var(--oep-line); }
 .installation-stage-tabs,.installation-stage-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .installation-stage-tabs button[aria-selected="true"] { border-color:var(--oep-blue); color:var(--oep-blue); font-weight:600; }
+.installation-workspace #wizard .installation-stage-fields { display:block; min-inline-size:0; margin:0; padding:0; border:0; }
 .installation-stage-panel table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums; }
 .installation-stage-panel :is(th,td) { padding:5px 8px 5px 0; border-bottom:1px solid var(--oep-line); }
 .installation-stage-panel th { font-size:12px; color:var(--oep-muted); }
@@ -152,7 +188,9 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 .installation-diagram-solar { row-gap:var(--installation-branch-gap); }
 .installation-diagram-solar > :only-child { grid-column:1/-1; }
 .installation-diagram-grid { justify-self:center; margin:28px 0 var(--installation-branch-gap); }
+.installation-diagram-solar:has(> [data-connection="ac"]) + .installation-diagram-grid { margin-top:40px; }
 .installation-diagram-solar:has(> :nth-child(2)) + .installation-diagram-grid { margin-top:48px; }
+.installation-diagram-solar:has(> [data-connection="ac"]):has(> :nth-child(2)) + .installation-diagram-grid { margin-top:60px; }
 .installation-diagram-branches { row-gap:20px; }
 .installation-diagram-converter { border-color:var(--oep-blue); }
 .installation-diagram-edges { display:flex; justify-content:space-around; }
@@ -187,7 +225,14 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 }
 .installation-diagram-board > svg .installation-diagram-solar-wire.is-active { stroke:var(--oep-teal,#21836d); stroke-width:2; }
 .installation-diagram-board > svg .installation-diagram-direction-wire.is-active { stroke:var(--oep-teal,#21836d); }
-.installation-diagram-board > svg .installation-diagram-flow-wire { display:none; }
+.installation-diagram-board > svg :is(.installation-diagram-flow-track,.installation-diagram-flow-wire) { display:none; }
+.installation-diagram-board.has-visible-flow > svg .installation-diagram-flow-track:has(+ .is-flowing) {
+    display:inline;
+    stroke:var(--oep-teal,#21836d);
+    stroke-width:2;
+    stroke-linecap:round;
+    pointer-events:none;
+}
 .installation-diagram-board.has-visible-flow > svg .is-flowing + .installation-diagram-flow-wire {
     display:inline;
     stroke:color-mix(in srgb,var(--oep-teal,#21836d) 48%,white);

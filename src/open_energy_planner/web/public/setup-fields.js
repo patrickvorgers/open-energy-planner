@@ -26,7 +26,7 @@ function matchesSensor(entity, kind) {
 export function setupSensorChoices(entities, kind, selected) {
     const matches = entities.filter(entity => matchesSensor(entity, kind));
     const choices = [
-        ["", kind === "curtailment" ? "No feedback sensor: Assume not curtailed" : "Select a sensor…"],
+        ["", kind === "curtailment" ? "No feedback sensor" : "Select a sensor…"],
         ...matches.map(entity => [entity.entity_id, `${sourceName(entity, "Sensor")} (${entity.entity_id})`]),
     ];
     if (selected && !matches.some(entity => entity.entity_id === selected)) {
