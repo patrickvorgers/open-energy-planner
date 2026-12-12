@@ -41,11 +41,11 @@ function diagramStages(value) {
     }
 }
 
-/** Read live editor rows and the matching device names from the installation selector. */
 function watts(value) {
     return value !== "" && value != null && Number(value) >= 0 ? 1000 * Number(value) : Infinity;
 }
 
+/** Read live editor rows and the matching device names from the installation selector. */
 function readRows(kind, container, selector) {
     const choices = document.getElementById(selector).options;
     return [...document.getElementById(container).children].map((row, index) => {
@@ -300,25 +300,31 @@ function tracePath(points) {
     return points.map(([x, y], index) => (index ? "L" : "M") + x + "," + y).join(" ");
 }
 
+/** Advance to the first bend two orthogonal paths share, even inside a longer span. */
+function sharedBend([origin, first], [, second]) {
+    const axis = origin[0] === first[0] ? 1 : 0;
+    const fixed = 1 - axis;
+    if (origin[fixed] !== second[fixed]) return null;
+    const a = first[axis] - origin[axis];
+    const b = second[axis] - origin[axis];
+    if (a * b <= 0) return null;
+    return Math.abs(a) <= Math.abs(b) ? first : second;
+}
+
 /** Remove the common approach when a route joins two ports on the same bus. */
-function trimCommonApproach([first, second]) {
-    const paths = [first.points.slice(), second.points.slice()];
+function trimCommonApproach(routes) {
+    const paths = routes.map(route => route.points.slice());
     while (paths.every(path => path.length > 1)) {
-        const [x, y] = paths[0][0];
-        if (x !== paths[1][0][0] || y !== paths[1][0][1]) break;
-        const [a, b] = paths.map(path => path[1]);
-        const axis = a[0] === x && b[0] === x ? 1 : a[1] === y && b[1] === y ? 0 : -1;
-        if (axis < 0) break;
-        const origin = paths[0][0][axis];
-        const distances = [a[axis] - origin, b[axis] - origin];
-        if (distances[0] * distances[1] <= 0) break;
-        const nearest = Math.abs(distances[0]) <= Math.abs(distances[1]) ? a : b;
-        paths.forEach(path => {
-            if (path[1] === nearest || path[1][axis] === nearest[axis]) path.shift();
-            else path[0] = nearest;
-        });
+        const [first, second] = paths;
+        if (first[0][0] !== second[0][0] || first[0][1] !== second[0][1]) break;
+        const bend = sharedBend(first, second);
+        if (!bend) break;
+        for (const path of paths) {
+            if (path[1][0] === bend[0] && path[1][1] === bend[1]) path.shift();
+            else path[0] = bend;
+        }
     }
-    paths.forEach((path, index) => [first, second][index].trace.setAttribute("d", tracePath(path)));
+    paths.forEach((path, index) => routes[index].trace.setAttribute("d", tracePath(path)));
 }
 
 function updateBusTraces(board) {
@@ -388,7 +394,7 @@ function acWire(svg, path) {
 }
 
 /** Use one continuous SVG stroke from the junction through the directional port. */
-function directionWire(svg, edge, bounds, junction, bus, approach, ac = false) {
+function directionWire(svg, edge, bounds, {junction, bus, approach = [], ac = false}) {
     const {center, top, bottom} = bounds(edge);
     const line = wire(svg, `M${center},${junction ?? top} V${bottom}`, false);
     line.classList.add("installation-diagram-direction-wire");
@@ -410,23 +416,28 @@ function drawAcBus(boardWidth, svg, grid, branches, bounds) {
     }
     const ordered = [...rows.entries()].sort(([first], [second]) => first - second);
     const rail = boardWidth - 4;
+    if (ordered.length === 0) return;
+    acWire(svg, `M${grid.center},${grid.bottom} V${ordered[0][0] - junctionRise}`);
+    if (ordered.length > 1) {
+        const lastY = ordered.at(-1)[0] - junctionRise;
+        acWire(svg, `M${grid.right},${grid.bottom - 8} H${rail} V${lastY}`);
+    }
     ordered.forEach(([top, edges], index) => {
-        const entryY = top - junctionRise;
-        const entryX = index === 0 ? grid.center : rail;
-        if (index === 0) acWire(svg, `M${entryX},${grid.bottom} V${entryY}`);
-        if (index === 1) {
-            const lastY = ordered.at(-1)[0] - junctionRise;
-            acWire(svg, `M${grid.right},${grid.bottom - 8} H${rail} V${lastY}`);
-        }
-        const ports = edges.map(edge => bounds(edge).center);
-        const left = Math.min(entryX, ...ports);
-        const right = Math.max(entryX, ...ports);
-        if (left < right) acWire(svg, `M${left},${entryY} H${right}`);
+        const junction = top - junctionRise;
         const approach = index === 0
-            ? [[grid.center, grid.bottom], [entryX, entryY]]
-            : [[grid.right, grid.bottom - 8], [rail, grid.bottom - 8], [rail, entryY]];
-        for (const edge of edges) directionWire(svg, edge, bounds, entryY, grid, approach, true);
+            ? [[grid.center, grid.bottom], [grid.center, junction]]
+            : [[grid.right, grid.bottom - 8], [rail, grid.bottom - 8], [rail, junction]];
+        drawAcRow(svg, edges, bounds, {junction, bus:grid, approach, ac:true});
     });
+}
+
+function drawAcRow(svg, edges, bounds, route) {
+    const {junction, approach} = route;
+    const ports = [approach.at(-1)[0], ...edges.map(edge => bounds(edge).center)];
+    const left = Math.min(...ports);
+    const right = Math.max(...ports);
+    if (left < right) acWire(svg, `M${left},${junction} H${right}`);
+    for (const edge of edges) directionWire(svg, edge, bounds, route);
 }
 
 function batteryPortsByRow(batteryEdges, bounds) {
@@ -442,7 +453,7 @@ function batteryPortsByRow(batteryEdges, bounds) {
 /** Fan out from one side rail so batteries on later grid rows stay connected to their inverter. */
 function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
     if (batteryEdges.length < 2) {
-        for (const edge of batteryEdges[0]?.children || []) directionWire(svg, edge, bounds, undefined, node, []);
+        for (const edge of batteryEdges[0]?.children || []) directionWire(svg, edge, bounds, {bus:node});
         return;
     }
     const inverter = bounds(node);
@@ -457,11 +468,16 @@ function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
         const junction = top - junctionRise;
         const ends = [...edges.map(edge => bounds(edge).center), wraps ? rail : inverter.center];
         paths.push(`M${Math.min(...ends)},${junction} H${Math.max(...ends)}`);
-        const approach = [[inverter.center, inverter.bottom], [inverter.center, firstY]];
-        if (junction !== firstY) approach.push([rail, firstY], [rail, junction]);
-        for (const edge of edges) directionWire(svg, edge, bounds, junction, node, approach);
+        const approach = batteryBusApproach(inverter, firstY, rail, junction);
+        for (const edge of edges) directionWire(svg, edge, bounds, {junction, bus:node, approach});
     }
     wire(svg, paths.join(" "), false).classList.add("installation-diagram-dc-wire");
+}
+
+function batteryBusApproach(inverter, firstY, rail, junction) {
+    const approach = [[inverter.center, inverter.bottom], [inverter.center, firstY]];
+    if (junction !== firstY) approach.push([rail, firstY], [rail, junction]);
+    return approach;
 }
 
 /** Let users fix a missing converter link without showing a nonexistent electrical route. */

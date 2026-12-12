@@ -47,26 +47,30 @@ function converterInputLimit(converter, downstream, charging) {
         ?? Math.min(rating, downstream);
 }
 
+function destinationInputLimit(target, sameBus) {
+    if (target.kind !== "battery") return target.limitWatts;
+    const dcLimit = target.chargeLimit / target.dcEfficiency;
+    return sameBus ? dcLimit : converterInputLimit(target.converter, dcLimit, true);
+}
+
+function sourceOutputLimit(source, downstream, sameBus) {
+    if (source.kind === "ac") return Math.min(downstream, source.limitWatts);
+    const dcSource = source.kind === "battery" || solarStartsOnDc(source);
+    if (!dcSource) {
+        const rating = source.ratingWatts > 0 ? source.ratingWatts : Infinity;
+        return Math.min(downstream, rating);
+    }
+    const limit = sameBus ? downstream : converterInputLimit(source.converter, downstream, false);
+    if (source.kind !== "battery") return limit;
+    const terminal = source.dischargeLimit * source.dcEfficiency;
+    // The source is reported at internal storage; the discharge setting is at the terminal.
+    return Math.min(limit, terminal) / (source.discharge ?? source.dcEfficiency);
+}
+
 /** Work backwards to the source boundary using the same conversion curves as the estimate. */
 function routePowerLimit(source, target) {
     const sameBus = sharesDcBus(source, target);
-    let limit = target.limitWatts;
-    if (target.kind === "battery") {
-        limit = target.chargeLimit / target.dcEfficiency;
-        if (!sameBus) limit = converterInputLimit(target.converter, limit, true);
-    }
-    if (!sameBus && (source.kind === "battery" || solarStartsOnDc(source))) {
-        limit = converterInputLimit(source.converter, limit, false);
-    }
-    if (source.kind === "battery") {
-        const terminal = source.dischargeLimit * source.dcEfficiency;
-        // The source is reported at internal storage; the discharge setting is at the terminal.
-        limit = Math.min(limit, terminal) / (source.discharge ?? source.dcEfficiency);
-    } else if (source.kind === "solar" && !solarStartsOnDc(source) && source.ratingWatts > 0) {
-        limit = Math.min(limit, source.ratingWatts);
-    } else if (source.kind === "ac") {
-        limit = Math.min(limit, source.limitWatts);
-    }
+    const limit = sourceOutputLimit(source, destinationInputLimit(target, sameBus), sameBus);
     return Math.floor(limit * 10) / 10;
 }
 

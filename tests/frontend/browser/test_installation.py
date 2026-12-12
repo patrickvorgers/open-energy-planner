@@ -2771,6 +2771,14 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
 
     source.select_option("battery-0")
     target.select_option("battery-1")
+    _assert_traces_join_at_battery_bus(traces)
+    source.select_option(label="No route selected")
+    expect(active_lines).to_have_count(0)
+    expect(traces).to_have_count(0)
+
+
+def _assert_traces_join_at_battery_bus(traces):
+    """Stop opposite marks from overlapping on a shared approach they do not use."""
     expect(traces).to_have_count(2)
     assert traces.evaluate_all(
         """paths => {
@@ -2782,9 +2790,6 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
                 origin.top + a.y > inverter.bottom + 5;
         }"""
     )
-    source.select_option(label="No route selected")
-    expect(active_lines).to_have_count(0)
-    expect(traces).to_have_count(0)
 
 
 def _trace_animation_durations(traces):
@@ -2988,6 +2993,26 @@ def test_installation_diagram_keeps_standalone_battery_separate_on_id_collision(
     expect(
         panel.get_by_role("list", name="Power at each step").get_by_role("listitem")
     ).to_have_count(4)
+
+
+def test_installation_diagram_caps_export_and_inverter_at_source_boundary(app_page):
+    """Express AC export and inverter limits as internal battery source power."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=True)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram").click()
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    panel.get_by_role("combobox", name="Source", exact=True).select_option("battery-0")
+    destination = panel.get_by_role("combobox", name="Destination", exact=True)
+    power = panel.get_by_role("spinbutton", name="Source power (W)")
+    destination.select_option("grid")
+    power.fill("9000")
+    expect(power).to_have_value("5369.4")
+    expect(power).to_have_attribute("max", "5369.4")
+    destination.select_option("home")
+    power.fill("9000")
+    expect(power).to_have_value("6443.2")
+    expect(power).to_have_attribute("max", "6443.2")
 
 
 @pytest.mark.parametrize("control", ["source", "destination", "power", "solar", "battery"])
