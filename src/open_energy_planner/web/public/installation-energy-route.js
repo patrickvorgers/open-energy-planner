@@ -50,6 +50,7 @@ function converterInputLimit(converter, downstream, charging) {
 /** Translate a terminal or AC limit to the input of the receiving side, in watts. */
 function destinationInputLimit(target, sameBus) {
     if (target.kind !== "battery") return target.limitWatts;
+    if (target.charge === null) return null;
     const dcLimit = target.chargeLimit / target.dcEfficiency;
     return sameBus ? dcLimit : converterInputLimit(target.converter, dcLimit, true);
 }
@@ -69,9 +70,9 @@ function sourceOutputLimit(source, downstream, sameBus) {
 
 /** Translate the discharge limit at the battery terminal back to internal storage power. */
 function batteryStorageLimit(source, limit) {
-    if (limit === null) return null;
+    if (limit === null || source.discharge === null) return null;
     const terminal = source.dischargeLimit * source.dcEfficiency;
-    return Math.min(limit, terminal) / (source.discharge ?? source.dcEfficiency);
+    return Math.min(limit, terminal) / source.discharge;
 }
 
 /** Work backwards to the source boundary using the same conversion curves as the estimate. */

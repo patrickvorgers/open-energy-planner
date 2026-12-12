@@ -3,6 +3,7 @@
 const DEFAULT_INVERTER_EFFICIENCY = 0.96;
 const MAX_POINTS = 12;
 const stagePanels = new WeakMap();
+const solarInverterOwners = new WeakMap();
 let nextEditorId = 0;
 
 /** Use the same decimal representation for displayed points and draft comparisons. */
@@ -20,6 +21,7 @@ function element(tag, text = "") {
 /** Keep controls in the installation form so native field validation and saving own them. */
 function stageInput(value, minimum, maximum, fixed = false) {
     const input = element("input");
+    input.dataset.stageViewInput = "";
     input.type = "number";
     input.step = "any";
     input.inputMode = "decimal";
@@ -180,8 +182,15 @@ function renderRow(row, labels, index, state, previous) {
     second.setCustomValidity(error);
     return {
         a, b, dc, error,
-        pair: inverter ? [originalWatts(first, row.oldWatts), b] : [a, originalWatts(second, row.oldWatts)],
+        pair: stagePair(row, a, b, state),
     };
+}
+
+/** Reuse the exact rating or terminal limit when the editor value equals that boundary. */
+function stagePair(row, a, b, {inverter, limit, limitWatts}) {
+    const {first, second, rated, oldWatts} = row;
+    if (inverter) return [rated ? limitWatts : originalWatts(first, oldWatts), b];
+    return [a, b === limit ? limitWatts : originalWatts(second, oldWatts)];
 }
 
 /** Bind one direction to a rating or terminal limit without changing stored legacy values on load. */
@@ -211,8 +220,8 @@ function stageDirection(section, records, options) {
 
     /** Update validation, calculated cells and the canonical draft before the form sees the event. */
     function sync() {
-        const limit = readLimit(direction);
-        const state = {inverter, charging, limit};
+        const limitWatts = readLimit(direction);
+        const state = {inverter, charging, limit:limitWatts / 1000, limitWatts};
         const rendered = [];
         points.forEach((row, index) => rendered.push(renderRow(row, labels, index, state, rendered.at(-1))));
         const problem = rendered.find(point => point.error);
@@ -226,9 +235,15 @@ function stageDirection(section, records, options) {
         add.disabled = points.length >= MAX_POINTS;
     }
 
+    /** Record explicit point edits independently from rating-driven rebinding. */
+    function editPoints() {
+        if (inverter) owner.dataset.curveEdited = "";
+        sync();
+    }
+
     /** Send native form notifications when a row is added, removed or reset by a button. */
     function notify() {
-        sync();
+        editPoints();
         storage.dispatchEvent(new Event("input", {bubbles:true}));
     }
 
@@ -240,7 +255,7 @@ function stageDirection(section, records, options) {
             notify();
             add.focus();
         });
-        row.tr.addEventListener("input", sync);
+        row.tr.addEventListener("input", editPoints);
         const endpoint = inverter && !rated ? points.find(item => item.rated) : null;
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
@@ -398,9 +413,22 @@ export function sharedSolarStagesRow(row, rows) {
     const id = row.querySelector('[data-key="inverter_id"]').value.trim();
     if (!id) return row;
     const hybrid = row.querySelector('[data-key="hybrid"]').checked;
-    return Array.from(rows).find(source =>
+    const candidates = Array.from(rows).filter(source =>
         source.querySelector('[data-key="hybrid"]').checked === hybrid
-        && source.querySelector('[data-key="inverter_id"]').value.trim() === id) || row;
+        && source.querySelector('[data-key="inverter_id"]').value.trim() === id);
+    const group = row.parentElement;
+    if (!solarInverterOwners.has(group)) solarInverterOwners.set(group, new Map());
+    const owners = solarInverterOwners.get(group);
+    const key = String(hybrid) + ":" + id;
+    const owner = chooseSolarInverterOwner(candidates, owners.get(key), id) || row;
+    owners.set(key, owner);
+    return owner;
+}
+
+/** Prefer the inverter's established owner, then an original member of that saved group. */
+function chooseSolarInverterOwner(candidates, existing, id) {
+    return candidates.includes(existing) ? existing
+        : candidates.find(source => source.dataset.originalInverterId === id) || candidates[0];
 }
 
 /** Decode one canonical draft row and reject any incomplete numeric pair. */

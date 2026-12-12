@@ -194,7 +194,7 @@ def _publish_named_installation_example(page, url):
     ).ok
 
 
-def _fill_documented_solar_relationships(page):
+def _fill_documented_solar_relationships(page, hybrid_index):
     """Enter the two physical sources and mark only the battery's shared inverter."""
     for index in range(2):
         page.locator("#installation-solar").select_option(str(index))
@@ -202,7 +202,7 @@ def _fill_documented_solar_relationships(page):
         source.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
         source.get_by_label("Inverter ID", exact=True).fill(f"example-inverter-{index}")
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
-        if index == 0:
+        if index == hybrid_index:
             source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
             _fill_documented_inverter_curve(page, source)
 
@@ -226,7 +226,7 @@ def _fill_documented_inverter_curve(page, source):
     dialog.get_by_role("button", name="Done", exact=True).click()
 
 
-def _fill_documented_battery_relationships(page):
+def _fill_documented_battery_relationships(page, hybrid_index):
     """Keep shared and separately rated batteries on their real wizard rows."""
     for index in range(2):
         page.locator("#installation-battery").select_option(str(index))
@@ -236,24 +236,31 @@ def _fill_documented_battery_relationships(page):
         battery.get_by_label("Minimum state of charge (%)", exact=True).fill("20")
         battery.get_by_label("Cost per kWh (optional)", exact=True).fill("0.02")
         if index == 0:
-            battery.get_by_label("Solar connection", exact=True).select_option("example-inverter-0")
+            battery.get_by_label("Solar connection", exact=True).select_option(
+                f"example-inverter-{hybrid_index}"
+            )
         else:
             battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("2")
 
 
-def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):
-    """Save two physical source/battery definitions and show the same persisted 5-kW and reserve values."""
-    page, url = app_page
+def _save_documented_installation(page, url, hybrid_index=0):
+    """Persist the normal wizard settings with one hybrid and one independent inverter."""
     _publish_named_installation_example(page, url)
     connect(page)
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Maximum grid export (kW)", exact=True).fill("8")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
     page.get_by_role("button", name="Continue", exact=True).click()
-    _fill_documented_solar_relationships(page)
+    _fill_documented_solar_relationships(page, hybrid_index)
     page.get_by_role("button", name="Continue", exact=True).click()
-    _fill_documented_battery_relationships(page)
+    _fill_documented_battery_relationships(page, hybrid_index)
     finish(page)
+
+
+def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):
+    """Save two physical source/battery definitions and show the same persisted 5-kW and reserve values."""
+    page, url = app_page
+    _save_documented_installation(page, url)
     settings = read_settings(page, url)
     assert len(settings["installation"]["batteries"]) == 2
     assert settings["installation"]["batteries"][0]["minimum_soc"] == 20
@@ -324,13 +331,61 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     expect(page.get_by_role("button", name="Save planning strategy", exact=True)).to_be_disabled()
 
 
+def test_linking_earlier_pv_source_preserves_the_existing_inverter_curve(app_page):
+    """An earlier row joining the later hybrid must retain its existing curve."""
+    page, url = app_page
+    _save_documented_installation(page, url, hybrid_index=1)
+    original = read_settings(page, url)
+    target = next(item for item in original["solar"]["inverters"] if item["hybrid"])
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    source.get_by_label("Inverter ID", exact=True).fill(target["inverter_id"])
+    source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)
+    assert saved["solar"]["inverters"] == [target]
+    assert {item["inverter_id"] for item in saved["solar"]["sources"]} == {target["inverter_id"]}
+    assert target in saved["installation"]["inverters"]
+
+
+def test_identical_battery_names_remain_selectable_and_keep_tab_focus(app_page):
+    """Keep the saved device name and keyboard focus across a passive Energy rename."""
+    page, url = app_page
+    page.clock.install()
+    _save_documented_installation(page, url)
+    installation_area(page, 2)
+    inverter = page.get_by_role("tab", name="Inverter", exact=True)
+    inverter.click()
+    catalogue = read_settings(page, url)["catalogue"]["data"]
+    for entry in catalogue["entities"]:
+        if entry["entity_id"] == "sensor.discharge1":
+            entry["energy_name"] = "Home battery"
+    response = page.request.post(
+        url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=catalogue
+    )
+    assert response.ok, response.text()
+    page.clock.fast_forward(31_000)
+    choices = page.locator("#installation-battery option")
+    expect(choices).to_have_text(
+        ["Home battery (sensor.discharge0)", "Home battery (sensor.discharge1)"]
+    )
+    expect(inverter).to_have_attribute("aria-selected", "true")
+    expect(inverter).to_be_focused()
+    inverter.press("ArrowLeft")
+    expect(page.get_by_role("tab", name="Battery", exact=True)).to_be_focused()
+
+
 def _capture_installation_inverter(page, area):
     """Show the same read-only directional table layout from Solar and Batteries."""
     page.get_by_role("tab", name="Inverter", exact=True).click()
     panel = page.get_by_role("tabpanel", name="Inverter", exact=True)
-    expect(panel.get_by_role("table", name="AC → DC", exact=True)).to_be_visible()
+    charge = panel.get_by_role("table", name="AC → DC", exact=True)
+    expect(charge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "82.00"])
     discharge = panel.get_by_role("table", name="DC → AC", exact=True)
     expect(discharge.get_by_role("row")).to_have_count(5)
+    expect(discharge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "78.00"])
     expect(panel.get_by_text("Hybrid", exact=True)).to_be_visible()
     if area == "solar":
         expect(

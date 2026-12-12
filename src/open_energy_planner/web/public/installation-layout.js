@@ -157,6 +157,17 @@ function inverterSummaryTabs(device, inverter, deviceName, current, onSelect) {
     return tabs;
 }
 
+/** Keep a battery name clean unless the discharge meter is needed to distinguish it. */
+function labelDeviceOptions(choices, kind) {
+    const counts = new Map();
+    for (const {dataset:{name}} of choices) counts.set(name, (counts.get(name) || 0) + 1);
+    for (const option of choices) {
+        const {name, entity} = option.dataset;
+        const showMeter = (kind === "solar" || counts.get(name) > 1) && entity && name !== entity;
+        option.textContent = showMeter ? `${name} (${entity})` : name;
+    }
+}
+
 /** Prepare per-panel fact lists while retaining the editor's source and panel order. */
 function panelSummaries(groups) {
     const panelLists = new Map(), panelSections = [];
@@ -382,9 +393,9 @@ export class InstallationLayout {
             option.dataset.entity = entity || "";
             const name = sourceName(config.catalogue?.data?.entities?.find(item => item.entity_id === entity), `${optionLabel(kind)} ${index + 1}`);
             option.dataset.name = name;
-            option.textContent = kind === "solar" && entity && name !== entity ? `${name} (${entity})` : name;
             return option;
         });
+        labelDeviceOptions(choices, kind);
         find(selector).replaceChildren(...choices);
         const selected = choices.find(option => option.dataset.entity === selectedEntity);
         if (selected) find(selector).value = selected.value;
@@ -672,6 +683,7 @@ export class InstallationLayout {
         panel.hidden = !visible;
         this.#renderDiagram();
         if (!visible) return;
+        const focusedTab = summary.querySelector('.inverter-summary-tabs [role="tab"]:focus')?.id;
         summary.replaceChildren();
         const tag = document.createElement("span"), heading = document.createElement("h2"), list = document.createElement("dl");
         tag.className = "settings-tag"; tag.textContent = "Saved settings";
@@ -684,6 +696,7 @@ export class InstallationLayout {
         device.append(list, ...panelSections);
         this.#appendSummaryStatus(device, root, feedInDisabled);
         this.#appendDeviceSummary(summary, device, root);
+        if (focusedTab) find(focusedTab)?.focus({preventScroll:true});
     }
 
     /** Keep saved Solar and Battery facts separate from the inverter tab. */

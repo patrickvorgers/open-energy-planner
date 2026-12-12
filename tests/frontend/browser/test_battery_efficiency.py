@@ -332,6 +332,46 @@ def test_conversion_editor_reveals_invalid_direction_and_restores_default(app_pa
     assert inverter["efficiency"] == 0.96
 
 
+def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
+    """A fixed inverter endpoint and a SoC band must match the saved watt limits exactly."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    physical = read_settings(page, url)["installation"]
+    physical["expected_version"] = physical.pop("version")
+    physical["inverters"][0]["ac_limit_w"] = 1001
+    physical["batteries"][0]["charge_limit_w"] = 2007
+    response = page.request.put(
+        url + "/v1/installation", headers={"Authorization": f"Bearer {TOKEN}"}, data=physical
+    )
+    assert response.ok, response.text()
+    page.reload()
+    connect(page)
+    save = page.get_by_role("button", name="Save installation", exact=True)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    converter = editor.get_by_role("dialog", name="AC/DC conversion stages")
+    charge = converter.get_by_role("tabpanel", name="AC → DC")
+    charge.get_by_label("Efficiency (%), row 1", exact=True).fill("95")
+    converter.get_by_role("button", name="Done", exact=True).click()
+    editor.get_by_role("button", name="Edit SoC limits", exact=True).click()
+    soc = editor.get_by_role("dialog", name="Power limits by state of charge")
+    _add_stage(
+        soc.get_by_role("tabpanel", name="Charge", exact=True),
+        ("State of charge (%)", "Maximum power (kW)"),
+        1,
+        ("90", "2.007"),
+    )
+    soc.get_by_role("button", name="Done", exact=True).click()
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    installation = read_settings(page, url)["installation"]
+    inverter = installation["inverters"][0]
+    battery = installation["batteries"][0]
+    assert inverter["charge_stages"][0]["power_w"] == inverter["ac_limit_w"] == 1001
+    assert battery["charge_soc_limits"][0]["power_w"] == battery["charge_limit_w"] == 2007
+
+
 def test_refresh_updates_the_estimate_on_the_other_battery(app_page):
     """Adopt both summaries from one refresh without overwriting either draft."""
     page, url = app_page

@@ -2882,7 +2882,15 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     settings.screenshot(
         path=str(evidence / f"solar-inverter-settings-{page.viewport_size['width']}.png")
     )
-    expect(solar.get_by_role("button", name="Edit conversion stages", exact=True)).to_be_visible()
+    solar.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    field = dialog.get_by_role("tabpanel", name="AC → DC").get_by_label(
+        "Efficiency (%), row 1", exact=True
+    )
+    field.fill("97")
+    field.fill("96")
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    expect(page.get_by_role("button", name="Save installation", exact=True)).to_be_disabled()
     stages = _open_shared_conversion_from_battery(page)
     stages.get_by_role("tab", name="AC → DC").click()
     charging = stages.get_by_role("tabpanel", name="AC → DC")
@@ -2935,6 +2943,24 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     charge = stages.get_by_role("tabpanel", name="AC → DC")
     expect(charge.get_by_label("Efficiency (%), row 1", exact=True)).to_have_value("90")
     stages.get_by_role("button", name="Done", exact=True).click()
+
+
+def test_route_maximum_requires_a_configured_terminal_efficiency(app_page):
+    """Preserve the entered source power if a battery step has no known efficiency."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 2, edit=True)
+    page.get_by_label("Discharge efficiency (%)", exact=True).fill("")
+    _view_cross_area_diagram_draft(page)
+    panel = page.get_by_role("tabpanel", name="Installation diagram")
+    panel.get_by_role("combobox", name="Source", exact=True).select_option("battery-0")
+    panel.get_by_role("combobox", name="Destination", exact=True).select_option("home")
+    power = panel.get_by_role("spinbutton", name="Source power (W)")
+    power.fill("6100")
+    expect(power).to_have_value("6100")
+    expect(panel.locator("#installation-route-limit")).to_contain_text(
+        "Maximum source power unavailable"
+    )
 
 
 def test_installation_diagram_keeps_power_when_conversion_is_unavailable(app_page):

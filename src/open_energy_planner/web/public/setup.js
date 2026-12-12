@@ -32,12 +32,18 @@ let pendingSolarSources = [];
 /** Capture only persisted installation fields, including values hidden by display formatting. */
 function installationControlValues(controls) {
     return [...controls]
-        .filter(control => !control.hasAttribute("data-strategy-setting") && !control.hasAttribute("data-view-control") && ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName))
+        .filter(isInstallationControl)
         .map(control => [
             control.id || control.name || control.dataset.field || "",
             control.type,
             control.type === "checkbox" ? control.checked : control.dataset.originalPanelName ?? control.dataset.precisePercentage ?? control.value,
         ]);
+}
+
+/** The staged JSON fields own persistence even while a popup moves in the form. */
+function isInstallationControl(control) {
+    return ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName)
+        && !control.matches("[data-strategy-setting],[data-view-control],[data-stage-view-input]");
 }
 
 /** Include provider provenance even when the visible geometry has not changed. */
@@ -343,7 +349,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
         { type: "checkbox" },
     );
     addPowerStages(settings, inverter, "inverter", {
-        limitControls:[rating], readLimit:() => rating.valueAsNumber,
+        limitControls:[rating], readLimit:() => watts(rating.valueAsNumber, inverter.ac_limit_w),
     });
     const launcher = sharedStageButton("Edit conversion stages");
     launcher.onclick = () => {
@@ -352,6 +358,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
     };
     settings.append(launcher);
     node.append(settings);
+    node.dataset.originalInverterId = id.value;
     id.addEventListener("input", syncSolarInverterEditors);
     hybrid.addEventListener("change", syncSolarInverterEditors);
     syncSolarInverterEditors();
@@ -568,8 +575,8 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     );
     addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],
-        readLimit:() => rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
-            control.valueAsNumber || 0)) || NaN,
+        readLimit:() => watts(rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
+            control.valueAsNumber || 0)) || NaN, own.ac_limit_w),
     });
     const shared = addSharedBatteryEditor(settings);
     const connection = node.querySelector('[data-key="connection"]');
@@ -645,7 +652,7 @@ function addBattery(old = {}) {
     addBatteryConverterFields(node, old.inverter_id, own, limits);
     addPowerStages(node, old, "battery", {
         limitControls:[limits.charge, limits.discharge],
-        readLimit:direction => limits[direction].valueAsNumber,
+        readLimit:direction => watts(limits[direction].valueAsNumber, old[direction + "_limit_w"]),
     });
     batteryRows.at(-1).presentEfficiency = batteryEfficiencyEditor(node, {
         field, old,
@@ -739,13 +746,13 @@ function solarDefinition({node, old}, inverters) {
     const originalPanels = editableSolarPanels(old);
     const panels = panelDefinitions(node, originalPanels);
     const geometry = solarGeometryForSave(old, originalPanels, panels);
-    const saved = config.solar?.inverters.find(inverter => inverter.inverter_id === old.inverter_id);
-    const savedWatts = saved?.ac_limit_w;
     const owner = sharedSolarStagesRow(node, solarRows.map(item => item.node));
+    requireResolvedCurveDraft(node, owner, draft.inverter_id);
+    const saved = config.solar?.inverters.find(inverter => inverter.inverter_id === owner.dataset.originalInverterId);
     const conversion = owner === node ? draft : values(owner);
     registerConverter(inverters, {
         inverter_id: draft.inverter_id,
-        ac_limit_w: watts(draft.rating, savedWatts),
+        ac_limit_w: watts(draft.rating, saved?.ac_limit_w),
         efficiency: conversion.efficiency,
         hybrid: draft.hybrid,
         ...inverterStages(conversion, saved),
@@ -764,6 +771,18 @@ function solarDefinition({node, old}, inverters) {
         unrestricted_history_start: old.unrestricted_history_start ?? null,
         unrestricted_history_end: old.unrestricted_history_end ?? null,
     };
+}
+
+/** Do not silently drop a source's explicit curve edits when it is regrouped. */
+function requireResolvedCurveDraft(node, owner, id) {
+    if (!node.querySelector("[data-curve-edited]")) return;
+    const original = node.dataset.originalInverterId;
+    if (original === id) return;
+    const stillUsed = solarRows.some(item =>
+        item.node !== node && item.node.querySelector('[data-key="inverter_id"]').value.trim() === original);
+    if (owner !== node || stillUsed) {
+        throw new Error("Save or restore the edited inverter curve before changing its shared connection.");
+    }
 }
 
 /** Reuse the chosen hybrid converter or register a standalone battery inverter. */
