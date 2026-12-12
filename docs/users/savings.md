@@ -118,10 +118,11 @@ comparable evidence produces **Not available**, never a fictional EUR 0.00.
 Connection failures clear the old amounts until the selected period is loaded
 successfully. Configuration problems retain their specific recovery guidance.
 
-If a quarter has invalid stored evidence, Savings shows the gap and can check
-that quarter again while the day is provisional. Unclassified evidence gaps
-stay in Savings even when they recur. Home Assistant notifications identify
-specific issues with recovery guidance, such as a missing contract setting.
+If Savings can read a quarter but cannot validate the evidence for its
+comparison, it shows the gap and can check again while the day is provisional.
+An unexplained gap in that comparison stays in Savings even when it recurs.
+A specific issue such as a missing contract tariff can still trigger a Home
+Assistant notification.
 
 ## Provisional and finalized days
 
