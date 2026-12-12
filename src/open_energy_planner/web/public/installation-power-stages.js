@@ -1,38 +1,352 @@
+/** Edit directional installation power settings in kW and serialize the existing watt contracts. */
+
+const DEFAULT_INVERTER_EFFICIENCY = 0.96;
+const MAX_POINTS = 12;
+const stagePanels = new WeakMap();
+let nextEditorId = 0;
+
 /** Use the same decimal representation for displayed points and draft comparisons. */
 function stagePercent(efficiency) {
     return Number((efficiency * 100).toPrecision(15));
 }
 
-/** Edit optional stage pairs in local installation state. SaveBar owns all commits. */
-export function addPowerStages(parent, records, kind) {
-    const details = document.createElement("details");
-    const heading = document.createElement("summary");
-    const hint = document.createElement("p");
-    const inverter = kind === "inverter";
-    heading.textContent = inverter ? "AC conversion stages" : "Power limits by state of charge";
-    hint.className = "installation-note";
-    hint.textContent = inverter
-        ? "Enter AC watts and efficiency percent per row, for example 2000: 96. Enter the final stage at the full AC rating. Leave blank to use the fixed inverter efficiency."
-        : "Enter state of charge percent and terminal watts per row, for example 98: 1000. List thresholds in ascending order. Charge limits apply above a threshold and discharge limits below it.";
-    details.append(heading, hint);
-    for (const direction of ["charge", "discharge"]) {
-        const label = document.createElement("label");
-        const input = document.createElement("textarea");
-        const key = direction + (inverter ? "_stages" : "_soc_limits");
-        input.dataset.key = key;
-        input.rows = 3;
-        input.spellcheck = false;
-        input.value = (records[key] || []).map(point => inverter
-            ? `${point.power_w}: ${stagePercent(point.efficiency)}`
-            : `${point.soc_percent}: ${point.power_w}`).join("\n");
-        label.append(direction === "charge" ? "Charge" : "Discharge", input);
-        details.append(label);
-    }
-    details.className = "installation-power-stages";
-    parent.append(details);
-    return details;
+/** Make a local editor element with an optional text label. */
+function element(tag, text = "") {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    return node;
 }
 
+/** Keep controls in the installation form so native field validation and saving own them. */
+function stageInput(value, minimum, maximum, fixed = false) {
+    const input = element("input");
+    input.type = "number";
+    input.step = "any";
+    input.inputMode = "decimal";
+    input.required = true;
+    input.min = String(minimum);
+    if (Number.isFinite(maximum)) input.max = String(maximum);
+    input.value = Number.isFinite(value) ? String(value) : "";
+    input.readOnly = fixed;
+    return input;
+}
+
+/** Keep editor buttons outside the form's submit behavior. */
+function stageButton(label) {
+    const button = element("button", label);
+    button.type = "button";
+    button.className = "secondary";
+    return button;
+}
+
+/** Format the result in kW with enough precision to read small power points. */
+function formatPower(value) {
+    return Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:3}) : "—";
+}
+
+/** Use the exact saved watt value while its kW projection is still unchanged. */
+function originalWatts(input, original) {
+    const value = input.valueAsNumber;
+    return value === original / 1000 ? original : value * 1000;
+}
+
+/** Put AC and DC conversion columns on the correct side of the shared inverter. */
+function conversionColumns(charging) {
+    return [charging ? "AC input (kW)" : "AC output (kW)", "Efficiency (%)",
+        charging ? "DC output (kW)" : "DC input (kW)"];
+}
+
+/** Return the hidden field that bridges the editor to the existing draft and diagram readers. */
+function serializedField(key, value = "") {
+    const input = element("input");
+    input.type = "hidden";
+    input.dataset.key = key;
+    input.value = value;
+    return input;
+}
+
+/** Preserve the fixed legacy coefficient even when either direction has an explicit curve. */
+function fixedEfficiencyField(value) {
+    const input = stageInput(value, 0.5, 1);
+    input.hidden = true;
+    input.dataset.key = "efficiency";
+    return input;
+}
+
+/** Construct a table with visible unit labels and a separate row-action column. */
+function stagesTable(labels) {
+    const table = element("table");
+    const headings = element("tr");
+    for (const label of [...labels, ""]) {
+        const heading = element("th", label);
+        heading.scope = "col";
+        headings.append(heading);
+    }
+    const header = element("thead");
+    header.append(headings);
+    const rows = element("tbody");
+    table.append(header, rows);
+    return {table, rows};
+}
+
+/** Make the two editable cells and the optional derived DC cell of one point. */
+function pointRow(point, inverter, rated, remove) {
+    const tr = element("tr");
+    const first = stageInput(inverter ? point?.power_w / 1000 : point?.soc_percent,
+        inverter ? 0.001 : 0, inverter ? undefined : 100, rated);
+    const second = stageInput(inverter ? stagePercent(point.efficiency) : point?.power_w / 1000,
+        inverter ? 50 : 0, inverter ? 100 : undefined);
+    const computed = inverter ? element("td") : null;
+    const action = element("td");
+    const button = rated ? null : stageButton("Remove");
+    if (button) {
+        button.onclick = () => remove(tr);
+        action.append(button);
+    }
+    for (const input of [first, second]) {
+        const cell = element("td");
+        cell.append(input);
+        tr.append(cell);
+    }
+    if (computed) tr.append(computed);
+    tr.append(action);
+    return {tr, first, second, computed, button, rated, oldWatts:point?.power_w};
+}
+
+/** Enforce the rated AC bound and an increasing physical curve on both sides. */
+function conversionPointError(ac, percent, previous, {charging, limit}) {
+    if (ac < 0.001 || ac > limit || percent < 50 || percent > 100) {
+        return "Use the displayed power and efficiency limits.";
+    }
+    const dc = charging ? ac * percent / 100 : ac * 100 / percent;
+    return previous && (ac <= previous.a || dc <= previous.dc)
+        ? "AC and DC power must increase in every row." : "";
+}
+
+/** Enforce the terminal rating and tightening limits near the relevant SoC extreme. */
+function socPointError(soc, power, previous, {charging, limit}) {
+    if (soc <= 0 || soc >= 100) return "Use an SoC greater than 0% and below 100%.";
+    if (power < 0 || power > limit) return "Use a power within the configured maximum.";
+    if (previous && soc <= previous.a) return "SoC thresholds must increase in every row.";
+    if (previous && (charging ? power > previous.b : power < previous.b)) {
+        return "Tighten the power limit as the battery approaches its limit.";
+    }
+    return "";
+}
+
+/** Report limits and ordering against the same physical constraints as the app. */
+function pointError({first, second, rated}, previous, state) {
+    const a = first.valueAsNumber, b = second.valueAsNumber;
+    if (rated && !Number.isFinite(a)) return "Set the inverter AC rating.";
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return "Complete both values for the row.";
+    return state.inverter ? conversionPointError(a, b, previous, state)
+        : socPointError(a, b, previous, state);
+}
+
+/** Display actual native input limits and store the two values at the original API boundaries. */
+function renderRow(row, labels, index, state, previous) {
+    const {first, second, rated, computed, button} = row;
+    const {inverter, charging, limit} = state;
+    if (rated) first.value = Number.isFinite(limit) ? String(limit) : "";
+    const bounded = inverter ? first : second;
+    if (Number.isFinite(limit)) bounded.max = String(limit);
+    else bounded.removeAttribute("max");
+    first.setAttribute("aria-label", labels[0] + ", row " + (index + 1));
+    second.setAttribute("aria-label", labels[1] + ", row " + (index + 1));
+    button?.setAttribute("aria-label", "Remove row " + (index + 1));
+    const a = first.valueAsNumber, b = second.valueAsNumber;
+    const dc = charging ? a * b / 100 : a * 100 / b;
+    if (computed) computed.textContent = formatPower(dc);
+    const error = pointError(row, previous, state);
+    second.setCustomValidity(error);
+    return {
+        a, b, dc, error,
+        pair: inverter ? [originalWatts(first, row.oldWatts), b] : [a, originalWatts(second, row.oldWatts)],
+    };
+}
+
+/** Bind one direction to a rating or terminal limit without changing stored legacy values on load. */
+function stageDirection(section, records, options) {
+    const {inverter, direction, limitControls, readLimit} = options;
+    const charging = direction === "charge";
+    const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
+    const key = direction + (inverter ? "_stages" : "_soc_limits");
+    const saved = records[key] || [];
+    const panel = element("div");
+    panel.className = "installation-stage-panel";
+    const labels = inverter ? conversionColumns(charging) : ["State of charge (%)", "Maximum power (kW)"];
+    const {table, rows} = stagesTable(labels);
+    const storage = serializedField(key);
+    const status = element("p");
+    status.className = "installation-note";
+    const error = element("p");
+    error.className = "installation-stage-error";
+    error.setAttribute("aria-live", "polite");
+    const add = stageButton("Add row");
+    const reset = stageButton("Restore default");
+    const actions = element("div");
+    actions.className = "installation-stage-actions";
+    actions.append(add, reset);
+    let points = [];
+
+    /** Update validation, calculated cells and the canonical draft before the form sees the event. */
+    function sync() {
+        const limit = readLimit(direction);
+        const state = {inverter, charging, limit};
+        const rendered = [];
+        points.forEach((row, index) => rendered.push(renderRow(row, labels, index, state, rendered.at(-1))));
+        const problem = rendered.find(point => point.error);
+        error.textContent = problem?.error || "";
+        error.hidden = !problem;
+        table.hidden = points.length === 0;
+        status.textContent = stageStatus(state, points.length);
+        const useLegacy = inverter && !saved.length && points.length === 1
+            && rendered[0].b === stagePercent(fallback);
+        storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
+        add.disabled = points.length >= MAX_POINTS;
+    }
+
+    /** Send native form notifications when a row is added, removed or reset by a button. */
+    function notify() {
+        sync();
+        storage.dispatchEvent(new Event("input", {bubbles:true}));
+    }
+
+    /** Insert one editor row, keeping the inverter's rated-power endpoint last. */
+    function append(point, rated = false) {
+        const row = pointRow(point, inverter, rated, tr => {
+            points = points.filter(item => item.tr !== tr);
+            tr.remove();
+            notify();
+            add.focus();
+        });
+        row.tr.addEventListener("input", sync);
+        const endpoint = inverter && !rated ? points.find(item => item.rated) : null;
+        rows.insertBefore(row.tr, endpoint?.tr || null);
+        points.splice(endpoint ? points.length - 1 : points.length, 0, row);
+        return row;
+    }
+
+    /** Restore one rated inverter sample or the battery's ordinary unrestricted power bands. */
+    function restore(efficiency) {
+        points = [];
+        rows.replaceChildren();
+        if (inverter) append({efficiency}, true);
+    }
+
+    if (saved.length) saved.forEach((point, index) => append(point, inverter && index === saved.length - 1));
+    else restore(fallback);
+    for (const control of limitControls) control.addEventListener("input", sync);
+    add.onclick = () => {
+        const row = append(inverter ? {efficiency:fallback} : {});
+        notify();
+        row.first.focus();
+    };
+    reset.onclick = () => {
+        restore(DEFAULT_INVERTER_EFFICIENCY);
+        notify();
+    };
+    panel.append(status, table, error, actions, storage);
+    section.append(panel);
+    sync();
+    return panel;
+}
+
+/** Distinguish the maximum from the point values and explain on which side SoC limits apply. */
+function stageStatus({inverter, charging, limit}, count) {
+    const maximum = Number.isFinite(limit) ? "Configured maximum: " + formatPower(limit) + " kW." : "";
+    if (inverter) return maximum;
+    const condition = charging ? "Charge limits apply above each threshold." : "Discharge limits apply below each threshold.";
+    return [count ? condition : "No state-of-charge limits set.", maximum].filter(Boolean).join(" ");
+}
+
+/** Connect tab focus and selection without emitting an installation change. */
+function stageTabs(section, entries, identity) {
+    const tabs = element("div");
+    tabs.className = "installation-stage-tabs";
+    tabs.setAttribute("role", "tablist");
+    tabs.setAttribute("aria-label", section.querySelector("h3").textContent);
+    const buttons = entries.map(({label}) => stageButton(label));
+    const select = index => {
+        entries.forEach(({panel}, i) => {
+            panel.hidden = i !== index;
+            buttons[i].setAttribute("aria-selected", String(i === index));
+            buttons[i].tabIndex = i === index ? 0 : -1;
+        });
+    };
+    entries.forEach(({panel}, index) => {
+        const button = buttons[index];
+        button.id = "stage-tab-" + identity + "-" + index;
+        panel.id = button.id + "-panel";
+        panel.setAttribute("role", "tabpanel");
+        panel.setAttribute("aria-labelledby", button.id);
+        button.setAttribute("role", "tab");
+        button.setAttribute("aria-controls", panel.id);
+        button.onclick = () => select(index);
+        button.onkeydown = event => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : 1 - index;
+            select(next);
+            buttons[next].focus();
+        };
+        stagePanels.set(panel, () => select(index));
+        tabs.append(button);
+    });
+    section.querySelector("h3").after(tabs);
+    select(0);
+}
+
+/** Show an invalid field's direction before native installation form validation focuses it. */
+export function revealStageInput(input) {
+    const panel = input.closest(".installation-stage-panel");
+    if (!panel) return;
+    stagePanels.get(panel)?.();
+    const dialog = panel.closest("dialog");
+    if (!dialog.open) dialog.showModal();
+}
+
+/** Hold staged inputs inside the form while presenting them in an accessible modal. */
+export function addPowerStages(parent, records, kind, {limitControls, readLimit}) {
+    const section = element("section");
+    const inverter = kind === "inverter";
+    const title = inverter ? "AC/DC conversion stages" : "Power limits by state of charge";
+    const identity = ++nextEditorId;
+    section.className = "installation-power-stages";
+    if (inverter) {
+        section.dataset.inverterStages = "";
+        section.append(fixedEfficiencyField(records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY));
+    }
+
+    const dialog = element("dialog");
+    dialog.className = "installation-stage-dialog";
+    const heading = element("h3", title);
+    heading.id = "stage-editor-" + identity;
+    dialog.setAttribute("aria-labelledby", heading.id);
+    dialog.append(heading);
+    const entries = [
+        ["charge", inverter ? "AC → DC" : "Charge"],
+        ["discharge", inverter ? "DC → AC" : "Discharge"],
+    ].map(([direction, label]) => ({
+        label, panel:stageDirection(dialog, records, {inverter, direction, limitControls, readLimit}),
+    }));
+    stageTabs(dialog, entries, identity);
+    const done = stageButton("Done");
+    done.onclick = () => dialog.close();
+    const footer = element("div");
+    footer.className = "installation-stage-footer";
+    footer.append(done);
+    dialog.append(footer);
+
+    const launch = stageButton(inverter ? "Edit conversion stages" : "Edit SoC limits");
+    launch.setAttribute("aria-haspopup", "dialog");
+    launch.onclick = () => dialog.showModal();
+    section.append(element("strong", title), launch, dialog);
+    parent.append(section);
+    return section;
+}
+
+/** Decode one canonical draft row and reject any incomplete numeric pair. */
 function readPair(line) {
     const parts = line.split(":").map(item => item.trim());
     if (parts.length !== 2 || parts.some(value => value === "" || !Number.isFinite(Number(value)))) {

@@ -105,9 +105,24 @@
     #installation-capacities .capacity-power dd { text-align:left; }
     #installation-capacities .capacity-power dt:not(:first-child) { margin-top:4px; }
 }
-.installation-power-stages { grid-column:1/-1; }
-.installation-power-stages label { display:grid; gap:4px; margin-block:8px; }
-.installation-power-stages textarea { width:100%; resize:vertical; }
+.installation-power-stages { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding-top:12px; border-top:1px solid var(--oep-line); min-width:0; }
+.installation-power-stages[hidden] { display:none; }
+.workspace .installation-stage-dialog { position:fixed; inset:0; margin:auto; box-sizing:border-box; width:min(660px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:clamp(14px,4vw,24px); border:1px solid var(--oep-line); border-radius:12px; background:white; color:var(--oep-ink); box-shadow:0 14px 40px #19263f30; }
+.installation-stage-dialog::backdrop { background:#19263f70; }
+.installation-stage-dialog h3 { margin:0 0 12px; }
+.installation-stage-footer { display:flex; justify-content:flex-end; padding-top:10px; margin-top:12px; border-top:1px solid var(--oep-line); }
+.installation-stage-tabs,.installation-stage-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.installation-stage-tabs button[aria-selected="true"] { border-color:var(--oep-blue); color:var(--oep-blue); font-weight:600; }
+.installation-stage-panel table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums; }
+.installation-stage-panel :is(th,td) { padding:5px 8px 5px 0; border-bottom:1px solid var(--oep-line); }
+.installation-stage-panel th { font-size:12px; color:var(--oep-muted); }
+.installation-stage-panel :is(th,td):last-child { width:62px; padding-right:0; text-align:right; }
+.installation-stage-panel td input { box-sizing:border-box; width:100%; min-width:0; }
+.installation-stage-panel td input[readonly] { background:var(--oep-paper); }
+.installation-stage-panel td button { min-height:32px; padding:4px 6px; font-size:12px; }
+.installation-stage-panel input:invalid { border-color:var(--oep-danger,#a33424); }
+.installation-stage-actions { margin-top:10px; }
+.installation-stage-error { color:var(--oep-danger,#a33424); font-size:12px; }
 
 /* Installation topology uses the same device icons and tokens as the surrounding editor. */
 #installation-diagram { margin-top: 16px; }

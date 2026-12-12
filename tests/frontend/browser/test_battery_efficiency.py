@@ -14,7 +14,10 @@ from tests.frontend.browser.helpers import (
     installation_area,
     read_settings,
 )
-from tests.frontend.browser.test_installation import _discovered_installation_devices
+from tests.frontend.browser.test_installation import (
+    _configure_summary_capacities,
+    _discovered_installation_devices,
+)
 
 
 def _synthetic_battery_history():
@@ -86,14 +89,7 @@ def test_efficiency_review_and_manual_override(app_page):
     editor.get_by_role("button", name="Use DC estimate").click()
     expect(charge).to_have_value("98.0")
     discharge.fill("0.00015")
-    stages = editor.locator("details").filter(has_text="AC conversion stages")
-    limits = editor.locator("details").filter(has_text="Power limits by state of charge")
-    stages.locator("summary").click()
-    stages.get_by_label("Charge", exact=True).fill("1000: 50.004000000000004\n3000: 96")
-    stages.get_by_label("Discharge", exact=True).fill("1000: 88\n3000: 95")
-    limits.locator("summary").click()
-    limits.get_by_label("Charge", exact=True).fill("90: 1500\n98: 1000")
-    limits.get_by_label("Discharge", exact=True).fill("10: 250\n15: 500")
+    _enter_power_settings(page, editor)
     finish(page)
     installation = read_settings(page, url)["installation"]
     saved = installation["batteries"][0]
@@ -167,18 +163,133 @@ def test_efficiency_review_and_manual_override(app_page):
     connect(page)
     installation_area(page, 2, edit=True)
     expect(discharge).to_have_value("0.00015")
-    stages.locator("summary").click()
-    limits.locator("summary").click()
-    expect(stages.get_by_label("Charge", exact=True)).to_have_value("1000: 50.004\n3000: 96")
-    expect(stages.get_by_label("Discharge", exact=True)).to_have_value("1000: 88\n3000: 95")
-    expect(limits.get_by_label("Charge", exact=True)).to_have_value("90: 1500\n98: 1000")
-    expect(limits.get_by_label("Discharge", exact=True)).to_have_value("10: 250\n15: 500")
+    _assert_saved_power_settings(editor)
     discharge.focus()
     expect(discharge).to_have_value("0.00015")
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert read_settings(page, url)["installation"]["inverters"] == installation["inverters"]
+
+
+def _add_stage(panel, columns, index, values):
+    """Populate one newly added power point through its labelled editor cells."""
+    panel.get_by_role("button", name="Add row", exact=True).click()
+    for label, value in zip(columns, values, strict=True):
+        panel.get_by_label(f"{label}, row {index}", exact=True).fill(value)
+
+
+def _enter_power_settings(page, editor):
+    """Enter two directional curves and two SoC limits while checking the live editor bounds."""
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    stages = editor.get_by_role("dialog", name="AC/DC conversion stages")
+    charging = stages.get_by_role("tabpanel", name="AC → DC")
+    expect(charging.get_by_label("AC input (kW), row 1")).to_have_value("3")
+    expect(charging.get_by_label("Efficiency (%), row 1")).to_have_value("96")
+    _add_stage(charging, ("AC input (kW)", "Efficiency (%)"), 1, ("1", "50.004000000000004"))
+    charging.get_by_label("Efficiency (%), row 2", exact=True).fill("96")
+    _capture_power_editor(page, stages, "ac-dc")
+    stages.get_by_role("tab", name="DC → AC").click()
+    discharging = stages.get_by_role("tabpanel", name="DC → AC")
+    _add_stage(discharging, ("AC output (kW)", "Efficiency (%)"), 1, ("1", "88"))
+    discharging.get_by_label("Efficiency (%), row 2", exact=True).fill("95")
+    expect(discharging.get_by_text("3.158", exact=True)).to_be_visible()
+    _capture_power_editor(page, stages, "dc-ac")
+    stages.get_by_role("button", name="Done", exact=True).click()
+
+    editor.get_by_role("button", name="Edit SoC limits", exact=True).click()
+    limits = editor.get_by_role("dialog", name="Power limits by state of charge")
+    charge = limits.get_by_role("tabpanel", name="Charge", exact=True)
+    columns = ("State of charge (%)", "Maximum power (kW)")
+    _add_stage(charge, columns, 1, ("90", "2.1"))
+    power = charge.get_by_label("Maximum power (kW), row 1", exact=True)
+    expect(power).to_have_attribute("max", "2")
+    expect(charge.get_by_text("Use a power within the configured maximum.")).to_be_visible()
+    power.fill("1.5")
+    _add_stage(charge, columns, 2, ("98", "1"))
+    _capture_power_editor(page, limits, "soc-charge")
+    limits.get_by_role("tab", name="Discharge").click()
+    discharge = limits.get_by_role("tabpanel", name="Discharge", exact=True)
+    _add_stage(discharge, columns, 1, ("10", "0.25"))
+    _add_stage(discharge, columns, 2, ("15", "0.5"))
+    _capture_power_editor(page, limits, "soc-discharge")
+    limits.get_by_role("button", name="Done", exact=True).click()
+
+
+def _assert_saved_power_settings(editor):
+    """Verify the saved curve and SoC values through both tab pairs after reload."""
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    stages = editor.get_by_role("dialog", name="AC/DC conversion stages")
+    charging = stages.get_by_role("tabpanel", name="AC → DC")
+    expect(charging.get_by_label("Efficiency (%), row 1", exact=True)).to_have_value("50.004")
+    stages.get_by_role("tab", name="DC → AC").click()
+    discharge = stages.get_by_role("tabpanel", name="DC → AC")
+    expect(discharge.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("95")
+    stages.get_by_role("button", name="Done", exact=True).click()
+    editor.get_by_role("button", name="Edit SoC limits", exact=True).click()
+    limits = editor.get_by_role("dialog", name="Power limits by state of charge")
+    charge = limits.get_by_role("tabpanel", name="Charge", exact=True)
+    expect(charge.get_by_label("State of charge (%), row 2", exact=True)).to_have_value("98")
+    expect(charge.get_by_label("Maximum power (kW), row 1", exact=True)).to_have_value("1.5")
+    limits.get_by_role("tab", name="Discharge").click()
+    discharge = limits.get_by_role("tabpanel", name="Discharge", exact=True)
+    expect(discharge.get_by_label("Maximum power (kW), row 1", exact=True)).to_have_value("0.25")
+    limits.get_by_role("button", name="Done", exact=True).click()
+
+
+def _capture_power_editor(page, editor, name):
+    """Capture a live editor panel using the synthetic battery configuration."""
+    images = Path("results/ci/power-editors")
+    images.mkdir(parents=True, exist_ok=True)
+    editor.evaluate("""element => {
+        document.activeElement.blur();
+        element.scrollIntoView({block: 'center'});
+    }""")
+    editor.screenshot(path=str(images / f"{name}-{page.viewport_size['width']}.png"))
+
+
+def test_conversion_editor_reveals_invalid_direction_and_restores_default(app_page):
+    """Stop saving an invalid point in another tab and reset only the selected direction."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("12")
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    stages = editor.get_by_role("dialog", name="AC/DC conversion stages")
+    charging = stages.get_by_role("tabpanel", name="AC → DC")
+    charging.get_by_label("Efficiency (%), row 1", exact=True).fill("97")
+    discharge_tab = stages.get_by_role("tab", name="DC → AC")
+    discharge_tab.click()
+    discharging = stages.get_by_role("tabpanel", name="DC → AC")
+    expect(discharging.get_by_label("AC output (kW), row 1", exact=True)).to_have_value("12")
+    expect(discharging.get_by_text("12.5", exact=True)).to_be_visible()
+    _add_stage(discharging, ("AC output (kW)", "Efficiency (%)"), 1, ("13", "93"))
+    power = discharging.get_by_label("AC output (kW), row 1", exact=True)
+    expect(power).to_have_attribute("max", "12")
+    stages.get_by_role("tab", name="AC → DC").click()
+    save = page.get_by_role("button", name="Save installation", exact=True)
+    stages.get_by_role("button", name="Done", exact=True).click()
+    save.click()
+    expect(discharge_tab).to_have_attribute("aria-selected", "true")
+    expect(
+        discharging.get_by_text("Use the displayed power and efficiency limits.")
+    ).to_be_visible()
+    power.fill("3")
+    _capture_power_editor(page, stages, "dc-ac-12kw")
+    discharging.get_by_role("button", name="Restore default", exact=True).click()
+    expect(discharging.get_by_label("AC output (kW), row 1", exact=True)).to_have_value("12")
+    expect(discharging.get_by_label("Efficiency (%), row 1", exact=True)).to_have_value("96")
+    expect(discharging.get_by_role("row")).to_have_count(2)
+    stages.get_by_role("tab", name="AC → DC").click()
+    expect(charging.get_by_label("Efficiency (%), row 1", exact=True)).to_have_value("97")
+    _capture_power_editor(page, stages, "ac-dc-12kw")
+    stages.get_by_role("button", name="Done", exact=True).click()
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    inverter = read_settings(page, url)["installation"]["inverters"][0]
+    assert inverter["charge_stages"] == [{"power_w": 12000, "efficiency": 0.97}]
+    assert not inverter.get("discharge_stages")
 
 
 def test_refresh_updates_the_estimate_on_the_other_battery(app_page):

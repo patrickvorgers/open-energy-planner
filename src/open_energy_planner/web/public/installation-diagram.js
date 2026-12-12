@@ -41,6 +41,7 @@ function diagramStages(value) {
     }
 }
 
+/** Convert configured kilowatts to watts. Missing or invalid input leaves the limit unbounded. */
 function watts(value) {
     return value !== "" && value != null && Number(value) >= 0 ? 1000 * Number(value) : Infinity;
 }
@@ -296,6 +297,7 @@ function bindRouteWire(svg, node, line, bus, points) {
     routeWires.set(node, {line, trace, bus, points});
 }
 
+/** Write board-relative pixel coordinates as one continuous SVG path. */
 function tracePath(points) {
     return points.map(([x, y], index) => (index ? "L" : "M") + x + "," + y).join(" ");
 }
@@ -327,6 +329,7 @@ function trimCommonApproach(routes) {
     paths.forEach((path, index) => routes[index].trace.setAttribute("d", tracePath(path)));
 }
 
+/** Refresh the overlay geometry and remove the common approach of two flowing ports on one bus. */
 function updateBusTraces(board) {
     const active = new Map();
     for (const edge of board.querySelectorAll(".installation-diagram-edge")) {
@@ -431,6 +434,7 @@ function drawAcBus(boardWidth, svg, grid, branches, bounds) {
     });
 }
 
+/** Connect the row's AC ports to the end of their approach, in board-relative pixels. */
 function drawAcRow(svg, edges, bounds, route) {
     const {junction, approach} = route;
     const ports = [approach.at(-1)[0], ...edges.map(edge => bounds(edge).center)];
@@ -474,6 +478,7 @@ function drawBatteryBus(svg, {node, batteryEdges}, bounds) {
     wire(svg, paths.join(" "), false).classList.add("installation-diagram-dc-wire");
 }
 
+/** Return board-relative points from the inverter to the battery row junction. */
 function batteryBusApproach(inverter, firstY, rail, junction) {
     const approach = [[inverter.center, inverter.bottom], [inverter.center, firstY]];
     if (junction !== firstY) approach.push([rail, firstY], [rail, junction]);

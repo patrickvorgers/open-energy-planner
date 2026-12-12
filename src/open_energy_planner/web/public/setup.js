@@ -1,4 +1,4 @@
-import {addPowerStages, batterySocLimits, inverterStages} from "./installation-power-stages.js";
+import {addPowerStages, batterySocLimits, inverterStages, revealStageInput} from "./installation-power-stages.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
@@ -327,20 +327,16 @@ function addSolarInverterFields(node, inverterId, inverter) {
         inverterId || identity("solar"),
         { required: true },
     );
-    field(
+    const rating = field(
         node,
         "Inverter AC rating (kW)",
         "rating",
         inverter.ac_limit_w ? inverter.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001", required: true },
     );
-    field(
-        node,
-        "Inverter efficiency (0–1)",
-        "efficiency",
-        inverter.efficiency ?? 0.96,
-        { type: "number", min: "0.5", max: "1", required: true },
-    );
+    addPowerStages(node, inverter, "inverter", {
+        limitControls:[rating], readLimit:() => rating.valueAsNumber,
+    });
     field(
         node,
         "Hybrid inverter with battery connection",
@@ -348,7 +344,6 @@ function addSolarInverterFields(node, inverterId, inverter) {
         inverter.hybrid,
         { type: "checkbox" },
     );
-    addPowerStages(converterDetails, inverter, "inverter");
 }
 
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
@@ -488,14 +483,14 @@ function addBatteryCalibration(node, old) {
 
 /** Add the power limits and the user-owned zero-grid capability. */
 function addBatteryPowerControls(node, old) {
-    field(
+    const charge = field(
         node,
         "Maximum charge power (kW)",
         "charge",
         old.charge_limit_w === undefined ? "" : old.charge_limit_w / 1000,
         { type: "number", required: true },
     );
-    field(
+    const discharge = field(
         node,
         "Maximum discharge power (kW)",
         "discharge",
@@ -505,10 +500,11 @@ function addBatteryPowerControls(node, old) {
     field(node, "Can follow zero grid target", "can_follow_grid", old.can_follow_grid ?? false, {
         type: "checkbox",
     });
+    return {charge, discharge};
 }
 
 /** Keep each hybrid converter option tied to its stable inverter ID. */
-function addBatteryConverterFields(node, inverterId, own) {
+function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     const hybrids = solarRows
         .map((item) => values(item.node))
         .filter((i) => i.hybrid)
@@ -525,21 +521,18 @@ function addBatteryConverterFields(node, inverterId, own) {
             ],
         },
     );
-    field(
+    const rating = field(
         node,
         "Own inverter AC rating (kW)",
         "rating",
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
-    field(
-        node,
-        "Own inverter efficiency (0–1)",
-        "efficiency",
-        own.efficiency ?? 0.96,
-        { type: "number", min: "0.5", max: "1" },
-    );
-    addPowerStages(node, own, "inverter");
+    addPowerStages(node, own, "inverter", {
+        limitControls:[rating, charge, discharge],
+        readLimit:() => rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
+            control.valueAsNumber || 0)) || NaN,
+    });
     const connection = node.querySelector('[data-key="connection"]');
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));
     syncBatteryConverterStages(node, connection);
@@ -547,8 +540,7 @@ function addBatteryConverterFields(node, inverterId, own) {
 
 /** Show standalone stage settings on either manual selection or a rebuilt hybrid list. */
 function syncBatteryConverterStages(node, connection) {
-    node.querySelector('[data-key="charge_stages"]').closest("details").hidden =
-        connection.value !== "standalone";
+    node.querySelector("[data-inverter-stages]").hidden = connection.value !== "standalone";
 }
 
 /** Scope the estimate to the exact Energy meters currently selected in this draft. */
@@ -571,9 +563,12 @@ function addBattery(old = {}) {
         ) || {};
     const node = row("battery-rows", batteryRows, "Battery", old);
     addBatteryReadings(node, old);
-    addBatteryPowerControls(node, old);
-    addBatteryConverterFields(node, old.inverter_id, own);
-    addPowerStages(node, old, "battery");
+    const limits = addBatteryPowerControls(node, old);
+    addBatteryConverterFields(node, old.inverter_id, own, limits);
+    addPowerStages(node, old, "battery", {
+        limitControls:[limits.charge, limits.discharge],
+        readLimit:direction => limits[direction].valueAsNumber,
+    });
     batteryRows.at(-1).presentEfficiency = batteryEfficiencyEditor(node, {
         field, old,
         estimate: () => currentBatteryEfficiency(node),
@@ -847,13 +842,15 @@ function showStep(value) {
     ++wizardAdvanceGeneration;
 }
 /** Validate an installation area before locking controls and reveal its invalid field. */
-function validateVisible(area = step) {
-    const inputs = document.querySelector(`[data-step="${area}"]`).querySelectorAll("input,select");
-    const invalid = [...inputs].find(input => !input.checkValidity());
+function validateVisible(area = step, selector = "input,select") {
+    const inputs = document.querySelector(`[data-step="${area}"]`).querySelectorAll(selector);
+    const invalid = [...inputs].find(input =>
+        !input.closest("[data-inverter-stages][hidden]") && !input.checkValidity());
     if (!invalid) return true;
     if (area !== step) showStep(area);
     if (area === 0) layout.revealConnectionSettings();
     else revealInvalidSource(area, invalid);
+    revealStageInput(invalid);
     invalid.reportValidity();
     return false;
 }
@@ -1335,7 +1332,9 @@ function canSaveSettings() {
     if (step === 5) return true;
     if (!strategyDraftCanSave()) return false;
     if (step === 4) return true;
-    return (!layout.wizard || step === 3) && validateVisible(0);
+    if ((layout.wizard && step !== 3) || !validateVisible(0)) return false;
+    return !installationDirty() || [1, 2].every(area =>
+        validateVisible(area, ".installation-power-stages input"));
 }
 
 /** Unchanged planning preferences do not require revalidating their fields. */

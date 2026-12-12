@@ -32,6 +32,7 @@ function addTransfer(steps, label, calculate, port, edge) {
     steps.push({label, watts, efficiency:input > 0 && watts !== null ? watts / input : null, port, edge});
 }
 
+/** Identify routes that can transfer power directly on one converter's DC side. */
 function sharesDcBus(source, target) {
     return target.kind === "battery" && source.converter === target.converter
         && (source.kind === "battery" || solarStartsOnDc(source));
@@ -47,12 +48,14 @@ function converterInputLimit(converter, downstream, charging) {
         ?? Math.min(rating, downstream);
 }
 
+/** Translate a terminal or AC limit to the input of the receiving side, in watts. */
 function destinationInputLimit(target, sameBus) {
     if (target.kind !== "battery") return target.limitWatts;
     const dcLimit = target.chargeLimit / target.dcEfficiency;
     return sameBus ? dcLimit : converterInputLimit(target.converter, dcLimit, true);
 }
 
+/** Express the downstream and local limits at the selected source boundary, in watts. */
 function sourceOutputLimit(source, downstream, sameBus) {
     if (source.kind === "ac") return Math.min(downstream, source.limitWatts);
     const dcSource = source.kind === "battery" || solarStartsOnDc(source);
