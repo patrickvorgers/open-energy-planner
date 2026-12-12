@@ -122,14 +122,30 @@ def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     expect(source.get_by_text("Inverter ID details", exact=True)).to_have_count(0)
     expect(source.locator('[data-key="inverter_id"]')).to_have_attribute("type", "hidden")
     source.get_by_label("Inverter AC rating (kW)", exact=True).fill("2")
-    source.get_by_role("combobox", name="Connected inverter", exact=True).select_option(
-        label="Garage hybrid"
-    )
+    picker = source.get_by_role("combobox", name="Connected inverter", exact=True)
+    picker.select_option(label="Garage hybrid")
     expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_have_value("3")
     expect(
         source.get_by_label("Hybrid inverter with battery connection", exact=True)
     ).to_be_checked()
-    page.get_by_role("button", name="Save installation", exact=True).click()
+    picker.select_option(label="Use a separate inverter")
+    separate_id = picker.input_value()
+    assert separate_id and separate_id != target["inverter_id"]
+    page.locator("#installation-solar").select_option("0")
+    other_picker = page.locator("#solar-rows > fieldset").first.get_by_role(
+        "combobox", name="Connected inverter", exact=True
+    )
+    expect(other_picker).to_have_value(target["inverter_id"])
+    expect(other_picker.locator(f'option[value="{separate_id}"]')).to_have_count(1)
+    page.locator("#installation-solar").select_option("1")
+    picker.select_option(label="Garage hybrid")
+    expect(other_picker.locator(f'option[value="{separate_id}"]')).to_have_count(0)
+    assert read_settings(page, url)["solar"] == original
+    with page.expect_response(
+        lambda response: response.request.method == "PUT" and response.url.endswith("/v1/setup")
+    ) as saved_setup:
+        page.get_by_role("button", name="Save installation", exact=True).click()
+    assert saved_setup.value.ok
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     saved = read_settings(page, url)["solar"]
     assert saved["inverters"] == [target]
