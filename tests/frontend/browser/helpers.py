@@ -240,12 +240,15 @@ def assert_installation_columns(first, second, *, desktop):
         assert second_box["y"] >= first_box["y"] + first_box["height"]
 
 
-def solar_inverter_id_input(source):
-    """Open the technical ID field when a fixture needs a deterministic inverter key."""
-    identifier = source.get_by_label("Inverter ID", exact=True)
-    if not identifier.is_visible():
-        source.get_by_text("Inverter ID details", exact=True).click()
-    return identifier
+def set_solar_inverter_id(source, identity):
+    """Seed deterministic or legacy draft links unavailable through the public chooser."""
+    source.locator('[data-key="inverter_id"]').evaluate(
+        """(input, identity) => {
+            input.value = identity;
+            input.dispatchEvent(new Event("input", {bubbles: true}));
+        }""",
+        identity,
+    )
 
 
 def show_installation_sources(page):

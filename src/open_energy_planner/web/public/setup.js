@@ -1,5 +1,5 @@
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
-import {inverterConnectionSelect, inverterIdentityDetails, inverterRenameButton} from "./installation-inverter-names.js";
+import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
 import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
@@ -105,8 +105,6 @@ const help = {
         "Total panel nameplate capacity in kWp. Ten 400 W panels are 4 kWp.",
     orientation:
         "Choose the main panel direction. East-west means panels split across those directions.",
-    inverter_id:
-        "A stable name for this converter. Reuse it only for sources on the same physical inverter.",
     rating: "Maximum AC power in kW from the inverter specification. A hybrid shares this limit between solar and battery.",
     efficiency:
         "Conversion efficiency as a fraction: 0.96 means 96.0%. Retain the default unless you know a better value.",
@@ -347,14 +345,11 @@ function addSolarInverterFields(node, inverterId, inverter) {
     link.className = "inverter-connection-fields";
     settings.append(heading, link);
     const connection = inverterConnectionSelect(link);
-    const details = inverterIdentityDetails(settings);
-    const id = field(
-        details,
-        "Inverter ID",
-        "inverter_id",
-        inverterId || identity("solar"),
-        { required: true },
-    );
+    const id = document.createElement("input");
+    id.type = "hidden";
+    id.dataset.key = "inverter_id";
+    id.value = inverterId || identity("solar");
+    settings.append(id);
     const rating = field(
         settings,
         "Inverter AC rating (kW)",
@@ -375,8 +370,13 @@ function addSolarInverterFields(node, inverterId, inverter) {
         const owner = sharedSolarStagesRow(node, solarRows.map(item => item.node));
         openLinkedPowerStages(owner.querySelector("[data-inverter-stages]"), launcher);
     };
-    settings.append(launcher, details);
-    inverterRenameButton(link, () => inverterName(id.value.trim()),
+    const stages = document.createElement("div");
+    stages.className = "installation-inverter-action";
+    const stageLabel = document.createElement("strong");
+    stageLabel.textContent = "Conversion stages";
+    stages.append(stageLabel, launcher);
+    settings.append(stages);
+    inverterRenameButton(link, () => connection.selectedOptions[0]?.textContent || "",
         label => renameInverter(id.value.trim(), label));
     node.append(settings);
     connection.addEventListener("change", () => selectSolarInverter(node, connection.value));
@@ -711,7 +711,7 @@ function addBatteryInverterRename(settings, connection, battery, own) {
     const standalone = battery.inverter_id && !own.hybrid ? battery.inverter_id : `inv_${battery.device_id}`;
     const selected = () => connection.value === "standalone" ? standalone : connection.value;
     const display = () => {
-        if (connection.value !== "standalone") return inverterName(selected());
+        if (connection.value !== "standalone") return connection.selectedOptions[0]?.textContent || "";
         const meter = config.catalogue.data.entities.find(entity => entity.entity_id === battery.energy_entity);
         return inverterName(standalone, `${sourceName(meter, "Battery")} inverter`);
     };

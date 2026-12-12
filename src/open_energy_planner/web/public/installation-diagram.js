@@ -268,8 +268,8 @@ function converterAcEdges(converter, bidirectional) {
 function converterBranch(converter, navigate) {
     const bidirectional = converter.batteries.length > 0;
     const ac = converterAcEdges(converter, bidirectional);
-    const identity = converter.connection && !/^solar_[0-9a-f]{24,}$/.test(converter.connection)
-        ? converter.connection : bidirectional ? "Battery inverter" : "Solar inverter";
+    const identity = converter.sources[0] ? converter.sources[0].name + " inverter"
+        : bidirectional ? "Battery inverter" : "Solar inverter";
     const detail = converter.hybrid ? "Hybrid inverter: DC bus" : bidirectional ? "Battery inverter: DC bus" : "Solar inverter";
     const node = diagramNode("inverter", converter.displayName || identity, detail);
     node.classList.add("installation-diagram-converter");

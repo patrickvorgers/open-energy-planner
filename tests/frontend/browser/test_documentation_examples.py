@@ -17,7 +17,7 @@ from tests.frontend.browser.helpers import (
     fit_desktop_sidebar_for_capture,
     installation_area,
     read_settings,
-    solar_inverter_id_input,
+    set_solar_inverter_id,
 )
 
 
@@ -201,7 +201,7 @@ def _fill_documented_solar_relationships(page, hybrid_index):
         page.locator("#installation-solar").select_option(str(index))
         source = page.locator("#solar-rows > fieldset").nth(index)
         source.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
-        solar_inverter_id_input(source).fill(f"example-inverter-{index}")
+        set_solar_inverter_id(source, f"example-inverter-{index}")
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if index == hybrid_index:
             source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
@@ -346,7 +346,7 @@ def test_linking_earlier_pv_source_preserves_the_existing_inverter_curve(app_pag
     installation_area(page, 1, edit=True)
     page.locator("#installation-solar").select_option("0")
     source = page.locator("#solar-rows > fieldset").first
-    solar_inverter_id_input(source).fill(target["inverter_id"])
+    set_solar_inverter_id(source, target["inverter_id"])
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -357,7 +357,7 @@ def test_linking_earlier_pv_source_preserves_the_existing_inverter_curve(app_pag
     page.get_by_role("button", name="Edit installation", exact=True).click()
     page.locator("#installation-solar").select_option("1")
     previous_owner = page.locator("#solar-rows > fieldset").nth(1)
-    solar_inverter_id_input(previous_owner).fill("new-hybrid")
+    set_solar_inverter_id(previous_owner, "new-hybrid")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     after = read_settings(page, url)
@@ -371,7 +371,7 @@ def test_linked_battery_edits_the_curve_owned_by_the_later_solar_source(app_page
     _start_documented_installation(page, url, hybrid_index=1)
     page.locator("#installation-solar").select_option("0")
     source = page.locator("#solar-rows > fieldset").first
-    solar_inverter_id_input(source).fill("example-inverter-1")
+    set_solar_inverter_id(source, "example-inverter-1")
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Continue", exact=True).click()
     _fill_documented_battery_relationships(page, hybrid_index=1)
@@ -407,7 +407,7 @@ def test_reverting_solar_curve_allows_reassignment(app_page):
     efficiency.fill("95")
     efficiency.fill(initial)
     dialog.get_by_role("button", name="Done", exact=True).click()
-    solar_inverter_id_input(source).fill("example-inverter-1")
+    set_solar_inverter_id(source, "example-inverter-1")
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -421,7 +421,7 @@ def test_restoring_inverter_id_cannot_discard_edited_curve(app_page):
     _start_documented_installation(page, url, hybrid_index=0)
     page.locator("#installation-solar").select_option("1")
     other = page.locator("#solar-rows > fieldset").nth(1)
-    solar_inverter_id_input(other).fill("example-inverter-0")
+    set_solar_inverter_id(other, "example-inverter-0")
     other.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Continue", exact=True).click()
     _fill_documented_battery_relationships(page, hybrid_index=0)
@@ -436,9 +436,8 @@ def test_restoring_inverter_id_cannot_discard_edited_curve(app_page):
     charge = dialog.get_by_role("tabpanel", name="AC → DC", exact=True)
     charge.get_by_label("Efficiency (%), row 1", exact=True).fill("83")
     dialog.get_by_role("button", name="Done", exact=True).click()
-    inverter = solar_inverter_id_input(source)
-    inverter.fill("temporary-inverter")
-    inverter.fill("example-inverter-0")
+    set_solar_inverter_id(source, "temporary-inverter")
+    set_solar_inverter_id(source, "example-inverter-0")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text(
         "Save or restore the edited inverter curve"
@@ -452,7 +451,7 @@ def test_saving_solar_curve_resets_its_reassignment_baseline(app_page):
     _start_documented_installation(page, url, hybrid_index=0)
     page.locator("#installation-solar").select_option("1")
     source = page.locator("#solar-rows > fieldset").nth(1)
-    solar_inverter_id_input(source).fill("example-inverter-0")
+    set_solar_inverter_id(source, "example-inverter-0")
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Continue", exact=True).click()
     _fill_documented_battery_relationships(page, hybrid_index=0)
@@ -469,7 +468,7 @@ def test_saving_solar_curve_resets_its_reassignment_baseline(app_page):
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     page.get_by_role("button", name="Edit installation", exact=True).click()
-    solar_inverter_id_input(owner).fill("new-hybrid")
+    set_solar_inverter_id(owner, "new-hybrid")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     remaining = read_settings(page, url)["solar"]["inverters"]
@@ -489,11 +488,11 @@ def test_owner_can_leave_while_another_pv_joins_in_the_same_save(app_page):
     installation_area(page, 1, edit=True)
     page.locator("#installation-solar").select_option("0")
     source = page.locator("#solar-rows > fieldset").first
-    solar_inverter_id_input(source).fill(target["inverter_id"])
+    set_solar_inverter_id(source, target["inverter_id"])
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.locator("#installation-solar").select_option("1")
     previous_owner = page.locator("#solar-rows > fieldset").nth(1)
-    solar_inverter_id_input(previous_owner).fill("new-hybrid")
+    set_solar_inverter_id(previous_owner, "new-hybrid")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     saved = read_settings(page, url)
@@ -526,7 +525,7 @@ def test_reset_to_fixed_efficiency_counts_as_a_curve_edit(app_page):
     discharge = dialog.get_by_role("tabpanel", name="DC → AC", exact=True)
     discharge.get_by_role("button", name="Restore default", exact=True).click()
     dialog.get_by_role("button", name="Done", exact=True).click()
-    solar_inverter_id_input(source).fill("example-inverter-1")
+    set_solar_inverter_id(source, "example-inverter-1")
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text(
@@ -568,8 +567,8 @@ def test_solar_editor_stays_locked_during_the_rest_of_a_combined_save(app_page):
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
 
 
-def test_typing_a_new_inverter_id_keeps_its_original_curve(app_page):
-    """Passing through an existing ID while typing must not copy its curve to a new inverter."""
+def test_adding_a_new_inverter_keeps_its_original_curve(app_page):
+    """Opening a new link through the chooser restores the source's original curve."""
     page, url = app_page
     _save_documented_installation(page, url, hybrid_index=1)
     original_inverters = read_settings(page, url)["solar"]["inverters"]
@@ -579,15 +578,16 @@ def test_typing_a_new_inverter_id_keeps_its_original_curve(app_page):
     page.locator("#installation-solar").select_option("0")
     source = page.locator("#solar-rows > fieldset").first
     source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
-    inverter_id = solar_inverter_id_input(source)
-    inverter_id.fill(target["inverter_id"])
-    inverter_id.press("End")
-    inverter_id.press_sequentially("-new")
+    connection = source.get_by_role("combobox", name="Connected inverter", exact=True)
+    connection.select_option(target["inverter_id"])
+    connection.select_option(label="Add a new inverter")
+    new_identity = connection.input_value()
+    assert new_identity not in {target["inverter_id"], standalone["inverter_id"], ""}
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     saved = read_settings(page, url)["solar"]["inverters"]
     assert target in saved
-    assert {**standalone, "hybrid": True, "inverter_id": f"{target['inverter_id']}-new"} in saved
+    assert {**standalone, "hybrid": True, "inverter_id": new_identity} in saved
 
 
 def test_identical_battery_names_remain_selectable_and_keep_tab_focus(app_page):

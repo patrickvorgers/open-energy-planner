@@ -104,13 +104,14 @@ function savedStageTable(direction, points) {
 }
 
 /** Show each saved directional curve or its single rated fallback point. */
-function savedInverterCurves(inverter) {
+function savedInverterCurves(inverter, bidirectional) {
     const fallback = [{power_w:inverter.ac_limit_w, efficiency:inverter.efficiency}];
     const fromAc = inverter.charge_stages?.length ? inverter.charge_stages : fallback;
     const toAc = inverter.discharge_stages?.length ? inverter.discharge_stages : fallback;
     const tables = document.createElement("div");
     tables.className = "inverter-summary-curves";
-    tables.append(savedStageTable("AC → DC", fromAc), savedStageTable("DC → AC", toAc));
+    if (bidirectional) tables.append(savedStageTable("AC → DC", fromAc));
+    tables.append(savedStageTable("DC → AC", toAc));
     return tables;
 }
 
@@ -729,23 +730,26 @@ export class InstallationLayout {
         if (!inverter) return null;
         const panel = document.createElement("section"), facts = document.createElement("dl");
         facts.className = "settings-summary";
-        summaryFact(facts, "Inverter", this.#inverterTitle(inverter));
+        summaryFact(facts, "Inverter", this.#inverterTitle(root, inverter));
         summaryFact(facts, "Type", inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter");
         summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
         for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {
             summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, false));
         }
-        panel.append(facts, savedInverterCurves(inverter));
+        panel.append(facts, savedInverterCurves(inverter, this.area === 2 || inverter.hybrid));
         return panel;
     }
 
-    /** Display the shared alias or fall back to the dedicated battery or physical ID. */
-    #inverterTitle(inverter) {
+    /** Display the shared alias or the default name the source chooser uses. */
+    #inverterTitle(root, inverter) {
         const names = this.config.inverter_names?.names || {};
         if (Object.hasOwn(names, inverter.inverter_id)) return names[inverter.inverter_id];
-        if (this.area !== 2 || inverter.hybrid) return inverter.inverter_id;
+        if (this.area === 1 || inverter.hybrid) {
+            return root.querySelector(".inverter-connection-fields select")?.selectedOptions[0]?.textContent
+                || "Inverter";
+        }
         const battery = find("installation-battery").selectedOptions[0]?.dataset.name;
-        return battery ? battery + " inverter" : inverter.inverter_id;
+        return battery ? battery + " inverter" : "Battery inverter";
     }
 
     /** Collect the selected source's field, panel and ownership facts for the saved view. */

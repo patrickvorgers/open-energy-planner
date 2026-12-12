@@ -119,10 +119,8 @@ def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
         source.get_by_role("button", name="Rename inverter", exact=True),
         desktop=page.viewport_size["width"] > 700,
     )
-    technical_id = source.get_by_label("Inverter ID", exact=True)
-    if technical_id.is_visible():
-        source.get_by_text("Inverter ID details", exact=True).click()
-    expect(technical_id).to_be_hidden()
+    expect(source.get_by_text("Inverter ID details", exact=True)).to_have_count(0)
+    expect(source.locator('[data-key="inverter_id"]')).to_have_attribute("type", "hidden")
     source.get_by_label("Inverter AC rating (kW)", exact=True).fill("2")
     source.get_by_role("combobox", name="Connected inverter", exact=True).select_option(
         label="Garage hybrid"

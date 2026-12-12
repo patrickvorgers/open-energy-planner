@@ -16,16 +16,6 @@ export function inverterConnectionSelect(parent) {
     return select;
 }
 
-/** Place the stable ID behind its own disclosure for installations that need to inspect it. */
-export function inverterIdentityDetails(parent) {
-    const details = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = "Inverter ID details";
-    details.append(summary);
-    parent.append(details);
-    return details;
-}
-
 /** Make an action that can open the same rename flow from any source card. */
 export function inverterRenameButton(parent, readName, saveName) {
     const button = document.createElement("button");

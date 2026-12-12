@@ -58,10 +58,11 @@
 .inverter-connection-fields > label { display:grid; grid-row:1 / span 3; grid-template-rows:subgrid; min-width:0; margin:0; }
 .installation-workspace .inverter-connection-fields > label > select { min-height:44px; margin-top:0; }
 .inverter-connection-fields > button { grid-column:2; grid-row:2; justify-self:start; margin:0; }
-.solar-inverter-settings > button,.battery-inverter-settings > button { justify-self:start; }
-.solar-inverter-settings > details,.solar-inverter-settings > p { min-width:0; margin:0; overflow-wrap:anywhere; }
+.solar-inverter-settings > p { min-width:0; margin:0; overflow-wrap:anywhere; }
+.installation-inverter-action { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 16px; align-items:center; }
+.installation-inverter-action button { justify-self:start; }
 @media(max-width:700px) {
-    .solar-inverter-settings,.battery-inverter-settings { grid-template-columns:minmax(0,1fr); }
+    .solar-inverter-settings,.battery-inverter-settings,.installation-inverter-action { grid-template-columns:minmax(0,1fr); }
     .inverter-connection-fields { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; gap:8px; }
     .inverter-connection-fields > label { grid-row:auto; grid-template-rows:none; gap:6px; }
     .inverter-connection-fields > button { grid-column:1; grid-row:auto; }
