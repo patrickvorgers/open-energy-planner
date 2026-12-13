@@ -1861,8 +1861,13 @@ function applyStrategyRead(state, updateChoice, selected, baseline) {
         const {absolute, relative_percent} = state.financial_tolerance;
         setStrategyValues([state.requested, absolute, relative_percent, state.solver_budget_s]);
         requestedStrategy = strategyValues();
-        if (updateChoice) strategyNeedsReload = false;
+        strategyNeedsReload = false;
     }
+    syncStrategyControls(state);
+}
+
+/** Show the server's control limits, currency and recovery message after a strategy read. */
+function syncStrategyControls(state) {
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
     const budget = $("strategy-budget");
