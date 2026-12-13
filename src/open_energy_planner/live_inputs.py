@@ -103,6 +103,7 @@ class LiveInputs:
         self.configuration_issue = lambda: None
         self.requested_strategy = lambda: Strategy.COST
         self.financial_tolerance = lambda: None
+        self.solver_budget = lambda: None
         self.strategy_issue = lambda: None
         self.prepare_snapshot = lambda snapshot, now: snapshot
         self.command_authority_changed = lambda: None
@@ -256,6 +257,7 @@ class LiveInputs:
                 snapshot,
                 strategy=self.requested_strategy(),
                 financial_tolerance=self.financial_tolerance(),
+                solver_budget_s=self.solver_budget(),
             )
         except InputsUnavailable as error:
             return error

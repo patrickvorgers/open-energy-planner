@@ -5,41 +5,51 @@ from functools import partial
 
 from aiohttp import web
 
-from .domain import FinancialTolerance, Strategy
+from .domain import (
+    DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
+    MAX_SOLVER_TIME_LIMIT_SECONDS,
+    FinancialTolerance,
+    Strategy,
+    validate_solver_budget,
+)
 
 _STRATEGY_KEYS = {"strategy", "expected_strategy"}
-_TOLERANCE_KEYS = {"financial_tolerance", "expected_financial_tolerance"}
+_PREFERENCES = {
+    "financial_tolerance": ("tolerance", lambda value: FinancialTolerance(**value)),
+    "solver_budget_s": ("solver_budget_s", validate_solver_budget),
+}
 
 
 def _parse_write(body):
-    """Decode an old goal-only write or a compare-and-set of all preferences."""
-    if not isinstance(body, dict) or set(body) not in (
-        _STRATEGY_KEYS,
-        _STRATEGY_KEYS | _TOLERANCE_KEYS,
-    ):
+    """Decode goal-only writes and independently compare-and-set each edited preference."""
+    if not isinstance(body, dict) or not _STRATEGY_KEYS <= body.keys():
         raise ValueError("Strategy and expected strategy required")
     candidate = Strategy(body["strategy"])
-    if "financial_tolerance" not in body:
-        return candidate, None, None
-    return (
-        candidate,
-        FinancialTolerance(**body["financial_tolerance"]),
-        FinancialTolerance(**body["expected_financial_tolerance"]),
-    )
+    expected, changes = {}, {}
+    unused = body.keys() - _STRATEGY_KEYS
+    for name, (argument, parse) in _PREFERENCES.items():
+        expected_name = f"expected_{name}"
+        if name in unused:
+            changes[argument] = parse(body[name])
+            expected[name] = parse(body[expected_name])
+            unused -= {name, expected_name}
+    if unused:
+        raise ValueError("Unexpected planning preferences")
+    return candidate, changes, expected
 
 
 async def _apply_write(store, persist, expected_strategy, update):
     """Compare and persist one goal or a complete preference change under the caller's lock."""
-    candidate, tolerance, expected = update
-    saved_tolerance = store.financial_tolerance
-    if expected is None:
-        expected = saved_tolerance
-    if (expected_strategy, expected) != (store.current, saved_tolerance):
+    candidate, changes, expected = update
+    current = {name: getattr(store, name) for name in expected}
+    if expected_strategy != store.current or expected != current:
         raise web.HTTPConflict(text="Planning preferences changed. Reload before saving")
     goal_changed = candidate != store.current or store.issue is not None
-    if not goal_changed and tolerance in (None, saved_tolerance):
+    if not goal_changed and all(
+        changes[_PREFERENCES[name][0]] == value for name, value in current.items()
+    ):
         return
-    write = store.save if tolerance is None else partial(store.save, tolerance=tolerance)
+    write = partial(store.save, **changes) if changes else store.save
     await persist(
         write,
         candidate,
@@ -49,7 +59,7 @@ async def _apply_write(store, persist, expected_strategy, update):
     )
 
 
-def register(app, store, lock, persist):
+def register(app, store, lock, persist, *, currency=lambda: None):
     """Expose an authenticated manual choice. Retain current commands until validated replacement."""
 
     def state():
@@ -58,6 +68,12 @@ def register(app, store, lock, persist):
             "requested": store.current.value,
             "issue": store.issue,
             "financial_tolerance": asdict(store.financial_tolerance),
+            "currency": currency(),
+            "solver_budget_s": store.solver_budget_s,
+            "solver_budget_bounds_s": [
+                DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
+                MAX_SOLVER_TIME_LIMIT_SECONDS,
+            ],
         }
 
     async def read(_request):

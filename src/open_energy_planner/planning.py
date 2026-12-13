@@ -164,6 +164,7 @@ class InputSnapshot:
     thermal_evidence: tuple = ()
     financial_tolerance: FinancialTolerance | None = None
     future_expiry_source: str | None = None
+    solver_budget_s: int | None = None
 
     def __post_init__(self):
         """Require explicit versions, aware time, a domain problem and a positive age bound."""
@@ -195,6 +196,8 @@ class InputSnapshot:
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
         record.pop("future_expiry_source")
+        if self.solver_budget_s is None:
+            record.pop("solver_budget_s")
         if self.financial_tolerance is None:
             record.pop("financial_tolerance")
         return json.loads(json.dumps(record, default=encode, allow_nan=False))
@@ -227,6 +230,7 @@ class Solver(Protocol):
         *,
         strategy=Strategy.COST,
         financial_tolerance: FinancialTolerance | None = None,
+        solver_budget_s: int | None = None,
     ) -> SolveResult:
         """Solve asynchronously using the requested strategy, defaulting to cost.
 
@@ -409,6 +413,8 @@ class PlanningService:
         hints = {"battery_directions": directions} if directions else {}
         if snapshot.financial_tolerance is not None:
             hints["financial_tolerance"] = snapshot.financial_tolerance
+        if snapshot.solver_budget_s is not None:
+            hints["solver_budget_s"] = snapshot.solver_budget_s
         solve_with_fallback = getattr(self.solver, "solve_with_ev_fallback", None)
         if solve_with_fallback and snapshot.ev_power_bounds:
             fallback = await asyncio.to_thread(uncontrolled_snapshot, snapshot)

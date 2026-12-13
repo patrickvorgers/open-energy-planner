@@ -999,8 +999,15 @@ def _register_configuration_endpoints(
     if live:
         live.requested_strategy = lambda: strategy.current
         live.financial_tolerance = lambda: strategy.financial_tolerance
+        live.solver_budget = lambda: strategy.solver_budget_override
         live.strategy_issue = lambda: strategy.issue
-    register_strategy(app, strategy, lock, persist_then_install if live is not None else None)
+    register_strategy(
+        app,
+        strategy,
+        lock,
+        persist_then_install if live is not None else None,
+        currency=lambda: contracts.current.currency if contracts.current else None,
+    )
 
     register_solar(app, solar, live, lock, persist_then_install, snapshot, setup_catalogue)
     _register_weather_inputs(

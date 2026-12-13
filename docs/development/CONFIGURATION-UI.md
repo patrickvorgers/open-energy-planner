@@ -369,8 +369,7 @@ Home Assistant discovery, pairing and refresh retain their existing workflows.
 Unavailable or incomplete Energy configuration prevents advancing the wizard.
 Strategy remains available from the Home Assistant stage while discovery is
 pending. Its explicit edit and compare-and-set persistence remain independent
-from installation setup. Planning strategy saves write the goal and send financial tolerances only when the user edits them in both
-first-run and maintenance mode, retaining any unsaved installation draft.
+from installation setup. Planning strategy saves compare each edited preference with its saved value in both first-run and maintenance mode, retaining any unsaved installation draft. Advanced settings expose the shared primary solver budget and final cost tolerances, with the absolute value displayed in the active contract currency.
 Only Review can persist first-run installation
 settings. Cancel in that auxiliary view discards only the strategy edit. Back to
 setup remains available, and polling retains focused wizard step buttons.

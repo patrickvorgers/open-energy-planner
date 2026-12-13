@@ -14,7 +14,17 @@ if TYPE_CHECKING:
 
 DEFAULT_POWER_LIMIT_W = 4000
 DEFAULT_SOLVER_TIME_LIMIT_SECONDS = 120
+MAX_SOLVER_TIME_LIMIT_SECONDS = 240
 DEFAULT_REPLAY_TIME_LIMIT_SECONDS = 2
+
+
+def validate_solver_budget(value):
+    """Return a whole-second primary budget within the supported settings range."""
+    if type(value) is not int or not (
+        DEFAULT_SOLVER_TIME_LIMIT_SECONDS <= value <= MAX_SOLVER_TIME_LIMIT_SECONDS
+    ):
+        raise ValueError("Invalid solver budget")
+    return value
 
 
 class Strategy(StrEnum):

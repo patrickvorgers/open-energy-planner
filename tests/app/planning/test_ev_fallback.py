@@ -271,7 +271,8 @@ def test_unrelated_solver_failure_does_not_remove_charging(monkeypatch):
     assert asyncio.run(solver.solve_with_ev_fallback(inputs, base)) == (result, None)
 
 
-def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkeypatch):
+@pytest.mark.parametrize("budget", [None, 180, 240])
+def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkeypatch, budget):
     """Record the failed base child without replacing the controlled stop or adding a retry."""
     primary = snapshot().problem
     fallback = uncontrolled_snapshot(snapshot()).problem
@@ -282,7 +283,7 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
         """Inject each deadline independently and require the base to start first."""
         assert options.strategy == Strategy.COST
         if inputs is primary:
-            assert (timeout, options.time_limit_s) == (125, 120)
+            assert (timeout, options.time_limit_s) == ((budget or 120) + 5, budget or 120)
             on_progress(SolveProgress(SolvePhase.EV))
             assert cancel is None and base_ran.wait(5)
             return primary_result
@@ -294,9 +295,11 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
 
     monkeypatch.setattr(worker, "run_child", run_child)
     monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
-    result, attempt = asyncio.run(worker.ProcessSolver().solve_with_ev_fallback(primary, fallback))
+    result, attempt = asyncio.run(
+        worker.ProcessSolver().solve_with_ev_fallback(primary, fallback, solver_budget_s=budget)
+    )
     assert result is primary_result
-    assert (attempt.primary_budget_seconds, attempt.fallback_budget_seconds) == (120, 30)
+    assert (attempt.primary_budget_seconds, attempt.fallback_budget_seconds) == (budget or 120, 30)
     assert attempt.fallback_reason == "worker_timeout"
     assert attempt.fallback_timeout_progress == SolveProgress(SolvePhase.FINANCIAL, True)
     assert not attempt.used

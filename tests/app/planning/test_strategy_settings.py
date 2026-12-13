@@ -19,16 +19,21 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
         """Exercise HTTP validation and persistence with only the settings dependencies."""
         saved = []
         store = SimpleNamespace(
-            current=Strategy.COST, issue=issue, financial_tolerance=DEFAULT_FINANCIAL_TOLERANCE
+            current=Strategy.COST,
+            issue=issue,
+            financial_tolerance=DEFAULT_FINANCIAL_TOLERANCE,
+            solver_budget_s=120,
         )
 
-        def save(candidate, *, tolerance=None):
+        def save(candidate, *, tolerance=None, solver_budget_s=None):
             """Record the persisted preference and clear the configuration issue."""
             saved.append(candidate)
             store.current = candidate
             store.issue = None
             if tolerance is not None:
                 store.financial_tolerance = tolerance
+            if solver_budget_s is not None:
+                store.solver_budget_s = solver_budget_s
 
         store.save = save
 
@@ -45,6 +50,9 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
             assert initial == {
                 "requested": "minimize cost",
                 "issue": issue,
+                "currency": None,
+                "solver_budget_s": 120,
+                "solver_budget_bounds_s": [120, 240],
                 "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
             }
             response = await client.put(
@@ -91,5 +99,19 @@ def test_strategy_preferences_read_save_and_compare_without_an_archive(issue):
                     )
                 ).status == 400
             assert saved == [Strategy.CONSUMPTION, Strategy.CONSUMPTION]
+            budget = {
+                "strategy": "minimize consumption",
+                "expected_strategy": "minimize consumption",
+                "solver_budget_s": 180,
+                "expected_solver_budget_s": 120,
+            }
+            for invalid in (119, 241, True, 180.5, "180"):
+                assert (
+                    await client.put("/v1/strategy", json={**budget, "solver_budget_s": invalid})
+                ).status == 400
+            response = await client.put("/v1/strategy", json=budget)
+            assert response.status == 200
+            assert (await response.json())["solver_budget_s"] == 180
+            assert (await client.put("/v1/strategy", json=budget)).status == 409
 
     asyncio.run(scenario())

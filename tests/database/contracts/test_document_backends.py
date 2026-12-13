@@ -811,28 +811,34 @@ def test_strategy_persists_on_active_backend(archive, monkeypatch):
     store = StrategyStore(documents)
     assert store.current == Strategy.COST
     assert store.financial_tolerance == DEFAULT_FINANCIAL_TOLERANCE
+    assert store.solver_budget_s == 120
+    assert store.solver_budget_override is None
     store.save(Strategy.COST)
     assert not documents.exists("financial-tolerance.json")
+    assert not documents.exists("solver-budget.json")
     tolerance = FinancialTolerance(0.75, 1)
-    store.save(Strategy.CONSUMPTION, tolerance=tolerance)
+    store.save(Strategy.CONSUMPTION, tolerance=tolerance, solver_budget_s=240)
     restored = StrategyStore(SqlDocuments(engine, "planning"))
     assert restored.current == Strategy.CONSUMPTION
     assert restored.financial_tolerance == tolerance
+    assert restored.solver_budget_override == 240
     assert restored.issue is None
     assert documents.read("current.json") == Strategy.CONSUMPTION.value
     assert not (root / "planning").exists()
 
     write = documents.write
 
-    def fail_tolerance_write(name, payload):
-        """Fail the tolerance write after delegating the successful strategy write."""
-        if name == "financial-tolerance.json":
+    def fail_budget_write(name, payload):
+        """Fail the budget write after staging the goal and tolerance writes."""
+        if name == "solver-budget.json":
             raise OSError("Simulated storage error")
         write(name, payload)
 
-    monkeypatch.setattr(documents, "write", fail_tolerance_write)
+    monkeypatch.setattr(documents, "write", fail_budget_write)
     with pytest.raises(OSError, match="Simulated storage error"):
-        store.save(Strategy.COST, tolerance=DEFAULT_FINANCIAL_TOLERANCE)
+        store.save(Strategy.COST, tolerance=DEFAULT_FINANCIAL_TOLERANCE, solver_budget_s=180)
+    assert StrategyStore(documents).financial_tolerance == tolerance
+    assert documents.read("solver-budget.json") == store.solver_budget_s == 240
     assert documents.read("current.json") == Strategy.CONSUMPTION.value
     assert store.current == Strategy.CONSUMPTION
     assert store.financial_tolerance == tolerance

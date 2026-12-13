@@ -1,6 +1,6 @@
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
-import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
+import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
@@ -23,7 +23,7 @@ let token = "", ingressSession = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
-const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative"];
+const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
 let strategyRequestVersion = 0;
@@ -1665,6 +1665,7 @@ function strategyValues() {
         $("strategy").value,
         $("strategy-absolute").value,
         $("strategy-relative").dataset.precisePercentage,
+        $("strategy-budget").value,
         $("strategy-confirm-tolerance").checked,
     ];
 }
@@ -1673,6 +1674,7 @@ function setStrategyValues(values) {
     $("strategy").value = values?.[0] ?? "";
     $("strategy-absolute").value = values?.[1] ?? "";
     setRelativeTolerance(values?.[2]);
+    $("strategy-budget").value = values?.[3] ?? "";
     $("strategy-confirm-tolerance").checked = false;
 }
 
@@ -1704,13 +1706,17 @@ function validStrategyDraft() {
     return false;
 }
 
-/** Submit both tolerances and the goal against the same saved baseline. */
+/** Compare edited preferences against the same saved baseline. */
 async function saveEditedStrategy() {
     const draft = strategyValues(), baseline = requestedStrategy;
     const body = {strategy: draft[0], expected_strategy: baseline[0]};
-    if (draft[3] || draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
+    if (draft[4] || draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
         body.financial_tolerance = toleranceValues(draft);
         body.expected_financial_tolerance = toleranceValues(baseline);
+    }
+    if (draft[4] || draft[3] !== baseline[3]) {
+        body.solver_budget_s = Number(draft[3]);
+        body.expected_solver_budget_s = Number(baseline[3]);
     }
     const saved = await api("/v1/strategy", "PUT", body);
     applyStrategyRead(saved, true, draft, baseline);
@@ -1833,11 +1839,15 @@ function applyStrategyRead(state, updateChoice, selected, baseline) {
         && strategyValues().every((value, index) => value === selected[index]);
     if (requestedStrategy === null || (updateChoice && stillOwnsChoice)) {
         const {absolute, relative_percent} = state.financial_tolerance;
-        setStrategyValues([state.requested, absolute, relative_percent]);
+        setStrategyValues([state.requested, absolute, relative_percent, state.solver_budget_s]);
         requestedStrategy = strategyValues();
     }
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
+    const budget = $("strategy-budget");
+    [budget.min, budget.max] = state.solver_budget_bounds_s;
+    $("strategy-currency").textContent = currencySymbol(state.currency);
+    $("strategy-absolute").dataset.currency = state.currency ?? "";
     setStrategyAvailability(false);
     $("strategy-confirm-tolerance").closest("label").hidden = !state.issue;
     if (!state.issue) $("strategy-confirm-tolerance").checked = false;
@@ -1845,6 +1855,6 @@ function applyStrategyRead(state, updateChoice, selected, baseline) {
     saveState.update();
     layout.sync();
     $("strategy-status").textContent = state.issue
-        ? "Planning strategy settings could not be read. To replace unreadable cost tolerances, confirm the values under Advanced and save."
+        ? "Planning strategy settings could not be read. To replace unreadable advanced settings, confirm the values under Advanced and save."
         : "";
 }

@@ -2082,6 +2082,8 @@ def test_installation_is_usable_before_strategy_preference_arrives(app_page):
                 "requested": "minimize cost",
                 "issue": None,
                 "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                "solver_budget_s": 120,
+                "solver_budget_bounds_s": [120, 240],
             }
         )
     page.unroute("**/v1/strategy")
@@ -2328,6 +2330,8 @@ def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
                     "requested": saved_goal,
                     "issue": None,
                     "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                    "solver_budget_s": 120,
+                    "solver_budget_bounds_s": [120, 240],
                 }
             )
 
@@ -2351,6 +2355,8 @@ def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
             "requested": saved_goal,
             "issue": None,
             "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+            "solver_budget_s": 120,
+            "solver_budget_bounds_s": [120, 240],
         }
     )
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -2476,7 +2482,10 @@ def test_unreadable_saved_tolerances_can_be_replaced_with_displayed_values(app_p
                 json={
                     "requested": "minimize cost",
                     "issue": "strategy_configuration_unreadable",
+                    "currency": "EUR",
                     "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                    "solver_budget_s": 120,
+                    "solver_budget_bounds_s": [120, 240],
                 }
             )
             if route.request.method == "GET"
@@ -2489,7 +2498,8 @@ def test_unreadable_saved_tolerances_can_be_replaced_with_displayed_values(app_p
     edit_strategy(page)
     expect(page.locator("#strategy-status")).to_contain_text("confirm the values under Advanced")
     page.get_by_text("Advanced", exact=True).click()
-    confirmation = page.get_by_label("Replace saved cost tolerances with these values")
+    expect(page.get_by_label("Absolute cost tolerance (€)", exact=True)).to_be_visible()
+    confirmation = page.get_by_label("Replace saved advanced settings with these values")
     expect(confirmation).not_to_be_checked()
     confirmation.check()
     with page.expect_request(
@@ -2497,6 +2507,7 @@ def test_unreadable_saved_tolerances_can_be_replaced_with_displayed_values(app_p
     ) as saved:
         page.get_by_role("button", name="Save planning strategy", exact=True).click()
     draft = saved.value.post_data_json
+    assert draft["solver_budget_s"] == draft["expected_solver_budget_s"] == 120
     assert (
         draft["financial_tolerance"]
         == draft["expected_financial_tolerance"]
@@ -2549,6 +2560,9 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
         "requested": "minimize consumption",
         "issue": None,
         "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+        "solver_budget_s": 120,
+        "solver_budget_bounds_s": [120, 240],
+        "currency": None,
     }
     page.unroute("**/v1/strategy")
     edit_strategy(page)

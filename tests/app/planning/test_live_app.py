@@ -261,7 +261,9 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
 
     def observe_worker(target, problem, timeout, options, **kwargs):
         """Record hints on the real transport without replacing the spawned optimizer."""
-        native_calls.append((options.battery_directions, options.financial_tolerance))
+        native_calls.append(
+            (options.battery_directions, options.financial_tolerance, options.time_limit_s, timeout)
+        )
         return run_child(target, problem, timeout, options, **kwargs)
 
     for module in (app, live_inputs, observation_ingress, planning):
@@ -284,7 +286,19 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
             original = (await wait_ready(session, url, polls=1000))["plan"]
             original_record = read_plan(tmp_path, original["plan_id"])
             assert original_record["expected_flows"][1]["batteries"][0]["discharge_kwh"] > 0
-            assert native_calls == [((), DEFAULT_FINANCIAL_TOLERANCE)]
+            assert native_calls == [((), DEFAULT_FINANCIAL_TOLERANCE, 120, 125)]
+            async with session.put(
+                url + "/v1/strategy",
+                json={
+                    "strategy": "minimize cost",
+                    "expected_strategy": "minimize cost",
+                    "solver_budget_s": 180,
+                    "expected_solver_budget_s": 120,
+                },
+            ) as response:
+                assert response.status == 200
+                assert (await response.json())["solver_budget_s"] == 180
+            assert len(native_calls) == 1
 
             current += timedelta(minutes=15)
             await send(session, url, state["measurement_config"], now=current, soc=0)
@@ -297,8 +311,8 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
                         break
                     await asyncio.sleep(0.01)
             assert native_calls == [
-                ((), DEFAULT_FINANCIAL_TOLERANCE),
-                (((0, "battery", 0),), DEFAULT_FINANCIAL_TOLERANCE),
+                ((), DEFAULT_FINANCIAL_TOLERANCE, 120, 125),
+                (((0, "battery", 0),), DEFAULT_FINANCIAL_TOLERANCE, 180, 185),
             ]
             assert read_plan(tmp_path, original["plan_id"]) == original_record
             record = read_plan(tmp_path, updated["plan_id"])
@@ -392,6 +406,9 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
             assert status == {
                 "requested": "minimize consumption",
                 "issue": None,
+                "currency": None,
+                "solver_budget_s": 120,
+                "solver_budget_bounds_s": [120, 240],
                 "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
             }
             async with session.get(url + "/v1/snapshot") as response:
@@ -412,6 +429,9 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
             assert status == {
                 "requested": "minimize consumption",
                 "issue": None,
+                "currency": None,
+                "solver_budget_s": 120,
+                "solver_budget_bounds_s": [120, 240],
                 "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
             }
             async with session.post(
@@ -422,6 +442,9 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
                 assert await response.json() == {
                     "requested": "minimize consumption",
                     "issue": None,
+                    "currency": None,
+                    "solver_budget_s": 120,
+                    "solver_budget_bounds_s": [120, 240],
                     "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
                 }
 
