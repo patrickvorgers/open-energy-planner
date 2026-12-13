@@ -67,6 +67,22 @@ export function localOccurrenceLabels(values) {
     }
     return labels;
 }
+/** Format currency at the app's display precision without rounding the stored amount. */
+export function moneyWithCurrency(value, currency) {
+    if (!/^[A-Z]{3}$/.test(currency ?? "")) return money(value);
+    return value.toLocaleString(undefined, {
+        style: "currency", currency,
+        minimumFractionDigits: MONEY_DECIMALS, maximumFractionDigits: MONEY_DECIMALS,
+    });
+}
+
+/** Use the contract's currency symbol, or the field's generic unit before setup. */
+export function currencySymbol(currency) {
+    if (!/^[A-Z]{3}$/.test(currency ?? "")) return "plan currency";
+    return new Intl.NumberFormat(undefined, {style: "currency", currency})
+        .formatToParts(0).find(part => part.type === "currency")?.value ?? currency;
+}
+
 export function money(value) { return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {minimumFractionDigits: MONEY_DECIMALS, maximumFractionDigits: MONEY_DECIMALS}) : "-"; }
 /** Retain a configured source coefficient instead of rounding a small nonzero rate to zero. */
 export function configuredRate(value) {

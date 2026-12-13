@@ -1132,6 +1132,56 @@ def test_strategy_summary_matches_saved_fields_and_retains_edit_save_cancel(app_
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
+def test_strategy_budget_conflict_cancel_reloads_only_the_strategy(app_page):
+    """Cancel a stale budget against the latest saved baseline without reloading physical setup."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    physical_before = read_settings(page, url)["installation"]
+    edit_strategy(page)
+    advanced = page.locator("#strategy-advanced")
+    advanced.locator("summary").click()
+    budget = page.get_by_label("Solver budget (seconds)", exact=True)
+    expect(budget).to_have_value("120")
+    budget.fill("180")
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert page.request.put(
+        url + "/v1/strategy",
+        headers=headers,
+        data={
+            "strategy": "minimize cost",
+            "expected_strategy": "minimize cost",
+            "solver_budget_s": 240,
+            "expected_solver_budget_s": 120,
+        },
+    ).ok
+    save = page.get_by_role("button", name="Save planning strategy", exact=True)
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "Settings changed on the server"
+    )
+    expect(page.locator("#installation-save-state")).not_to_contain_text(
+        "Planning preferences changed"
+    )
+    expect(budget).to_have_value("180")
+    cancelled_requests = []
+    page.on("request", lambda request: cancelled_requests.append(urlsplit(request.url).path))
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    expect(advanced).to_contain_text("240 s")
+    assert any(path.endswith("/v1/strategy") for path in cancelled_requests)
+    assert not any(path.endswith("/v1/setup") for path in cancelled_requests)
+    edit_strategy(page)
+    expect(budget).to_have_value("240")
+    budget.fill("180")
+    save.click()
+    expect(advanced).to_contain_text("180 s")
+    assert page.request.get(url + "/v1/strategy", headers=headers).json()["solver_budget_s"] == 180
+    assert read_settings(page, url)["installation"] == physical_before
+
+
 def test_strategy_status_failure_does_not_block_setup_or_retry(app_page):
     """A temporary strategy read failure keeps Energy setup usable and recovers the save baseline on retry."""
     page, url = app_page
@@ -1210,7 +1260,13 @@ def test_installation_failed_save_retains_draft_and_retries(app_page):
     expect(page.locator("#installation-save-bar")).to_have_attribute("data-save-state", "saving")
     expect(page.locator("#annual")).to_be_disabled()
     expect(page.locator("#discard-installation")).to_be_disabled()
-    pending[0].fulfill(status=503, body="Installation storage unavailable")
+    pending[0].fulfill(status=503, body="private-test-only-provider-detail")
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "The installation request failed"
+    )
+    expect(page.locator("#installation-save-state")).not_to_contain_text(
+        "private-test-only-provider-detail"
+    )
     expect(page.locator("#installation-save-state")).to_contain_text("Your edits are retained")
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     expect(page.locator("#annual")).to_have_value("3500")
@@ -1268,6 +1324,30 @@ def test_wizard_preview_cannot_override_back_navigation(app_page, outcome):
     forward.click()
     expect(page.locator('[data-step="3"]')).to_be_visible()
     assert read_settings(page, url)["installation"] is None
+
+
+def test_wizard_invalid_preview_explains_which_settings_to_check(app_page):
+    """An invalid physical setup stays editable and gives safe, concrete recovery advice."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    grid(page)
+    forward = page.get_by_role("button", name="Continue", exact=True)
+    forward.click()
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+    path = "**/v1/setup/preview"
+    page.route(
+        path, lambda route: route.fulfill(status=400, body="private-test-only-preview-detail")
+    )
+    forward.click()
+    status = page.locator("#installation-save-state")
+    expect(status).to_be_visible()
+    expect(status).to_contain_text("Check the equipment ratings, units, and shared inverter links")
+    expect(status).not_to_contain_text("private-test-only-preview-detail")
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+    page.unroute(path)
+    forward.click()
+    expect(page.locator('[data-step="3"]')).to_be_visible()
 
 
 def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
@@ -1875,11 +1955,14 @@ def test_failed_installation_refresh_keeps_existing_fields_editable(app_page):
     page.get_by_role("button", name="Continue", exact=True).click()
     finish(page)
     page.route(
-        "**/v1/setup?refresh=1", lambda route: route.fulfill(status=503, body="Setup unavailable")
+        "**/v1/setup?refresh=1",
+        lambda route: route.fulfill(status=503, body="private-test-only-refresh-detail"),
     )
     installation_area(page, -1)
     page.get_by_role("button", name="Refresh Home Assistant data", exact=True).click()
-    expect(page.locator("#installation-save-state")).to_contain_text("Setup unavailable")
+    status = page.locator("#installation-save-state")
+    expect(status).to_contain_text("Could not refresh installation settings. Try again.")
+    expect(status).not_to_contain_text("private-test-only-refresh-detail")
     installation_area(page, 0, edit=True)
     page.locator("#annual").fill("3600")
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
@@ -2082,6 +2165,8 @@ def test_installation_is_usable_before_strategy_preference_arrives(app_page):
                 "requested": "minimize cost",
                 "issue": None,
                 "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                "solver_budget_s": 120,
+                "solver_budget_bounds_s": [120, 240],
             }
         )
     page.unroute("**/v1/strategy")
@@ -2328,6 +2413,8 @@ def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
                     "requested": saved_goal,
                     "issue": None,
                     "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                    "solver_budget_s": 120,
+                    "solver_budget_bounds_s": [120, 240],
                 }
             )
 
@@ -2351,6 +2438,8 @@ def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
             "requested": saved_goal,
             "issue": None,
             "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+            "solver_budget_s": 120,
+            "solver_budget_bounds_s": [120, 240],
         }
     )
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -2476,7 +2565,10 @@ def test_unreadable_saved_tolerances_can_be_replaced_with_displayed_values(app_p
                 json={
                     "requested": "minimize cost",
                     "issue": "strategy_configuration_unreadable",
+                    "currency": "EUR",
                     "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+                    "solver_budget_s": 120,
+                    "solver_budget_bounds_s": [120, 240],
                 }
             )
             if route.request.method == "GET"
@@ -2489,7 +2581,8 @@ def test_unreadable_saved_tolerances_can_be_replaced_with_displayed_values(app_p
     edit_strategy(page)
     expect(page.locator("#strategy-status")).to_contain_text("confirm the values under Advanced")
     page.get_by_text("Advanced", exact=True).click()
-    confirmation = page.get_by_label("Replace saved cost tolerances with these values")
+    expect(page.get_by_label("Absolute cost tolerance (€)", exact=True)).to_be_visible()
+    confirmation = page.get_by_label("Replace saved advanced settings with these values")
     expect(confirmation).not_to_be_checked()
     confirmation.check()
     with page.expect_request(
@@ -2497,6 +2590,7 @@ def test_unreadable_saved_tolerances_can_be_replaced_with_displayed_values(app_p
     ) as saved:
         page.get_by_role("button", name="Save planning strategy", exact=True).click()
     draft = saved.value.post_data_json
+    assert draft["solver_budget_s"] == draft["expected_solver_budget_s"] == 120
     assert (
         draft["financial_tolerance"]
         == draft["expected_financial_tolerance"]
@@ -2549,6 +2643,9 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
         "requested": "minimize consumption",
         "issue": None,
         "financial_tolerance": {"absolute": 0.25, "relative_percent": 0.5},
+        "solver_budget_s": 120,
+        "solver_budget_bounds_s": [120, 240],
+        "currency": None,
     }
     page.unroute("**/v1/strategy")
     edit_strategy(page)
@@ -2928,7 +3025,9 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     stages.get_by_role("tab", name="AC → DC").click()
     charging = stages.get_by_role("tabpanel", name="AC → DC")
     charging.get_by_role("button", name="Add power point").click()
-    charging.get_by_label("AC input (kW), row 1", exact=True).fill("1")
+    ac_input = charging.get_by_label("AC input (kW), row 1", exact=True)
+    ac_input.fill("1")
+    ac_input.blur()
     charging.get_by_label("Efficiency (%), row 1", exact=True).fill("90")
     stages.get_by_role("button", name="Done", exact=True).click()
     _view_cross_area_diagram_draft(page)

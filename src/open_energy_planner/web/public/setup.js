@@ -1,6 +1,6 @@
 import {addPowerStages, batterySocLimits, inverterStages, openLinkedPowerStages, revealStageInput, setInverterChargeAvailable, sharedSolarStagesRow} from "./installation-power-stages.js";
 import {inverterConnectionSelect, inverterRenameButton} from "./installation-inverter-names.js";
-import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
+import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant, currencySymbol} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
@@ -23,10 +23,11 @@ let token = "", ingressSession = false,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
-const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative"];
+const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
 let strategyRequestVersion = 0;
+let strategyNeedsReload = false;
 let strategyPendingRequest = null;
 let configurationGeneration = 0;
 let pendingSolarSources = [];
@@ -121,7 +122,7 @@ const help = {
     learning_start:
         "Optional. Choose a date after replacing panels, changing the meter or another fundamental installation change. Uses midnight in Home Assistant time. Older history is kept but does not train or validate this source.",
     curtailment_entity_id:
-        "Optional. Use a Home Assistant binary sensor that reports actual curtailment. OEP excludes curtailed periods from forecast training and accuracy checks.",
+        "Optional. Select a Home Assistant sensor that reports whether this solar group was switched off. The sensor is on when the group is switched off and off when it is allowed to produce.",
     soc_entity:
         "Battery state of charge in percent. Managed read-only in Home Assistant Energy.",
     power_entity:
@@ -154,6 +155,22 @@ const status = (message) => {
 };
 const identity = (prefix) =>
     `${prefix}_${Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16)).join("")}`;
+const requestFailureMessages = new Map([
+    ["/v1/pairing/approve", "Could not pair with Home Assistant. Try again."],
+    ["/v1/pairing/reset", "Could not remove the Home Assistant pairing. Try again."],
+    ["/v1/setup?refresh=1", "Could not refresh installation settings. Try again."],
+]);
+
+/** Select owned recovery text from the request and status without reading a server error body. */
+function installationRequestErrorMessage(path, status) {
+    if (status === 401) return "The installation token was rejected.";
+    if (status === 409) return "Settings changed on the server. Reload before saving again.";
+    if (status === 400 && path === "/v1/setup/preview") {
+        return "Check the equipment ratings, units, and shared inverter links before reviewing the installation.";
+    }
+    return requestFailureMessages.get(path) ?? "The installation request failed. Try again.";
+}
+
 async function api(path, method = "GET", body, signal) {
     const response = await fetch(document.querySelector('meta[name="oep-api-base"]').content + path.replace(/^\//, ""), {
         method,
@@ -166,12 +183,10 @@ async function api(path, method = "GET", body, signal) {
         signal,
     });
     if (!response.ok && signal) throw new Error("Home Assistant source request failed.");
-    if (!response.ok)
-        throw new Error(
-            response.status === 401
-                ? "The installation token was rejected."
-                : `${response.status}: ${await response.text()}`,
-        );
+    if (!response.ok) {
+        const message = installationRequestErrorMessage(path, response.status);
+        throw Object.assign(new Error(message), {status: response.status});
+    }
     const value = await response.json();
     signal?.throwIfAborted();
     return value;
@@ -508,11 +523,11 @@ function addSolar(old = {}) {
         old.can_curtail,
         { type: "checkbox" },
     );
+    field(inverterSettings, "Solar on/off feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
     const learningStart = field(node, "Learning data from", "learning_start", old.learning_start ? localDate(old.learning_start) : "", {type: "date"});
     learningStart.closest("label").className = "solar-learning-start";
     learningStart.max = localDate();
     learningStart.addEventListener("input", () => { learningStart.max = localDate(); });
-    field(inverterSettings, "Curtailment feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
 }
 /** Use a meter's own name underneath the Energy Dashboard battery display name. */
 function batteryMeterLabel(entity, metadata = config.catalogue?.data?.entities?.find(item => item.entity_id === entity)) {
@@ -789,6 +804,7 @@ function addBattery(old = {}) {
             (i) => i.inverter_id === old.inverter_id,
         ) || {};
     const node = row("battery-rows", batteryRows, "Battery", old);
+    node.dataset.batteryId = old.device_id;
     node.dataset.standaloneInverter = standaloneBatteryInverter(old, own);
     addBatteryReadings(node, old);
     const limits = addBatteryPowerControls(node, old);
@@ -1517,8 +1533,25 @@ const refreshDraftSources = sourceRefresh(
     (path, body, signal) => api(path, body === undefined ? "GET" : "POST", body, signal), null,
     $("reload"), $("status"), async (_catalogue, signal) => refreshSourceNames(signal)
 );
+/** Reload a conflicted strategy before discarding its draft. Preserve unrelated editors. */
+async function discardStrategyDraft() {
+    if (strategyNeedsReload) {
+        await saveState.refresh(
+            () => loadStrategy(true, AbortSignal.timeout(SOURCE_WAIT_MS)),
+            {discard: true},
+        );
+    } else {
+        setStrategyValues(requestedStrategy);
+    }
+    if (!strategyNeedsReload) {
+        layout.editing = false;
+        saveState.update("Planning strategy edits cancelled. Installation draft retained.");
+    }
+    layout.sync();
+}
+
 /** Discard the current independent section without reloading physical settings. */
-function discardPreferenceDraft() {
+async function discardPreferenceDraft() {
     if (step === 5) {
         priceSettings.discard();
         layout.editing = false;
@@ -1527,17 +1560,14 @@ function discardPreferenceDraft() {
         return true;
     }
     if (step === 4) {
-        setStrategyValues(requestedStrategy);
-        layout.editing = false;
-        saveState.update("Planning strategy edits cancelled. Installation draft retained.");
-        layout.sync();
+        await discardStrategyDraft();
         return true;
     }
     return false;
 }
 
 async function refreshInstallation(discard) {
-    if (saveState.busy || (discard && discardPreferenceDraft())) return;
+    if (saveState.busy || (discard && await discardPreferenceDraft())) return;
     if (saveState.dirty && !discard) {
         $("status").hidden = false;
         await refreshDraftSources();
@@ -1665,6 +1695,7 @@ function strategyValues() {
         $("strategy").value,
         $("strategy-absolute").value,
         $("strategy-relative").dataset.precisePercentage,
+        $("strategy-budget").value,
         $("strategy-confirm-tolerance").checked,
     ];
 }
@@ -1673,6 +1704,7 @@ function setStrategyValues(values) {
     $("strategy").value = values?.[0] ?? "";
     $("strategy-absolute").value = values?.[1] ?? "";
     setRelativeTolerance(values?.[2]);
+    $("strategy-budget").value = values?.[3] ?? "";
     $("strategy-confirm-tolerance").checked = false;
 }
 
@@ -1704,16 +1736,25 @@ function validStrategyDraft() {
     return false;
 }
 
-/** Submit both tolerances and the goal against the same saved baseline. */
+/** Compare edited preferences against the same saved baseline. */
 async function saveEditedStrategy() {
     const draft = strategyValues(), baseline = requestedStrategy;
     const body = {strategy: draft[0], expected_strategy: baseline[0]};
-    if (draft[3] || draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
+    if (draft[4] || draft[1] !== baseline[1] || draft[2] !== baseline[2]) {
         body.financial_tolerance = toleranceValues(draft);
         body.expected_financial_tolerance = toleranceValues(baseline);
     }
-    const saved = await api("/v1/strategy", "PUT", body);
-    applyStrategyRead(saved, true, draft, baseline);
+    if (draft[4] || draft[3] !== baseline[3]) {
+        body.solver_budget_s = Number(draft[3]);
+        body.expected_solver_budget_s = Number(baseline[3]);
+    }
+    try {
+        const saved = await api("/v1/strategy", "PUT", body);
+        applyStrategyRead(saved, true, draft, baseline);
+    } catch (error) {
+        if (error.status === 409) strategyNeedsReload = true;
+        throw error;
+    }
 }
 
 $("save").onclick = async () => {
@@ -1833,11 +1874,21 @@ function applyStrategyRead(state, updateChoice, selected, baseline) {
         && strategyValues().every((value, index) => value === selected[index]);
     if (requestedStrategy === null || (updateChoice && stillOwnsChoice)) {
         const {absolute, relative_percent} = state.financial_tolerance;
-        setStrategyValues([state.requested, absolute, relative_percent]);
+        setStrategyValues([state.requested, absolute, relative_percent, state.solver_budget_s]);
         requestedStrategy = strategyValues();
+        strategyNeedsReload = false;
     }
+    syncStrategyControls(state);
+}
+
+/** Show the server's control limits, currency and recovery message after a strategy read. */
+function syncStrategyControls(state) {
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
+    const budget = $("strategy-budget");
+    [budget.min, budget.max] = state.solver_budget_bounds_s;
+    $("strategy-currency").textContent = currencySymbol(state.currency);
+    $("strategy-absolute").dataset.currency = state.currency ?? "";
     setStrategyAvailability(false);
     $("strategy-confirm-tolerance").closest("label").hidden = !state.issue;
     if (!state.issue) $("strategy-confirm-tolerance").checked = false;
@@ -1845,6 +1896,6 @@ function applyStrategyRead(state, updateChoice, selected, baseline) {
     saveState.update();
     layout.sync();
     $("strategy-status").textContent = state.issue
-        ? "Planning strategy settings could not be read. To replace unreadable cost tolerances, confirm the values under Advanced and save."
+        ? "Planning strategy settings could not be read. To replace unreadable advanced settings, confirm the values under Advanced and save."
         : "";
 }
