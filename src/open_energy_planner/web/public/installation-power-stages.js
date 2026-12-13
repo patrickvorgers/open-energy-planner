@@ -450,7 +450,7 @@ function readSocPower(input, maximum, saved) {
 }
 
 /** Insert an ordered split and retain the enclosing band's configured limits. */
-function bindSocBoundaryEntry(boundary, add, readBands, append, order) {
+function bindSocBoundaryEntry(boundary, add, readBands, append, order, readLimit) {
     add.onclick = () => {
         const bands = readBands();
         const upper = boundary.valueAsNumber;
@@ -463,7 +463,7 @@ function bindSocBoundaryEntry(boundary, add, readBands, append, order) {
             return;
         }
         const powers = including.limits.map((input, direction) =>
-            input.value === "" ? undefined : originalWatts(input, including.powers[direction]));
+            readSocPower(input, readLimit(direction ? "discharge" : "charge"), including.powers[direction]));
         const band = append(upper, powers);
         boundary.value = "";
         order();
@@ -546,10 +546,12 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
             const next = bands[index + 1];
             // Retain the stricter cap of each direction when joining adjacent bands.
             band.limits.forEach((input, direction) => {
-                if (input.value !== "" && (next.limits[direction].value === ""
-                    || input.valueAsNumber < next.limits[direction].valueAsNumber)) {
+                const maximum = readLimit(direction ? "discharge" : "charge");
+                const power = readSocPower(input, maximum, band.powers[direction]);
+                const nextPower = readSocPower(next.limits[direction], maximum, next.powers[direction]);
+                if (power !== undefined && power < (nextPower ?? Infinity)) {
                     next.limits[direction].value = input.value;
-                    next.powers[direction] = originalWatts(input, band.powers[direction]);
+                    next.powers[direction] = power;
                 }
             });
             bands.splice(index, 1);
@@ -564,7 +566,7 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
         return band;
     }
 
-    bindSocBoundaryEntry(boundary, add, () => bands, append, order);
+    bindSocBoundaryEntry(boundary, add, () => bands, append, order, readLimit);
     reset.onclick = () => {
         restoringDefaults = true;
         bands = [];
