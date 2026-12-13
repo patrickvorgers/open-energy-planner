@@ -311,9 +311,7 @@ split. Every segment checks actual active power. A short high-power pulse is
 never averaged into a below-minimum setpoint or hidden grid peak. Optimality and
 shortfall refer to these modeled controls, not arbitrary continuous-time switching.
 
-Live work reserves up to 130 seconds for calculation and handover, derived from the
-125-second worker deadline plus five seconds for HA. The worker deadline includes
-the shared 120-second solver budget plus five seconds for process overhead.
+Live work reserves the configured primary solver budget plus five seconds for process overhead and another five seconds for Home Assistant handover. This gives a 130-second lead by default and a 250-second lead at the maximum budget.
 When departure is sooner, readiness is clamped to one microsecond before departure.
 A late result cannot publish after its first usable segment. New ordinary valid
 SoC readings are used in the next eligible round. Settings, session, identity,

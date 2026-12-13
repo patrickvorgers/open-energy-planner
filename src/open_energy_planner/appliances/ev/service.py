@@ -407,20 +407,23 @@ class EVService:
             for source in self.consumers.options
         )
 
-    def work(self, now, timezone):
-        """Collect eligible sessions, then exclude every vehicle admitted at more than one point."""
+    def work(self, now, timezone, *, dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS):
+        """Collect eligible sessions at the earliest dispatch and exclude ambiguous assignments."""
+        earliest_dispatch = now + timedelta(seconds=dispatch_lead_seconds)
         telemetry = {row["id"]: row for row in self.live(now)}
         readings = self.vehicle_readings(now)
         vehicles = {car["id"]: (car, readings.get(car["id"], {})) for car in self.state["vehicles"]}
         selected = []
         for point in self.state["points"]:
-            work = self._work_for_point(point, telemetry.get(point["id"]), vehicles, now)
+            work = self._work_for_point(
+                point, telemetry.get(point["id"]), vehicles, now, earliest_dispatch
+            )
             if work is not None:
                 selected.append(work)
         counts = Counter(work.vehicle_id for work in selected)
         return tuple(work for work in selected if counts[work.vehicle_id] == 1)
 
-    def _work_for_point(self, point, actual, vehicles, now):
+    def _work_for_point(self, point, actual, vehicles, now, earliest_dispatch):
         """Build one candidate from fresh identified, controllable charging evidence."""
         if not self.energy_source_available(point):
             return None
@@ -431,9 +434,11 @@ class EVService:
             return None
         if vehicle_observation[1].get("soc") is None:
             return None
-        return self._requested_work(point, actual["session_id"], vehicle_observation, now)
+        return self._requested_work(
+            point, actual["session_id"], vehicle_observation, now, earliest_dispatch
+        )
 
-    def _requested_work(self, point, session_id, vehicle_observation, now):
+    def _requested_work(self, point, session_id, vehicle_observation, now, earliest_dispatch):
         """Project one current request onto the admitted equipment and live session."""
         car, measured = vehicle_observation
         request = active_request(self.state, car["id"])
@@ -447,7 +452,7 @@ class EVService:
         if maximum < minimum:
             return None
         ready = min(
-            max(now + timedelta(seconds=EV_DISPATCH_LEAD_SECONDS), instant(request["ready_at"])),
+            max(earliest_dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
         )
         return EVWork(
@@ -525,7 +530,11 @@ class EVService:
         self, snapshot, demand, now, timezone, *, excluded_entities=(), replacement_windows=()
     ):
         """Remove every configured charger forecast and add only explicit live SOC work."""
-        works = self.work(now, timezone)
+        works = self.work(
+            now,
+            timezone,
+            dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s,
+        )
         entities = {point["energy_entity"] for point in self.state["points"]}
         entities.update(excluded_entities)
         prepared = self.appliances.prepare(

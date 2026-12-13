@@ -1,5 +1,5 @@
 import {InstallationDiagram} from "./installation-diagram.js";
-import {configuredRate, money, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
+import {configuredRate, moneyWithCurrency, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {azimuthLabel} from "./solar-geometry.js";
 
@@ -565,11 +565,14 @@ export class InstallationLayout {
     /** Render the saved tolerance values while the numeric inputs are out of edit mode. */
     #syncToleranceSummary() {
         const values = find("strategy-tolerance-values");
-        const absolute = find("strategy-absolute").value;
+        const absolute = find("strategy-absolute");
+        const budget = find("strategy-budget").value;
         const relative = find("strategy-relative").dataset.precisePercentage;
         values.hidden = this.editing;
         values.replaceChildren();
-        summaryFact(values, "Absolute cost tolerance", toleranceLabel(absolute, 0.01, money));
+        summaryFact(values, "Solver budget", budget ? `${budget} s` : "Unavailable");
+        summaryFact(values, "Absolute cost tolerance", toleranceLabel(absolute.value, 0.01,
+            amount => moneyWithCurrency(amount, absolute.dataset.currency)));
         summaryFact(values, "Relative cost tolerance", toleranceLabel(relative, 0.1, percentage));
         find("strategy-tolerance-editor").hidden = !this.editing;
     }

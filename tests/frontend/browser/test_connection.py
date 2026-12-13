@@ -117,10 +117,15 @@ def test_app_confirms_discovered_home_assistant_once_without_copying_credentials
             path = f"**/v1/pairing/{action}"
             page.route(
                 path,
-                lambda route: route.fulfill(status=503, body="Pairing temporarily unavailable."),
+                lambda route: route.fulfill(status=503, body="private-test-only-pairing-detail"),
             )
             button.click()
-            expect(page.locator("#status")).to_contain_text("Pairing temporarily unavailable.")
+            expected = {
+                "approve": "Could not pair with Home Assistant. Try again.",
+                "reset": "Could not remove the Home Assistant pairing. Try again.",
+            }
+            expect(page.locator("#status")).to_contain_text(expected[action])
+            expect(page.locator("#status")).not_to_contain_text("private-test-only-pairing-detail")
             expect(button).to_be_enabled()
             page.unroute(path)
         button.click()

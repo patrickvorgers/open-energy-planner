@@ -264,9 +264,19 @@ def _save_documented_installation(page, url, hybrid_index=0):
 
 
 def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):
-    """Save two physical source/battery definitions and show the same persisted 5-kW and reserve values."""
+    """Save physical settings and verify the advanced preferences using a real EUR contract."""
+    from tests.app.contract.support.settings import settings as contract_settings
+
     page, url = app_page
     _save_documented_installation(page, url)
+    response = page.request.put(
+        url + "/v1/contracts",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        data=contract_settings(),
+    )
+    assert response.ok
+    page.reload()
+    connect(page)
     settings = read_settings(page, url)
     assert len(settings["installation"]["batteries"]) == 2
     assert settings["installation"]["batteries"][0]["minimum_soc"] == 20
@@ -296,11 +306,19 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     capture(page, "optimization-goal", "#installation-shell")
     advanced = page.locator("#strategy-advanced")
     advanced.locator("summary").click()
-    expect(advanced).to_contain_text("0.25")
+    expect(advanced).to_contain_text("stops its cost search")
+    expect(advanced).to_contain_text("120 s")
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["120 s", "€0.25", "0.5%"])
+    expect(advanced.locator("small")).to_contain_text("€0.50 on a plan costing €100.00")
     expect(advanced).to_contain_text("0.5%")
     capture(page, "financial-tolerances", "#installation-shell")
     page.get_by_role("button", name="Edit installation", exact=True).click()
-    absolute = page.get_by_label("Absolute cost tolerance (plan currency)")
+    absolute = page.get_by_label("Absolute cost tolerance (€)", exact=True)
+    budget = page.get_by_label("Solver budget (seconds)")
+    expect(budget).to_have_value("120")
+    budget.fill("241")
+    assert budget.evaluate("(input) => input.validity.rangeOverflow")
+    budget.fill("180")
     relative = page.get_by_label("Relative cost tolerance (%)")
     absolute.fill("-1")
     page.get_by_role("button", name="Save planning strategy", exact=True).click()
@@ -310,17 +328,17 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     relative.fill("1.2")
     capture(page, "financial-tolerances-edit", "#installation-shell")
     page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.40", "1.2%"])
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["180 s", "€0.40", "1.2%"])
     page.reload()
     connect(page)
     installation_area(page, 4)
     if not advanced.evaluate("(details) => details.open"):
         advanced.locator("summary").click()
-    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.40", "1.2%"])
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["180 s", "€0.40", "1.2%"])
     page.get_by_role("button", name="Edit installation", exact=True).click()
     relative.fill("1")
     page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["0.40", "1.0%"])
+    expect(page.locator("#strategy-tolerance-values dd")).to_have_text(["180 s", "€0.40", "1.0%"])
     page.get_by_role("button", name="Edit installation", exact=True).click()
     expect(relative).to_have_value("1.0")
     relative.focus()
@@ -329,7 +347,7 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     relative.fill("0.04")
     page.get_by_role("button", name="Save planning strategy", exact=True).click()
     expect(page.locator("#strategy-tolerance-values dd")).to_have_text(
-        ["Less than 0.01", "Less than 0.1%"]
+        ["180 s", "Less than €0.01", "Less than 0.1%"]
     )
     page.get_by_role("button", name="Edit installation", exact=True).click()
     expect(absolute).to_have_value("0.004")
