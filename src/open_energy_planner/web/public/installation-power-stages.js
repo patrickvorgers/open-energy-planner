@@ -433,6 +433,7 @@ function readSocBands(bands, readLimit) {
             const maximum = readLimit(direction ? "discharge" : "charge");
             if (Number.isFinite(maximum)) input.max = String(maximum / 1000);
             else input.removeAttribute("max");
+            if (input.valueAsNumber === maximum / 1000) return maximum;
             return input.value === "" ? undefined : originalWatts(input, band.powers[direction]);
         });
         const result = {lower, upper, powers};

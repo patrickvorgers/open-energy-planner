@@ -82,6 +82,33 @@ def test_rename_solar_inverter_updates_linked_battery_label(app_page):
     expect(diagram.get_by_text("Garage hybrid", exact=True)).to_be_visible()
 
 
+def test_generated_solar_name_leaves_later_saved_alias_available(app_page):
+    """Reserve a later source's explicit alias when filling an older partial name map."""
+    page, url = app_page
+    _save_documented_installation(page, url)
+    before = read_settings(page, url)
+    other_inverter = before["solar"]["sources"][1]["inverter_id"]
+    body = {}
+    for key in ("installation", "solar", "demand"):
+        body[key] = dict(before[key])
+        body[key]["expected_version"] = body[key].pop("version")
+    body["inverter_names"] = {
+        "expected_version": before["inverter_names"]["version"],
+        "names": {other_inverter: "South roof inverter"},
+    }
+    response = page.request.put(
+        url + "/v1/setup", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
+    )
+    assert response.ok, f"Inverter name update failed with HTTP {response.status}"
+    page.reload()
+    connect(page)
+    installation_area(page, 1, edit=True)
+    picker = page.locator("#solar-rows > fieldset").first.get_by_label("Connected inverter")
+    expect(picker.locator("option")).to_have_text(
+        ["South roof inverter 2", "South roof inverter", "Use a separate inverter"]
+    )
+
+
 def test_standalone_pv_name_appears_above_the_ac_route(app_page):
     """Show the saved inverter label and forecast assumption without another AC loss."""
     page, url = app_page

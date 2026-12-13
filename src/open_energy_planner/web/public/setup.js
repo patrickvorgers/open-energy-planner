@@ -357,7 +357,6 @@ function addSolarInverterFields(node, inverterId, inverter) {
     id.dataset.key = "inverter_id";
     id.value = inverterId || identity("solar");
     settings.append(id);
-    rememberSolarInverterName(id.value, node);
     const rating = field(
         settings,
         "Inverter AC rating (kW)",
@@ -829,9 +828,9 @@ function rememberSolarInverterName(id, row) {
     const readable = solarSourceName(entity, "Solar").replace(/\(\s*sensor\.[^)]*\)/giu, "")
         .replace(/[\p{C}\p{Z}]/gu, " ").trim();
     const characters = Array.from(readable || "Solar");
-    const activeIds = solarRows.filter(({node}) => node !== row)
-        .map(({node}) => node.querySelector('[data-key="inverter_id"]').value.trim());
-    const reserved = new Set(activeIds.map(activeId => inverterName(activeId).toLowerCase()));
+    const activeIds = solarRows.map(({node}) => node.querySelector('[data-key="inverter_id"]').value.trim());
+    const reserved = new Set(activeIds.flatMap(activeId =>
+        inverterNames.has(activeId) ? [inverterNames.get(activeId).toLowerCase()] : []));
     const withSuffix = suffix => characters.slice(0, 100 - suffix.length).join("").trimEnd() + suffix;
     let name = withSuffix(" inverter");
     for (let number = 2; reserved.has(name.toLowerCase()); number++) {
@@ -1304,6 +1303,10 @@ function loadDetectedSolar(entities, savedSources) {
         return suggestedSolarSource(entity);
     });
     for (const source of sources) addSolar(source);
+    for (const {node} of solarRows) {
+        rememberSolarInverterName(node.querySelector('[data-key="inverter_id"]').value, node);
+    }
+    refreshSolarInverterChoices();
     return savedSources.some(source => !entities.includes(source.entity_id));
 }
 
