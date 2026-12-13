@@ -1103,7 +1103,7 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkey
 
     if scenario == "ordinary_proofs":
         monkeypatch.setattr(recovery, "reserve_checkpoint_seed", lambda *args: None)
-        monkeypatch.setattr(native_ev, "ev_target_seed", lambda *args: None)
+        monkeypatch.setattr(native_ev, "offer_ev_start", lambda *args: None)
     if scenario == "unreachable_ev_target":
         inputs, unit, deadline = _reserve_ev_calibration_case(deadline_minutes=30)
     else:
@@ -1152,7 +1152,7 @@ def test_priority_searches_forward_their_optional_candidates(monkeypatch, candid
         return prove_ev(native, expression, target, deadline, **options)
 
     monkeypatch.setattr(recovery, "reserve_checkpoint_seed", lambda *args: expected)
-    monkeypatch.setattr(native_ev, "ev_target_seed", lambda *args: expected)
+    monkeypatch.setattr(native_ev, "offer_ev_start", lambda *args: expected)
     monkeypatch.setattr(recovery, "_prove_reserve_checkpoint", track_reserve)
     monkeypatch.setattr(native_ev, "_lock_ev_priority", track_ev)
     inputs, _, _ = _reserve_ev_calibration_case()

@@ -6,6 +6,12 @@ prices, dated contract rules, demand forecast, PV forecast and measured storage
 states. Hardware control and physical safety remain in user-owned HA automations.
 For the setup sequence and visible controls, use the [user installation guide](../users/installation.md). This reference defines ownership and runtime contracts. It is not a declaration of a stable product release.
 
+## EV solver start
+
+For a single EV with on/off charging, HiGHS can spend up to 10 seconds of the shared planning deadline looking for an early full-charge candidate. The auxiliary model proposes whole quarters and an exact final charging pulse, taking forecast load headroom and the import price into account. It first solves a continuous relaxation, then offers the already integral choices to HiGHS to complete the remaining discrete decisions. The original model keeps all of its choices. An early candidate must reach the requested useful energy and satisfy the original model and its current priority locks.
+
+The helper stops when it has a valid candidate and the ordinary EV proof and price search can use the time left. If the proposed schedule cannot be validated, the existing solver still proves the best achievable service. Multiple EVs and variable-power charging use the existing search path. Debug logs report whether the on/off helper found a candidate and how long it took.
+
 ## Periodic battery calibration
 
 Each `InstalledBattery` has opt-in `calibration_enabled` (default false), `calibration_interval_days` (default 14 whole days, configurable range 1–180), and `calibration_hold_hours` (default 3 hours, range 0.25–24). Only an enabled policy adds calibration requirements to planning. The 14-day default is not a fixed interval or the configuration maximum. Disabled defaults are omitted from immutable configuration records to preserve existing hashes. Configuration remains separate from mutable measured progress. The beginner workflow is documented under [periodic battery calibration](../users/installation.md#periodic-battery-calibration).
