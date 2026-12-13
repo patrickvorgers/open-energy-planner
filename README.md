@@ -26,7 +26,11 @@ Open Energy Planner is a local home energy management system for Home Assistant.
 
 Review the proposed sources, confirm your grid and equipment limits, and add your contract. You can enter a whole-home annual-use estimate to start with a provisional demand profile if history is limited. Solar and batteries are optional. [Prepare your Home Assistant Energy dashboard](docs/users/before-you-start.md#prepare-home-assistant-energy)
 
-[![The Installation page shows detected grid meters, a rooftop solar source and a battery above the Home Assistant connection check.](docs/assets/installation-connection-check.png)](docs/assets/installation-connection-check.png)
+## See how your installation fits together
+
+Open **Settings > Installation > Overview** to see which solar groups supply AC or DC, where each battery connects and which routes share an inverter. The diagram highlights an example route and shows the power and efficiency at each step. The summary shows your configured grid limits, solar capacity and battery storage. [Explore the installation overview](docs/users/installation.md#review-the-installation-overview)
+
+[![OEP Installation Overview with two solar groups, two batteries and a highlighted solar-to-battery route.](docs/assets/installation-multiple-devices.png)](docs/assets/installation-multiple-devices.png)
 
 ## Learn from the measurements you already collect
 
