@@ -303,3 +303,31 @@ def test_resume_and_validity_reasons_keep_precedence_over_staleness():
     newer = stale + timedelta(seconds=1)
     schedule.accept(command_plan(newer), newer)
     assert schedule.project(newer).status == "active"
+
+
+@pytest.mark.parametrize("watts", ([300], [True, -100, 0], [300, 10000001, 0], [300, 0, "0"]))
+def test_invalid_grid_forecast_keeps_valid_commands(watts):
+    """Malformed display power does not block the valid battery controls in the same plan."""
+    plan = command_plan(NOW)
+    plan["grid_power"] = {"ends": [step["end"] for step in plan["steps"]], "watts": watts}
+    schedule = Schedule()
+    assert schedule.accept(plan, NOW)
+    assert schedule.project(NOW).grid_power_w is None
+    assert schedule.project(NOW).command.devices[0].power_w == -1000
+
+
+def test_grid_forecast_advances_inside_one_command():
+    """Import and export change at a physical boundary without changing the command projection."""
+    plan = command_plan(NOW, powers=(0,), seconds=60)
+    midpoint = NOW + timedelta(seconds=30)
+    plan["grid_power"] = {
+        "ends": [midpoint.isoformat(), plan["steps"][0]["end"]],
+        "watts": [300, -150],
+    }
+    schedule = Schedule()
+    assert schedule.accept(plan, NOW)
+    assert schedule.next_boundary(NOW) == midpoint
+    prior, subsequent = schedule.project(NOW), schedule.project(midpoint)
+    assert (prior.grid_power_w, subsequent.grid_power_w) == (300, -150)
+    assert prior == subsequent
+    assert schedule.project(NOW + timedelta(seconds=60)).grid_power_w is None

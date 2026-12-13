@@ -14,7 +14,7 @@ from .const import RELEASE
 from .wire_limits import MAX_SNAPSHOT_RESPONSE_BYTES, validate_projection_size
 
 MAX_INSTALLATION_STEPS = 1024
-MAX_BATTERY_SOC_POINTS = 1024
+MAX_PLAN_FORECAST_POINTS = 1024
 MAX_CALIBRATION_INTERVAL_DAYS = 180
 MIN_CALIBRATION_HOLD_HOURS = 0.25
 MAX_CALIBRATION_HOLD_HOURS = 24
@@ -706,17 +706,17 @@ def _soc_percentages(values, count):
     return tuple(values)
 
 
-def _soc_sample_ends(raw, start, end):
+def _forecast_sample_ends(raw, start, end):
     """Require increasing sample endpoints covering the accepted plan horizon."""
-    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_BATTERY_SOC_POINTS:
-        raise ValueError("Invalid battery forecast sample count")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_PLAN_FORECAST_POINTS:
+        raise ValueError("Invalid forecast sample count")
     ends = tuple(timestamp(value) for value in raw)
     if (
         ends[0] <= start
         or ends[-1] != end
         or any(before >= after for before, after in pairwise(ends))
     ):
-        raise ValueError("Invalid battery forecast boundaries")
+        raise ValueError("Invalid forecast boundaries")
     return ends
 
 
@@ -731,7 +731,7 @@ def _battery_soc_forecast(raw, steps):
     if not isinstance(raw_percent, dict) or not batteries or raw_percent.keys() != batteries:
         return None
     try:
-        ends = _soc_sample_ends(raw.get("ends"), steps[0].start, steps[-1].end)
+        ends = _forecast_sample_ends(raw.get("ends"), steps[0].start, steps[-1].end)
         return _build_soc_forecast(ends, raw_percent, steps)
     except (ValueError, OverflowError):
         return None
@@ -751,6 +751,37 @@ def _build_soc_forecast(ends, raw_percent, steps):
 
 
 @dataclass(frozen=True)
+class GridPowerForecast:
+    """Keep signed whole-watt predictions at the grid AC boundary."""
+
+    ends: tuple[datetime, ...]
+    watts: tuple[int, ...]
+
+    def at(self, now):
+        """Read the forecast for the active half-open interval within the plan horizon."""
+        return self.watts[bisect_right(self.ends, now)]
+
+
+def _grid_power_forecast(raw, steps):
+    """Treat missing or malformed display evidence independently of command authority."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        ends = _forecast_sample_ends(raw.get("ends"), steps[0].start, steps[-1].end)
+        watts = raw.get("watts")
+        if not isinstance(watts, list) or len(watts) != len(ends):
+            return None
+        if any(
+            type(power) is not int or abs(power) > MAX_NUMERIC_ATTRIBUTE_MAGNITUDE
+            for power in watts
+        ):
+            return None
+        return GridPowerForecast(ends, tuple(watts))
+    except (ValueError, OverflowError):
+        return None
+
+
+@dataclass(frozen=True)
 class Plan:
     """Keep a validated plan's identity, strategy, configuration and time-bounded commands."""
 
@@ -761,6 +792,7 @@ class Plan:
     strategy: str
     steps: tuple[Step, ...]
     battery_soc: BatterySocForecast | None = None
+    grid_power: GridPowerForecast | None = None
 
     @classmethod
     def parse(cls, document, config_revision):
@@ -800,6 +832,7 @@ class Plan:
             document["strategy"],
             tuple(steps),
             _battery_soc_forecast(document.get("battery_soc"), steps),
+            _grid_power_forecast(document.get("grid_power"), steps),
         )
 
 
@@ -811,6 +844,7 @@ class Projection:
     command: Command | None
     # Forecast-only boundaries must not emit a new equipment command event.
     battery_soc_index: int | None = dataclass_field(default=None, compare=False)
+    grid_power_w: int | None = dataclass_field(default=None, compare=False)
 
 
 class Schedule:
@@ -923,7 +957,9 @@ class Schedule:
             if step.start <= now < step.end:
                 forecast = self.plan.battery_soc
                 index = bisect_right(forecast.ends, now) if forecast else None
-                return Projection("active", step.command, index)
+                grid_power = self.plan.grid_power
+                watts = grid_power.at(now) if grid_power else None
+                return Projection("active", step.command, index, watts)
         return Projection("not_ready", None)
 
     def next_boundary(self, now):
@@ -938,7 +974,7 @@ class Schedule:
         ]
         values.extend(step_item.end for step_item in self.plan.steps)
         values.extend(step_item.start for step_item in self.plan.steps)
-        forecast = self.plan.battery_soc
-        if forecast and (index := bisect_right(forecast.ends, now)) < len(forecast.ends):
-            values.append(forecast.ends[index])
+        for forecast in (self.plan.battery_soc, self.plan.grid_power):
+            if forecast and (index := bisect_right(forecast.ends, now)) < len(forecast.ends):
+                values.append(forecast.ends[index])
         return min((value_item for value_item in values if value_item > now), default=None)

@@ -67,3 +67,28 @@ def test_optional_forecast_yields_to_command_response_budget(monkeypatch):
         "plan": {"plan_id": "original-plan"},
         "enabled": True,
     }
+
+
+def test_execution_grid_prediction_uses_each_original_interval_and_sign(monkeypatch):
+    """Five minutes with .025 kWh import is 300 W. Ten minutes with .025 kWh export is -150 W."""
+    plan = _original_battery_plan()
+    for flow, (imported, exported) in zip(
+        plan["expected_flows"], ((0.025, 0), (0, 0.025), (0, 0)), strict=True
+    ):
+        flow.update(grid_import=imported, grid_export=exported)
+    packet = execution_document(plan)
+    assert packet["grid_power"] == {
+        "ends": [
+            "2026-12-13T00:05:00+00:00",
+            "2026-12-13T00:15:00+00:00",
+            "2026-12-13T00:30:00+00:00",
+        ],
+        "watts": [300, -150, 0],
+    }
+    assert "grid_power" not in plan
+    monkeypatch.setattr(plan_api, "MAX_HA_PLAN_RESPONSE_BYTES", 100)
+    assert json.loads(plan_api._render_plan_response("instance", plan, {"enabled": True})) == {
+        "instance_id": "instance",
+        "plan": {"plan_id": "original-plan"},
+        "enabled": True,
+    }

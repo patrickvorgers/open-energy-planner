@@ -12,6 +12,7 @@ from ..build_info import RELEASE
 from ..planning_policy import command_deadline
 from .battery_soc_projection import battery_soc_projection
 from .calibration import calibration_hold_ends, calibration_restricts
+from .grid_power_projection import grid_power_projection
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -432,4 +433,6 @@ def execution_document(plan):
     )
     if forecast := battery_soc_projection(plan):
         document["battery_soc"] = forecast
+    if forecast := grid_power_projection(plan):
+        document["grid_power"] = forecast
     return document
