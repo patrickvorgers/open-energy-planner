@@ -176,9 +176,9 @@ def test_reference_charges_from_both_converters_then_replays_stored_energy(
     efficiency, expected_ac_input
 ):
     """Store .75 kWh local and .25 kWh converted DC. At 80%, 1 kW DC needs 1187.5 W AC."""
-    single = problem(pv_kwh=0.75, load_kwh=0)
+    single_inverter_problem = problem(pv_kwh=0.75, load_kwh=0)
     first = replace(
-        single.intervals[0],
+        single_inverter_problem.intervals[0],
         pv_kwh=1.75,
         pv_sources=(("roof", 0.75), ("annex", 1)),
     )
@@ -190,16 +190,16 @@ def test_reference_charges_from_both_converters_then_replays_stored_energy(
         load_kwh=0.5,
     )
     physics = replace(
-        single,
+        single_inverter_problem,
         intervals=(first, second),
         inverters=(
             replace(
-                single.inverters[0],
+                single_inverter_problem.inverters[0],
                 charge_stages=(InverterStage(1000, efficiency), InverterStage(4000, 1)),
             ),
-            replace(single.inverters[0], inverter_id="annex-inv", hybrid=False),
+            replace(single_inverter_problem.inverters[0], inverter_id="annex-inv", hybrid=False),
         ),
-        pv_sources=(*single.pv_sources, PVUnit("annex", "annex-inv", False)),
+        pv_sources=(*single_inverter_problem.pv_sources, PVUnit("annex", "annex-inv", False)),
     )
     plan = plan_document(physics)
     reference = comparison(plan)
@@ -228,19 +228,21 @@ def test_reference_charges_from_both_converters_then_replays_stored_energy(
 
 def test_reference_charges_from_ac_after_consuming_all_local_dc():
     """The battery receives 77% of .007 kWh local DC and 1 kWh from the other inverter."""
-    single = problem(pv_kwh=0.007, load_kwh=0)
+    single_inverter_problem = problem(pv_kwh=0.007, load_kwh=0)
     interval = replace(
-        single.intervals[0], pv_kwh=1.007, pv_sources=(("roof", 0.007), ("annex", 1))
+        single_inverter_problem.intervals[0],
+        pv_kwh=1.007,
+        pv_sources=(("roof", 0.007), ("annex", 1)),
     )
     physics = replace(
-        single,
+        single_inverter_problem,
         intervals=(interval,),
         inverters=(
-            *single.inverters,
-            replace(single.inverters[0], inverter_id="annex-inv", hybrid=False),
+            *single_inverter_problem.inverters,
+            replace(single_inverter_problem.inverters[0], inverter_id="annex-inv", hybrid=False),
         ),
-        batteries=(replace(single.batteries[0], dc_efficiency=0.77),),
-        pv_sources=(*single.pv_sources, PVUnit("annex", "annex-inv", False)),
+        batteries=(replace(single_inverter_problem.batteries[0], dc_efficiency=0.77),),
+        pv_sources=(*single_inverter_problem.pv_sources, PVUnit("annex", "annex-inv", False)),
     )
     plan = plan_document(physics)
     flow = scenarios(plan, comparison(plan))["self_consumption"]["chart"]["expected_flows"][0]
