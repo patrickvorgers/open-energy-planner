@@ -209,6 +209,16 @@ For one inverter and interval, all quantities below are kWh:
 
 `= sum(battery_charge / dc_efficiency) + AC_export / inverter_efficiency`
 
+When a direction has an inverter efficiency curve, the solver uses ordered
+segment increments to interpolate AC and DC energy from the same progress
+through the curve. A segment can contribute only after all preceding segments
+are full. A fixed efficiency or a collinear curve uses a direct linear
+conversion. Directional battery power limits use ordered thresholds to select
+one state-of-charge band at the interval endpoint. At a shared boundary the
+solver can use either adjacent band's cap, consistent with independent plan
+validation. These formulations keep the configured curves and power limits in
+the model during reserve recovery and later planning stages.
+
 Direct PV-to-battery flow remains on that local DC bus. It consumes no AC
 throughput and incurs no artificial AC round trip. Standalone PV and storage
 cross their own converters. Multiple hybrids retain their own local connections.
