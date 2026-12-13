@@ -160,6 +160,7 @@
 
 .inverter-summary-tabs { margin:16px 0; }
 .inverter-summary-curves { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.battery-summary-limits { grid-template-columns:minmax(0,1fr); margin-top:16px; }
 .inverter-summary-curves table { width:100%; align-self:start; border-collapse:collapse; font-variant-numeric:tabular-nums; }
 .inverter-summary-curves caption { text-align:left; font-weight:600; padding:0 0 6px; }
 .inverter-summary-curves :is(th,td) { text-align:right; padding:5px 8px; border-bottom:1px solid var(--oep-line); }

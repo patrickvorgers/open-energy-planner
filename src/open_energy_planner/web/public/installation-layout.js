@@ -1,3 +1,4 @@
+import {batterySocBands} from "./installation-power-stages.js";
 import {InstallationDiagram} from "./installation-diagram.js";
 import {configuredRate, money, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
@@ -82,23 +83,22 @@ function appendInputSummary(root, list, panelLists, feedInDisabled, inverter = f
     }
 }
 
-/** Render one compact direction table at AC-referenced power with exact displayed percentages. */
-function savedStageTable(direction, points) {
+/** Render a read-only table with the same presentation as saved conversion stages. */
+function savedPowerTable(title, columns, rows) {
     const table = document.createElement("table");
     const caption = table.createCaption();
-    caption.textContent = direction;
+    caption.textContent = title;
     const header = table.createTHead().insertRow();
-    for (const label of ["AC power (kW)", "Efficiency (%)"]) {
+    for (const label of columns) {
         const cell = document.createElement("th");
         cell.scope = "col";
         cell.textContent = label;
         header.append(cell);
     }
     const body = table.createTBody();
-    for (const point of points) {
+    for (const cells of rows) {
         const row = body.insertRow();
-        row.insertCell().textContent = configuredRate(point.power_w / 1000);
-        row.insertCell().textContent = configuredRate(point.efficiency * 100);
+        for (const value of cells) row.insertCell().textContent = value;
     }
     return table;
 }
@@ -110,9 +110,27 @@ function savedInverterCurves(inverter, bidirectional) {
     const toAc = inverter.discharge_stages?.length ? inverter.discharge_stages : fallback;
     const tables = document.createElement("div");
     tables.className = "inverter-summary-curves";
-    if (bidirectional) tables.append(savedStageTable("AC → DC", fromAc));
-    tables.append(savedStageTable("DC → AC", toAc));
+    const curve = (direction, points) => savedPowerTable(direction, ["AC power (kW)", "Efficiency (%)"],
+        points.map(point => [configuredRate(point.power_w / 1000), configuredRate(point.efficiency * 100)]));
+    if (bidirectional) tables.append(curve("AC → DC", fromAc));
+    tables.append(curve("DC → AC", toAc));
     return tables;
+}
+
+/** Show both terminal power caps for each saved state-of-charge range. */
+function appendSavedSocLimits(panel, battery) {
+    if (!battery?.charge_soc_limits?.length && !battery?.discharge_soc_limits?.length) return;
+    const tables = document.createElement("div");
+    tables.className = "inverter-summary-curves battery-summary-limits";
+    const formatSoc = value => value.toLocaleString(undefined, {maximumFractionDigits:20});
+    const rows = batterySocBands(battery).map(({lower, upper, powers}) => [
+        formatSoc(lower) + "–" + formatSoc(upper) + "%",
+        configuredRate((powers[0] ?? battery.charge_limit_w) / 1000),
+        configuredRate((powers[1] ?? battery.discharge_limit_w) / 1000),
+    ]);
+    tables.append(savedPowerTable("Power limits by state of charge",
+        ["SoC range", "Charge limit (kW)", "Discharge limit (kW)"], rows));
+    panel.append(tables);
 }
 
 /** Make a device and inverter switch that keeps the selection during summary refreshes. */
@@ -703,7 +721,12 @@ export class InstallationLayout {
 
     /** Keep saved Solar and Battery facts separate from the inverter tab. */
     #appendDeviceSummary(summary, device, root) {
-        const inverter = this.#inverterSummary(root);
+        const entity = root?.querySelector('[data-key="energy_entity"]')?.value;
+        const battery = this.area === 2
+            ? this.config.installation?.batteries?.find(item => item.energy_entity === entity)
+            : null;
+        appendSavedSocLimits(device, battery);
+        const inverter = this.#inverterSummary(root, battery);
         if (!inverter) {
             summary.append(device);
             return;
@@ -715,19 +738,18 @@ export class InstallationLayout {
     }
 
     /** Read the shared saved inverter through the selected source's stable reference. */
-    #savedInverter(root) {
+    #savedInverter(root, battery) {
         if (!root || this.area === 0) return null;
         const read = key => root.querySelector(`[data-key="${key}"]`)?.value.trim();
         if (this.area === 1) {
             return this.config.solar?.inverters?.find(inverter => inverter.inverter_id === read("inverter_id"));
         }
-        const battery = this.config.installation?.batteries?.find(item => item.energy_entity === read("energy_entity"));
         return this.config.installation?.inverters?.find(inverter => inverter.inverter_id === battery?.inverter_id);
     }
 
     /** Present the grouped physical settings and both saved directional curves. */
-    #inverterSummary(root) {
-        const inverter = this.#savedInverter(root);
+    #inverterSummary(root, battery) {
+        const inverter = this.#savedInverter(root, battery);
         if (!inverter) return null;
         const panel = document.createElement("section"), facts = document.createElement("dl");
         facts.className = "settings-summary";

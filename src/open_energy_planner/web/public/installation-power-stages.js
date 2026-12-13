@@ -308,7 +308,8 @@ function insertedEfficiency(points, inserted, charging, ratingWatts) {
     const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
     const dcWatts = converterOutput(converter, acWatts, charging, {inverse:!charging});
     if (!(dcWatts > 0) || !(acWatts > 0)) return null;
-    return stagePercent(Math.min(1, Math.max(0.5, charging ? dcWatts / acWatts : acWatts / dcWatts)));
+    const efficiency = charging ? dcWatts / acWatts : acWatts / dcWatts;
+    return (100 * Math.min(1, Math.max(0.5, efficiency))).toFixed(1);
 }
 
 /** Connect tab focus and selection without emitting an installation change. */
@@ -369,14 +370,14 @@ export function revealStageInput(input) {
 }
 
 /** Read both directional schedules onto one ordered list of SoC boundaries. */
-function socRows(records) {
+export function batterySocBands(records) {
     const charge = records.charge_soc_limits || [];
     const discharge = records.discharge_soc_limits || [];
     const boundaries = [...new Set([100, ...charge.map(point => point.soc_percent),
         ...discharge.map(point => point.soc_percent)].filter(value => value > 0))].sort((a, b) => a - b);
     let lower = 0;
     return boundaries.map(upper => {
-        const row = {upper, powers:[charge.findLast(point => point.soc_percent <= lower)?.power_w,
+        const row = {lower, upper, powers:[charge.findLast(point => point.soc_percent <= lower)?.power_w,
             discharge.find(point => point.soc_percent >= upper)?.power_w]};
         lower = upper;
         return row;
@@ -576,7 +577,7 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
         append(100, []);
         notify();
     };
-    socRows(records).forEach(({upper, powers}) => append(upper, powers));
+    batterySocBands(records).forEach(({upper, powers}) => append(upper, powers));
     for (const control of limitControls) control.addEventListener("input", sync, {signal});
     panel.append(maxima, table, error, actions);
     const fields = element("fieldset");

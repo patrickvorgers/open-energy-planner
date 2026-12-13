@@ -61,6 +61,19 @@ def test_manual_battery_efficiencies_retained(app_page):
     _assert_saved_battery_power_contract(installation)
     page.reload()
     connect(page)
+    installation_area(page, 2)
+    limits = page.get_by_role("table", name="Power limits by state of charge")
+    expect(limits.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(
+        ["0–10%", "2.00", "0.25"]
+    )
+    expect(limits.get_by_role("row").nth(4).get_by_role("cell")).to_have_text(
+        ["90–98%", "1.50", "2.00"]
+    )
+    expect(limits.get_by_role("row").nth(5).get_by_role("cell")).to_have_text(
+        ["98–100%", "1.00", "2.00"]
+    )
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _capture_power_editor(page, limits, "saved-soc-limits")
     installation_area(page, 2, edit=True)
     expect(discharge).to_have_value("0.00015")
     _assert_saved_power_settings(editor)
@@ -124,8 +137,14 @@ def _assert_saved_battery_power_contract(installation):
 def _add_stage(panel, columns, index, values):
     """Populate one newly added power point through its labelled editor cells."""
     panel.get_by_role("button", name="Add power point", exact=True).click()
-    for label, value in zip(columns, values, strict=True):
-        panel.get_by_label(f"{label}, row {index}", exact=True).fill(value)
+    power_label, efficiency_label = columns
+    power, efficiency = values
+    power_input = panel.get_by_label(f"{power_label}, row {index}", exact=True)
+    power_input.fill(power)
+    power_input.blur()
+    efficiency_input = panel.get_by_label(f"{efficiency_label}, row {index}", exact=True)
+    efficiency_input.fill(efficiency)
+    expect(efficiency_input).to_have_value(efficiency)
 
 
 def _add_soc_boundary(dialog, percent):
@@ -146,10 +165,11 @@ def _enter_power_settings(page, editor):
     charging.get_by_role("button", name="Add power point", exact=True).click()
     inserted = charging.get_by_label("AC input (kW), row 2", exact=True)
     inserted.fill("0")
-    inserted.press("Tab")
+    inserted.blur()
     inserted.fill("2")
-    inserted.press("Tab")
-    expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("84.501")
+    inserted.blur()
+    expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("84.5")
+    _capture_power_editor(page, stages, "suggested-efficiency")
     charging.get_by_role("button", name="Remove row 2", exact=True).click()
     _capture_power_editor(page, stages, "ac-dc")
     stages.get_by_role("tab", name="DC → AC").click()
