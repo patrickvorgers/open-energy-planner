@@ -131,7 +131,7 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
         blocks.nth(1).bounding_box()["x"]
         > first.bounding_box()["x"] + first.bounding_box()["width"]
     )
-    full = page.wait_for_function("""() => {
+    full_range_width = page.wait_for_function("""() => {
         const canvas = document.querySelector("#plan-chart");
         const chart = Chart.getChart(canvas);
         const block = document.querySelector(".grid-mode-block");
@@ -143,13 +143,13 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
         const bottom = plot.y + chart.chartArea.bottom;
         const aligned = Math.abs(interval.left - left) <= 1
             && Math.abs(interval.right - right) <= 1 && Math.abs(interval.top - bottom) <= 1;
-        return aligned ? {width: interval.width} : null;
+        return aligned ? interval.width : null;
     }""").json_value()
 
     page.clock.set_fixed_time(START.replace(hour=1, minute=30))
     page.get_by_role("button", name="Next 6 hours", exact=True).click()
     expect(blocks).to_have_count(1)
-    assert first.bounding_box()["width"] == pytest.approx(full["width"] * 4, abs=2)
+    assert first.bounding_box()["width"] == pytest.approx(full_range_width * 4, abs=2)
     assert first.bounding_box()["x"] + first.bounding_box()["width"] == pytest.approx(
         chart.evaluate(
             "canvas => canvas.getBoundingClientRect().x + Chart.getChart(canvas).chartArea.right"
