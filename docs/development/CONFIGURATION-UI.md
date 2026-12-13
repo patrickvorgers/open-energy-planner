@@ -371,8 +371,7 @@ Strategy remains available from the Home Assistant stage while discovery is
 pending. Its explicit edit and compare-and-set persistence remain independent
 from installation setup. Planning strategy saves compare each edited preference with its saved value in both first-run and maintenance mode, retaining any unsaved installation draft. Advanced settings expose the shared primary solver budget and final cost tolerances, with the absolute value displayed in the active contract currency.
 Only Review can persist first-run installation
-settings. Cancel in that auxiliary view discards only the strategy edit. Back to
-setup remains available, and polling retains focused wizard step buttons.
+settings. Cancel in that auxiliary view discards only the strategy edit. After a concurrent save conflict, it reloads the saved planning preferences before closing the editor. Back to setup remains available, and polling retains focused wizard step buttons.
 Maintenance Cancel preserves the selected installation area and the source by
 its meter identity. If that source was removed in Home Assistant, the first
 remaining source is selected.

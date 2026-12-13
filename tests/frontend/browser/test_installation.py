@@ -1132,6 +1132,51 @@ def test_strategy_summary_matches_saved_fields_and_retains_edit_save_cancel(app_
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
+def test_strategy_budget_conflict_cancel_reloads_only_the_strategy(app_page):
+    """Cancel a stale budget against the latest saved baseline without reloading physical setup."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    physical_before = read_settings(page, url)["installation"]
+    edit_strategy(page)
+    advanced = page.locator("#strategy-advanced")
+    advanced.locator("summary").click()
+    budget = page.get_by_label("Solver budget (seconds)", exact=True)
+    expect(budget).to_have_value("120")
+    budget.fill("180")
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert page.request.put(
+        url + "/v1/strategy",
+        headers=headers,
+        data={
+            "strategy": "minimize cost",
+            "expected_strategy": "minimize cost",
+            "solver_budget_s": 240,
+            "expected_solver_budget_s": 120,
+        },
+    ).ok
+    save = page.get_by_role("button", name="Save planning strategy", exact=True)
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("409")
+    expect(budget).to_have_value("180")
+    cancelled_requests = []
+    page.on("request", lambda request: cancelled_requests.append(urlsplit(request.url).path))
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    expect(advanced).to_contain_text("240 s")
+    assert any(path.endswith("/v1/strategy") for path in cancelled_requests)
+    assert not any(path.endswith("/v1/setup") for path in cancelled_requests)
+    edit_strategy(page)
+    expect(budget).to_have_value("240")
+    budget.fill("180")
+    save.click()
+    expect(advanced).to_contain_text("180 s")
+    assert page.request.get(url + "/v1/strategy", headers=headers).json()["solver_budget_s"] == 180
+    assert read_settings(page, url)["installation"] == physical_before
+
+
 def test_strategy_status_failure_does_not_block_setup_or_retry(app_page):
     """A temporary strategy read failure keeps Energy setup usable and recovers the save baseline on retry."""
     page, url = app_page

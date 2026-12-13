@@ -27,6 +27,7 @@ const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative"
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
 let strategyRequestVersion = 0;
+let strategyNeedsReload = false;
 let strategyPendingRequest = null;
 let configurationGeneration = 0;
 let pendingSolarSources = [];
@@ -166,12 +167,12 @@ async function api(path, method = "GET", body, signal) {
         signal,
     });
     if (!response.ok && signal) throw new Error("Home Assistant source request failed.");
-    if (!response.ok)
-        throw new Error(
-            response.status === 401
-                ? "The installation token was rejected."
-                : `${response.status}: ${await response.text()}`,
-        );
+    if (!response.ok) {
+        const message = response.status === 401
+            ? "The installation token was rejected."
+            : `${response.status}: ${await response.text()}`;
+        throw Object.assign(new Error(message), {status: response.status});
+    }
     const value = await response.json();
     signal?.throwIfAborted();
     return value;
@@ -1517,8 +1518,25 @@ const refreshDraftSources = sourceRefresh(
     (path, body, signal) => api(path, body === undefined ? "GET" : "POST", body, signal), null,
     $("reload"), $("status"), async (_catalogue, signal) => refreshSourceNames(signal)
 );
+/** Reload a conflicted strategy before discarding its draft. Preserve unrelated editors. */
+async function discardStrategyDraft() {
+    if (strategyNeedsReload) {
+        await saveState.refresh(
+            () => loadStrategy(true, AbortSignal.timeout(SOURCE_WAIT_MS)),
+            {discard: true},
+        );
+    } else {
+        setStrategyValues(requestedStrategy);
+    }
+    if (!strategyNeedsReload) {
+        layout.editing = false;
+        saveState.update("Planning strategy edits cancelled. Installation draft retained.");
+    }
+    layout.sync();
+}
+
 /** Discard the current independent section without reloading physical settings. */
-function discardPreferenceDraft() {
+async function discardPreferenceDraft() {
     if (step === 5) {
         priceSettings.discard();
         layout.editing = false;
@@ -1527,17 +1545,14 @@ function discardPreferenceDraft() {
         return true;
     }
     if (step === 4) {
-        setStrategyValues(requestedStrategy);
-        layout.editing = false;
-        saveState.update("Planning strategy edits cancelled. Installation draft retained.");
-        layout.sync();
+        await discardStrategyDraft();
         return true;
     }
     return false;
 }
 
 async function refreshInstallation(discard) {
-    if (saveState.busy || (discard && discardPreferenceDraft())) return;
+    if (saveState.busy || (discard && await discardPreferenceDraft())) return;
     if (saveState.dirty && !discard) {
         $("status").hidden = false;
         await refreshDraftSources();
@@ -1718,8 +1733,13 @@ async function saveEditedStrategy() {
         body.solver_budget_s = Number(draft[3]);
         body.expected_solver_budget_s = Number(baseline[3]);
     }
-    const saved = await api("/v1/strategy", "PUT", body);
-    applyStrategyRead(saved, true, draft, baseline);
+    try {
+        const saved = await api("/v1/strategy", "PUT", body);
+        applyStrategyRead(saved, true, draft, baseline);
+    } catch (error) {
+        if (error.status === 409) strategyNeedsReload = true;
+        throw error;
+    }
 }
 
 $("save").onclick = async () => {
@@ -1841,6 +1861,7 @@ function applyStrategyRead(state, updateChoice, selected, baseline) {
         const {absolute, relative_percent} = state.financial_tolerance;
         setStrategyValues([state.requested, absolute, relative_percent, state.solver_budget_s]);
         requestedStrategy = strategyValues();
+        if (updateChoice) strategyNeedsReload = false;
     }
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
