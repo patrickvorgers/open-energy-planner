@@ -20,7 +20,7 @@ from open_energy_planner.installation.api import places, warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.inverter_names import (
     inverter_name_state,
-    parse_inverter_names,
+    next_inverter_name_state,
     write_inverter_names,
 )
 from open_energy_planner.installation.model import InstallationProblem, PVUnit, shared_inverter_ids
@@ -274,20 +274,17 @@ def register(
         edit = body.get("inverter_names")
         if "inverter_names" not in body:
             return None
-        if not isinstance(edit, dict) or set(edit) != {"names", "expected_version"}:
+        if not isinstance(edit, dict) or set(edit) - {"generated"} != {"names", "expected_version"}:
             raise ValueError("Invalid inverter name revision")
         saved = inverter_name_state(installation.documents)
         if edit["expected_version"] != saved["version"]:
             raise web.HTTPConflict(text="Inverter names changed. Reload before saving")
-        names = parse_inverter_names(edit["names"])
         inverter_ids = {
             inverter.inverter_id
             for key in ("installation", "solar")
             for inverter in proposal[key].inverters
         }
-        if not names.keys() <= inverter_ids:
-            raise ValueError("Inverter name has no configured inverter")
-        return names if names != saved["names"] else None
+        return next_inverter_name_state(edit, saved, inverter_ids)
 
     def write_setup_configuration(stores, changes, names):
         """Persist the physical configuration and optional names in the same transaction."""
@@ -389,7 +386,7 @@ def register(
         if changes:
             await commit_setup(changes, names)
         elif names is not None:
-            cancellation = await complete_write(write_inverter_names, installation.documents, names)
+            cancellation = await complete_write(save_setup, {}, names)
             if cancellation is not None:
                 raise cancellation
 

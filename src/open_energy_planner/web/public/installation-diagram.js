@@ -569,17 +569,42 @@ function drawWires(board, svg, grid, branches, sources) {
         boardWidth:boardRect.width, bounds, grid, maximumBottom, singleSource:sources.length === 1, dcSpacing, dcCount, dcEntries,
     };
     let dcIndex = 0;
-    connected.forEach(source => solarWire(svg, solarGeometry, source, source.target === grid ? 0 : dcIndex++));
+    connected.forEach(source => {
+        solarWire(svg, solarGeometry, source, source.target === grid ? 0 : dcIndex++);
+        const start = bounds(source.node);
+        drawSolarForecastLabel(board, source, solarGeometry.singleSource ? bounds(grid).center : start.center, start.bottom);
+    });
     updateBusTraces(board);
 }
 
-/** Keep the forecast assumption on the source card, outside the measured AC route. */
-function solarForecastConversion(inverter) {
+/** Label the forecast conversion on its departure from the AC-metered PV card. */
+function solarForecastEfficiency(inverter) {
     const stages = inverter.dischargeStages;
-    if (!stages) return "Forecast DC → AC: unavailable";
-    if (stages.length > 1) return "Forecast DC → AC curve";
+    if (!stages) return "Unavailable";
+    if (stages.length > 1) return "Curve";
     const efficiency = stages[0]?.efficiency ?? inverter.efficiency;
-    return `Forecast DC → AC: ${efficiency === null ? "unavailable" : percentage(efficiency * 100)}`;
+    return efficiency === null ? "Unavailable" : percentage(efficiency * 100);
+}
+
+/** Position the annotation on its own branch, without adding a route conversion. */
+function drawSolarForecastLabel(board, location, center, bottom) {
+    if (!location.forecastLabel) return;
+    const label = location.forecastLabel;
+    label.style.left = `${center}px`;
+    label.style.top = `${bottom + 12}px`;
+    board.append(label);
+}
+
+/** Attach forecast information to the PV card and provide the badge for an AC branch. */
+function annotateSolarForecast(node, inverter, connectedToDc) {
+    const label = node.querySelector(".installation-diagram-label");
+    if (connectedToDc) {
+        label.append(element("small", "", "· Forecast DC"));
+        return null;
+    }
+    if (inverter.displayName) label.append(element("small", "", inverter.displayName));
+    label.append(element("small", "", "· Forecast DC → AC"));
+    return element("span", "installation-diagram-forecast-label", solarForecastEfficiency(inverter));
 }
 
 /** Connect each source card to its physical AC or hybrid DC destination. */
@@ -594,13 +619,9 @@ function solarConnections(topology, branches, grid, navigate) {
         const node = deviceCard(source,
             `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
         const connectedToDc = solarStartsOnDc(source, inverter);
-        if (!connectedToDc) {
-            const label = node.querySelector(".installation-diagram-label");
-            if (inverter.displayName) label.append(element("small", "", inverter.displayName));
-            label.append(element("small", "", solarForecastConversion(inverter)));
-        }
+        const forecastLabel = annotateSolarForecast(node, inverter, connectedToDc);
         node.dataset.connection = connectedToDc ? "dc" : "ac";
-        return {node, target: connectedToDc ? branches.get(inverter).node : grid};
+        return {node, forecastLabel, target: connectedToDc ? branches.get(inverter).node : grid};
     });
 }
 

@@ -31,6 +31,8 @@ let strategyPendingRequest = null;
 let configurationGeneration = 0;
 let pendingSolarSources = [];
 let inverterNames = new Map();
+const generatedSolarNames = new Set();
+const MAX_SAVED_INVERTER_NAMES = 150;
 /** Capture only persisted installation fields, including values hidden by display formatting. */
 function installationControlValues(controls) {
     return [...controls]
@@ -64,16 +66,20 @@ function inverterName(id, fallback = id) {
 
 /** Publish a staged presentation change through the usual Installation SaveBar. */
 function renameInverter(id, name) {
+    ++configurationGeneration;
     inverterNames.set(id, name);
+    generatedSolarNames.delete(id);
     refreshSolarInverterChoices();
     refreshHybridConnections();
-    $("wizard").dispatchEvent(new Event("input", {bubbles:true}));
+    saveState.update();
+    layout.sync();
 }
 
 const installationValues = () => [
     installationControlValues($("wizard").elements),
     solarRows.map(editor => solarImportValues(editor.old)),
     [...inverterNames].sort(([a],[b]) => a.localeCompare(b)),
+    [...generatedSolarNames].sort(),
 ];
 /** Imported Energy members need confirmation even when their prefilled controls have not changed. */
 const installationDirty = () => installationReady && (pendingSolarSources.length > 0 || JSON.stringify(installationValues()) !== installationBaseline);
@@ -386,6 +392,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
     /** Adopt the saved template for a clean row joining another existing inverter. */
     function syncConnection() {
         const selected = id.value.trim();
+        if (selected) rememberSolarInverterName(selected, node);
         const saved = config.solar?.inverters.find(record =>
             record.inverter_id === selected && record.hybrid === hybrid.checked);
         if (adoptCurve(saved ?? inverter)) {
@@ -411,6 +418,7 @@ function selectSolarInverter(node, id) {
     }
     const identityField = fieldFor(node, "inverter_id");
     identityField.value = id || identity("solar");
+    rememberSolarInverterName(identityField.value, node);
     identityField.dispatchEvent(new Event("input", {bubbles:true}));
     rating.dispatchEvent(new Event("input", {bubbles:true}));
 }
@@ -421,8 +429,7 @@ function refreshSolarInverterChoices() {
     const choices = new Map();
     for (const row of rows) {
         const id = row.querySelector('[data-key="inverter_id"]').value.trim();
-        const entity = row.querySelector('[data-key="entity_id"]').value;
-        if (id && !choices.has(id)) choices.set(id, inverterName(id, `${solarName(entity)} inverter`));
+        if (id && !choices.has(id)) choices.set(id, inverterName(id));
     }
     for (const row of rows) {
         const picker = row.querySelector("[data-inverter-connection]");
@@ -662,7 +669,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     const hybrids = solarRows
         .map((item) => values(item.node))
         .filter((i) => i.hybrid)
-        .map((source) => [source.inverter_id, solarName(source.entity_id)]);
+        .map((source) => [source.inverter_id, inverterName(source.inverter_id)]);
     const link = document.createElement("div");
     link.className = "inverter-connection-fields";
     settings.append(link);
@@ -809,11 +816,31 @@ function addBattery(old = {}) {
     );
     addBatteryCalibration(node, old);
 }
-/** Name a converter by its detected solar source while preserving its stable internal reference. */
-function solarName(entity) {
-    const name = sourceName(config.catalogue.data.entities.find(item => item.entity_id === entity), null);
-    return name && name !== entity ? `${name} (${entity})` : entity;
+/** Show a discovered PV label without mutating its inverter's identity. */
+function solarSourceName(entity, fallback = entity) {
+    return sourceName(config.catalogue.data.entities.find(item => item.entity_id === entity), fallback);
 }
+
+/** Freeze a default name when a PV inverter first appears in the installation draft. */
+function rememberSolarInverterName(id, row) {
+    if (inverterNames.has(id)) return;
+    const entity = row.querySelector('[data-key="entity_id"]').value;
+    const readable = solarSourceName(entity, "Solar").replace(/\(\s*sensor\.[^)]*\)/giu, "")
+        .replace(/[\p{C}\p{Z}]/gu, " ").trim();
+    const characters = Array.from(readable || "Solar");
+    const activeIds = solarRows.map(({node}) => node.querySelector('[data-key="inverter_id"]').value.trim());
+    const nameKey = name => name.trim().replace(/\s+/gu, " ").toLowerCase();
+    const reserved = new Set(activeIds.flatMap(activeId =>
+        inverterNames.has(activeId) ? [nameKey(inverterNames.get(activeId))] : []));
+    const withSuffix = suffix => characters.slice(0, 100 - suffix.length).join("").trimEnd() + suffix;
+    let name = withSuffix(" inverter");
+    for (let number = 2; reserved.has(nameKey(name)); number++) {
+        name = withSuffix(` inverter ${number}`);
+    }
+    inverterNames.set(id, name);
+    generatedSolarNames.add(id);
+}
+
 /** Read saved definitions from exact numeric drafts rather than rounded minimum-SoC display values. */
 function values(node) {
     return Object.fromEntries(
@@ -977,7 +1004,7 @@ function definitions() {
     const terms = config.catalogue.data.suggestions.terms;
     return {
         inverter_names: {
-            names: Object.fromEntries([...inverterNames].filter(([id]) => inverters.has(id) || used.has(id))),
+            ...inverterNamesForSave(inverters, used),
             expected_version: config.inverter_names.version,
         },
         installation: {
@@ -1009,12 +1036,30 @@ function definitions() {
         },
     };
 }
+/** Recover which prior display names were generated and can yield to explicit aliases. */
+function loadGeneratedSolarNames(state) {
+    generatedSolarNames.clear();
+    for (const id of state?.generated || []) generatedSolarNames.add(id);
+}
+
+/** Retain saved and explicit aliases before adding defaults within the name document limit. */
+function inverterNamesForSave(solar, batteries) {
+    const named = [...inverterNames].filter(([id]) => solar.has(id) || batteries.has(id));
+    const retained = named.filter(([id]) => !generatedSolarNames.has(id));
+    const defaults = named.filter(([id]) => generatedSolarNames.has(id));
+    const selected = defaults.slice(0, Math.max(0, MAX_SAVED_INVERTER_NAMES - retained.length));
+    return {
+        names: Object.fromEntries([...retained, ...selected]),
+        generated: selected.map(([id]) => id).sort(),
+    };
+}
+
 /** Keep the selected converter when the solar draft still offers it. */
 function refreshHybridConnections() {
     const hybrids = solarRows.map(({node}) => values(node)).filter(source => source.hybrid);
     const choices = ["standalone", ...new Set(hybrids.map(source => source.inverter_id))].map(id => [
         id,
-        id === "standalone" ? "Own inverter" : inverterName(id, solarName(hybrids.find(source => source.inverter_id === id).entity_id)),
+        id === "standalone" ? "Own inverter" : inverterName(id),
     ]);
     for (const {node} of batteryRows) {
         const select = node.querySelector('[data-key="connection"]');
@@ -1179,7 +1224,7 @@ function refreshOptionNames(entities) {
     for (const select of document.querySelectorAll("#wizard select[data-key]")) {
         for (const option of select.options) {
             const converter = select.dataset.key === "connection" && hybrids.find(source => source.inverter_id === option.value);
-            if (converter) { option.textContent = inverterName(option.value, solarName(converter.entity_id)); continue; }
+            if (converter) { option.textContent = inverterName(option.value); continue; }
             const metadata = entities.find(row => row.entity_id === option.value);
             const batteryMeter = select.closest("#battery-rows")
                 && ["energy_entity", "charge_energy_entity"].includes(select.dataset.key);
@@ -1259,6 +1304,10 @@ function loadDetectedSolar(entities, savedSources) {
         return suggestedSolarSource(entity);
     });
     for (const source of sources) addSolar(source);
+    for (const {node} of solarRows) {
+        rememberSolarInverterName(node.querySelector('[data-key="inverter_id"]').value, node);
+    }
+    refreshSolarInverterChoices();
     return savedSources.some(source => !entities.includes(source.entity_id));
 }
 
@@ -1295,6 +1344,7 @@ async function load(refresh = false, discard = false, signal) {
         throw new Error("Installation setup requires Home Assistant mode.");
     config = nextConfig;
     inverterNames = new Map(Object.entries(config.inverter_names?.names || {}));
+    loadGeneratedSolarNames(config.inverter_names);
     installationReady = false;
     await refreshInstallationPreferences(refresh, discard, signal);
     refreshPriceSources();
@@ -1386,7 +1436,7 @@ function loadConfirmedInstallation(catalogue, discard) {
 function loadedInstallationMessage(membershipChanged) {
     if (membershipChanged) return "Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged.";
     if (layout.wizard) return "Home Assistant Energy configuration is ready. Confirm your physical ratings before saving.";
-    if (pendingSolarSources.length) return `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(solarName).join(", ")}.`;
+    if (pendingSolarSources.length) return `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(entity => solarSourceName(entity)).join(", ")}.`;
     return "Saved configuration loaded.";
 }
 $("connect").onsubmit = async (event) => {
@@ -1553,6 +1603,7 @@ function acceptSavedInstallation(result) {
     config.demand = result.demand;
     config.inverter_names = result.inverter_names;
     inverterNames = new Map(Object.entries(result.inverter_names?.names || {}));
+    loadGeneratedSolarNames(result.inverter_names);
     config.solar = result.solar;
     config.installation = result.installation;
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;

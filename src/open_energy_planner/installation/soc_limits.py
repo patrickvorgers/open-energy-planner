@@ -22,15 +22,22 @@ def normalize_soc_limits(values, maximum_w, *, charging):
     if not isinstance(values, (tuple, list)) or len(values) > MAX_SOC_LIMITS:
         raise ValueError("Invalid battery SoC power limits")
     limits = []
-    previous_soc, previous_w = 0, maximum_w if charging else 0
+    previous_soc, previous_w = -1, maximum_w if charging else 0
     for value in values:
         point = SocPowerLimit(**value) if isinstance(value, dict) else value
         if not isinstance(point, SocPowerLimit):
             raise TypeError("Invalid battery SoC power limit")
         number(point.soc_percent, 0, FULL_SOC_PERCENT)
         number(point.power_w, 0, maximum_w)
-        if not previous_soc < point.soc_percent < FULL_SOC_PERCENT:
-            raise ValueError("Battery SoC thresholds must increase between zero and full")
+        bound = (
+            0 <= point.soc_percent < FULL_SOC_PERCENT
+            if charging
+            else 0 < point.soc_percent <= FULL_SOC_PERCENT
+        )
+        if not bound or point.soc_percent <= previous_soc:
+            raise ValueError(
+                "Battery SoC thresholds must increase in the permitted direction range"
+            )
         tightens = point.power_w <= previous_w if charging else point.power_w >= previous_w
         if not tightens:
             raise ValueError("Battery SoC power limits must tighten near the battery extreme")
@@ -50,7 +57,8 @@ def power_bands(limits, capacity_kwh, maximum_w, *, charging):
     bands = []
     for threshold, tightened in thresholds:
         boundary = threshold * capacity_kwh / FULL_SOC_PERCENT
-        bands.append((start, boundary, cap))
+        if boundary > start:
+            bands.append((start, boundary, cap))
         start, cap = boundary, floor(tightened)
     return (*bands, (start, capacity_kwh, cap))
 

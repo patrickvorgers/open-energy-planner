@@ -221,7 +221,7 @@ def _fill_documented_inverter_curve(page, source):
         for index, (power, percent) in enumerate(
             zip(("0.35", "1", "2"), percentages, strict=True), 1
         ):
-            panel.get_by_role("button", name="Add row", exact=True).click()
+            panel.get_by_role("button", name="Add power point", exact=True).click()
             panel.get_by_label(f"{power_label}, row {index}", exact=True).fill(power)
             panel.get_by_label(f"Efficiency (%), row {index}", exact=True).fill(percent)
     dialog.get_by_role("button", name="Done", exact=True).click()
@@ -271,6 +271,8 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     assert len(settings["installation"]["batteries"]) == 2
     assert settings["installation"]["batteries"][0]["minimum_soc"] == 20
     installation_area(page, 0)
+    expect(page.get_by_role("tabpanel", name="Installation diagram")).to_be_visible()
+    page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     expect(page.locator("#installation-summary")).to_contain_text("Maximum grid import")
     capture(page, "installation-connection", "#installation-shell")
     installation_area(page, 2)

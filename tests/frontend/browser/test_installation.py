@@ -405,6 +405,7 @@ def test_grid_feed_in_permission_uses_the_persisted_export_limit(app_page):
     finish(page)
     assert read_settings(page, url)["installation"]["export_limit_w"] == 0
     expect(page.locator("#installation-capacities")).to_contain_text("0 kW")
+    page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     expect(page.locator("#installation-summary-content")).to_contain_text("Allow grid feed-inOff")
     expect(page.locator("#installation-summary-content").get_by_role("note")).to_contain_text(
         "no feasible plan"
@@ -897,7 +898,7 @@ def test_energy_names_refresh_without_discarding_source_drafts(app_page):
 
 
 def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
-    """A solar Energy rename updates a selected hybrid connection without changing its ID or battery ratings."""
+    """A solar Energy rename keeps the inverter identity, assigned name and draft battery ratings."""
     page, url = app_page
     page.clock.install()
     metadata = discover(page, url, devices=True)
@@ -915,6 +916,8 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
     battery = page.locator("#battery-rows > fieldset").first
     connection = battery.get_by_label("Solar connection", exact=True)
     connection.select_option("converter0")
+    initial_inverter_name = connection.locator("option:checked").inner_text()
+    assert "sensor." not in initial_inverter_name
     battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2.35")
     for row in metadata["entities"]:
         if row["entity_id"] == "sensor.roof":
@@ -923,12 +926,12 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
         url + "/v1/ha/catalogue", headers={"Authorization": "Bearer " + TOKEN}, data=metadata
     ).ok
     page.clock.fast_forward(31000)
-    expect(connection.locator("option:checked")).to_contain_text("South extension")
+    expect(connection.locator("option:checked")).to_have_text(initial_inverter_name)
     expect(connection).to_have_value("converter0")
     solar_connection = page.locator("#solar-rows > fieldset").first.locator(
         "[data-inverter-connection]"
     )
-    expect(solar_connection.locator("option:checked")).to_contain_text("South extension")
+    expect(solar_connection.locator("option:checked")).to_have_text(initial_inverter_name)
     expect(solar_connection).to_have_value("converter0")
     assert connection.locator("option").evaluate_all(
         "options => options.map(option => option.value)"
@@ -2090,7 +2093,7 @@ def test_installation_is_usable_before_strategy_preference_arrives(app_page):
 
 
 def test_installation_duplicate_solar_names_keep_distinct_hybrid_choices(app_page):
-    """Equal HA names retain unique meter labels and exact inverter option values without writing configuration."""
+    """Equal HA names have distinct meter and inverter labels without writing configuration."""
     page, url = app_page
     body = discover(page, url, devices=True)
     for entity in body["entities"]:
@@ -2121,9 +2124,9 @@ def test_installation_duplicate_solar_names_keep_distinct_hybrid_choices(app_pag
         "Solar connection", exact=True
     )
     expect(connection.locator("option")).to_have_text(
-        ["Own inverter", "Solar (sensor.roof)", "Solar (sensor.shed)"]
+        ["Own inverter", "Solar inverter", "Solar inverter 2"]
     )
-    connection.select_option(label="Solar (sensor.shed)")
+    connection.select_option(label="Solar inverter 2")
     expect(connection).to_have_value(inverter)
     assert read_settings(page, url)["installation"] is None
 
@@ -2575,11 +2578,14 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     page, url = app_page
     _configure_summary_capacities(page, url, 2, shared_converter)
     installation_area(page, 0)
-    settings = page.get_by_role("tab", name="Settings", exact=True)
+    settings = page.get_by_role("tab", name="Connection and household settings", exact=True)
     diagram = page.get_by_role("tabpanel", name="Installation diagram")
-    expect(diagram).to_be_hidden()
-    settings.focus()
-    settings.press("ArrowRight")
+    expect(diagram).to_be_visible()
+    diagram_tab = page.get_by_role("tab", name="Installation diagram", exact=True)
+    diagram_tab.focus()
+    diagram_tab.press("End")
+    expect(settings).to_have_attribute("aria-selected", "true")
+    settings.press("Home")
     expect(diagram).to_be_visible()
     home_and_grid = diagram.locator(".installation-diagram-grid")
     expect(home_and_grid.locator("strong")).to_have_text("Home and grid")
@@ -2921,7 +2927,7 @@ def test_installation_diagram_applies_draft_conversion_curve_at_source_power(app
     stages = _open_shared_conversion_from_battery(page)
     stages.get_by_role("tab", name="AC → DC").click()
     charging = stages.get_by_role("tabpanel", name="AC → DC")
-    charging.get_by_role("button", name="Add row").click()
+    charging.get_by_role("button", name="Add power point").click()
     charging.get_by_label("AC input (kW), row 1", exact=True).fill("1")
     charging.get_by_label("Efficiency (%), row 1", exact=True).fill("90")
     stages.get_by_role("button", name="Done", exact=True).click()
@@ -3000,7 +3006,7 @@ def test_installation_diagram_keeps_power_when_conversion_is_unavailable(app_pag
     for direction, label in (("AC → DC", "AC input (kW)"), ("DC → AC", "AC output (kW)")):
         stages.get_by_role("tab", name=direction).click()
         pane = stages.get_by_role("tabpanel", name=direction)
-        pane.get_by_role("button", name="Add row").click()
+        pane.get_by_role("button", name="Add power point").click()
         pane.get_by_label(f"{label}, row 1", exact=True).fill("6")
     stages.get_by_role("button", name="Done", exact=True).click()
     _view_cross_area_diagram_draft(page)
@@ -3173,7 +3179,7 @@ def test_installation_diagram_reveals_invalid_connection_settings_before_save(ap
     grid_import = page.get_by_label("Maximum grid import (kW)", exact=True)
     grid_import.fill("")
     diagram = page.get_by_role("tab", name="Installation diagram")
-    settings = page.get_by_role("tab", name="Settings", exact=True)
+    settings = page.get_by_role("tab", name="Connection and household settings", exact=True)
     save = page.get_by_role("button", name="Save installation", exact=True)
     diagram.click()
     expect(grid_import).to_be_hidden()
@@ -3270,9 +3276,13 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
     expect(power).to_have_value("3000")
     expect(panel.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
     forecast_assumption = panel.locator('[data-connection="ac"]').get_by_text(
-        "Forecast DC → AC: 96.0%", exact=True
+        "· Forecast DC → AC", exact=True
     )
     expect(forecast_assumption).to_be_visible()
+    expect(panel.locator(".installation-diagram-forecast-label")).to_have_text("96.0%")
+    expect(
+        panel.locator('[data-connection="dc"]').get_by_text("· Forecast DC", exact=True)
+    ).to_be_visible()
     assert ac.evaluate(
         """path => {
             const first = path.getPointAtLength(0);

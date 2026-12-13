@@ -284,7 +284,7 @@ Current calculations freeze an `InstallationProblem` under
 | --- | --- |
 | `intervals` | Contiguous absolute start/duration, buy/sell prices, household/PV energy, per-source PV quantities and optional original `control_group`. Billing splits retain each original control decision. |
 | `inverters` | Stable converter identities, AC ratings, scalar fallback efficiency and topology. Optional `charge_stages` and `discharge_stages` each hold `power_w` at the AC port and the efficiency fraction for that direction. |
-| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. `calibration_charge` indicates an open charging window and `calibration_hold_until` records an observed hold's expected end as an aware ISO instant. Optional `calibration_hold_hours` freezes the configured hold duration in elapsed hours. `calibration_earliest_at` and `calibration_due_at` freeze the lower and upper completion bounds as aware ISO instants. Legacy plans can omit the bounds and duration. Optional `charge_soc_limits` and `discharge_soc_limits` contain `soc_percent` thresholds and battery-terminal `power_w` limits. |
+| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. `calibration_charge` indicates an open charging window and `calibration_hold_until` records an observed hold's expected end as an aware ISO instant. Optional `calibration_hold_hours` freezes the configured hold duration in elapsed hours. `calibration_earliest_at` and `calibration_due_at` freeze the lower and upper completion bounds as aware ISO instants. Legacy plans can omit the bounds and duration. Optional `charge_soc_limits` and `discharge_soc_limits` contain increasing `soc_percent` thresholds and battery-terminal `power_w` limits. Charging thresholds cover [0, 100) and discharge thresholds cover (0, 100]. A charging threshold at 0% or a discharge threshold at 100% covers the first band in that direction without an empty unrestricted band. |
 | `pv_sources` | Source identity, converter connection and on/off curtailment capability. |
 | `grid_import_limit_w`, `grid_export_limit_w` | Aggregate installation connection limits. |
 | `export_bonuses` | Aligned compiled aggregate-grid-export rules with chronological counters and quotas. No inert singular `bonus` member or source-attribution bonus contract. |
@@ -708,7 +708,12 @@ to trimmed, nonempty printable display names of at most 100 characters. The
 stable IDs use the existing 1–128 character installation identity format
 (`[a-zA-Z0-9_.-]`). A missing document reads as an empty map. Setup exposes the
 map with an independent SHA-256 revision of its normalized, key-sorted JSON.
-A stale expected name revision is rejected. Physical edits and a name change
+The optional `installation/inverter-generated-names.json` retains the generated
+subset as the matching ID-to-name map. An explicit alias no longer appears in
+that subset. Setup exposes the generated IDs alongside the names and verifies
+their combined revision when the subset is present. Older readers can still
+read and write the flat alias map. Provenance is recognized only for names that
+still match. A stale expected name revision is rejected. Physical edits and a name change
 in the same setup request commit together. A name-only edit leaves the active
 physical configuration, plan and their revisions intact. The document uses
 the existing namespace and introduces no SQL schema change.

@@ -82,6 +82,33 @@ def test_rename_solar_inverter_updates_linked_battery_label(app_page):
     expect(diagram.get_by_text("Garage hybrid", exact=True)).to_be_visible()
 
 
+def test_generated_solar_name_leaves_later_saved_alias_available(app_page):
+    """Reserve a later source's explicit alias when filling an older partial name map."""
+    page, url = app_page
+    _save_documented_installation(page, url)
+    before = read_settings(page, url)
+    other_inverter = before["solar"]["sources"][1]["inverter_id"]
+    body = {}
+    for key in ("installation", "solar", "demand"):
+        body[key] = dict(before[key])
+        body[key]["expected_version"] = body[key].pop("version")
+    body["inverter_names"] = {
+        "expected_version": before["inverter_names"]["version"],
+        "names": {other_inverter: "South  roof inverter"},
+    }
+    response = page.request.put(
+        url + "/v1/setup", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
+    )
+    assert response.ok, f"Inverter name update failed with HTTP {response.status}"
+    page.reload()
+    connect(page)
+    installation_area(page, 1, edit=True)
+    picker = page.locator("#solar-rows > fieldset").first.get_by_label("Connected inverter")
+    expect(picker.locator("option")).to_have_text(
+        ["South roof inverter 2", "South roof inverter", "Use a separate inverter"]
+    )
+
+
 def test_standalone_pv_name_appears_above_the_ac_route(app_page):
     """Show the saved inverter label and forecast assumption without another AC loss."""
     page, url = app_page
@@ -93,7 +120,8 @@ def test_standalone_pv_name_appears_above_the_ac_route(app_page):
     diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
     card = diagram.locator('[data-connection="ac"]')
     expect(card.get_by_text("Roof string inverter", exact=True)).to_be_visible()
-    expect(card.get_by_text("Forecast DC → AC: 96.0%", exact=True)).to_be_visible()
+    expect(card.get_by_text("· Forecast DC → AC", exact=True)).to_be_visible()
+    expect(diagram.locator(".installation-diagram-forecast-label")).to_have_text("96.0%")
     diagram.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")
     diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
     expect(diagram.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
@@ -149,7 +177,7 @@ def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
     )
     rename_inverter(page, "Battery cupboard")
     after = read_settings(page, url)
-    assert after["inverter_names"]["names"] == {inverter_id: "Battery cupboard"}
+    assert after["inverter_names"]["names"][inverter_id] == "Battery cupboard"
     assert after["installation"] == before["installation"]
 
 
@@ -200,10 +228,9 @@ def test_detaching_battery_keeps_dedicated_branches_separate(app_page):
     saved = read_settings(page, url)
     new_id, existing_id = (item["inverter_id"] for item in saved["installation"]["batteries"])
     assert new_id != colliding_id == existing_id
-    assert saved["inverter_names"]["names"] == {
-        colliding_id: "Existing garage inverter",
-        new_id: "New detached inverter",
-    }
+    names = saved["inverter_names"]["names"]
+    assert names[colliding_id] == "Existing garage inverter"
+    assert names[new_id] == "New detached inverter"
 
 
 def test_dedicated_inverter_id_reserves_room_for_collision_suffixes(app_page):
@@ -239,15 +266,62 @@ window.__testDedicatedInverterId = () => {
     assert allocated == "inv_" + "x" * 122 + "-3"
 
 
+def test_new_solar_source_keeps_its_catalogue_label_in_the_review_message(app_page):
+    """Report a newly detected PV meter while keeping the existing installation editable."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    detected = read_settings(page, url)["catalogue"]["data"]
+    suggestions = detected["suggestions"]
+    entity = next(item for item in detected["entities"] if item["entity_id"] == "sensor.roof")
+    new_entity = "sensor.new_roof"
+    detected["entities"].append({**entity, "entity_id": new_entity, "energy_name": "New roof"})
+    suggestions["solar_sources"].append(new_entity)
+    suggestions["solar_configurations"].append(
+        {"entity_id": new_entity, "providers": [], "issue": "solar_configuration_not_available"}
+    )
+    suggestions["terms"].append({"entity_id": new_entity, "sign": 1})
+    response = page.request.post(
+        url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=detected
+    )
+    assert response.ok, f"Catalogue update failed with HTTP {response.status}"
+    page.reload()
+    connect(page)
+    expect(page.locator("#status")).to_contain_text(
+        "Review and save new Home Assistant solar sources: New roof."
+    )
+
+
+def _exercise_default_name_reassignment(page):
+    """Select the other PV inverter and reload the unchanged installation from the server."""
+    first = page.locator("#solar-rows > fieldset").first
+    picker = first.get_by_role("combobox", name="Connected inverter", exact=True)
+    expect(picker.locator("option:checked")).to_have_text("South roof inverter")
+    picker.select_option(label="Garden roof inverter")
+    expect(picker.locator("option:checked")).to_have_text("Garden roof inverter")
+    page.reload()
+    connect(page)
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+
+
 def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     """Reconnect another PV meter using the named inverter and save only one physical device."""
     page, url = app_page
     _save_documented_installation(page, url)
-    original = read_settings(page, url)["solar"]
+    original_setup = read_settings(page, url)
+    original = original_setup["solar"]
     target = next(item for item in original["inverters"] if item["hybrid"])
+    assert sorted(original_setup["inverter_names"]["generated"]) == sorted(
+        inverter["inverter_id"] for inverter in original["inverters"]
+    )
     installation_area(page, 1, edit=True)
     page.locator("#installation-solar").select_option("0")
+    _exercise_default_name_reassignment(page)
     rename_inverter(page, "Garage hybrid")
+    names = read_settings(page, url)["inverter_names"]
+    assert names["names"][target["inverter_id"]] == "Garage hybrid"
+    assert target["inverter_id"] not in names["generated"]
+    assert len(names["generated"]) == 1
     page.get_by_role("button", name="Edit installation", exact=True).click()
     page.locator("#installation-solar").select_option("1")
     source = page.locator("#solar-rows > fieldset").nth(1)
@@ -261,6 +335,7 @@ def test_solar_inverter_picker_shares_existing_rating_and_curve(app_page):
     source.get_by_label("Inverter AC rating (kW)", exact=True).fill("2")
     picker = source.get_by_role("combobox", name="Connected inverter", exact=True)
     picker.select_option(label="Garage hybrid")
+    expect(picker.locator("option:checked")).to_have_text("Garage hybrid")
     expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_have_value("3")
     expect(
         source.get_by_label("Hybrid inverter with battery connection", exact=True)

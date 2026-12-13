@@ -249,3 +249,37 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
     from { stroke-dashoffset:0; }
     to { stroke-dashoffset:-13px; }
 }
+
+.installation-diagram-forecast-label {
+    position:absolute;
+    transform:translate(-50%,-50%);
+    padding:1px 5px;
+    background:var(--oep-paper,white);
+    border:1px solid var(--oep-line);
+    border-radius:999px;
+    font-size:11px;
+    white-space:nowrap;
+    pointer-events:none;
+}
+
+.installation-soc-panel .installation-stage-actions input {
+    width:7rem;
+    min-width:0;
+}
+.installation-soc-panel td:first-child {
+    white-space:nowrap;
+}
+.installation-soc-panel td:first-child input {
+    width:calc(100% - 3.2em);
+}
+.installation-soc-panel td input::placeholder {
+    color:var(--oep-muted);
+    font-size:11px;
+}
+@media (max-width:480px) {
+    .installation-soc-panel th { white-space:normal; overflow-wrap:normal; }
+    .workspace .installation-soc-panel td input { padding-inline:5px; appearance:textfield; }
+    .installation-soc-panel td input::-webkit-inner-spin-button { appearance:none; }
+    .installation-soc-panel td:first-child input { display:block; width:100%; }
+    .installation-soc-panel td button { min-height:44px; }
+}
