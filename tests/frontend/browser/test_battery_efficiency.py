@@ -260,7 +260,7 @@ def _enter_power_settings(page, editor):
     expect(limits.get_by_label("Max. charge (kW), row 1", exact=True)).to_have_attribute(
         "placeholder", "Maximum"
     )
-    limits.get_by_label("Max. charge (kW), row 1", exact=True).fill("2.1")
+    limits.get_by_label("Max. charge (kW), row 1", exact=True).fill("1.8")
     _add_soc_boundary(limits, "50")
     for index in (1, 2):
         limits.get_by_label(f"Max. charge (kW), row {index}", exact=True).fill("1.5")
@@ -412,8 +412,14 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     expect(cap).to_have_value("2.0069")
     cap.fill("2.007")
     expect(cap).to_have_js_property("validationMessage", "Enter kW with up to two decimal places.")
+    remove = soc.get_by_role("button", name="Remove SoC boundary 95%", exact=True)
+    remove.click()
+    expect(remove).to_be_visible()
+    _add_soc_boundary(soc, "97")
+    expect(soc.get_by_role("button", name="Remove SoC boundary 97%", exact=True)).to_have_count(0)
     cap.fill("2.0069")
-    soc.get_by_role("button", name="Remove SoC boundary 95%", exact=True).click()
+    remove.click()
+    expect(remove).to_have_count(0)
     expect(soc.locator(".installation-stage-error")).to_be_hidden()
     soc.get_by_role("button", name="Remove SoC boundary 80%", exact=True).click()
     soc.get_by_role("button", name="Done", exact=True).click()

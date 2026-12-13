@@ -509,12 +509,32 @@ function socBoundaryError(input, lower, upper) {
 function readSocPower(input, maximum, saved) {
     if (Number.isFinite(maximum)) input.max = String(maximum / 1000);
     else input.removeAttribute("max");
-    input.setCustomValidity(hasKilowattPrecision(input, saved) ? "" : "Enter kW with up to two decimal places.");
+    const kilowatts = kilowattValue(input);
+    input.setCustomValidity(socPowerError(input, kilowatts, maximum, saved));
     if (input.value === "") return undefined;
     if (!input.validity.valid) return NaN;
-    const kilowatts = kilowattValue(input);
     if (kilowatts === saved / 1000) return saved;
     return kilowatts === maximum / 1000 ? maximum : Math.round(kilowatts * 1000);
+}
+
+/** Keep limits valid before copying a band or merging it into the next one. */
+function socPowerError(input, kilowatts, maximum, saved) {
+    if (!hasKilowattPrecision(input, saved)) return "Enter kW with up to two decimal places.";
+    if (input.value !== "" && !within(kilowatts, 0, maximum / 1000)) return "Keep each direction within its configured maximum.";
+    return "";
+}
+
+function socBandPowers(band, readLimit) {
+    return band.limits.map((input, direction) =>
+        readSocPower(input, readLimit(direction ? "discharge" : "charge"), band.powers[direction]));
+}
+
+/** Report the first invalid cap before altering any band. */
+function reportInvalidSocPower(bands) {
+    const invalid = bands.flatMap(band => band.limits).find(input => !input.validity.valid);
+    if (!invalid) return false;
+    invalid.reportValidity();
+    return true;
 }
 
 /** Insert an ordered split and retain the enclosing band's configured limits. */
@@ -529,8 +549,8 @@ function bindSocBoundaryEntry(boundary, add, readBands, append, order, readLimit
             boundary.reportValidity();
             return;
         }
-        const powers = including.limits.map((input, direction) =>
-            readSocPower(input, readLimit(direction ? "discharge" : "charge"), including.powers[direction]));
+        const powers = socBandPowers(including, readLimit);
+        if (reportInvalidSocPower([including])) return;
         const band = append(upper, powers);
         boundary.value = "";
         order();
@@ -612,13 +632,13 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
         const band = socRow(upper, powers, () => {
             const index = bands.indexOf(band);
             const next = bands[index + 1];
+            const powers = socBandPowers(band, readLimit);
+            const nextPowers = socBandPowers(next, readLimit);
+            if (reportInvalidSocPower([band, next])) return;
             // Retain the stricter cap of each direction when joining adjacent bands.
-            band.limits.forEach((input, direction) => {
-                const maximum = readLimit(direction ? "discharge" : "charge");
-                const power = readSocPower(input, maximum, band.powers[direction]);
-                const nextPower = readSocPower(next.limits[direction], maximum, next.powers[direction]);
-                if (power !== undefined && power < (nextPower ?? Infinity)) {
-                    next.limits[direction].value = input.value;
+            powers.forEach((power, direction) => {
+                if (power !== undefined && power < (nextPowers[direction] ?? Infinity)) {
+                    next.limits[direction].value = band.limits[direction].value;
                     next.powers[direction] = power;
                 }
             });
