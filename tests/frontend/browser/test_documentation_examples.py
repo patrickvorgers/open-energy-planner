@@ -222,8 +222,11 @@ def _fill_documented_inverter_curve(page, source):
             zip(("0.35", "1", "2"), percentages, strict=True), 1
         ):
             panel.get_by_role("button", name="Add power point", exact=True).click()
-            panel.get_by_label(f"{power_label}, row {index}", exact=True).fill(power)
+            ac_power = panel.get_by_label(f"{power_label}, row {index}", exact=True)
+            ac_power.fill(power)
+            ac_power.blur()
             panel.get_by_label(f"Efficiency (%), row {index}", exact=True).fill(percent)
+        expect(panel.locator("input:invalid")).to_have_count(0)
     dialog.get_by_role("button", name="Done", exact=True).click()
 
 
