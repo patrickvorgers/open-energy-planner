@@ -218,7 +218,7 @@ export function mountRouteInspector(container, topology, selection, highlight) {
     powerField.type = "number";
     powerField.min = "0";
     powerField.step = "any";
-    powerField.value = String(selection.watts ?? 1000);
+    powerField.value = selection.manual ? selection.watts : "1000";
     const fields = create("div");
     fields.className = "installation-route-inputs";
     fields.append(control("Source", sourceField, "installation-route-source"),

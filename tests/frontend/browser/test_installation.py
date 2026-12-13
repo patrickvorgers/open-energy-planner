@@ -2826,7 +2826,7 @@ def test_installation_diagram_defaults_to_charging_without_solar(app_page):
     grid(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     battery = page.locator("#battery-rows > fieldset").first
-    battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
+    battery.get_by_label("Maximum charge power (kW)", exact=True).fill("0.24")
     battery.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
     battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
     finish(page)
@@ -2834,6 +2834,15 @@ def test_installation_diagram_defaults_to_charging_without_solar(app_page):
     diagram = page.get_by_role("tabpanel", name="Installation diagram")
     expect(diagram.get_by_role("combobox", name="Source")).to_have_value("grid")
     expect(diagram.get_by_role("combobox", name="Destination")).to_have_value("battery-0")
+    power = diagram.get_by_role("spinbutton", name="Source power (W)")
+    expect(power).to_have_value("250")
+
+    installation_area(page, 2, edit=True)
+    battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    installation_area(page, 0)
+    expect(power).to_have_value("1000")
     expect(diagram.get_by_role("list", name="Power at each step")).to_contain_text("940.8 W")
 
 
