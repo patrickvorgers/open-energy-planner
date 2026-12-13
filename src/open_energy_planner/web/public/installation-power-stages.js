@@ -273,16 +273,7 @@ function stageDirection(section, records, options) {
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
         row.first.addEventListener("change", () => {
-            const rating = readLimit(direction);
-            const power = kilowattValue(row.first);
-            if (row.interpolate && within(power, 0.001, rating / 1000) && hasKilowattPrecision(row.first, row.oldWatts)) {
-                const percent = insertedEfficiency(points, row, charging, rating);
-                if (percent !== null) {
-                    storedPercentages.delete(row.second);
-                    row.second.value = String(percent);
-                    row.interpolate = false;
-                }
-            }
+            applyInsertedSuggestion(points, row, charging, readLimit(direction));
             points.sort((left, right) => conversionSortPower(left) - conversionSortPower(right));
             points.forEach((item, index) => {
                 if (rows.children[index] !== item.tr) rows.insertBefore(item.tr, rows.children[index]);
@@ -337,6 +328,17 @@ function addSavedEfficiencyReset(actions, fallback, resetTo) {
 function conversionSortPower(row) {
     if (row.rated) return Infinity;
     return kilowattValue(row.first) || Number.MAX_VALUE;
+}
+
+/** Set the suggestion only after a new point has a valid AC power. */
+function applyInsertedSuggestion(points, row, charging, rating) {
+    if (!row.interpolate || !hasKilowattPrecision(row.first, row.oldWatts)) return;
+    if (!within(kilowattValue(row.first), 0.001, rating / 1000)) return;
+    const percent = insertedEfficiency(points, row, charging, rating);
+    if (percent === null) return;
+    storedPercentages.delete(row.second);
+    row.second.value = String(percent);
+    row.interpolate = false;
 }
 
 /** Sample DC watts at an AC-coordinate on the existing directional curve. */
@@ -522,7 +524,7 @@ function bindSocBoundaryEntry(boundary, add, readBands, append, order, readLimit
         const upper = boundary.valueAsNumber;
         const including = bands.find(band => stagePercentageValue(band.boundary) >= upper);
         const unique = including && stagePercentageValue(including.boundary) !== upper;
-        if (!hasWholePercentage(boundary) || !(upper > 0 && upper < 100) || !unique) {
+        if (socBoundaryError(boundary, 0, upper) || !unique) {
             boundary.setCustomValidity("Enter a new whole SoC percentage between 0% and 100%.");
             boundary.reportValidity();
             return;
