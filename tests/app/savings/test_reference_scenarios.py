@@ -10,6 +10,7 @@ import pytest
 from open_energy_planner.installation.model import PVUnit
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenario, scenarios
+from open_energy_planner.solar.calculation.model import InverterStage
 from tests.app.savings.support.scenarios import problem
 
 
@@ -137,8 +138,44 @@ def test_reference_charts_conserve_energy_with_losses_and_clipping(efficiency, p
         assert solar <= pv
 
 
-def test_reference_charges_from_both_converters_then_replays_stored_energy():
-    """One hybrid consumes local DC before using AC surplus and the next quarter uses that stock."""
+@pytest.mark.parametrize(
+    "pv,load,bare_export,stored_charge,stored_discharge,stored_import",
+    [
+        (0, 0, 0, 0, 0, 0),
+        (0.125, 0.04, 0.06, 0.075, 0, 0),
+        (0.125, 0.2, 0, 0, 0.09027777777777778, 0),
+        (0.5, 0, 0.25, 0.5, 0, 0),
+    ],
+)
+def test_reference_charts_use_the_archived_inverter_curve(
+    pv, load, bare_export, stored_charge, stored_discharge, stored_import
+):
+    """At 400 W AC the inverter consumes 500 W DC. At 1 kW AC it consumes 1/0.96 kW DC."""
+    base = problem(pv_kwh=pv, load_kwh=load, efficiency=0.96)
+    inverter = replace(
+        base.inverters[0],
+        ac_limit_w=1000,
+        discharge_stages=(InverterStage(400, 0.8), InverterStage(1000, 0.96)),
+    )
+    plan = plan_document(replace(base, inverters=(inverter,)))
+    result = scenarios(plan, comparison(plan))
+
+    bare = result["without_battery"]["chart"]["expected_flows"][0]
+    assert bare["grid_export"] == pytest.approx(bare_export)
+    assert bare["grid_import"] == pytest.approx(max(0, load - min(pv * 0.8, 0.25)))
+
+    stored = result["self_consumption"]["chart"]["expected_flows"][0]
+    assert stored["grid_import"] == pytest.approx(stored_import)
+    assert stored["batteries"][0]["charge_kwh"] == pytest.approx(stored_charge)
+    assert stored["batteries"][0]["discharge_kwh"] == pytest.approx(stored_discharge)
+    assert stored["solar"][0]["used_kwh"] == pytest.approx(pv)
+
+
+@pytest.mark.parametrize("efficiency,expected_ac_input", [(1, 0.25), (0.8, 0.296875)])
+def test_reference_charges_from_both_converters_then_replays_stored_energy(
+    efficiency, expected_ac_input
+):
+    """Store .75 kWh local and .25 kWh converted DC. At 80%, 1 kW DC needs 1187.5 W AC."""
     single = problem(pv_kwh=0.75, load_kwh=0)
     first = replace(
         single.intervals[0],
@@ -156,7 +193,10 @@ def test_reference_charges_from_both_converters_then_replays_stored_energy():
         single,
         intervals=(first, second),
         inverters=(
-            *single.inverters,
+            replace(
+                single.inverters[0],
+                charge_stages=(InverterStage(1000, efficiency), InverterStage(4000, 1)),
+            ),
             replace(single.inverters[0], inverter_id="annex-inv", hybrid=False),
         ),
         pv_sources=(*single.pv_sources, PVUnit("annex", "annex-inv", False)),
@@ -170,18 +210,20 @@ def test_reference_charges_from_both_converters_then_replays_stored_energy():
         "end_kwh": 3,
     }
     assert charged["inverters"] == [
-        {"inverter_id": "inv", "import_kwh": 0.25, "export_kwh": 0},
+        {"inverter_id": "inv", "import_kwh": pytest.approx(expected_ac_input), "export_kwh": 0},
         {"inverter_id": "annex-inv", "import_kwh": 0, "export_kwh": 1},
     ]
     assert charged["solar"] == [
         {"source_id": "roof", "used_kwh": 0.75},
         {"source_id": "annex", "used_kwh": 1},
     ]
-    assert charged["export_kwh"] == 0.75
+    assert charged["export_kwh"] == pytest.approx(1 - expected_ac_input)
     assert supplied["import_kwh"] == 0
     assert supplied["stored"] == {"battery": 2.5}
     view = scenario(plan, reference)
-    assert [step["batteries"][0]["end_kwh"] for step in view["chart"]["expected_flows"]] == [3, 2.5]
+    assert [step["batteries"][0]["end_kwh"] for step in view["chart"]["expected_flows"]] == (
+        pytest.approx([3, 2.5])
+    )
 
 
 @pytest.mark.parametrize(
