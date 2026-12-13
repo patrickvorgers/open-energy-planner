@@ -23,6 +23,7 @@ from open_energy_planner.optimization.domain import (
 from open_energy_planner.runtime.diagnostics.solver_replay import (
     CAPTURE_ARM,
     CAPTURE_FILE,
+    CAPTURE_NEXT,
     LocalSolveCapture,
     ReplayInput,
     read_capture,
@@ -160,6 +161,56 @@ def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, 
         ReplayInput(problem, SolveOptions(10, Strategy.CONSUMPTION), 15),
         None,
     )
+
+
+def test_failure_capture_marker_survives_the_general_marker(tmp_path):
+    """Arming both markers reserves two distinct one-shot captures."""
+    inputs = (snapshot().problem, SolveOptions(120), 125)
+    failure = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+    capture = LocalSolveCapture(tmp_path)
+    (tmp_path / CAPTURE_NEXT).touch()
+    (tmp_path / CAPTURE_ARM).touch()
+
+    next_id = capture.store(inputs, failure)
+    assert next_id
+    assert not (tmp_path / CAPTURE_NEXT).exists()
+    assert (tmp_path / CAPTURE_ARM).exists()
+    failure_id = capture.store(inputs, failure)
+    assert failure_id and failure_id != next_id
+    assert not (tmp_path / CAPTURE_ARM).exists()
+    assert json.loads((tmp_path / CAPTURE_FILE).read_bytes())["capture_id"] == failure_id
+    assert capture.store(inputs, failure) is None
+
+
+def test_rejected_base_capture_preserves_native_stop_reason(monkeypatch, tmp_path):
+    """Keep the real base solver stop distinct from an independent rejection."""
+    original = snapshot()
+    primary = original.problem
+    fallback = uncontrolled_snapshot(original).problem
+    worker = ProcessSolver(solve_capture=LocalSolveCapture(tmp_path))
+    native = worker._run
+    failure = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+
+    def run(problem, strategy, **options):
+        """Stop the primary and let the native worker solve the base."""
+        return failure if problem is primary else native(problem, strategy, **options)
+
+    async def reject(result):
+        """Decline a real native base candidate before it can be selected."""
+        assert result.status is Status.OPTIMAL and result.plan is not None
+        return False
+
+    monkeypatch.setattr(worker, "_run", run)
+    (tmp_path / CAPTURE_ARM).touch()
+    selected, attempt = asyncio.run(
+        worker.solve_with_ev_fallback(primary, fallback, check_fallback=reject)
+    )
+    assert selected.stop_reason == "ev_service_time_limit"
+    assert not attempt.used
+    assert attempt.fallback_reason == "candidate_rejected"
+    captured = json.loads((tmp_path / CAPTURE_FILE).read_bytes())
+    assert captured["capture_id"] == selected.capture_id
+    assert captured["base_reason"] == "optimal"
 
 
 @pytest.mark.parametrize("with_buffer", [False, True])

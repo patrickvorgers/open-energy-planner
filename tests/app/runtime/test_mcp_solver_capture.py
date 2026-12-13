@@ -137,7 +137,8 @@ def test_capture_tool_rejects_malformed_and_oversized_data(tmp_path, data):
     asyncio.run(scenario())
 
 
-def test_capture_tool_rejects_non_file_and_reads_primary_only_record(tmp_path):
+@pytest.mark.parametrize("reason", ["interrupted", "objective_bound", "objective_target"])
+def test_capture_tool_rejects_non_file_and_reads_primary_only_record(tmp_path, reason):
     """Keep local paths private and return only the available replay command."""
 
     async def scenario():
@@ -154,11 +155,12 @@ def test_capture_tool_rejects_non_file_and_reads_primary_only_record(tmp_path):
             (tmp_path / CAPTURE_ARM).touch()
             LocalSolveCapture(tmp_path).store(
                 (problem, SolveOptions(120), 125),
-                SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None),
+                SolveResult(Status.NO_CANDIDATE, None, reason, 0, 0, None),
             )
             result = (await _call(client, token, _TOOL))["structuredContent"]
             assert result["status"] == "available"
             assert result["base"] is None
+            assert result["primary"]["stop_reason"] == reason
             assert result["local_replay"]["primary_command"] == _COMMAND
             assert result["local_replay"]["base_command"] is None
 
@@ -222,9 +224,13 @@ async def _calculate_cases(directory, monkeypatch):
     worker = ProcessSolver(solve_capture=LocalSolveCapture(directory))
     native_run = worker._run
     try:
-        history = CalculationHistory(SqlDocuments(repository.engine, "planning"))
+        documents = SqlDocuments(repository.engine, "planning")
+        history = CalculationHistory(documents)
         start = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
-        legacy = _record(history, original, None, None, started=start, reason="candidate_rejected")
+        legacy = _record(history, original, None, None, started=start, reason="stale_input")
+        documents.write(
+            f"calculation-{legacy}.json", {**history.detail(legacy), "ev_fallback_attempt": {}}
+        )
         (directory / CAPTURE_ARM).touch()
         (directory / CAPTURE_NEXT).touch()
         success = await worker.solve(original.problem)
@@ -302,6 +308,8 @@ def test_capture_tool_links_one_exact_local_capture_to_retained_solver_evidence(
             ]
             assert legacy["local_capture"] == {"status": "not_recorded"}
             assert legacy["calculation"]["solver_status"] is None
+            assert legacy["calculation"]["outcome"] == "stale_input"
+            assert legacy["calculation"]["ev_fallback"] is None
             assert legacy["calculation"]["timings"]["build_seconds"] is None
             assert success["calculation"]["solver_status"] == "optimal"
             assert success["calculation"]["timings"]["time_limit_seconds"] == 120

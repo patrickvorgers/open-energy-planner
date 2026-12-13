@@ -61,8 +61,8 @@ class LocalSolveCapture:
         """Return the matching history ID only after one explicitly armed write succeeds."""
         with self.lock:
             armed = self._consume(CAPTURE_NEXT)
-            if result.plan is None:
-                armed = self._consume(CAPTURE_ARM) or armed
+            if not armed and result.plan is None:
+                armed = self._consume(CAPTURE_ARM)
             if armed:
                 return self._record(primary, result, base, base_reason)
         return None

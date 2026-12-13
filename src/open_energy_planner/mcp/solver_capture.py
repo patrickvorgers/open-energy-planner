@@ -26,6 +26,7 @@ _OUTCOMES = frozenset(
         "planning_work_changed",
         "publication_inputs_expired",
         "published",
+        "stale_input",
         "thermal_dispatch_window_elapsed",
         "unsupported_strategy",
         "validated",
@@ -72,7 +73,7 @@ def _recorded_instant(owner, field):
 
 def _fallback(attempt):
     """Read primary and conservative lane timings as archived by Planning Performance."""
-    if not isinstance(attempt, dict):
+    if not isinstance(attempt, dict) or not attempt:
         return None
     return {
         "used": attempt.get("used") if type(attempt.get("used")) is bool else None,

@@ -330,6 +330,8 @@ diagnostics. Only a final plan that passes the independent checks can publish.
 An administrator with a shell inside the app container can create the empty
 file `/data/capture-next-solve` for the next native solve, including a success.
 Use `/data/capture-next-solver-failure` to skip successful controlled solves.
+If both markers exist, the general marker takes the next solve and the
+failure-only marker stays armed for a subsequent failure.
 OEP consumes the matching marker and atomically replaces the existing
 `/data/solver-failure.json` with one owner-readable case, capped at 4 MiB.
 The record contains the exact

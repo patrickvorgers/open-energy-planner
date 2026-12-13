@@ -221,7 +221,7 @@ class ProcessSolver:
                 options,
                 primary,
                 base=(fallback, base_options, base_options.time_limit_s + WORKER_OVERHEAD_SECONDS),
-                base_reason=attempt.fallback_reason,
+                base_reason=alternative.stop_reason,
             )
             selected = replace(alternative, capture_id=captured.capture_id) if usable else captured
             return selected, attempt
