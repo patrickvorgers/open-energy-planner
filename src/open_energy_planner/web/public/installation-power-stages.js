@@ -485,7 +485,8 @@ function readSocBands(bands, readLimit) {
         const upper = stagePercentageValue(band.boundary);
         band.start.textContent = `${Math.round(lower)}% – `;
         band.boundary.setAttribute("aria-label", `Upper SoC (%), row ${index + 1}`);
-        band.button?.setAttribute("aria-label", `Remove SoC boundary ${Math.round(upper)}%`);
+        const suffix = Number.isInteger(upper) ? "" : `, row ${index + 1}`;
+        band.button?.setAttribute("aria-label", `Remove SoC boundary ${Math.round(upper)}%${suffix}`);
         band.boundary.setCustomValidity(socBoundaryError(band.boundary, lower, upper));
         const powers = band.limits.map((input, direction) => {
             input.setCustomValidity("");

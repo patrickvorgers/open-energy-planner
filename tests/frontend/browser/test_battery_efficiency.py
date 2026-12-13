@@ -107,6 +107,13 @@ def test_legacy_battery_summary_shows_saved_limits(app_page):
     )
     page.get_by_role("tab", name="Inverter", exact=True).click()
     expect(page.get_by_role("table", name="AC → DC", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Edit installation", exact=True).click()
+    page.get_by_role("button", name="Edit SoC limits", exact=True).click()
+    editor = page.get_by_role("dialog", name="Power limits by state of charge")
+    for row in (1, 2):
+        expect(
+            editor.get_by_role("button", name=f"Remove SoC boundary 90%, row {row}", exact=True)
+        ).to_be_visible()
 
 
 def test_conversion_entry_uses_whole_percentages_and_two_kw_decimals(app_page):
