@@ -609,9 +609,7 @@ function solarSourceCard(source, inverter, connectedToDc, navigate) {
 
 /** Explain the forecast conversion separately from an AC source's physical output. */
 function solarForecastBadge(inverter) {
-    const label = element("span", "installation-diagram-forecast-label", solarForecastEfficiency(inverter));
-    label.title = "DC to AC forecast conversion";
-    return label;
+    return element("span", "installation-diagram-forecast-label", `DC to AC: ${solarForecastEfficiency(inverter)}`);
 }
 
 /** Connect each source card to its physical AC or hybrid DC destination. */

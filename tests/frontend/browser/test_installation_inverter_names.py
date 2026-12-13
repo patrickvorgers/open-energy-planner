@@ -122,7 +122,7 @@ def test_standalone_pv_card_shows_ac_output_without_another_ac_loss(app_page):
     expect(card.get_by_text("Roof string inverter", exact=True)).to_have_count(0)
     expect(card.get_by_text("Solar PV: AC output", exact=True)).to_be_visible()
     expect(card.get_by_text("AC meter", exact=False)).to_have_count(0)
-    expect(diagram.locator(".installation-diagram-forecast-label")).to_have_text("96.0%")
+    expect(diagram.locator(".installation-diagram-forecast-label")).to_have_text("DC to AC: 96.0%")
     diagram.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")
     diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
     expect(diagram.locator(".installation-route-efficiency strong")).to_have_text("100.0%")

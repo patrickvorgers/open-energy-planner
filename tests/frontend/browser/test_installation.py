@@ -3404,7 +3404,7 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
     expect(
         panel.locator('[data-connection="ac"]').get_by_text("Solar PV: AC output", exact=True)
     ).to_be_visible()
-    expect(panel.locator(".installation-diagram-forecast-label")).to_have_text("96.0%")
+    expect(panel.locator(".installation-diagram-forecast-label")).to_have_text("DC to AC: 96.0%")
     expect(
         panel.locator('[data-connection="dc"]').get_by_text("Hybrid PV: DC output", exact=True)
     ).to_be_visible()
