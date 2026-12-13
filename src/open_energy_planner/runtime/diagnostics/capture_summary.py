@@ -1,8 +1,9 @@
-"""Project safe metadata from the fixed local solver failure capture."""
+"""Project safe metadata from the fixed local solver capture."""
 
 import hashlib
 import json
 import os
+import re
 import stat
 from datetime import UTC, datetime
 
@@ -12,20 +13,37 @@ from .solver_replay import CAPTURE_FILE, MAX_CAPTURE_BYTES, MAX_REPLAY_SECONDS
 
 _STOP_REASONS = frozenset(
     {
+        "ambiguous_or_native_error",
+        "appliance_admission_error",
         "appliance_admission_time_limit",
+        "appliance_admission_unproven",
+        "battery_calibration_native_error",
         "battery_calibration_time_limit",
+        "battery_calibration_unproven",
         "candidate_rejected",
         "consumption_infeasible",
+        "consumption_native_error",
         "consumption_time_limit",
+        "ev_service_error",
         "ev_service_time_limit",
+        "ev_service_unproven",
         "infeasible",
+        "iteration_limit",
+        "memory_limit",
+        "native_run_error",
         "native_time_limit",
         "optimal",
         "optimal_without_candidate",
         "reserve_recovery_infeasible",
+        "reserve_recovery_native_error",
         "reserve_recovery_time_limit",
+        "solution_limit",
+        "thermal_service_error",
         "thermal_service_time_limit",
+        "thermal_service_unproven",
         "time_limit",
+        "unbounded",
+        "unproven",
         "worker_cancelled",
         "worker_failed",
         "worker_timeout",
@@ -58,6 +76,13 @@ def _seconds(value):
     return value
 
 
+def public_stop_reason(reason):
+    """Keep unknown free-form messages out of diagnostic replies."""
+    if reason is None:
+        return None
+    return reason if isinstance(reason, str) and reason in _STOP_REASONS else "other"
+
+
 def _lane(lane, reason):
     """Discard every payload field and reject malformed summary values."""
     if not isinstance(lane["problem"], dict):
@@ -65,8 +90,18 @@ def _lane(lane, reason):
     return {
         "worker_timeout_seconds": _seconds(lane["timeout_s"]),
         "solver_time_limit_seconds": _seconds(lane["options"]["time_limit_s"]),
-        "stop_reason": reason if isinstance(reason, str) and reason in _STOP_REASONS else "other",
+        "stop_reason": public_stop_reason(reason),
     }
+
+
+def _identity(record, raw):
+    """Use a stored history link or a stable fingerprint for pre-link captures."""
+    identity = record.get("capture_id")
+    if identity is None:
+        return hashlib.sha256(raw).hexdigest()
+    if not isinstance(identity, str) or re.fullmatch(r"[a-f0-9]{32}", identity) is None:
+        raise ValueError
+    return identity
 
 
 def _summary(raw, modified_at):
@@ -78,7 +113,7 @@ def _summary(raw, modified_at):
     base = None if record["base"] is None else _lane(record["base"], record["base_reason"])
     return {
         "status": "available" if same_build else "different_build",
-        "capture_id": hashlib.sha256(raw).hexdigest(),
+        "capture_id": _identity(record, raw),
         "file_modified_at": modified_at,
         "primary": _lane(record["primary"], record["primary_reason"]),
         "base": base,

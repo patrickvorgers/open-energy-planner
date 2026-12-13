@@ -2,24 +2,42 @@
 
 import asyncio
 import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
-from open_energy_planner.optimization.domain import SolveOptions, SolveResult, Status
+from open_energy_planner.appliances.ev.fallback import uncontrolled_snapshot
+from open_energy_planner.appliances.ev.model import refine
+from open_energy_planner.installation.validation import validate
+from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+from open_energy_planner.optimization.domain import (
+    SolveOptions,
+    SolvePhase,
+    SolveProgress,
+    SolveResult,
+    Status,
+)
+from open_energy_planner.optimization.performance import CalculationHistory
+from open_energy_planner.planning import PlanningOutcome
 from open_energy_planner.runtime.diagnostics.solver_replay import (
     CAPTURE_ARM,
     CAPTURE_FILE,
-    FailedSolveCapture,
+    CAPTURE_NEXT,
+    LocalSolveCapture,
+    read_capture,
 )
+from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.planning.test_ev_fallback import snapshot
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
 from tests.app.runtime.test_mcp import _ADMIN, _rpc, _settings
 from tests.app.runtime.test_mcp_oauth import _bridge, _decision, _exchange_code, _start
 from tests.app.runtime.test_mcp_reports import _call
 
-_TOOL = "get_solver_failure_capture"
+_TOOL = "get_solver_capture"
 _COMMAND = (
     "python -m open_energy_planner.runtime.diagnostics.solver_replay /data/solver-failure.json"
 )
@@ -29,7 +47,7 @@ def _capture(directory):
     """Create one synthetic capture using the actual opt-in writer."""
     problem = snapshot().problem
     (directory / CAPTURE_ARM).touch()
-    FailedSolveCapture(directory).store(
+    LocalSolveCapture(directory).store(
         (problem, SolveOptions(120), 125),
         SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None),
         base=(problem, SolveOptions(30), 35),
@@ -56,7 +74,7 @@ def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path):
             original = path.read_bytes()
             payload = (await _call(client, token, _TOOL))["structuredContent"]
             assert payload.pop("installation_id") == missing["installation_id"]
-            assert len(payload.pop("capture_id")) == 64
+            assert len(payload.pop("capture_id")) == 32
             assert payload.pop("file_modified_at").endswith("+00:00")
             assert payload == {
                 "status": "available",
@@ -78,6 +96,11 @@ def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path):
             }
             assert path.read_bytes() == original
             record = json.loads(original)
+            del record["capture_id"]
+            path.write_text(json.dumps(record), encoding="utf-8")
+            legacy = (await _call(client, token, _TOOL))["structuredContent"]
+            assert legacy["status"] == "available"
+            assert len(legacy["capture_id"]) == 64
             record["build"] = {"private-field": "private-build"}
             path.write_text(json.dumps(record), encoding="utf-8")
             old = (await _call(client, token, _TOOL))["structuredContent"]
@@ -139,5 +162,135 @@ def test_oauth_grant_can_read_the_capture_but_cannot_select_a_path(tmp_path):
                 client, "rpc", method="POST", authorization="Bearer " + token, message=message
             )
             assert invalid["body"]["error"]["code"] == -32602
+
+    asyncio.run(scenario())
+
+
+def _record(history, original, result, attempt, *, started, reason):
+    """Write through the real history owner and return the new Planning Performance ID."""
+    history.record(
+        original,
+        PlanningOutcome(None, reason, result, ev_fallback_attempt=attempt),
+        started,
+        started + timedelta(seconds=5),
+        reason,
+    )
+    return history.day(started.date().isoformat(), "UTC")[-1]["id"]
+
+
+async def _calculate_cases(directory, monkeypatch):
+    """Record a legacy row, real native success, primary failure and real fallback."""
+    repository = SqlPlanRepository(directory)
+    original = snapshot()
+    original = replace(original, problem=refine(original.problem, original.problem.ev_work))
+    base = uncontrolled_snapshot(original)
+    worker = ProcessSolver(solve_capture=LocalSolveCapture(directory))
+    native_run = worker._run
+    try:
+        history = CalculationHistory(SqlDocuments(repository.engine, "planning"))
+        start = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+        legacy = _record(history, original, None, None, started=start, reason="candidate_rejected")
+        (directory / CAPTURE_ARM).touch()
+        (directory / CAPTURE_NEXT).touch()
+        success = await worker.solve(original.problem)
+        validate(original.problem, success.plan)
+        assert (directory / CAPTURE_ARM).exists()
+        assert not (directory / CAPTURE_NEXT).exists()
+        assert read_capture(directory / CAPTURE_FILE)[0].problem == original.problem
+        success_id = _record(
+            history,
+            original,
+            success,
+            None,
+            started=start + timedelta(seconds=1),
+            reason="published",
+        )
+
+        def stop_primary(problem, strategy, **options):
+            """Model a primary worker stop but run the genuine fallback child."""
+            if problem is base.problem:
+                return native_run(problem, strategy, **options)
+            return SolveResult(
+                Status.NO_CANDIDATE,
+                None,
+                "worker_timeout",
+                0,
+                0,
+                None,
+                timeout_progress=SolveProgress(SolvePhase.EV),
+                time_limit_seconds=120,
+            )
+
+        monkeypatch.setattr(worker, "_run", stop_primary)
+        failure = await worker.solve(original.problem)
+        assert failure.capture_id
+        assert not (directory / CAPTURE_ARM).exists()
+        failed_id = _record(
+            history,
+            original,
+            failure,
+            None,
+            started=start + timedelta(seconds=2),
+            reason="worker_timeout",
+        )
+        (directory / CAPTURE_NEXT).touch()
+        fallback, attempt = await worker.solve_with_ev_fallback(original.problem, base.problem)
+        validate(base.problem, fallback.plan)
+        assert fallback.capture_id != failure.capture_id
+        fallback_id = _record(
+            history,
+            original,
+            fallback,
+            attempt,
+            started=start + timedelta(seconds=3),
+            reason="ev_control_deferred",
+        )
+        return legacy, success_id, failed_id, fallback_id
+    finally:
+        repository.close()
+
+
+def test_capture_tool_links_one_exact_local_capture_to_retained_solver_evidence(
+    tmp_path, monkeypatch
+):
+    """Read successful, failed, fallback and old calculations without guessing a match."""
+
+    async def scenario():
+        """Check matched and replaced capture identity through the real retained reader."""
+        identities = await _calculate_cases(tmp_path, monkeypatch)
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], solver=ImmediateSolver())
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            legacy, success, failure, fallback = [
+                (await _call(client, token, _TOOL, calculation_id=identity))["structuredContent"]
+                for identity in identities
+            ]
+            assert legacy["local_capture"] == {"status": "not_recorded"}
+            assert legacy["calculation"]["solver_status"] is None
+            assert legacy["calculation"]["timings"]["build_seconds"] is None
+            assert success["calculation"]["solver_status"] == "optimal"
+            assert success["calculation"]["timings"]["time_limit_seconds"] == 120
+            assert success["local_capture"] == {"status": "no_longer_available"}
+            assert failure["calculation"]["solver_status"] == "no_candidate"
+            assert failure["calculation"]["last_phase"] == "ev"
+            assert failure["local_capture"] == {"status": "no_longer_available"}
+            assert fallback["calculation"]["outcome"] == "ev_control_deferred"
+            assert fallback["calculation"]["timings"]["time_limit_seconds"] == 30
+            comparison = fallback["calculation"]["ev_fallback"]
+            assert comparison["used"]
+            assert comparison["primary_last_phase"] == "ev"
+            assert comparison["primary_budget_seconds"] == 120
+            assert comparison["fallback_budget_seconds"] == 30
+            latest = (await _call(client, token, _TOOL))["structuredContent"]
+            assert fallback["local_capture"]["capture_id"] == latest["capture_id"]
+            assert set(fallback["local_capture"]["base"]) == {
+                "solver_time_limit_seconds",
+                "worker_timeout_seconds",
+                "stop_reason",
+            }
+            assert "sensor.charger" not in json.dumps(fallback)
+            unknown = await _call(client, token, _TOOL, calculation_id="0" * 32)
+            assert unknown["isError"]
+            assert "Calculation not found in retained history." in unknown["content"][0]["text"]
 
     asyncio.run(scenario())

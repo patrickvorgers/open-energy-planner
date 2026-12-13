@@ -23,7 +23,7 @@ from open_energy_planner.optimization.domain import (
 from open_energy_planner.runtime.diagnostics.solver_replay import (
     CAPTURE_ARM,
     CAPTURE_FILE,
-    FailedSolveCapture,
+    LocalSolveCapture,
     ReplayInput,
     read_capture,
     replay,
@@ -43,7 +43,7 @@ def test_replay_dispatches_the_tolerance_restored_for_each_lane(monkeypatch, tmp
     )
     result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
     (tmp_path / CAPTURE_ARM).touch()
-    FailedSolveCapture(tmp_path).store(
+    LocalSolveCapture(tmp_path).store(
         (problem, inputs.options, inputs.timeout_s),
         result,
         base=(base, alternative.options, alternative.timeout_s),
@@ -89,11 +89,11 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
     inputs = ReplayInput(problem, SolveOptions(120, financial_tolerance=tolerance), 125)
     alternative = ReplayInput(base, SolveOptions(30, financial_tolerance=tolerance), 35)
     result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
-    capture = FailedSolveCapture(tmp_path)
+    capture = LocalSolveCapture(tmp_path)
     capture.store((problem, inputs.options, inputs.timeout_s), result)
     assert not list(tmp_path.iterdir())
     (tmp_path / CAPTURE_ARM).touch()
-    solver = ProcessSolver(failed_capture=capture)
+    solver = ProcessSolver(solve_capture=capture)
     run = solver._run
 
     def stop_controlled(dispatched, strategy, **options):
@@ -145,7 +145,7 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
 def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, tmp_path):
     """Bind the compiled failed input and actual worker settings through the production solver port."""
     problem = snapshot().problem
-    lane = ProcessSolver(15, 10, failed_capture=FailedSolveCapture(tmp_path))
+    lane = ProcessSolver(15, 10, solve_capture=LocalSolveCapture(tmp_path))
     (tmp_path / CAPTURE_ARM).touch()
 
     def stop(dispatched, strategy):
@@ -173,7 +173,7 @@ def test_replay_restores_thermal_work_with_or_without_a_buffer(tmp_path, with_bu
     (tmp_path / CAPTURE_ARM).touch()
     options = SolveOptions(120, Strategy.COST)
     result = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
-    FailedSolveCapture(tmp_path).store((original, options, 125), result)
+    LocalSolveCapture(tmp_path).store((original, options, 125), result)
     assert read_capture(tmp_path / CAPTURE_FILE) == (ReplayInput(original, options, 125), None)
 
 
@@ -201,7 +201,7 @@ def test_replay_rejects_an_invalid_scalar_in_a_same_build_capture(tmp_path, fiel
     inputs = ReplayInput(problem, SolveOptions(10, Strategy.COST), 15)
     failure = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None)
     (tmp_path / CAPTURE_ARM).touch()
-    FailedSolveCapture(tmp_path).store((problem, inputs.options, inputs.timeout_s), failure)
+    LocalSolveCapture(tmp_path).store((problem, inputs.options, inputs.timeout_s), failure)
     path = tmp_path / CAPTURE_FILE
     assert read_capture(path) == (inputs, None)
 

@@ -319,12 +319,14 @@ optimality and a financial bound are unavailable for this path.
 The parent waits under one absolute deadline and treats these reports as
 diagnostics. Only a final plan that passes the independent checks can publish.
 
-### Local replay of a failed solve
+### Local replay of a solve
 
-An administrator with a shell inside the app container can create an empty
-`/data/capture-next-solver-failure` file. OEP consumes that marker on the next
-failed native solve and atomically replaces `/data/solver-failure.json` with
-one owner-readable case, capped at 4 MiB. The record contains the exact
+An administrator with a shell inside the app container can create the empty
+file `/data/capture-next-solve` for the next native solve, including a success.
+Use `/data/capture-next-solver-failure` to skip successful controlled solves.
+OEP consumes the matching marker and atomically replaces the existing
+`/data/solver-failure.json` with one owner-readable case, capped at 4 MiB.
+The record contains the exact
 compiled primary solver problem, build, strategy, budgets and stop reason. For
 an eligible EV stop it also contains the actual conservative base problem and
 its stop reason. The marker is one-shot. The captured file remains until
@@ -342,13 +344,17 @@ the original strategy and solver budget. It validates any returned plan and
 logs the result status. It never writes an active plan or sends commands. The
 capture contains private forecast and device inputs. Keep it on the local
 Home Assistant host and remove it when finished. The read-only MCP tool
-`get_solver_failure_capture` checks whether a capture exists and reports its
-last file modification time, build compatibility, budgets and known stop
-reasons. When the build matches, it shows the exact command to give the
-administrator for each available replay lane. The command must run inside the
-OEP app container. For a different build, use the app build that produced the
-capture. The build comparison does not validate the problem. The local
-replay command checks the typed inputs and runs the solver.
+`get_solver_capture` reads recorded solver status, timings, budgets and
+fallback evidence by an ID from `get_planning_performance`. Historical
+evidence follows Planning Performance's 14-day retention. The replay file
+matches only when that calculation and the file share the same opaque
+capture ID. Without a calculation ID the tool reports the newest local
+capture, including older files created before that link existed. That
+status includes the file modification time, build compatibility, budgets
+and known stop reasons. For a matching build, the tool gives the local
+command for each captured lane. Run it inside the OEP app container. For
+another build, use the app build that produced the capture. The command
+checks the typed inputs before running the solver.
 
 The raw capture stays on the Home Assistant host. The app API, MCP, normal
 archive and GitHub reports do not publish it. Solver timings and timeout

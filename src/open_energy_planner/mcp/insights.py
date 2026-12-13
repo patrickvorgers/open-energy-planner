@@ -20,6 +20,7 @@ from ..storage.adapters.lifecycle.retention import (
 from ..storage.api import STORAGE_CAPACITY, STORAGE_HISTORY
 from .planning import PlanningToolError, _instant
 from .reports import _DATE, _INSTANT, _fields, _tool
+from .solver_capture import calculation_capture
 
 _MAX_NOTIFICATIONS = 16
 _MAX_DEVICES = 24
@@ -115,8 +116,11 @@ INSIGHT_TOOLS = (
         {"day": _DATE, "calculation_id": "Calculation ID returned by the daily summary."},
     ),
     _tool(
-        "get_solver_failure_capture",
-        "Check the latest opt-in local solver failure capture and find its local replay command.",
+        "get_solver_capture",
+        "Read solver diagnostics for a calculation, or the latest opt-in local capture status.",
+        {
+            "calculation_id": "Calculation ID returned by get_planning_performance. Omit for local capture status only."
+        },
     ),
     _tool(
         "get_data_storage",
@@ -223,10 +227,7 @@ class InsightTools:
         if calculation_id is not None:
             if day is not None:
                 raise PlanningToolError("Choose either a day or a calculation ID.")
-            try:
-                row = await self.app[CALCULATION_DETAIL](calculation_id)
-            except (web.HTTPNotFound, web.HTTPGone):
-                raise PlanningToolError("Calculation not found in retained history.") from None
+            row = await self._calculation_detail(calculation_id)
             progress = row.get("progress", [])
             return self._result(
                 {
@@ -252,9 +253,19 @@ class InsightTools:
             }
         )
 
-    async def get_solver_failure_capture(self):
-        """Check local replay metadata without returning inputs or starting a solve."""
-        return self._result(await asyncio.to_thread(capture_summary, self.directory))
+    async def _calculation_detail(self, calculation_id):
+        """Use the same retained identity and error handling for both solver views."""
+        try:
+            return await self.app[CALCULATION_DETAIL](calculation_id)
+        except (web.HTTPNotFound, web.HTTPGone):
+            raise PlanningToolError("Calculation not found in retained history.") from None
+
+    async def get_solver_capture(self, *, calculation_id=None):
+        """Check recorded evidence without returning inputs or starting a solve."""
+        if calculation_id is None:
+            return self._result(await asyncio.to_thread(capture_summary, self.directory))
+        recorded = await self._calculation_detail(calculation_id)
+        return self._result(await calculation_capture(self.directory, calculation_id, recorded))
 
     async def get_data_storage(self, *, period="month"):
         """Read observed capacity and bounded growth without connection or recovery secrets."""

@@ -82,6 +82,8 @@ class CalculationHistory:
         attempt = row.pop("ev_fallback_attempt", None)
         timeout_progress = row.pop("timeout_progress", None)
         reserve_proof = row.pop("reserve_proof", None)
+        solver_status = row.pop("solver_status", None)
+        capture_id = row.pop("capture_id", None)
         started = datetime.fromisoformat(row["started_at"])
         key = "calculations-" + started.astimezone(UTC).date().isoformat() + ".json"
         with self.documents.transaction():
@@ -91,6 +93,10 @@ class CalculationHistory:
                 detail["timeout_progress"] = timeout_progress
             if reserve_proof is not None:
                 detail["reserve_proof"] = reserve_proof
+            if solver_status is not None:
+                detail["solver_status"] = solver_status
+            if capture_id is not None:
+                detail["capture_id"] = capture_id
             if attempt is not None:
                 detail["ev_fallback_attempt"] = attempt
                 row["time_limit_seconds"] = attempt["primary_budget_seconds"]
@@ -184,6 +190,9 @@ def _solver_measurements(result, started):
     measurements = dict.fromkeys(_NATIVE_SOLVER_FIELDS)
     if result:
         measurements.update({field: getattr(result, field) for field in _NATIVE_SOLVER_FIELDS})
+        measurements["solver_status"] = result.status
+        if result.capture_id is not None:
+            measurements["capture_id"] = result.capture_id
         for field in ("timeout_progress", "reserve_proof"):
             evidence = getattr(result, field)
             if evidence is not None:

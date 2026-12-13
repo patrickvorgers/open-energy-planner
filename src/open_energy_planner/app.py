@@ -1247,14 +1247,14 @@ def _planning_service(directory, source, repository, solver):
     """Provide retained publication evidence to the default live solver."""
     from .optimization.adapters.process.worker import ProcessSolver
     from .planning import PlanningService
-    from .runtime.diagnostics.solver_replay import FailedSolveCapture
+    from .runtime.diagnostics.solver_replay import LocalSolveCapture
 
     def published_plan():
         """Read the repository pointer after publication has committed."""
         return repository.state["plan"]
 
     return PlanningService(
-        solver or ProcessSolver(failed_capture=FailedSolveCapture(directory)),
+        solver or ProcessSolver(solve_capture=LocalSolveCapture(directory)),
         published_plan=published_plan if solver is None and source == "home_assistant" else None,
     )
 

@@ -124,7 +124,7 @@ flowchart TD
 | `get_contract` | Saved price and bonus rules for the selected time and the currently measured annual bonus budget. |
 | `get_recent_activity` | Current and scheduled work and a page of up to 20 retained activities, including outcomes and explanations. Defaults to today and uses seven-day retention. |
 | `get_planning_performance` | Up to 30 recent calculation summaries for a day, plus the total and the slowest run for the whole day. Supply a calculation ID for its phases and recorded solver progress. |
-| `get_solver_failure_capture` | Whether an administrator's opt-in failure capture exists and matches the running app build. Shows recorded time budgets and stop reasons for each captured lane and provides commands for local replay. |
+| `get_solver_capture` | With a calculation ID from `get_planning_performance`, reads the recorded outcome, available timings, time limits and EV fallback evidence for a successful or failed calculation. It also checks for an exact local replay capture of that calculation. Omit the ID to check the latest local capture only. |
 | `get_data_storage` | Active database size and capacity, plus retained growth measurements for a week, month or quarter. |
 
 List and time-series tools use their own row or time-window limits. Use the

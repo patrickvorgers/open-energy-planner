@@ -132,11 +132,11 @@ class ProcessSolver:
         timeout_s=DEFAULT_WORKER_TIMEOUT_SECONDS,
         solver_time_limit_s=DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
         *,
-        failed_capture=None,
+        solve_capture=None,
     ):
         """Set positive parent/solver deadlines in seconds. The parent also bounds worker transport."""
         self.timeout_s, self.solver_time_limit_s = timeout_s, solver_time_limit_s
-        self.failed_capture = failed_capture
+        self.solve_capture = solve_capture
         if timeout_s <= 0 or solver_time_limit_s <= 0:
             raise ValueError("Worker deadlines must be positive")
 
@@ -172,8 +172,7 @@ class ProcessSolver:
         result = await asyncio.to_thread(
             self._run, problem, options.strategy, **self._primary_hints(options)
         )
-        await self._capture_failure(problem, options, result)
-        return result
+        return await self._capture(problem, options, result)
 
     async def solve_with_ev_fallback(
         self,
@@ -211,33 +210,36 @@ class ProcessSolver:
             )
             primary_seconds = monotonic() - started
             if not eligible_ev_stop(primary):
-                await self._capture_failure(problem, options, primary)
-                return primary, None
+                return await self._capture(problem, options, primary), None
 
             dispatch.ready.set()
             outcome = await base
             attempt = _fallback_attempt(primary, primary_seconds, options.time_limit_s, outcome)
             alternative, _, usable = outcome
-            await self._capture_failure(
+            captured = await self._capture(
                 problem,
                 options,
                 primary,
                 base=(fallback, base_options, base_options.time_limit_s + WORKER_OVERHEAD_SECONDS),
-                base_reason=alternative.stop_reason,
+                base_reason=attempt.fallback_reason,
             )
-            return (alternative if usable else primary), attempt
+            selected = replace(alternative, capture_id=captured.capture_id) if usable else captured
+            return selected, attempt
         finally:
             dispatch.close()
             if not base.done():
                 base.cancel()
             await asyncio.gather(base, return_exceptions=True)
 
-    async def _capture_failure(self, problem, options, result, **alternative):
-        """Use the opt-in local recorder only for an unsuccessful controlled solve."""
-        if self.failed_capture is None or result.plan is not None:
-            return
+    async def _capture(self, problem, options, result, **alternative):
+        """Keep the optional private file correlated to this exact dispatched solve."""
+        if self.solve_capture is None:
+            return result
         inputs = (problem, options, self._primary_timeout(options))
-        await asyncio.to_thread(self.failed_capture.store, inputs, result, **alternative)
+        capture_id = await asyncio.to_thread(
+            self.solve_capture.store, inputs, result, **alternative
+        )
+        return replace(result, capture_id=capture_id) if capture_id else result
 
     async def _prepare_fallback(self, problem, options, dispatch, check):
         """Wait for dispatch before spending CPU on the independently checked base."""
