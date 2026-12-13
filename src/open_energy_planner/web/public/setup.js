@@ -155,6 +155,22 @@ const status = (message) => {
 };
 const identity = (prefix) =>
     `${prefix}_${Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16)).join("")}`;
+const requestFailureMessages = new Map([
+    ["/v1/pairing/approve", "Could not pair with Home Assistant. Try again."],
+    ["/v1/pairing/reset", "Could not remove the Home Assistant pairing. Try again."],
+    ["/v1/setup?refresh=1", "Could not refresh installation settings. Try again."],
+]);
+
+/** Select owned recovery text from the request and status without reading a server error body. */
+function installationRequestErrorMessage(path, status) {
+    if (status === 401) return "The installation token was rejected.";
+    if (status === 409) return "Settings changed on the server. Reload before saving again.";
+    if (status === 400 && path === "/v1/setup/preview") {
+        return "Check the equipment ratings, units, and shared inverter links before reviewing the installation.";
+    }
+    return requestFailureMessages.get(path) ?? "The installation request failed. Try again.";
+}
+
 async function api(path, method = "GET", body, signal) {
     const response = await fetch(document.querySelector('meta[name="oep-api-base"]').content + path.replace(/^\//, ""), {
         method,
@@ -168,17 +184,7 @@ async function api(path, method = "GET", body, signal) {
     });
     if (!response.ok && signal) throw new Error("Home Assistant source request failed.");
     if (!response.ok) {
-        const messages = {
-            401: "The installation token was rejected.",
-            409: "Settings changed on the server. Reload before saving again.",
-        };
-        const requestFailures = {
-            "/v1/pairing/approve": "Could not pair with Home Assistant. Try again.",
-            "/v1/pairing/reset": "Could not remove the Home Assistant pairing. Try again.",
-            "/v1/setup?refresh=1": "Could not refresh installation settings. Try again.",
-        };
-        const message = messages[response.status] ?? requestFailures[path]
-            ?? "The installation request failed. Try again.";
+        const message = installationRequestErrorMessage(path, response.status);
         throw Object.assign(new Error(message), {status: response.status});
     }
     const value = await response.json();

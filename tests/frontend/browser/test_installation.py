@@ -1326,6 +1326,30 @@ def test_wizard_preview_cannot_override_back_navigation(app_page, outcome):
     assert read_settings(page, url)["installation"] is None
 
 
+def test_wizard_invalid_preview_explains_which_settings_to_check(app_page):
+    """An invalid physical setup stays editable and gives safe, concrete recovery advice."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    grid(page)
+    forward = page.get_by_role("button", name="Continue", exact=True)
+    forward.click()
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+    path = "**/v1/setup/preview"
+    page.route(
+        path, lambda route: route.fulfill(status=400, body="private-test-only-preview-detail")
+    )
+    forward.click()
+    status = page.locator("#installation-save-state")
+    expect(status).to_be_visible()
+    expect(status).to_contain_text("Check the equipment ratings, units, and shared inverter links")
+    expect(status).not_to_contain_text("private-test-only-preview-detail")
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+    page.unroute(path)
+    forward.click()
+    expect(page.locator('[data-step="3"]')).to_be_visible()
+
+
 def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
     """Saving Energy-configured/grid-only setup creates no PV/battery sources, is responsive and can be reopened without changing its version."""
     page, url = app_page
