@@ -123,7 +123,7 @@ to apply your edits.
 
 Standalone PV shows only **DC → AC**. A fixed value is one row at the inverter's AC rating. Add rows when the efficiency varies with power. For standalone AC-metered PV, the diagram shows the forecast efficiency or curve on the source card. The measured AC route starts after the inverter, so it has no extra conversion step. Hybrid and standalone battery inverters use both directions.
 
-The saved **Solar** or **Battery** tab shows the source or battery settings. The **Inverter** tab shows its type, AC rating and applicable directional tables. For a solar source, the tab also shows the permission for on/off commands and the curtailment feedback sensor for that source. This permission belongs to the source, so only enable it when its Home Assistant automation can safely control that source.
+The saved **Solar** or **Battery** tab shows the source or battery settings. The **Inverter** tab shows its type, AC rating and applicable directional tables. For a solar source, **Allow proposed solar on/off commands** lets the planner propose switching that source. Enable it only when your Home Assistant automation can safely control the source. The optional **Solar on/off feedback sensor** reports whether that source was actually switched off.
 
 [![Inverter tab for a synthetic hybrid inverter, with separate AC-to-DC and DC-to-AC efficiency tables.](../assets/installation-battery-inverter.png)](../assets/installation-battery-inverter.png)
 

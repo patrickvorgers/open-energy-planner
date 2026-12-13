@@ -154,13 +154,13 @@ establish production. Unusual relationships between irradiance and yield are
 marked for review without discarding the measurements. A statistical anomaly or
 low production alone does not prove that panels were switched off.
 
-### Use curtailment feedback for solar learning
+### Use solar on/off feedback for forecast training
 
 Under **Settings > Installation > Solar production**, edit the relevant source
-and optionally select its **Curtailment feedback sensor**. Use an actual status
-sensor for that group, rather than a requested command or a price condition.
-The sensor must use `on`, `true` or `1` for curtailed and `off`, `false` or `0`
-for unrestricted production. A binary sensor is usually the clearest choice.
+and optionally select its **Solar on/off feedback sensor**. Choose a sensor that
+reports whether that group was actually switched off. Use `on`, `true` or `1`
+when the group is switched off and `off`, `false` or `0` when it is allowed to
+produce. A binary sensor is usually the clearest choice.
 
 Without a linked sensor, all otherwise usable production is assumed not
 curtailed. With a linked sensor, the same assumption applies before its first
@@ -192,8 +192,8 @@ An absent or empty feedback archive is reported as awaiting observations, not
 recovered evidence. Background capture can continue while it is empty.
 
 Feedback is independent of **Allow proposed solar on/off commands**. It can
-describe curtailment by another automation even when planner commands are not
-enabled. Linking feedback does not control equipment. Hybrid or shared inverter
+report when another automation switches off the group, even when planner
+commands are disabled. Hybrid or shared inverter
 topology alone does not exclude a solar production meter from learning or scoring.
 
 The forecast model is labelled **Machine learning**. The implementation uses
