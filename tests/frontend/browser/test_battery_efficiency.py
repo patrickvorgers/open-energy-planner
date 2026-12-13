@@ -64,13 +64,13 @@ def test_manual_battery_efficiencies_retained(app_page):
     installation_area(page, 2)
     limits = page.get_by_role("table", name="Power limits by state of charge")
     expect(limits.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(
-        ["0–10%", "2.00", "0.25"]
+        ["0.0–10.0%", "2.00", "0.25"]
     )
     expect(limits.get_by_role("row").nth(4).get_by_role("cell")).to_have_text(
-        ["90–98%", "1.50", "2.00"]
+        ["90.0–98.0%", "1.50", "2.00"]
     )
     expect(limits.get_by_role("row").nth(5).get_by_role("cell")).to_have_text(
-        ["98–100%", "1.00", "2.00"]
+        ["98.0–100.0%", "1.00", "2.00"]
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     _capture_power_editor(page, limits, "saved-soc-limits")
@@ -98,7 +98,7 @@ def test_legacy_battery_summary_shows_saved_limits(app_page):
     installation_area(page, 2)
     limits = page.get_by_role("table", name="Power limits by state of charge")
     expect(limits.get_by_role("row").nth(2).get_by_role("cell")).to_have_text(
-        ["90–100%", "1.00", "4.00"]
+        ["90.0–100.0%", "1.00", "4.00"]
     )
     page.get_by_role("tab", name="Inverter", exact=True).click()
     expect(page.get_by_role("table", name="AC → DC", exact=True)).to_be_visible()
@@ -119,7 +119,12 @@ def test_suggested_efficiency_preserves_close_conversion_points(app_page):
     power = charging.get_by_label("AC input (kW), row 2", exact=True)
     power.fill("1.0001")
     power.blur()
-    expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("96.0")
+    suggestion = charging.get_by_label("Efficiency (%), row 2", exact=True)
+    expect(suggestion).to_have_value("96.0")
+    suggestion.focus()
+    expect(suggestion).to_have_value("96.04")
+    suggestion.blur()
+    expect(suggestion).to_have_value("96.0")
     expect(charging.locator("input:invalid")).to_have_count(0)
     stages.get_by_role("button", name="Done", exact=True).click()
     page.get_by_role("button", name="Save installation", exact=True).click()

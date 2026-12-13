@@ -122,9 +122,8 @@ function appendSavedSocLimits(panel, battery) {
     if (!battery?.charge_soc_limits?.length && !battery?.discharge_soc_limits?.length) return;
     const tables = document.createElement("div");
     tables.className = "inverter-summary-curves battery-summary-limits";
-    const formatSoc = value => value.toLocaleString(undefined, {maximumFractionDigits:20});
     const rows = batterySocBands(battery).map(({lower, upper, powers}) => [
-        formatSoc(lower) + "–" + formatSoc(upper) + "%",
+        percentage(lower, false) + "–" + percentage(upper),
         configuredRate((powers[0] ?? battery.charge_limit_w) / 1000),
         configuredRate((powers[1] ?? battery.discharge_limit_w) / 1000),
     ]);

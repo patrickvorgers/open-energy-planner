@@ -1,3 +1,4 @@
+import {percentageInput} from "./display.js";
 import {converterOutput} from "./inverter-conversion.js";
 
 /** Edit directional installation power settings in kW and serialize the existing watt contracts. */
@@ -228,10 +229,7 @@ function stageDirection(section, records, options) {
             add.focus();
         });
         row.tr.addEventListener("input", sync);
-        row.second.addEventListener("input", () => {
-            row.interpolate = false;
-            delete row.suggestedPercent;
-        });
+        row.second.addEventListener("input", () => { row.interpolate = false; });
         const endpoint = rated ? null : points.find(item => item.rated);
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
@@ -239,8 +237,8 @@ function stageDirection(section, records, options) {
             if (row.interpolate && row.first.validity.valid) {
                 const percent = insertedEfficiency(points, row, charging, readLimit(direction));
                 if (percent !== null) {
-                    row.suggestedPercent = percent;
-                    row.second.value = percent.toFixed(1);
+                    row.second.setCustomValidity("");
+                    percentageInput(row.second, percent);
                     row.interpolate = false;
                 }
             }
@@ -302,7 +300,7 @@ function conversionSortPower(row) {
 
 /** Keep the sampled point on the curve until the user enters an efficiency. */
 function pointEfficiency(row) {
-    return row.suggestedPercent ?? row.second.valueAsNumber;
+    return Number.parseFloat(row.second.dataset.precisePercentage ?? row.second.value);
 }
 
 /** Sample DC watts at an AC-coordinate on the existing directional curve. */
