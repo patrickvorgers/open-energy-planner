@@ -38,6 +38,23 @@ def test_exact_boundaries_and_distinct_zero_unknown():
     assert schedule_item.project(NOW + timedelta(seconds=90)).status == "expired"
 
 
+@pytest.mark.parametrize(
+    "bad_percent", (None, [0, 40], [0, False, 40], [0, 101, 40], [0, float("nan"), 40])
+)
+def test_invalid_battery_soc_does_not_discard_valid_commands(bad_percent):
+    """A missing or invalid forecast cannot cause accepted equipment commands to be withdrawn."""
+    plan = command_plan(NOW)
+    if bad_percent is not None:
+        plan["battery_soc"] = {
+            "ends": [step["end"] for step in plan["steps"]],
+            "percent": {"battery": bad_percent},
+        }
+    schedule = Schedule()
+    assert schedule.accept(plan, NOW)
+    assert schedule.plan.battery_soc is None
+    assert schedule.project(NOW).command.devices[0].power_w == -1000
+
+
 def test_replacement_removes_old_future_transitions():
     """Accept a replacement before an old boundary. Project only the new schedule after that boundary."""
     schedule_item = Schedule()

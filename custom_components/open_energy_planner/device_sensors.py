@@ -3,7 +3,7 @@
 from homeassistant.components import persistent_notification
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.const import UnitOfPower
+from homeassistant.const import PERCENTAGE, UnitOfPower
 from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -113,6 +113,60 @@ class DeviceTarget(DeviceCommand, SensorEntity):
         }
 
 
+class PlannedBatterySoc(DeviceCommand, SensorEntity):
+    """Expose the accepted battery forecast without adding equipment control."""
+
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_suggested_display_precision = 1
+    _unrecorded_attributes = frozenset({"forecast"})
+
+    def __init__(self, coordinator, device):
+        """Register a stable forecast entity on the existing virtual battery."""
+        super().__init__(coordinator, device, "planned_soc", "Planned state of charge")
+
+    @property
+    def available(self):
+        """Require current battery commands and matching optional forecast evidence."""
+        return super().available and self._forecast_and_index() is not None
+
+    def _forecast_and_index(self):
+        """Read the chart and its current index from the same accepted plan."""
+        plan = self.coordinator.schedule.plan
+        index = self.coordinator.projection.battery_soc_index
+        if index is None or plan is None:
+            return None
+        forecast = plan.battery_soc
+        return (forecast, index) if self.device_id in forecast.percent else None
+
+    @property
+    def native_value(self):
+        """Return the stored percentage forecast at the end of the current interval."""
+        current = self._forecast_and_index()
+        if current is None:
+            return None
+        forecast, index = current
+        return forecast.percent[self.device_id][index]
+
+    @property
+    def extra_state_attributes(self):
+        """Expose current grid intent and live chart points without recording the whole series."""
+        current = self._forecast_and_index()
+        if current is None:
+            return None
+        forecast, _ = current
+        return {
+            "zero_on_meter_requested": self.coordinator.projection.command.grid_control_mode
+            == "zero_grid",
+            "forecast": [
+                {"end": end.isoformat(), "soc": percent, "zero_on_meter_requested": zero_grid}
+                for end, percent, zero_grid in zip(
+                    forecast.ends, forecast.percent[self.device_id], forecast.zero_grid, strict=True
+                )
+            ],
+        }
+
+
 class DeviceConfiguration(PlannerEntity, SensorEntity):
     """Keep confirmed device properties readable even while commands are paused or unavailable."""
 
@@ -188,7 +242,7 @@ def _capability_keys(device: dict) -> list[str]:
     if kind == "battery":
         keys.append("reserve_status")
         if configured:
-            keys.extend(("power", "mode"))
+            keys.extend(("power", "mode", "planned_soc"))
     elif _solar_command_allowed(device):
         keys.append("enabled")
     return keys
@@ -200,6 +254,8 @@ def _device_sensor(coordinator, device: dict, key: str) -> PlannerEntity:
         return DeviceConfiguration(coordinator, device, key)
     if key.startswith("config_"):
         return DeviceProperty(coordinator, device, key.removeprefix("config_"))
+    if key == "planned_soc":
+        return PlannedBatterySoc(coordinator, device)
     return DeviceTarget(coordinator, device, key)
 
 

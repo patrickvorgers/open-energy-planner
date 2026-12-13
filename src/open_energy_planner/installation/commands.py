@@ -10,6 +10,7 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT, WATTS_PER_KW
 
 from ..build_info import RELEASE
 from ..planning_policy import command_deadline
+from .battery_soc_projection import battery_soc_projection
 from .calibration import calibration_hold_ends, calibration_restricts
 
 PLAN_SCHEMA_VERSION = 3
@@ -404,7 +405,7 @@ def execution_document(plan):
     """Keep native execution transport bounded, leaving original physical/financial evidence in the archive API."""
     if plan is None:
         return None
-    return deepcopy(
+    document = deepcopy(
         {
             key: value
             for key, value in plan.items()
@@ -429,3 +430,6 @@ def execution_document(plan):
             }
         }
     )
+    if forecast := battery_soc_projection(plan):
+        document["battery_soc"] = forecast
+    return document

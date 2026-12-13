@@ -379,7 +379,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
     };
     const stages = document.createElement("div");
     stages.className = "installation-inverter-action";
-    const stageLabel = document.createElement("strong");
+    const stageLabel = document.createElement("span");
     stageLabel.textContent = "Conversion stages";
     stages.append(stageLabel, launcher);
     settings.append(stages);
@@ -747,7 +747,7 @@ function addSharedBatteryEditor(node) {
     const panel = document.createElement("section");
     panel.className = "installation-power-stages";
     panel.dataset.sharedInverterStages = "";
-    const title = document.createElement("strong");
+    const title = document.createElement("span");
     title.textContent = "Shared AC/DC conversion stages";
     const note = document.createElement("p");
     note.className = "installation-note";
@@ -793,7 +793,6 @@ function addBattery(old = {}) {
     addBatteryReadings(node, old);
     const limits = addBatteryPowerControls(node, old);
     addBatteryEfficiencies(node, old);
-    addBatteryConverterFields(node, old.inverter_id, own, limits);
     addPowerStages(node, old, "battery", {
         limitControls:[limits.charge, limits.discharge],
         readLimit:direction => watts(limits[direction].valueAsNumber, old[direction + "_limit_w"]),
@@ -815,6 +814,7 @@ function addBattery(old = {}) {
         { type: "number", required: true },
     );
     addBatteryCalibration(node, old);
+    addBatteryConverterFields(node, old.inverter_id, own, limits);
 }
 /** Show a discovered PV label without mutating its inverter's identity. */
 function solarSourceName(entity, fallback = entity) {

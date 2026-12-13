@@ -7,12 +7,14 @@ from datetime import UTC, datetime
 from aiohttp import web
 
 from open_energy_planner.build_info import RELEASE
+from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.home_assistant.observation_wire import configuration_document
 from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.runtime.diagnostics.http import phase, timed_lock
 from open_energy_planner.storage.writes import complete_write
 
 NO_STORE = {"Cache-Control": "no-store"}
+MAX_HA_PLAN_RESPONSE_BYTES = 4 * BYTES_PER_KIB * BYTES_PER_KIB
 
 
 def command_mode(repository, live):
@@ -81,6 +83,16 @@ def register_status(app, repository, planner, live):
     app.router.add_get("/v1/ha/measurement-config", measurement_config)
 
 
+def _render_plan_response(instance_id, current, context):
+    """Keep optional display data from pushing executable commands over the HA wire limit."""
+    plan = execution_document(current)
+    response = {"instance_id": instance_id, "plan": plan, **context}
+    encoded = json.dumps(response)
+    if len(encoded) > MAX_HA_PLAN_RESPONSE_BYTES and plan.pop("battery_soc", None):
+        return json.dumps(response)
+    return encoded
+
+
 def plan_handler(repository, live, lock, command_context):
     """Build the immutable command read with current authority checked before and after rendering."""
 
@@ -93,18 +105,9 @@ def plan_handler(repository, live, lock, command_context):
             )
             context = command_context()
         with phase(request, "plan_projection"):
-
-            def render():
-                """Serialize immutable commands outside the app lock and event loop."""
-                return json.dumps(
-                    {
-                        "instance_id": state["instance_id"],
-                        "plan": execution_document(current),
-                        **context,
-                    }
-                )
-
-            document = await asyncio.to_thread(render)
+            document = await asyncio.to_thread(
+                _render_plan_response, state["instance_id"], current, context
+            )
         _require_current_plan(
             repository, live, requested_id, "The requested plan is no longer active"
         )

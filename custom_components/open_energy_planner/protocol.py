@@ -1,8 +1,11 @@
 """Small, plain wire contract. No Home Assistant, transport, ORM or solver imports."""
 
+from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime
+from itertools import pairwise
 from math import isfinite
 from re import fullmatch
 from uuid import UUID
@@ -11,6 +14,7 @@ from .const import RELEASE
 from .wire_limits import MAX_SNAPSHOT_RESPONSE_BYTES, validate_projection_size
 
 MAX_INSTALLATION_STEPS = 1024
+MAX_BATTERY_SOC_POINTS = 1024
 MAX_CALIBRATION_INTERVAL_DAYS = 180
 MIN_CALIBRATION_HOLD_HOURS = 0.25
 MAX_CALIBRATION_HOLD_HOURS = 24
@@ -685,6 +689,68 @@ def _parse_plan_steps(raw_steps):
 
 
 @dataclass(frozen=True)
+class BatterySocForecast:
+    """Keep immutable time coordinates and validated per-battery forecast percentages."""
+
+    ends: tuple[datetime, ...]
+    percent: dict[str, tuple[float, ...]]
+    zero_grid: tuple[bool, ...]
+
+
+def _soc_percentages(values, count):
+    """Accept one bounded percentage per point, including measured scale endpoints."""
+    if not isinstance(values, list) or len(values) != count:
+        raise ValueError("Invalid battery forecast length")
+    if any(type(value) not in (int, float) or not 0 <= value <= 100 for value in values):
+        raise ValueError("Invalid battery forecast percent")
+    return tuple(values)
+
+
+def _soc_sample_ends(raw, start, end):
+    """Require increasing sample endpoints covering the accepted plan horizon."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_BATTERY_SOC_POINTS:
+        raise ValueError("Invalid battery forecast sample count")
+    ends = tuple(timestamp(value) for value in raw)
+    if (
+        ends[0] <= start
+        or ends[-1] != end
+        or any(before >= after for before, after in pairwise(ends))
+    ):
+        raise ValueError("Invalid battery forecast boundaries")
+    return ends
+
+
+def _battery_soc_forecast(raw, steps):
+    """Validate optional display data independently of the executable command schedule."""
+    if not isinstance(raw, dict):
+        return None
+    batteries = {
+        device.device_id for device in steps[0].command.devices if device.kind == "battery"
+    }
+    raw_percent = raw.get("percent")
+    if not isinstance(raw_percent, dict) or not batteries or raw_percent.keys() != batteries:
+        return None
+    try:
+        ends = _soc_sample_ends(raw.get("ends"), steps[0].start, steps[-1].end)
+        return _build_soc_forecast(ends, raw_percent, steps)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _build_soc_forecast(ends, raw_percent, steps):
+    """Associate each ending sample with the grid mode immediately before its boundary."""
+    command_ends = [step.end for step in steps]
+    return BatterySocForecast(
+        ends,
+        {device: _soc_percentages(values, len(ends)) for device, values in raw_percent.items()},
+        tuple(
+            steps[bisect_left(command_ends, end)].command.grid_control_mode == "zero_grid"
+            for end in ends
+        ),
+    )
+
+
+@dataclass(frozen=True)
 class Plan:
     """Keep a validated plan's identity, strategy, configuration and time-bounded commands."""
 
@@ -694,6 +760,7 @@ class Plan:
     config_revision: str
     strategy: str
     steps: tuple[Step, ...]
+    battery_soc: BatterySocForecast | None = None
 
     @classmethod
     def parse(cls, document, config_revision):
@@ -732,6 +799,7 @@ class Plan:
             identifier(config_revision),
             document["strategy"],
             tuple(steps),
+            _battery_soc_forecast(document.get("battery_soc"), steps),
         )
 
 
@@ -741,6 +809,8 @@ class Projection:
 
     status: str
     command: Command | None
+    # Forecast-only boundaries must not emit a new equipment command event.
+    battery_soc_index: int | None = dataclass_field(default=None, compare=False)
 
 
 class Schedule:
@@ -851,7 +921,9 @@ class Schedule:
             return Projection(status, None)
         for step in self.plan.steps:
             if step.start <= now < step.end:
-                return Projection("active", step.command)
+                forecast = self.plan.battery_soc
+                index = bisect_right(forecast.ends, now) if forecast else None
+                return Projection("active", step.command, index)
         return Projection("not_ready", None)
 
     def next_boundary(self, now):
@@ -866,4 +938,7 @@ class Schedule:
         ]
         values.extend(step_item.end for step_item in self.plan.steps)
         values.extend(step_item.start for step_item in self.plan.steps)
+        forecast = self.plan.battery_soc
+        if forecast and (index := bisect_right(forecast.ends, now)) < len(forecast.ends):
+            values.append(forecast.ends[index])
         return min((value_item for value_item in values if value_item > now), default=None)
