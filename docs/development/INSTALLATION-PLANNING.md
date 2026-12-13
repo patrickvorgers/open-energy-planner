@@ -359,7 +359,8 @@ All executable plans use wire schema 3. Each step includes `grid_control_mode`,
 either `zero_grid` or `inactive`, and the same configured device/kind set
 throughout the plan. The integration checks the catalogue and requires a battery
 in `follow_grid_target` exactly when the grid mode is `zero_grid`. The Grid
-target is 0 W for that mode and inapplicable during `inactive`. The Optimizer
+control target is 0 W for that mode. During `inactive`, the Grid power entity
+shows the expected net AC watts in the current physical interval. The Optimizer
 strip reads the selected plan's mode directly. Synthetic development planning
 uses the same installation model and wire contract.
 

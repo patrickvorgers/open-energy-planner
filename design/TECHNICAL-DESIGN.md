@@ -616,7 +616,7 @@ Exact component releases must match for new plan acceptance. Only loaded valid p
 | Virtual device | Public interface |
 |---|---|
 | EMS | Enable intent, actual status/reasons, calculation status, key comparison results |
-| Grid | Binary zero-grid request, existing active/inactive enum and applicable 0 W target |
+| Grid | Binary zero-grid request and active/inactive enum. The Grid power entity shows the active 0 W goal or the original interval's expected net AC exchange. |
 | Battery | Derived Fixed power/Follow grid target mode and applicable signed fixed W |
 | PV | Binary production permission and existing on/off enum for configured on/off curtailment |
 

@@ -19,6 +19,17 @@ the forecast sensor unavailable while the existing command validation still
 applies. The app drops the optional series when it would exceed the plan
 response limit. This display data lives in the execution response and adds no
 archived plan fields.
+
+The optional `plan.grid_power` projection contains ordered physical interval
+endpoints in `ends` and signed whole AC watts in `watts`. Import is positive
+and export is negative. The app divides the net validated energy by each
+original interval's duration, even when consecutive equipment commands are
+compacted. The integration updates the forecast on its own boundaries without
+emitting a new command event or shortening an equipment command deadline.
+The separate `zero_grid` mode always shows 0 W.
+Missing or over-budget data leaves the inactive-mode forecast unknown and does
+not affect command validation or plan acceptance.
+
 - `GET /v1/ha/measurement-config?revision=...`: active sensor bindings for the advertised revision. A changed revision returns HTTP 409. The integration updates bindings independently of Recorder and setup work.
 - `GET /v1/ha/requests`: pending Recorder/history requests, setup/catalogue work and virtual-entity projections. Demand and solar contribute their pending requests and actionable issues. Consumer virtual sensors receive their own active forecast and validity. The route omits household and solar dashboard forecasts, alternate consumer scenarios, measurement bindings and the command plan. An outstanding historical transfer leaves command status and acceptance independent.
 - `GET /v1/snapshot`: app administration view containing the full accepted plan, release/configuration, enable intent, receipt acknowledgement and current calculation status/source ID. The app-owned view retains its validity check. The Home Assistant peer uses the focused routes above. `Server-Timing` reports milliseconds inside the app. `snapshot_capture_wait` and `snapshot_state_wait` measure the two state-lock acquisitions. `snapshot_settlement`, `snapshot_appliance_tick`, `snapshot_live_refresh`, `snapshot_bonus_history`, `snapshot_forecast_history`, `snapshot_demand` and `snapshot_projection_capture` identify request and projection-input capture. `snapshot_document` and `snapshot_json` measure worker projection and encoding outside the lock. The app rechecks plan validity and enable intent after the worker finishes. Pending durable plan revocation adds `revocation_wait` and `revocation_save` when applicable. The header records fixed operation names and durations.
