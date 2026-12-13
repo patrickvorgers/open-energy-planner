@@ -86,6 +86,12 @@ def test_execution_grid_prediction_uses_each_original_interval_and_sign(monkeypa
         "watts": [300, -150, 0],
     }
     assert "grid_power" not in plan
+    # A gap between physical intervals must not be presented as one consistent series.
+    interval = plan["input_snapshot"]["problem"]["intervals"][1]
+    interval["start"] = "2026-12-13T00:06:00+00:00"
+    assert "grid_power" not in execution_document(plan)
+    interval["start"] = "2026-12-13T00:05:00+00:00"
+    assert execution_document(None) is None
     monkeypatch.setattr(plan_api, "MAX_HA_PLAN_RESPONSE_BYTES", 100)
     assert json.loads(plan_api._render_plan_response("instance", plan, {"enabled": True})) == {
         "instance_id": "instance",

@@ -305,11 +305,23 @@ def test_resume_and_validity_reasons_keep_precedence_over_staleness():
     assert schedule.project(newer).status == "active"
 
 
-@pytest.mark.parametrize("watts", ([300], [True, -100, 0], [300, 10000001, 0], [300, 0, "0"]))
-def test_invalid_grid_forecast_keeps_valid_commands(watts):
+@pytest.mark.parametrize(
+    "watts,invalid_horizon",
+    [
+        ([300], False),
+        ([True, -100, 0], False),
+        ([300, 10000001, 0], False),
+        ([300, 0, "0"], False),
+        ([300, -100, 0], True),
+    ],
+)
+def test_invalid_grid_forecast_keeps_valid_commands(watts, invalid_horizon):
     """Malformed display power does not block the valid battery controls in the same plan."""
     plan = command_plan(NOW)
-    plan["grid_power"] = {"ends": [step["end"] for step in plan["steps"]], "watts": watts}
+    ends = [step["end"] for step in plan["steps"]]
+    if invalid_horizon:
+        ends[-1] = (NOW + timedelta(seconds=80)).isoformat()
+    plan["grid_power"] = {"ends": ends, "watts": watts}
     schedule = Schedule()
     assert schedule.accept(plan, NOW)
     assert schedule.project(NOW).grid_power_w is None
@@ -325,6 +337,9 @@ def test_grid_forecast_advances_inside_one_command():
         "watts": [300, -150],
     }
     schedule = Schedule()
+    assert schedule.next_boundary(NOW) is None
+    with pytest.raises(ValueError, match="Unsupported plan schema"):
+        schedule.accept({**plan, "schema": 0}, NOW)
     assert schedule.accept(plan, NOW)
     assert schedule.next_boundary(NOW) == midpoint
     prior, subsequent = schedule.project(NOW), schedule.project(midpoint)
