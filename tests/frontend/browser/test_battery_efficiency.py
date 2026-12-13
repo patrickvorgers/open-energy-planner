@@ -100,7 +100,8 @@ def test_legacy_battery_summary_shows_saved_limits(app_page):
     expect(limits.get_by_role("row").nth(2).get_by_role("cell")).to_have_text(
         ["90–100%", "1.00", "4.00"]
     )
-    expect(page.get_by_role("tab", name="Inverter", exact=True)).to_be_visible()
+    page.get_by_role("tab", name="Inverter", exact=True).click()
+    expect(page.get_by_role("table", name="AC → DC", exact=True)).to_be_visible()
 
 
 def test_suggested_efficiency_preserves_close_conversion_points(app_page):

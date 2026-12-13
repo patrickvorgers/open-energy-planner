@@ -301,57 +301,53 @@ def _seed_flexible_example(directory, scenario):
         seed(Path(directory), **options)
 
 
+def _seed_browser_battery(directory, scenario):
+    """Populate real battery settings for the legacy and calibration browser cases."""
+    if scenario not in ("calibration_overdue_hold", "legacy_battery_limits"):
+        return
+    from open_energy_planner.installation.model import Installation, InstalledBattery
+    from open_energy_planner.installation.soc_limits import SocPowerLimit
+    from open_energy_planner.installation.storage import InstallationStore
+    from open_energy_planner.solar.calculation.model import SolarInverter
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    legacy = scenario == "legacy_battery_limits"
+    battery = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.battery_00_soc_entity",
+        "sensor.battery_00_power_entity",
+        10,
+        4000,
+        4000,
+        energy_entity=None if legacy else "sensor.battery_00_energy_entity",
+        charge_energy_entity=None if legacy else "sensor.battery_00_charge_energy_entity",
+        calibration_enabled=not legacy,
+        charge_soc_limits=(SocPowerLimit(90, 1000),) if legacy else (),
+    )
+    settings = Installation("sensor.grid", 4000, 4000, (SolarInverter("inv", 4000, 1),), (battery,))
+    with closing(SqlPlanRepository(Path(directory))) as repository:
+        store = InstallationStore(SqlDocuments(repository.engine, "installation"))
+        store.save(settings)
+        if battery.calibration_enabled:
+            now = datetime.now(UTC)
+            rows = store.calibration.configured(settings, now)
+            rows[battery.device_id].update(
+                enabled_at=(now - timedelta(days=15)).isoformat(),
+                hold_started_at=now.isoformat(),
+                observed_at=now.isoformat(),
+            )
+            store.calibration.write(rows)
+
+
 @pytest.fixture
 def app_site(request, savings_now):
     """Run a fresh real HA-mode app on a background loop. Browser tests configure actual stores, not route mocks."""
     ready, shutdown = Event(), Event()
     result = {}
     with TemporaryDirectory() as directory:
-        scenario = getattr(request, "param", None)
-        if scenario in ("calibration_overdue_hold", "legacy_battery_limits"):
-            from open_energy_planner.installation.model import Installation, InstalledBattery
-            from open_energy_planner.installation.soc_limits import SocPowerLimit
-            from open_energy_planner.installation.storage import InstallationStore
-            from open_energy_planner.solar.calculation.model import SolarInverter
-            from open_energy_planner.storage.adapters.documents import SqlDocuments
-            from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
-
-            legacy = scenario == "legacy_battery_limits"
-            with closing(SqlPlanRepository(Path(directory))) as repository:
-                store = InstallationStore(SqlDocuments(repository.engine, "installation"))
-                settings = Installation(
-                    "sensor.grid",
-                    4000,
-                    4000,
-                    (SolarInverter("inv", 4000, 1),),
-                    (
-                        InstalledBattery(
-                            "battery",
-                            "inv",
-                            "sensor.battery_00_soc_entity",
-                            "sensor.battery_00_power_entity",
-                            10,
-                            4000,
-                            4000,
-                            energy_entity=None if legacy else "sensor.battery_00_energy_entity",
-                            charge_energy_entity=None
-                            if legacy
-                            else "sensor.battery_00_charge_energy_entity",
-                            calibration_enabled=not legacy,
-                            charge_soc_limits=(SocPowerLimit(90, 1000),) if legacy else (),
-                        ),
-                    ),
-                )
-                store.save(settings)
-                if not legacy:
-                    now = datetime.now(UTC)
-                    rows = store.calibration.configured(settings, now)
-                    rows[settings.batteries[0].device_id].update(
-                        enabled_at=(now - timedelta(days=15)).isoformat(),
-                        hold_started_at=now.isoformat(),
-                        observed_at=now.isoformat(),
-                    )
-                    store.calibration.write(rows)
+        _seed_browser_battery(directory, getattr(request, "param", None))
         if getattr(request, "param", None) in (
             "solar_feedback_quality",
             "solar_feedback_quality_hybrid",
