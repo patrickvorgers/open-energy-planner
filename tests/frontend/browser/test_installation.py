@@ -1931,11 +1931,14 @@ def test_failed_installation_refresh_keeps_existing_fields_editable(app_page):
     page.get_by_role("button", name="Continue", exact=True).click()
     finish(page)
     page.route(
-        "**/v1/setup?refresh=1", lambda route: route.fulfill(status=503, body="Setup unavailable")
+        "**/v1/setup?refresh=1",
+        lambda route: route.fulfill(status=503, body="private-test-only-refresh-detail"),
     )
     installation_area(page, -1)
     page.get_by_role("button", name="Refresh Home Assistant data", exact=True).click()
-    expect(page.locator("#installation-save-state")).to_contain_text("Setup unavailable")
+    status = page.locator("#installation-save-state")
+    expect(status).to_contain_text("Could not refresh installation settings. Try again.")
+    expect(status).not_to_contain_text("private-test-only-refresh-detail")
     installation_area(page, 0, edit=True)
     page.locator("#annual").fill("3600")
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")

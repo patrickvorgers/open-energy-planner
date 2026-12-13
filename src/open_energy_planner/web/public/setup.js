@@ -172,7 +172,13 @@ async function api(path, method = "GET", body, signal) {
             401: "The installation token was rejected.",
             409: "Settings changed on the server. Reload before saving again.",
         };
-        const message = messages[response.status] ?? "The installation request failed. Try again.";
+        const requestFailures = {
+            "/v1/pairing/approve": "Could not pair with Home Assistant. Try again.",
+            "/v1/pairing/reset": "Could not remove the Home Assistant pairing. Try again.",
+            "/v1/setup?refresh=1": "Could not refresh installation settings. Try again.",
+        };
+        const message = messages[response.status] ?? requestFailures[path]
+            ?? "The installation request failed. Try again.";
         throw Object.assign(new Error(message), {status: response.status});
     }
     const value = await response.json();
