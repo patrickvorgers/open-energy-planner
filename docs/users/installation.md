@@ -15,6 +15,10 @@ visible. There is no fixed configured-device maximum.
 See [hardware sizing and calculation time](planning-performance.md#size-hardware-for-your-installation)
 for the effect of a larger installation.
 
+## Review the installation overview
+
+Open **Settings > Installation** and choose **Overview** under **Installation area**. Use **Installation diagram** to see how solar, batteries and inverters connect to the home and grid. The **Your installation** summary shows configured capacity, reserve and power limits. Open **Connection and household settings** in the same area to check the grid limits and annual-use estimate. The **Home Assistant** area is where you check the detected meters and recent readings.
+
 ## Check the Home Assistant connection
 
 Open **Settings > Installation**, then select **Home Assistant** under **Installation area**. The first card shows the configured Energy sources, their entity IDs, the timezone and the evidence behind the annual consumption estimate. The **Home Assistant connection check** underneath reads the latest accepted measurements. Use **Run connection check** to check again. It sends no device commands.
@@ -42,7 +46,7 @@ The Planning comparisons also respect the export limit. The unmanaged self-consu
 
 To permit feed-in again, choose **Edit installation**, enable the option and confirm a permitted export limit before saving. The previous positive limit is retained only while toggling an unsaved draft. After saving zero, it must be entered again, even without reloading the page. **Cancel** restores the saved configuration.
 
-Grid source identities and annual-consumption evidence are available under **Home Assistant**. Connection and household keeps the physical limits and the inputs you need to confirm, without repeating the source diagnostic paragraphs.
+The saved **Connection and household settings** tab shows the limits, annual-use estimate and selected grid meters. Under **Home Assistant**, you can inspect all discovered sources and the evidence behind the annual consumption estimate.
 
 Household energy is reconstructed from the same measured boundary:
 
@@ -54,30 +58,27 @@ grid imports + solar production + battery discharge
 
 OEP can estimate annual household use from a common complete history period. A shorter period is explicitly extrapolated and may have seasonal bias. With insufficient usable history, confirm **Annual whole-home consumption (kWh)** as a startup estimate. Empty history does not mean zero demand.
 
-[![Saved connection with feed-in disabled, a zero export limit and a synthetic annual consumption estimate.](../assets/installation-connection.png)](../assets/installation-connection.png)
+[![Saved connection with feed-in enabled, import and export limits, an annual-use estimate and the selected grid meters.](../assets/installation-connection.png)](../assets/installation-connection.png)
 
 *The limits describe the connection. The annual consumption figure describes household scale. They have different units and purposes. All displayed values are synthetic examples.*
 
 ### Installation diagram
 
-**Overview** opens on **Installation diagram** to show the shared AC bus, the configured solar sources and the inverter connections. Standalone solar with an AC production meter connects to the AC bus. Its card says **Forecast DC → AC** and its branch shows the configured forecast efficiency or **Curve** for multiple operating points. A DC-metered standalone source shows its inverter and the DC-to-AC conversion. Hybrid solar feeds its inverter DC bus even when the production meter is on the AC side. The card says **Forecast DC** and the **AC meter** or **DC meter** label identifies the Home Assistant measurement boundary. Batteries are grouped under their own inverter. Arrows show the supported direction and configured efficiency. Charge and discharge at the battery show the effective DC efficiency, including the DC connection setting.
+**Overview** opens on **Installation diagram** to show the shared AC bus, the configured solar sources and the inverter connections. A PV card shows **AC output** when it feeds the shared AC bus through its own inverter. The branch shows the DC-to-AC forecast efficiency, or **Curve** when the inverter has multiple operating points. A PV group wired to an inverter shown separately in the diagram says **DC output**. This includes hybrid PV with an AC production meter. You can check the Home Assistant measurement boundary in the Solar settings. A named inverter is shown on its own node or on the cards that share it. Batteries are grouped under their own inverter. Arrows show the supported direction and configured efficiency. Charge and discharge at the battery show the effective DC efficiency, including the DC connection setting.
 
-Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. The diagram opens without a highlighted route. Under **Inspect an energy route**, select the source, destination and power in watts at the indicated source boundary. Choose **No route selected** under **Source** to clear the route. The diagram highlights the route and shows the remaining power and efficiency at each conversion. Moving marks follow the full path of the selected route, including the shared bus sections it uses. Higher source power moves the marks faster, up to a speed limit. At 0 W the selected lines stay green and still. For example, 1,000 W on a shared hybrid DC bus with 98.0% battery charge efficiency stores 980 W, before any separate DC link loss. An AC source sending power to a battery uses the receiving inverter's AC-to-DC curve. Solar feeding the shared AC bus directly already represents AC power, so the route to Home has no additional conversion. Solar feeding a hybrid inverter's DC bus uses that inverter's DC-to-AC curve when it delivers power to Home. An empty directional curve uses the inverter's fixed efficiency. The source power field displays its maximum for the selected route and caps entries at that value. The maximum combines the configured source, inverter and destination limits, translated to the source boundary. The planner also applies state-of-charge limits for each interval.
-
-[![Route from the grid to Battery 2 with green cards for the shared AC bus, hybrid inverter and Battery 2.](../assets/installation-energy-route.png)](../assets/installation-energy-route.png)
-
-*With 1,000 W from the grid, the inverter delivers 960 W to the DC bus and Battery 2 stores 940.8 W. The total route efficiency is 94.08%, calculated from the power at the destination and the selected source power.*
-
+Choose a solar source or battery to inspect its settings. In edit mode, the diagram reflects the installation draft. The diagram opens with an example based on the configured connections and power limits. It uses solar to a battery on the same DC bus first, then solar to Home, then grid to battery. If none of these routes is usable, the inspector starts empty. Under **Inspect an energy route**, change the source, destination or power in watts at the indicated source boundary. Choose **No route selected** under **Source** to clear the route. Your choice stays in place while you navigate within Installation. The diagram highlights the route and shows the remaining power and efficiency at each conversion. Moving marks follow the full path of the selected route, including the shared bus sections it uses. Higher source power moves the marks faster, up to a speed limit. At 0 W the selected lines stay green and still. For example, 1,000 W on a shared hybrid DC bus with 98.0% battery charge efficiency stores 980 W, before any separate DC link loss. An AC source sending power to a battery uses the receiving inverter's AC-to-DC curve. Solar feeding the shared AC bus directly already represents AC power, so the route to Home has no additional conversion. Solar feeding a hybrid inverter's DC bus uses that inverter's DC-to-AC curve when it delivers power to Home. An empty directional curve uses the inverter's fixed efficiency. The source power field displays its maximum for the selected route and caps entries at that value. The maximum combines the configured source, inverter and destination limits, translated to the source boundary. The planner also applies state-of-charge limits for each interval.
 
 #### Example with multiple solar sources and batteries
 
-[![Installation example with two AC solar sources, one hybrid solar source and three batteries, showing flow directions and example conversion efficiencies.](../assets/installation-multiple-devices.png)](../assets/installation-multiple-devices.png)
+[![OEP Installation Overview with two PV groups, two batteries on separate inverters and the highlighted route from solar to the home battery.](../assets/installation-multiple-devices.png)](../assets/installation-multiple-devices.png)
 
-- **Solar arrays 1 and 2** each feed the shared AC bus through their own solar inverter.
-- **Solar array 3** connects to the hybrid inverter on the DC side. Batteries 1 and 2 share that inverter's DC bus. A Home Assistant production meter on the AC side does not change those physical connections.
-- **Battery 3** connects to the AC bus through a dedicated battery inverter. It shares the AC bus with the rest of the system and has its own DC connection to that inverter.
+- **South roof** feeds the hybrid inverter on the DC side. **Home battery** is the only battery on that inverter. OEP selects the direct route from South roof to Home battery as its example.
+- **Garden roof** feeds the shared AC bus through its own solar inverter.
+- **Garage battery** has a dedicated battery inverter connected to the shared AC bus.
 
-Each arrow shows the direction of its line. Connections that carry energy both ways have one line for each direction. The blue connections are AC and the green connections are DC. The inverter percentages describe AC/DC conversion, and the battery percentages describe effective charging and discharging on the DC side. The AC solar routes start at the measured AC output, where the preceding solar inverter losses are already reflected. The percentages are illustrative settings.
+The route inspector shows power at each stage. Total route efficiency is the power at the destination divided by the source power.
+
+Each arrow shows the direction of its line. Connections that carry energy both ways have one line for each direction. Green highlights the selected example route. The bus and conversion labels identify the AC and DC boundaries. The inverter percentages describe AC/DC conversion, and the battery percentages describe effective charging and discharging on the DC side. The AC solar routes start at the measured AC output, where the preceding solar inverter losses are already reflected. The percentages are illustrative settings.
 
 #### Configure a shared hybrid inverter
 
@@ -85,7 +86,7 @@ In Home Assistant, add one Energy Dashboard source for each separately measured 
 
 1. For two separately metered PV sources on one 12 kW hybrid inverter, configure the first source with a **12 kW** AC rating and enable **Hybrid inverter with battery connection**. On the second source, select the existing inverter under **Connected inverter**. Both sources then use the same AC rating and conversion curve. If multiple panel groups share one production meter, configure them within that one PV source.
 2. On an existing installation, choose **Save installation** to finish the PV changes. Then choose **Batteries** and **Edit installation**. In the first-run wizard, choose **Continue** to move from Solar production to Batteries.
-3. For two separately measured batteries on the same hybrid inverter, open each battery and choose that inverter under **Solar connection**. Keep the individual capacity, SoC, reserve, DC efficiencies and power limits for each battery. **Edit conversion stages** on either battery opens the same AC/DC curve. If one set of Energy meters and one SoC cover the entire bank, use one battery entry with the usable capacity of that bank.
+3. Open the battery connected to the hybrid inverter and select that inverter under **Solar connection**. Enter the battery's capacity, SoC, reserve, DC efficiencies and power limits. **Edit conversion stages** opens the inverter's shared AC/DC curve. For a battery with its own inverter, keep its connection separate. If one set of Energy meters and one SoC cover an entire bank, use one battery entry with the usable capacity of that bank.
 4. Save, then open the [Installation diagram](#installation-diagram) under **Overview**. Check that the PV sources and batteries connect to the same hybrid inverter and that the inverter has one connection to the shared AC bus. Use **Inspect an energy route** to compare solar to home, solar to battery and battery to home. Direct PV charging on the shared DC bus uses the battery charge efficiency and bypasses AC/DC conversion.
 
 In edit mode, use **Rename inverter** from the Solar or Batteries settings to give the shared inverter a display name. After saving, the name appears on both settings views and on the inverter in the Installation diagram. The inverter ID continues to identify the physical connection. The same action lets you name a dedicated battery inverter.
@@ -170,7 +171,7 @@ Progress and the last completed time live in the active database and survive res
 ## Choose the planning strategy
 
 
-Select **Planning strategy** in the installation area selector. The saved **Optimization goal** row shows **Minimize cost** or **Minimize consumption**. Open **Compare optimization goals** for the full explanation, then use **Edit installation** to change the choice.
+Select **Planning strategy** under **Installation area**. The saved **Optimization goal** row shows **Minimize cost** or **Minimize consumption**. Expand **Compare optimization goals** to see how OEP prioritizes grid import, cost and battery reserve recovery. To change the goal, choose **Edit installation**, select the new goal, then choose **Save planning strategy**.
 
 Open **Advanced** to view the solver budget and cost tolerances. Use **Edit installation** to change them. The primary solver budget defaults to **120 seconds** and accepts whole seconds from **120 to 240**. The stages share that time and each uses what remains after the earlier stages. The EV fallback has its own 30-second budget. The default values are **0.25** in your plan currency and **0.5%**. The financial search stops once the most it could still save is within the larger of these two amounts. The percentage uses the magnitude of the current best plan's cost, so it also works for plans with net revenue.
 
@@ -185,7 +186,7 @@ For example, with these defaults and a plan in euros:
 
 The tolerances apply after the planner proves higher-priority goals. Larger values can let the financial search finish sooner. Set both to zero to ask for a provably best financial result within the configured solver budget. Saved changes apply from the next calculation. If the saved advanced settings cannot be read, open **Advanced**, confirm **Replace saved advanced settings with these values**, and save. You can confirm the displayed defaults as they are.
 
-[![Saved optimization goal and its explanation in Installation settings.](../assets/optimization-goal.png)](../assets/optimization-goal.png)
+[![Planning strategy with the saved optimization goal, solver budget and cost tolerances in the expanded Advanced section.](../assets/optimization-goal.png)](../assets/optimization-goal.png)
 
 *The saved goal applies to the next replacement plan.*
 

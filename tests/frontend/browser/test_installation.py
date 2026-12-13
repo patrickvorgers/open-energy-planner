@@ -2760,19 +2760,20 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     source = diagram.get_by_role("combobox", name="Source", exact=True)
     target = diagram.get_by_role("combobox", name="Destination", exact=True)
     result = diagram.get_by_role("list", name="Power at each step")
-    expect(source).to_have_value("")
-    expect(target).to_have_value("")
-    expect(diagram.get_by_role("spinbutton", name="Source power (W)")).to_be_disabled()
-    expect(result).to_have_count(0)
-    expect(diagram.locator(".is-on-route, .installation-diagram-board .is-active")).to_have_count(0)
+    expect(source).to_have_value("solar-0")
+    expect(target).to_have_value("battery-0" if shared_converter else "home")
+    expect(result).to_contain_text("980 W" if shared_converter else "1,000 W")
+    expect(diagram.locator(".installation-diagram-solar-wire.is-active")).to_have_count(1)
     captures = Path("results/ci/installation-diagram")
     captures.mkdir(parents=True, exist_ok=True)
     viewport = page.viewport_size
     if shared_converter:
         page.set_viewport_size({"width": viewport["width"], "height": 2100})
         page.evaluate("window.scrollTo(0, 0)")
-        diagram.screenshot(path=str(captures / f"no-route-{viewport['width']}.png"))
+        diagram.screenshot(path=str(captures / f"default-route-{viewport['width']}.png"))
         page.set_viewport_size(viewport)
+    source.select_option(label="No route selected")
+    expect(diagram.get_by_role("spinbutton", name="Source power (W)")).to_be_disabled()
     target.select_option("battery-1")
     expect(result).to_have_count(0)
     source.select_option("solar-0")
@@ -2810,6 +2811,30 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     diagram.get_by_role("button", name="Battery 2 Battery storage").click()
     expect(page.locator("#installation-battery")).to_have_value("1")
     expect(diagram).to_be_hidden()
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Installation diagram", exact=True).click()
+    expect(source).to_have_value("")
+    expect(target).to_have_value("")
+    expect(result).to_have_count(0)
+
+
+def test_installation_diagram_defaults_to_charging_without_solar(app_page):
+    """Provide a useful route for a standalone battery without a PV source."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "battery", 1)
+    connect(page)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    battery = page.locator("#battery-rows > fieldset").first
+    battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
+    battery.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
+    battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
+    finish(page)
+    installation_area(page, 0)
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(diagram.get_by_role("combobox", name="Source")).to_have_value("grid")
+    expect(diagram.get_by_role("combobox", name="Destination")).to_have_value("battery-0")
+    expect(diagram.get_by_role("list", name="Power at each step")).to_contain_text("940.8 W")
 
 
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
@@ -2828,6 +2853,8 @@ def test_installation_diagram_animates_positive_energy_route_flow(app_page):
     active_lines = diagram.locator("svg .is-active")
     board = diagram.locator(".installation-diagram-board")
 
+    expect(traces).to_have_count(2)
+    source.select_option(label="No route selected")
     expect(traces).to_have_count(0)
     source.select_option("grid")
     target.select_option("battery-1")
@@ -3374,13 +3401,12 @@ def test_installation_diagram_keeps_wrapped_ac_and_dc_solar_wires_distinct(app_p
     power.fill("4000")
     expect(power).to_have_value("3000")
     expect(panel.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
-    forecast_assumption = panel.locator('[data-connection="ac"]').get_by_text(
-        "· Forecast DC → AC", exact=True
-    )
-    expect(forecast_assumption).to_be_visible()
+    expect(
+        panel.locator('[data-connection="ac"]').get_by_text("Solar PV: AC output", exact=True)
+    ).to_be_visible()
     expect(panel.locator(".installation-diagram-forecast-label")).to_have_text("96.0%")
     expect(
-        panel.locator('[data-connection="dc"]').get_by_text("· Forecast DC", exact=True)
+        panel.locator('[data-connection="dc"]').get_by_text("Hybrid PV: DC output", exact=True)
     ).to_be_visible()
     assert ac.evaluate(
         """path => {
@@ -3468,7 +3494,8 @@ def test_installation_diagram_shows_standalone_dc_meter_conversion(app_page):
     installation_area(page, 0)
     page.get_by_role("tab", name="Installation diagram").click()
     diagram = page.get_by_role("tabpanel", name="Installation diagram")
-    expect(diagram.locator('.installation-diagram-solar [data-connection="dc"]')).to_have_count(1)
+    dc_card = diagram.locator('.installation-diagram-solar [data-connection="dc"]')
+    expect(dc_card.get_by_text("Solar PV: DC output", exact=True)).to_be_visible()
     converter = diagram.locator(".installation-diagram-branch").filter(has_text="Solar inverter")
     expect(converter).to_have_count(1)
     diagram.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")

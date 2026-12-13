@@ -266,6 +266,22 @@ def _save_documented_installation(page, url, hybrid_index=0):
     finish(page)
 
 
+def _capture_installation_overview(page):
+    """Show AC and DC PV groups and two physical inverters with one battery each."""
+    installation_area(page, 0)
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(diagram.get_by_text("Hybrid PV: DC output", exact=True)).to_be_visible()
+    expect(diagram.get_by_text("Solar PV: AC output", exact=True)).to_be_visible()
+    branches = diagram.locator(".installation-diagram-branch").filter(
+        has=page.locator(".installation-diagram-battery")
+    )
+    expect(branches).to_have_count(2)
+    for branch in branches.all():
+        expect(branch.locator(".installation-diagram-battery")).to_have_count(1)
+    expect(diagram.get_by_role("combobox", name="Destination")).to_have_value("battery-0")
+    capture(page, "installation-overview", "#installation-shell")
+
+
 def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):
     """Save physical settings and verify the advanced preferences using a real EUR contract."""
     from tests.app.contract.support.settings import settings as contract_settings
@@ -283,8 +299,7 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     settings = read_settings(page, url)
     assert len(settings["installation"]["batteries"]) == 2
     assert settings["installation"]["batteries"][0]["minimum_soc"] == 20
-    installation_area(page, 0)
-    expect(page.get_by_role("tabpanel", name="Installation diagram")).to_be_visible()
+    _capture_installation_overview(page)
     page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     expect(page.locator("#installation-summary")).to_contain_text("Maximum grid import")
     capture(page, "installation-connection", "#installation-shell")

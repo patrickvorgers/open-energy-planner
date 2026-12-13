@@ -144,6 +144,22 @@ function options(select, choices, previous, emptyLabel) {
     select.value = choices.some(port => port.id === previous) ? previous : "";
 }
 
+/** Choose a usable example from configured ports, preferring a direct PV-to-battery route. */
+function exampleRoute(sources, targets) {
+    const solar = sources.filter(port => port.kind === "solar");
+    const batteries = targets.filter(port => port.kind === "battery");
+    for (const source of solar) {
+        const target = batteries.find(item => sharesDcBus(source, item) && routePowerLimit(source, item) > 0);
+        if (target) return [source.id, target.id];
+    }
+    const home = targets.find(port => port.id === "home");
+    const source = solar.find(port => routePowerLimit(port, home) > 0);
+    if (source) return [source.id, home.id];
+    const grid = sources.find(port => port.id === "grid");
+    const battery = batteries.find(port => routePowerLimit(grid, port) > 0);
+    return battery ? [grid.id, battery.id] : ["", ""];
+}
+
 function formatEfficiency(efficiency, maximumFractionDigits = 1) {
     return efficiency.toLocaleString(undefined, {
         style:"percent", minimumFractionDigits:1, maximumFractionDigits,
@@ -193,6 +209,7 @@ export function mountRouteInspector(container, topology, selection, highlight) {
     const active = document.activeElement;
     const previous = container.contains(active) ? active.id : null;
     const {sources, targets} = energyPorts(topology);
+    if (!selection.manual) [selection.source, selection.target] = exampleRoute(sources, targets);
     const heading = create("h3", "Inspect an energy route");
     const sourceField = create("select");
     const targetField = create("select");
@@ -236,13 +253,17 @@ export function mountRouteInspector(container, topology, selection, highlight) {
         else result.replaceChildren();
         highlight(steps, source, target);
     };
+    const renderManualRoute = () => {
+        selection.manual = true;
+        renderRoute();
+    };
     sourceField.addEventListener("change", () => {
         if (!sourceField.value) selection.target = "";
         updateDestinations();
-        renderRoute();
+        renderManualRoute();
     });
-    targetField.addEventListener("change", renderRoute);
-    powerField.addEventListener("input", renderRoute);
+    targetField.addEventListener("change", renderManualRoute);
+    powerField.addEventListener("input", renderManualRoute);
     updateDestinations();
     renderRoute();
     [sourceField, targetField, powerField].find(field => field.id === previous)?.focus({preventScroll: true});

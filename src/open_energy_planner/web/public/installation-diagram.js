@@ -595,18 +595,6 @@ function drawSolarForecastLabel(board, location, center, bottom) {
     board.append(label);
 }
 
-/** Attach forecast information to the PV card and provide the badge for an AC branch. */
-function annotateSolarForecast(node, inverter, connectedToDc) {
-    const label = node.querySelector(".installation-diagram-label");
-    if (connectedToDc) {
-        label.append(element("small", "", "· Forecast DC"));
-        return null;
-    }
-    if (inverter.displayName) label.append(element("small", "", inverter.displayName));
-    label.append(element("small", "", "· Forecast DC → AC"));
-    return element("span", "installation-diagram-forecast-label", solarForecastEfficiency(inverter));
-}
-
 /** Connect each source card to its physical AC or hybrid DC destination. */
 function solarConnections(topology, branches, grid, navigate) {
     return topology.solar.map(source => {
@@ -616,10 +604,18 @@ function solarConnections(topology, branches, grid, navigate) {
             node.dataset.connection = "unresolved";
             return {node, target: null};
         }
-        const node = deviceCard(source,
-            `${inverter.hybrid ? "Hybrid PV" : "Solar PV"}: ${source.boundary.toUpperCase()} meter`, navigate);
         const connectedToDc = solarStartsOnDc(source, inverter);
-        const forecastLabel = annotateSolarForecast(node, inverter, connectedToDc);
+        const type = inverter.hybrid ? "Hybrid PV" : "Solar PV";
+        const output = connectedToDc ? "DC output" : "AC output";
+        const node = deviceCard(source, `${type}: ${output}`, navigate);
+        let forecastLabel = null;
+        if (!connectedToDc) {
+            forecastLabel = element("span", "installation-diagram-forecast-label", solarForecastEfficiency(inverter));
+            forecastLabel.title = "DC to AC forecast conversion";
+            if (inverter.displayName && inverter.sources.length > 1) {
+                node.querySelector(".installation-diagram-label").append(element("small", "", inverter.displayName));
+            }
+        }
         node.dataset.connection = connectedToDc ? "dc" : "ac";
         return {node, forecastLabel, target: connectedToDc ? branches.get(inverter).node : grid};
     });
