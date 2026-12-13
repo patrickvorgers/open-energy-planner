@@ -567,7 +567,7 @@ class ThermalService:
     def prepare(self, snapshot, demand, now, timezone):
         """Replace controlled baselines once, then attach refined heat and frozen provenance."""
         rows = self.eligible(now)
-        ready = dispatch_ready(now)
+        ready = dispatch_ready(now, snapshot.additional_solver_time_s)
         rooms, weather = self.room_candidates(snapshot.problem, demand, now, ready)
         entities = {row["energy_entity"] for row in rows} | {row[3] for row in rooms}
         windows = self._replacement_windows(snapshot.problem, rooms, ready)

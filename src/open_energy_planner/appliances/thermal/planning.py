@@ -26,9 +26,9 @@ class DispatchWindow:
     zone: ZoneInfo
 
 
-def dispatch_ready(now):
-    """Round the dispatch lead up, never shortening it to a whole minute."""
-    dispatch = now + timedelta(seconds=THERMAL_DISPATCH_LEAD_SECONDS)
+def dispatch_ready(now, additional_solver_time_s=0):
+    """Extend the lead for this solve and round up without shortening it."""
+    dispatch = now + timedelta(seconds=THERMAL_DISPATCH_LEAD_SECONDS + additional_solver_time_s)
     minute = dispatch.replace(second=0, microsecond=0)
     return minute + timedelta(minutes=bool(dispatch.second or dispatch.microsecond))
 

@@ -30,7 +30,13 @@ from .installation.model import InstallationProblem
 from .installation.soc_limits import soc_command_allowed
 from .installation.validation import DEFAULT_VALIDATION_TOLERANCE, validate
 from .notifications.model import NoticeText
-from .optimization.domain import FinancialTolerance, SolveResult, Status, Strategy
+from .optimization.domain import (
+    DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
+    FinancialTolerance,
+    SolveResult,
+    Status,
+    Strategy,
+)
 from .runtime.diagnostics.input_expiry import expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import (
@@ -191,6 +197,13 @@ class InputSnapshot:
         ):
             if not isinstance(revision, str) or not revision:
                 raise ValueError("Snapshot version references must be explicit")
+
+    @property
+    def additional_solver_time_s(self):
+        """Extend dispatch preparation by the same amount as this round's primary deadline."""
+        return (
+            self.solver_budget_s or DEFAULT_SOLVER_TIME_LIMIT_SECONDS
+        ) - DEFAULT_SOLVER_TIME_LIMIT_SECONDS
 
     def record(self):
         """Return a detached JSON-compatible representation without mutating the original snapshot."""

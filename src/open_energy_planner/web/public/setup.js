@@ -168,9 +168,11 @@ async function api(path, method = "GET", body, signal) {
     });
     if (!response.ok && signal) throw new Error("Home Assistant source request failed.");
     if (!response.ok) {
-        const message = response.status === 401
-            ? "The installation token was rejected."
-            : `${response.status}: ${await response.text()}`;
+        const messages = {
+            401: "The installation token was rejected.",
+            409: "Settings changed on the server. Reload before saving again.",
+        };
+        const message = messages[response.status] ?? "The installation request failed. Try again.";
         throw Object.assign(new Error(message), {status: response.status});
     }
     const value = await response.json();

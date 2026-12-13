@@ -1160,7 +1160,12 @@ def test_strategy_budget_conflict_cancel_reloads_only_the_strategy(app_page):
     ).ok
     save = page.get_by_role("button", name="Save planning strategy", exact=True)
     save.click()
-    expect(page.locator("#installation-save-state")).to_contain_text("409")
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "Settings changed on the server"
+    )
+    expect(page.locator("#installation-save-state")).not_to_contain_text(
+        "Planning preferences changed"
+    )
     expect(budget).to_have_value("180")
     cancelled_requests = []
     page.on("request", lambda request: cancelled_requests.append(urlsplit(request.url).path))
@@ -1255,7 +1260,13 @@ def test_installation_failed_save_retains_draft_and_retries(app_page):
     expect(page.locator("#installation-save-bar")).to_have_attribute("data-save-state", "saving")
     expect(page.locator("#annual")).to_be_disabled()
     expect(page.locator("#discard-installation")).to_be_disabled()
-    pending[0].fulfill(status=503, body="Installation storage unavailable")
+    pending[0].fulfill(status=503, body="private-test-only-provider-detail")
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "The installation request failed"
+    )
+    expect(page.locator("#installation-save-state")).not_to_contain_text(
+        "private-test-only-provider-detail"
+    )
     expect(page.locator("#installation-save-state")).to_contain_text("Your edits are retained")
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     expect(page.locator("#annual")).to_have_value("3500")
