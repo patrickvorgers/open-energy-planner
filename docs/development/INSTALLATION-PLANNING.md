@@ -341,9 +341,18 @@ Replay checks the build identity, bounds the input and worker runtime, and uses
 the original strategy and solver budget. It validates any returned plan and
 logs the result status. It never writes an active plan or sends commands. The
 capture contains private forecast and device inputs. Keep it on the local
-Home Assistant host and remove it when finished. Neither the app API, MCP,
-normal archive, nor a GitHub report exposes the capture. Solver timings and
-timeout outcomes can vary with CPU load even when the input is identical.
+Home Assistant host and remove it when finished. The read-only MCP tool
+`get_solver_failure_capture` checks whether a capture exists and reports its
+last file modification time, build compatibility, budgets and known stop
+reasons. When the build matches, it shows the exact command to give the
+administrator for each available replay lane. The command must run inside the
+OEP app container. For a different build, use the app build that produced the
+capture. The build comparison does not validate the problem. The local
+replay command checks the typed inputs and runs the solver.
+
+The raw capture stays on the Home Assistant host. The app API, MCP, normal
+archive and GitHub reports do not publish it. Solver timings and timeout
+outcomes can vary with CPU load even when the input is identical.
 
 ## Forecasts, provenance and commands
 

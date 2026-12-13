@@ -203,6 +203,7 @@ def test_mcp_discovers_and_reads_one_quarter_of_the_active_plan(tmp_path):
                 "get_installation",
                 "get_contract",
                 "get_planning_performance",
+                "get_solver_failure_capture",
                 "get_data_storage",
                 "get_plan_history",
                 "get_plan_window",
@@ -258,7 +259,8 @@ def test_supervisor_listener_only_proxies_mcp(tmp_path):
                 address + "/mcp", headers={"Authorization": f"Bearer {token}"}, json=body
             ) as response:
                 assert response.status == 200
-                assert len((await response.json())["result"]["tools"]) == 18
+                names = {tool["name"] for tool in (await response.json())["result"]["tools"]}
+                assert "get_solver_failure_capture" in names
 
     asyncio.run(scenario())
 

@@ -1,6 +1,8 @@
 """Expose bounded read-only diagnostics and operating summaries."""
 
+import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 
 from aiohttp import web
 
@@ -9,6 +11,7 @@ from ..contracts.api import SAVED_CONTRACT
 from ..installation.api import INSTALLATION_SETTINGS
 from ..notifications.api import NOTIFICATIONS
 from ..optimization.performance import CALCULATION_DAY, CALCULATION_DETAIL, HISTORY_RETENTION_DAYS
+from ..runtime.diagnostics.capture_summary import capture_summary
 from ..storage.adapters.lifecycle.retention import (
     ALL_PLANS_HOURS,
     HOURLY_PLANS_DAYS,
@@ -112,6 +115,10 @@ INSIGHT_TOOLS = (
         {"day": _DATE, "calculation_id": "Calculation ID returned by the daily summary."},
     ),
     _tool(
+        "get_solver_failure_capture",
+        "Check the latest opt-in local solver failure capture and find its local replay command.",
+    ),
+    _tool(
         "get_data_storage",
         "Read active database capacity and recently retained daily size measurements.",
         {"period": "week, month or quarter. Defaults to month."},
@@ -122,10 +129,11 @@ INSIGHT_TOOLS = (
 class InsightTools:
     """Read the same domain owners as the corresponding screens."""
 
-    def __init__(self, app, planning):
+    def __init__(self, app, planning, directory):
         """Keep storage, notices and calculation ownership in their app services."""
         self.app = app
         self.planning = planning
+        self.directory = Path(directory)
 
     def _result(self, result):
         """Attach the installation ID to each view."""
@@ -243,6 +251,10 @@ class InsightTools:
                 "truncated": len(rows) > _MAX_CALCULATIONS,
             }
         )
+
+    async def get_solver_failure_capture(self):
+        """Check local replay metadata without returning inputs or starting a solve."""
+        return self._result(await asyncio.to_thread(capture_summary, self.directory))
 
     async def get_data_storage(self, *, period="month"):
         """Read observed capacity and bounded growth without connection or recovery secrets."""

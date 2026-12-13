@@ -243,13 +243,13 @@ async def _read(request):
     return json.loads(body)
 
 
-def _register_endpoint(app, access, planning):
+def _register_endpoint(app, access, planning, directory):
     """Register one bearer-only endpoint separately from browser and HA administration."""
 
     handlers = {tool["name"]: getattr(planning, tool["name"]) for tool in _PLANNING_TOOLS}
     for definitions, owner in (
         (REPORT_TOOLS, ReportTools(app, planning)),
-        (INSIGHT_TOOLS, InsightTools(app, planning)),
+        (INSIGHT_TOOLS, InsightTools(app, planning, directory)),
         (SCHEDULE_TOOLS, ScheduleTools(app, planning)),
         (FORECAST_TOOLS, ForecastTools(app, planning)),
     ):
@@ -292,6 +292,6 @@ def register(app, directory, planning, host_port=None):
     """Share one credential store between the MCP and installation routes."""
     access = MCPAccess(directory)
     oauth = OAuthAccess(Path(directory))
-    dispatch = _register_endpoint(app, access, planning)
+    dispatch = _register_endpoint(app, access, planning, directory)
     register_settings(app, access, planning.installation_id, host_port, oauth)
     register_oauth(app, oauth, dispatch, lambda: app[PAIRING_KEY].ui_url)

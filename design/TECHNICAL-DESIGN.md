@@ -68,6 +68,12 @@ token verifiers in its private technical data directory, outside the
 transferable archive. Manual and OAuth credentials have independent lifecycles
 and both use the same read-only MCP tools. See [MCP access](../docs/users/access.md).
 
+MCP can report whether an explicitly requested local solver failure capture
+exists and matches the current build. It exposes bounded budgets and known
+stop reasons, along with commands for an administrator to replay each lane in
+the app container. Raw problems, forecasts and device data stay on the host.
+Replay uses the local shell and validates the result without publishing a plan.
+
 Published-price composition automatically prefers a uniquely compatible loaded
 official HA Nord Pool entry. The integration owns discovery and public action
 calls in an unloadable background task. The app owns authenticated bounded
