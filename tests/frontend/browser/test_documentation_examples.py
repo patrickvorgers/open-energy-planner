@@ -694,10 +694,10 @@ def _capture_installation_inverter(page, area):
     page.get_by_role("tab", name="Inverter", exact=True).click()
     panel = page.get_by_role("tabpanel", name="Inverter", exact=True)
     charge = panel.get_by_role("table", name="AC → DC", exact=True)
-    expect(charge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "82.00"])
+    expect(charge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "82"])
     discharge = panel.get_by_role("table", name="DC → AC", exact=True)
     expect(discharge.get_by_role("row")).to_have_count(5)
-    expect(discharge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "78.00"])
+    expect(discharge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "78"])
     expect(panel.get_by_text("Hybrid", exact=True)).to_be_visible()
     if area == "solar":
         expect(
