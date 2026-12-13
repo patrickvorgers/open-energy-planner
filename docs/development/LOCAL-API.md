@@ -9,6 +9,16 @@ HA OS exposes administration through authenticated HA ingress and pairs automati
 - `GET /v1/ha/plan-status/watch?cursor=...`: authenticated advisory wake signal for plan reconciliation. See [plan status subscription](#plan-status-subscription).
 - `POST /v1/ha/lifecycle`: authenticated advisory Home Assistant lifecycle hint. The JSON `state` is `restarting` when Core confirms the restart exit code, `stopping` for another normal shutdown, or `started` once Core is running. The app holds the hint in memory for up to five minutes. Startup clears it earlier. The hint changes notification wording and does not change plan authority or measurement validation.
 - `GET /v1/ha/plan?plan_id=...`: current command envelope and the device capabilities needed to validate it. A superseded, expired or disabled plan returns HTTP 409. The integration requests this document only when it has no matching accepted plan. It validates the complete commands, acknowledges the plan if a receipt is missing and confirms current plan status before installing the commands.
+
+The optional `plan.battery_soc` forecast contains ordered interval endpoints
+in `ends` and an equally long `percent` list per battery device ID. The app
+derives the series from the validated original flows and capacities, using the
+last subinterval in each control group. Home Assistant derives NoM labels from
+the same accepted grid schedule. Missing or invalid forecast evidence leaves
+the forecast sensor unavailable while the existing command validation still
+applies. The app drops the optional series when it would exceed the plan
+response limit. This display data lives in the execution response and adds no
+archived plan fields.
 - `GET /v1/ha/measurement-config?revision=...`: active sensor bindings for the advertised revision. A changed revision returns HTTP 409. The integration updates bindings independently of Recorder and setup work.
 - `GET /v1/ha/requests`: pending Recorder/history requests, setup/catalogue work and virtual-entity projections. Demand and solar contribute their pending requests and actionable issues. Consumer virtual sensors receive their own active forecast and validity. The route omits household and solar dashboard forecasts, alternate consumer scenarios, measurement bindings and the command plan. An outstanding historical transfer leaves command status and acceptance independent.
 - `GET /v1/snapshot`: app administration view containing the full accepted plan, release/configuration, enable intent, receipt acknowledgement and current calculation status/source ID. The app-owned view retains its validity check. The Home Assistant peer uses the focused routes above. `Server-Timing` reports milliseconds inside the app. `snapshot_capture_wait` and `snapshot_state_wait` measure the two state-lock acquisitions. `snapshot_settlement`, `snapshot_appliance_tick`, `snapshot_live_refresh`, `snapshot_bonus_history`, `snapshot_forecast_history`, `snapshot_demand` and `snapshot_projection_capture` identify request and projection-input capture. `snapshot_document` and `snapshot_json` measure worker projection and encoding outside the lock. The app rechecks plan validity and enable intent after the worker finishes. Pending durable plan revocation adds `revocation_wait` and `revocation_save` when applicable. The header records fixed operation names and durations.
