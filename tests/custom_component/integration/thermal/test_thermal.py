@@ -726,6 +726,7 @@ def test_coordinator_outage_and_local_unavailability_emit_guarded_stop_without_r
             resume_after=now,
             project=lambda _now: accepted,
             next_boundary=lambda _now: None,
+            next_refresh_boundary=lambda _now: None,
             plan=SimpleNamespace(plan_id="accepted-plan"),
         )
         available_ev(peer, now)
