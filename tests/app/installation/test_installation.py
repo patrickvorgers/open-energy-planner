@@ -674,6 +674,43 @@ def test_soc_endpoint_limits_command_when_interval_crosses_threshold(
 
 
 @pytest.mark.planner_scenario
+def test_conversion_curves_and_soc_caps_bind_in_both_directions():
+    """Charge 0.2 kWh at 75% and discharge 0.15 kWh at 80% across two SoC thresholds."""
+    inputs = problem(prices=(-1, 1), loads=(0, 0.4), pv=(0, 0), initial=0.5)
+    inverter = replace(
+        inputs.inverters[0],
+        charge_stages=(
+            {"power_w": 400, "efficiency": 0.75},
+            {"power_w": 800, "efficiency": 0.90},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+        discharge_stages=(
+            {"power_w": 400, "efficiency": 0.80},
+            {"power_w": 800, "efficiency": 0.90},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+    )
+    battery = replace(
+        inputs.batteries[0],
+        charge_soc_limits=(
+            {"soc_percent": 60, "power_w": 200},
+            {"soc_percent": 85, "power_w": 100},
+        ),
+        discharge_soc_limits=(
+            {"soc_percent": 30, "power_w": 50},
+            {"soc_percent": 60, "power_w": 150},
+        ),
+    )
+    result = solve(replace(inputs, inverters=(inverter,), batteries=(battery,)))
+    assert result.status == Status.OPTIMAL
+    charge, discharge = result.plan.flows
+    assert charge.batteries[0].end_kwh == pytest.approx(0.7)
+    assert charge.grid_import == pytest.approx(0.2 / 0.75)
+    assert discharge.batteries[0].end_kwh == pytest.approx(0.55)
+    assert discharge.grid_import == pytest.approx(0.4 - 0.15 * 0.80)
+
+
+@pytest.mark.planner_scenario
 @pytest.mark.parametrize(
     ("direction", "initial", "price", "load", "threshold", "expected_end"),
     [("charge", 0.1, -1, 0, 0, 0.3), ("discharge", 1, 1, 1, 100, 0.8)],

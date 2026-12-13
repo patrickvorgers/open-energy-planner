@@ -1,6 +1,7 @@
 """Focused model components for common AC conservation and independent local DC devices."""
 
 from dataclasses import dataclass
+from itertools import pairwise
 from math import isclose
 
 import highspy
@@ -126,16 +127,21 @@ class BusPV:
                 add_constraint(variables["on"][interval_index] == 1)
 
 
-def _power_limit_at_soc(native, energy, bands, capacity_kwh):
-    """Select the band at the interval endpoint using the instantaneous terminal limit."""
+def _power_limit_at_soc(native, energy, bands):
+    """Select the endpoint band, allowing either adjacent cap at a shared boundary."""
     if len(bands) == 1:
         return bands[0][2]
-    choices = tuple(native.addBinary() for _ in bands)
-    native.addConstr(sum(choices) == 1)
-    for (lower, upper, _watts), selected in zip(bands, choices, strict=True):
-        native.addConstr(energy >= lower * selected)
-        native.addConstr(energy <= upper + capacity_kwh * (1 - selected))
-    return sum(band[2] * selected for band, selected in zip(bands, choices, strict=True))
+    crossed = tuple(native.addBinary() for _ in bands[1:])
+    for lower, higher in pairwise(crossed):
+        native.addConstr(higher <= lower)
+    selected = tuple(left - right for left, right in pairwise((1, *crossed, 0)))
+    native.addConstr(
+        energy >= sum(choice * lower for choice, (lower, _, _) in zip(selected, bands, strict=True))
+    )
+    native.addConstr(
+        energy <= sum(choice * upper for choice, (_, upper, _) in zip(selected, bands, strict=True))
+    )
+    return sum(choice * watts for choice, (_, _, watts) in zip(selected, bands, strict=True))
 
 
 @dataclass(frozen=True)
@@ -219,13 +225,12 @@ class BusBattery:
         endpoint = variables["energy"][interval_index]
         add_constraint(endpoint <= battery.capacity_kwh)
         charge_limit = _power_limit_at_soc(
-            context.native, endpoint, self.unit.soc_bands(charging=True), battery.capacity_kwh
+            context.native, endpoint, self.unit.soc_bands(charging=True)
         )
         discharge_limit = _power_limit_at_soc(
             context.native,
             battery.capacity_kwh - endpoint,
             self.unit.soc_bands(charging=False),
-            battery.capacity_kwh,
         )
         if self.unit.charge_soc_limits:
             add_constraint(
@@ -327,19 +332,20 @@ def _converter_dc_energy(native, ac_energy, inverter, duration_hours, *, chargin
     if len(points) == 2:
         ac_watts, dc_watts = points[-1]
         return ac_energy * (dc_watts / ac_watts)
-    segments = [(native.addBinary(), native.addVariable(lb=0, ub=1)) for _ in points[1:]]
-    native.addConstr(sum(enabled for enabled, _ in segments) == 1)
-    for enabled, fraction in segments:
-        native.addConstr(fraction <= enabled)
-    native.addConstr(ac_energy == _segment_power(points, segments, axis=0) * scale)
-    return _segment_power(points, segments, axis=1) * scale
+    increments = tuple(native.addVariable(lb=0, ub=1) for _ in points[1:])
+    for earlier, later in pairwise(increments):
+        crossed = native.addBinary()
+        native.addConstr(later <= crossed)
+        native.addConstr(crossed <= earlier)
+    native.addConstr(ac_energy == _segment_power(points, increments, axis=0) * scale)
+    return _segment_power(points, increments, axis=1) * scale
 
 
-def _segment_power(points, segments, *, axis):
-    """Interpolate either AC or DC power with a shared segment and fraction."""
+def _segment_power(points, increments, *, axis):
+    """Sum the ordered segment increments for the chosen power axis."""
     return sum(
-        start[axis] * enabled + (end[axis] - start[axis]) * fraction
-        for start, end, (enabled, fraction) in zip(points[:-1], points[1:], segments, strict=True)
+        (end[axis] - start[axis]) * fraction
+        for start, end, fraction in zip(points[:-1], points[1:], increments, strict=True)
     )
 
 
