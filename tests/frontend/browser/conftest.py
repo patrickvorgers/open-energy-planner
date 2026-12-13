@@ -307,13 +307,16 @@ def app_site(request, savings_now):
     ready, shutdown = Event(), Event()
     result = {}
     with TemporaryDirectory() as directory:
-        if getattr(request, "param", None) == "calibration_overdue_hold":
+        scenario = getattr(request, "param", None)
+        if scenario in ("calibration_overdue_hold", "legacy_battery_limits"):
             from open_energy_planner.installation.model import Installation, InstalledBattery
+            from open_energy_planner.installation.soc_limits import SocPowerLimit
             from open_energy_planner.installation.storage import InstallationStore
             from open_energy_planner.solar.calculation.model import SolarInverter
             from open_energy_planner.storage.adapters.documents import SqlDocuments
             from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
+            legacy = scenario == "legacy_battery_limits"
             with closing(SqlPlanRepository(Path(directory))) as repository:
                 store = InstallationStore(SqlDocuments(repository.engine, "installation"))
                 settings = Installation(
@@ -330,21 +333,25 @@ def app_site(request, savings_now):
                             10,
                             4000,
                             4000,
-                            energy_entity="sensor.battery_00_energy_entity",
-                            charge_energy_entity="sensor.battery_00_charge_energy_entity",
-                            calibration_enabled=True,
+                            energy_entity=None if legacy else "sensor.battery_00_energy_entity",
+                            charge_energy_entity=None
+                            if legacy
+                            else "sensor.battery_00_charge_energy_entity",
+                            calibration_enabled=not legacy,
+                            charge_soc_limits=(SocPowerLimit(90, 1000),) if legacy else (),
                         ),
                     ),
                 )
                 store.save(settings)
-                now = datetime.now(UTC)
-                rows = store.calibration.configured(settings, now)
-                rows[settings.batteries[0].device_id].update(
-                    enabled_at=(now - timedelta(days=15)).isoformat(),
-                    hold_started_at=now.isoformat(),
-                    observed_at=now.isoformat(),
-                )
-                store.calibration.write(rows)
+                if not legacy:
+                    now = datetime.now(UTC)
+                    rows = store.calibration.configured(settings, now)
+                    rows[settings.batteries[0].device_id].update(
+                        enabled_at=(now - timedelta(days=15)).isoformat(),
+                        hold_started_at=now.isoformat(),
+                        observed_at=now.isoformat(),
+                    )
+                    store.calibration.write(rows)
         if getattr(request, "param", None) in (
             "solar_feedback_quality",
             "solar_feedback_quality_hybrid",

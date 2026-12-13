@@ -138,8 +138,7 @@ function conversionPointError(ac, percent, previous, {charging, limit}) {
 }
 
 /** Report limits and ordering against the same physical constraints as the app. */
-function pointError({first, second, rated}, previous, state) {
-    const a = first.valueAsNumber, b = second.valueAsNumber;
+function pointError({rated}, a, b, previous, state) {
     if (rated && !Number.isFinite(a)) return "Set the inverter AC rating.";
     if (!Number.isFinite(a) || !Number.isFinite(b)) return "Complete both values for the row.";
     return conversionPointError(a, b, previous, state);
@@ -155,10 +154,10 @@ function renderRow(row, labels, index, state, previous) {
     first.setAttribute("aria-label", labels[0] + ", row " + (index + 1));
     second.setAttribute("aria-label", labels[1] + ", row " + (index + 1));
     button?.setAttribute("aria-label", "Remove row " + (index + 1));
-    const a = first.valueAsNumber, b = second.valueAsNumber;
+    const a = first.valueAsNumber, b = pointEfficiency(row);
     const dc = charging ? a * b / 100 : a * 100 / b;
     computed.textContent = formatPower(dc);
-    const error = pointError(row, previous, state);
+    const error = pointError(row, a, b, previous, state);
     second.setCustomValidity(error);
     return {
         a, b, dc, error,
@@ -229,7 +228,10 @@ function stageDirection(section, records, options) {
             add.focus();
         });
         row.tr.addEventListener("input", sync);
-        row.second.addEventListener("input", () => { row.interpolate = false; });
+        row.second.addEventListener("input", () => {
+            row.interpolate = false;
+            delete row.suggestedPercent;
+        });
         const endpoint = rated ? null : points.find(item => item.rated);
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
@@ -237,7 +239,8 @@ function stageDirection(section, records, options) {
             if (row.interpolate && row.first.validity.valid) {
                 const percent = insertedEfficiency(points, row, charging, readLimit(direction));
                 if (percent !== null) {
-                    row.second.value = String(percent);
+                    row.suggestedPercent = percent;
+                    row.second.value = percent.toFixed(1);
                     row.interpolate = false;
                 }
             }
@@ -297,19 +300,24 @@ function conversionSortPower(row) {
     return row.first.valueAsNumber || Number.MAX_VALUE;
 }
 
+/** Keep the sampled point on the curve until the user enters an efficiency. */
+function pointEfficiency(row) {
+    return row.suggestedPercent ?? row.second.valueAsNumber;
+}
+
 /** Sample DC watts at an AC-coordinate on the existing directional curve. */
 function insertedEfficiency(points, inserted, charging, ratingWatts) {
     const samples = points.filter(row => row !== inserted && row.first.validity.valid)
         .map(row => ({
             power_w: row.rated ? ratingWatts : originalWatts(row.first, row.oldWatts),
-            efficiency: row.second.valueAsNumber / 100,
+            efficiency: pointEfficiency(row) / 100,
         })).sort((left, right) => left.power_w - right.power_w);
     const acWatts = inserted.first.valueAsNumber * 1000;
     const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
     const dcWatts = converterOutput(converter, acWatts, charging, {inverse:!charging});
     if (!(dcWatts > 0) || !(acWatts > 0)) return null;
     const efficiency = charging ? dcWatts / acWatts : acWatts / dcWatts;
-    return (100 * Math.min(1, Math.max(0.5, efficiency))).toFixed(1);
+    return stagePercent(Math.min(1, Math.max(0.5, efficiency)));
 }
 
 /** Connect tab focus and selection without emitting an installation change. */

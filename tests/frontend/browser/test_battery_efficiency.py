@@ -88,6 +88,45 @@ def test_manual_battery_efficiencies_retained(app_page):
         assert updated["batteries"][0][field] == installation["batteries"][0][field]
 
 
+@pytest.mark.parametrize("app_site", ["legacy_battery_limits"], indirect=True)
+def test_legacy_battery_summary_shows_saved_limits(app_page):
+    """Match saved settings by device identity when the Energy meter was never saved."""
+    page, url = app_page
+    assert read_settings(page, url)["installation"]["batteries"][0].get("energy_entity") is None
+    _discovered_installation_devices(page, url, "battery", 1)
+    connect(page)
+    installation_area(page, 2)
+    limits = page.get_by_role("table", name="Power limits by state of charge")
+    expect(limits.get_by_role("row").nth(2).get_by_role("cell")).to_have_text(
+        ["90–100%", "1.00", "4.00"]
+    )
+    expect(page.get_by_role("tab", name="Inverter", exact=True)).to_be_visible()
+
+
+def test_suggested_efficiency_preserves_close_conversion_points(app_page):
+    """Round the input display while saving enough precision to keep DC power increasing."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    stages = editor.get_by_role("dialog", name="AC/DC conversion stages")
+    charging = stages.get_by_role("tabpanel", name="AC → DC")
+    charging.get_by_label("Efficiency (%), row 1", exact=True).fill("96.04")
+    _add_stage(charging, ("AC input (kW)", "Efficiency (%)"), 1, ("1", "96.04"))
+    charging.get_by_role("button", name="Add power point", exact=True).click()
+    power = charging.get_by_label("AC input (kW), row 2", exact=True)
+    power.fill("1.0001")
+    power.blur()
+    expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("96.0")
+    expect(charging.locator("input:invalid")).to_have_count(0)
+    stages.get_by_role("button", name="Done", exact=True).click()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    curve = read_settings(page, url)["installation"]["inverters"][0]["charge_stages"]
+    assert curve[1] == {"power_w": pytest.approx(1000.1), "efficiency": pytest.approx(0.9604)}
+
+
 def _assert_battery_meter_labels(page, editor):
     """Distinguish the HA display name from the separate energy meter names."""
     expect(page.locator("#installation-battery option").first).to_have_text("Home battery bank")

@@ -804,6 +804,7 @@ function addBattery(old = {}) {
             (i) => i.inverter_id === old.inverter_id,
         ) || {};
     const node = row("battery-rows", batteryRows, "Battery", old);
+    node.dataset.batteryId = old.device_id;
     node.dataset.standaloneInverter = standaloneBatteryInverter(old, own);
     addBatteryReadings(node, old);
     const limits = addBatteryPowerControls(node, old);

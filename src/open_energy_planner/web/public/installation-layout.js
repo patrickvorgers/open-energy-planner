@@ -724,9 +724,8 @@ export class InstallationLayout {
 
     /** Keep saved Solar and Battery facts separate from the inverter tab. */
     #appendDeviceSummary(summary, device, root) {
-        const entity = root?.querySelector('[data-key="energy_entity"]')?.value;
-        const battery = this.area === 2
-            ? this.config.installation?.batteries?.find(item => item.energy_entity === entity)
+        const battery = this.area === 2 && root
+            ? this.config.installation?.batteries?.find(item => item.device_id === root.dataset.batteryId)
             : null;
         appendSavedSocLimits(device, battery);
         const inverter = this.#inverterSummary(root, battery);
