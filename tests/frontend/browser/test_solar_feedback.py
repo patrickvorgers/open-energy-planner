@@ -21,7 +21,7 @@ def solar_setup(page, url):
     body["entities"].append(
         {
             "entity_id": "binary_sensor.synthetic_curtailment",
-            "name": "Roof curtailment active",
+            "name": "Roof switched off",
             "unit": "",
             "device_class": "",
             "state_class": "",
@@ -65,7 +65,7 @@ def test_feedback_link_is_optional_persisted_and_independent_of_commands(app_pag
     """Desktop/mobile save the selected sensor, retain it across command toggles and restore it after reload."""
     page, url = app_page
     source = solar_setup(page, url)
-    feedback = source.get_by_label("Curtailment feedback sensor", exact=True)
+    feedback = source.get_by_label("Solar on/off feedback sensor", exact=True)
     expect(feedback).to_have_value("")
     expect(feedback.locator("option:checked")).to_have_text("No feedback sensor")
     settings = source.locator(".solar-inverter-settings")
@@ -76,8 +76,8 @@ def test_feedback_link_is_optional_persisted_and_independent_of_commands(app_pag
             desktop=page.viewport_size["width"] > 700,
         )
     expect(feedback).to_have_accessible_description(
-        "Optional. Use a Home Assistant binary sensor that reports actual curtailment. "
-        "OEP excludes curtailed periods from forecast training and accuracy checks."
+        "Optional. Select a Home Assistant sensor that reports whether this solar group was switched off. "
+        "The sensor is on when the group is switched off and off when it is allowed to produce."
     )
     feedback.select_option("binary_sensor.synthetic_curtailment")
     commands = source.get_by_label("Allow proposed solar on/off commands", exact=True)
@@ -93,9 +93,9 @@ def test_feedback_link_is_optional_persisted_and_independent_of_commands(app_pag
     page.reload()
     connect_solar_setup(page, url)
     installation_area(page, 1, edit=True)
-    source.get_by_role("button", name="Change curtailment feedback sensor", exact=True).click()
+    source.get_by_role("button", name="Change solar on/off feedback sensor", exact=True).click()
     expect(feedback).to_have_value("binary_sensor.synthetic_curtailment")
-    feedback.scroll_into_view_if_needed()
+    commands.evaluate("(element) => element.closest('label').scrollIntoView({block: 'center'})")
     page.screenshot(
         path=f"results/ci/solar-feedback-settings-{page.viewport_size['width']}-{'ingress' if '/api/hassio_ingress/' in url else 'standalone'}.png",
     )
@@ -117,7 +117,7 @@ def test_optional_feedback_draft_follows_existing_save_and_cancel_behavior(app_p
     assert saved["can_curtail"] is True
     assert saved.get("curtailment_entity_id") is None
     installation_area(page, 1, edit=True)
-    feedback = source.get_by_label("Curtailment feedback sensor", exact=True)
+    feedback = source.get_by_label("Solar on/off feedback sensor", exact=True)
     feedback.select_option("binary_sensor.synthetic_curtailment")
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     page.get_by_role("button", name="Cancel", exact=True).click()
@@ -139,7 +139,7 @@ def test_feedback_restore_failure_publishes_only_owned_message(app_page, monkeyp
     monkeypatch.setattr(runtime, "load_feedback", fail_restore)
     page, url = app_page
     source = solar_setup(page, url)
-    source.get_by_label("Curtailment feedback sensor", exact=True).select_option(
+    source.get_by_label("Solar on/off feedback sensor", exact=True).select_option(
         "binary_sensor.synthetic_curtailment"
     )
     page.get_by_role("button", name="Continue", exact=True).click()
