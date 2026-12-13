@@ -431,15 +431,20 @@ function readSocBands(bands, readLimit) {
             input.setCustomValidity("");
             input.setAttribute("aria-label", `${direction ? "Max. discharge" : "Max. charge"} (kW), row ${index + 1}`);
             const maximum = readLimit(direction ? "discharge" : "charge");
-            if (Number.isFinite(maximum)) input.max = String(maximum / 1000);
-            else input.removeAttribute("max");
-            if (input.valueAsNumber === maximum / 1000) return maximum;
-            return input.value === "" ? undefined : originalWatts(input, band.powers[direction]);
+            return readSocPower(input, maximum, band.powers[direction]);
         });
         const result = {lower, upper, powers};
         lower = upper;
         return result;
     });
+}
+
+/** Set the field's limit and preserve exact watts for its rated or saved value. */
+function readSocPower(input, maximum, saved) {
+    if (Number.isFinite(maximum)) input.max = String(maximum / 1000);
+    else input.removeAttribute("max");
+    if (input.valueAsNumber === maximum / 1000) return maximum;
+    return input.value === "" ? undefined : originalWatts(input, saved);
 }
 
 /** Insert an ordered split and retain the enclosing band's configured limits. */
