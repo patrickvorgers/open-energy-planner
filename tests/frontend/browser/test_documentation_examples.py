@@ -131,19 +131,25 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
         blocks.nth(1).bounding_box()["x"]
         > first.bounding_box()["x"] + first.bounding_box()["width"]
     )
-    geometry = chart.evaluate("""canvas => {
-        const chart = Chart.getChart(canvas), rect = canvas.getBoundingClientRect();
+    full_range_width = page.wait_for_function("""() => {
+        const canvas = document.querySelector("#plan-chart");
+        const chart = Chart.getChart(canvas);
+        const block = document.querySelector(".grid-mode-block");
+        const plot = canvas.getBoundingClientRect();
+        const interval = block.getBoundingClientRect();
         const {x} = chart.scales;
-        return [rect.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 6)),
-            rect.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 9)), rect.y + chart.chartArea.bottom];
-    }""")
-    full = first.bounding_box()
-    assert [full["x"], full["x"] + full["width"], full["y"]] == pytest.approx(geometry, abs=1)
+        const left = plot.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 6));
+        const right = plot.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 9));
+        const bottom = plot.y + chart.chartArea.bottom;
+        const aligned = Math.abs(interval.left - left) <= 1
+            && Math.abs(interval.right - right) <= 1 && Math.abs(interval.top - bottom) <= 1;
+        return aligned ? interval.width : null;
+    }""").json_value()
 
     page.clock.set_fixed_time(START.replace(hour=1, minute=30))
     page.get_by_role("button", name="Next 6 hours", exact=True).click()
     expect(blocks).to_have_count(1)
-    assert first.bounding_box()["width"] == pytest.approx(full["width"] * 4, abs=2)
+    assert first.bounding_box()["width"] == pytest.approx(full_range_width * 4, abs=2)
     assert first.bounding_box()["x"] + first.bounding_box()["width"] == pytest.approx(
         chart.evaluate(
             "canvas => canvas.getBoundingClientRect().x + Chart.getChart(canvas).chartArea.right"
@@ -266,6 +272,22 @@ def _save_documented_installation(page, url, hybrid_index=0):
     finish(page)
 
 
+def _capture_installation_overview(page):
+    """Show AC and DC PV groups and two physical inverters with one battery each."""
+    installation_area(page, 0)
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    expect(diagram.get_by_text("Hybrid PV: DC output", exact=True)).to_be_visible()
+    expect(diagram.get_by_text("Solar PV: AC output", exact=True)).to_be_visible()
+    branches = diagram.locator(".installation-diagram-branch").filter(
+        has=page.locator(".installation-diagram-battery")
+    )
+    expect(branches).to_have_count(2)
+    for branch in branches.all():
+        expect(branch.locator(".installation-diagram-battery")).to_have_count(1)
+    expect(diagram.get_by_role("combobox", name="Destination")).to_have_value("battery-0")
+    capture(page, "installation-overview", "#installation-shell")
+
+
 def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):
     """Save physical settings and verify the advanced preferences using a real EUR contract."""
     from tests.app.contract.support.settings import settings as contract_settings
@@ -283,8 +305,7 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     settings = read_settings(page, url)
     assert len(settings["installation"]["batteries"]) == 2
     assert settings["installation"]["batteries"][0]["minimum_soc"] == 20
-    installation_area(page, 0)
-    expect(page.get_by_role("tabpanel", name="Installation diagram")).to_be_visible()
+    _capture_installation_overview(page)
     page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     expect(page.locator("#installation-summary")).to_contain_text("Maximum grid import")
     capture(page, "installation-connection", "#installation-shell")

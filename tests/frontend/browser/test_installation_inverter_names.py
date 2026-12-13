@@ -109,8 +109,8 @@ def test_generated_solar_name_leaves_later_saved_alias_available(app_page):
     )
 
 
-def test_standalone_pv_name_appears_above_the_ac_route(app_page):
-    """Show the saved inverter label and forecast assumption without another AC loss."""
+def test_standalone_pv_card_shows_ac_output_without_another_ac_loss(app_page):
+    """Keep the saved inverter alias in settings and the conversion on the branch."""
     page, url = app_page
     _configure_summary_capacities(page, url, 1, shared_converter=False)
     installation_area(page, 1, edit=True)
@@ -119,9 +119,10 @@ def test_standalone_pv_name_appears_above_the_ac_route(app_page):
     page.get_by_role("tab", name="Installation diagram", exact=True).click()
     diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
     card = diagram.locator('[data-connection="ac"]')
-    expect(card.get_by_text("Roof string inverter", exact=True)).to_be_visible()
-    expect(card.get_by_text("· Forecast DC → AC", exact=True)).to_be_visible()
-    expect(diagram.locator(".installation-diagram-forecast-label")).to_have_text("96.0%")
+    expect(card.get_by_text("Roof string inverter", exact=True)).to_have_count(0)
+    expect(card.get_by_text("Solar PV: AC output", exact=True)).to_be_visible()
+    expect(card.get_by_text("AC meter", exact=False)).to_have_count(0)
+    expect(diagram.locator(".installation-diagram-forecast-label")).to_have_text("DC to AC: 96.0%")
     diagram.get_by_role("combobox", name="Source", exact=True).select_option("solar-0")
     diagram.get_by_role("combobox", name="Destination", exact=True).select_option("home")
     expect(diagram.locator(".installation-route-efficiency strong")).to_have_text("100.0%")
@@ -143,7 +144,7 @@ def test_diagram_previews_unsaved_inverter_names(app_page):
     page.get_by_role("tab", name="Installation diagram", exact=True).click()
     diagram = page.get_by_role("tabpanel", name="Installation diagram", exact=True)
     card = diagram.locator('[data-connection="ac"]')
-    expect(card.get_by_text("Draft roof inverter", exact=True)).to_be_visible()
+    expect(card.get_by_text("Solar PV: AC output", exact=True)).to_be_visible()
     expect(diagram.get_by_text("Draft detached inverter", exact=True)).to_be_visible()
     assert read_settings(page, url)["inverter_names"] == names_before
 
