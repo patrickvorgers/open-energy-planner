@@ -111,16 +111,19 @@ function savedInverterCurves(inverter, bidirectional) {
     const tables = document.createElement("div");
     tables.className = "inverter-summary-curves";
     const curve = (direction, points) => savedPowerTable(direction, ["AC power (kW)", "Efficiency (%)"],
-        points.map(point => [configuredRate(point.power_w / 1000), configuredRate(point.efficiency * 100)]));
+        points.map(point => [configuredRate(point.power_w / 1000), wholePercent.format(point.efficiency * 100)]));
     if (bidirectional) tables.append(curve("AC → DC", fromAc));
     tables.append(curve("DC → AC", toAc));
     return tables;
 }
 
+/** Format an Installation editor percentage in whole percent units. */
+const wholePercent = new Intl.NumberFormat(undefined, {maximumFractionDigits:0});
+
 /** Keep a sub-display-precision band visible without presenting a zero-width range. */
 function savedSocRange(lower, upper) {
-    const start = percentage(lower, false);
-    const end = percentage(upper, false);
+    const start = wholePercent.format(lower);
+    const end = wholePercent.format(upper);
     return start === end ? "Near " + end + "%" : start + "–" + end + "%";
 }
 

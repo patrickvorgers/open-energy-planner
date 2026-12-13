@@ -1,4 +1,3 @@
-import {percentageInput} from "./display.js";
 import {converterOutput} from "./inverter-conversion.js";
 
 /** Edit directional installation power settings in kW and serialize the existing watt contracts. */
@@ -8,6 +7,7 @@ const MAX_POINTS = 12;
 const stagePanels = new WeakMap();
 const chargeStageAvailability = new WeakMap();
 const solarInverterOwners = new WeakMap();
+const storedPercentages = new WeakMap();
 let nextEditorId = 0;
 
 /** Use the same decimal representation for displayed points and draft comparisons. */
@@ -37,6 +37,43 @@ function stageInput(value, minimum, maximum, fixed = false) {
     return input;
 }
 
+/** Present whole percentages and retain an untouched saved boundary or coefficient. */
+function stagePercentage(value, minimum, maximum, fixed) {
+    const input = stageInput(Math.round(value), minimum, maximum, fixed);
+    input.inputMode = "numeric";
+    input.step = "1";
+    if (Number.isFinite(value)) storedPercentages.set(input, value);
+    input.addEventListener("input", () => storedPercentages.delete(input));
+    return input;
+}
+
+/** Read the original stored percent until this editor field is changed. */
+function stagePercentageValue(input) {
+    return storedPercentages.get(input) ?? input.valueAsNumber;
+}
+
+/** Use a decimal keyboard and accept either decimal separator without native number sanitization. */
+function stageKilowatts(value, minimum, maximum, fixed) {
+    const input = stageInput(value, minimum, maximum, fixed);
+    input.type = "text";
+    return input;
+}
+
+/** Read localized kW input without treating an empty draft as zero. */
+function kilowattValue(input) {
+    return input.value === "" ? NaN : Number(input.value.replace(",", "."));
+}
+
+/** Limit new power drafts to hundredths of a kW while retaining saved values. */
+function hasKilowattPrecision(input, previousWatts) {
+    return input.value === "" || kilowattValue(input) === previousWatts / 1000
+        || /^(?:\d+(?:[.,]\d{0,2})?|[.,]\d{1,2})$/.test(input.value);
+}
+
+function hasWholePercentage(input) {
+    return storedPercentages.has(input) || /^\d+$/.test(input.value);
+}
+
 /** Keep editor buttons outside the form's submit behavior. */
 function stageButton(label) {
     const button = element("button", label);
@@ -52,8 +89,8 @@ function formatPower(value) {
 
 /** Use the exact saved watt value while its kW projection is still unchanged. */
 function originalWatts(input, original) {
-    const value = input.valueAsNumber;
-    return value === original / 1000 ? original : value * 1000;
+    const value = kilowattValue(input);
+    return value === original / 1000 ? original : Math.round(value * 1000);
 }
 
 /** Put AC and DC conversion columns on the correct side of the shared inverter. */
@@ -98,8 +135,8 @@ function stagesTable(labels) {
 /** Create the AC-power and efficiency inputs for a conversion point. */
 function conversionInputs(point, rated) {
     return [
-        stageInput(point.power_w / 1000, 0.001, undefined, rated),
-        stageInput(stagePercent(point.efficiency), 50, 100),
+        stageKilowatts(point.power_w / 1000, 0.001, undefined, rated),
+        stagePercentage(stagePercent(point.efficiency), 50, 100),
     ];
 }
 
@@ -139,9 +176,11 @@ function conversionPointError(ac, percent, previous, {charging, limit}) {
 }
 
 /** Report limits and ordering against the same physical constraints as the app. */
-function pointError({rated}, a, b, previous, state) {
-    if (rated && !Number.isFinite(a)) return "Set the inverter AC rating.";
+function pointError(row, a, b, previous, state) {
+    if (row.rated && !Number.isFinite(a)) return "Set the inverter AC rating.";
     if (!Number.isFinite(a) || !Number.isFinite(b)) return "Complete both values for the row.";
+    if (!row.rated && !hasKilowattPrecision(row.first, row.oldWatts)) return "Enter kW with up to two decimal places.";
+    if (!hasWholePercentage(row.second)) return "Enter a whole efficiency percentage.";
     return conversionPointError(a, b, previous, state);
 }
 
@@ -155,7 +194,7 @@ function renderRow(row, labels, index, state, previous) {
     first.setAttribute("aria-label", labels[0] + ", row " + (index + 1));
     second.setAttribute("aria-label", labels[1] + ", row " + (index + 1));
     button?.setAttribute("aria-label", "Remove row " + (index + 1));
-    const a = first.valueAsNumber, b = pointEfficiency(row);
+    const a = kilowattValue(first), b = stagePercentageValue(second);
     const dc = charging ? a * b / 100 : a * 100 / b;
     computed.textContent = formatPower(dc);
     const error = pointError(row, a, b, previous, state);
@@ -234,11 +273,13 @@ function stageDirection(section, records, options) {
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
         row.first.addEventListener("change", () => {
-            if (row.interpolate && row.first.validity.valid) {
-                const percent = insertedEfficiency(points, row, charging, readLimit(direction));
+            const rating = readLimit(direction);
+            const power = kilowattValue(row.first);
+            if (row.interpolate && within(power, 0.001, rating / 1000) && hasKilowattPrecision(row.first, row.oldWatts)) {
+                const percent = insertedEfficiency(points, row, charging, rating);
                 if (percent !== null) {
-                    row.second.setCustomValidity("");
-                    percentageInput(row.second, percent);
+                    storedPercentages.delete(row.second);
+                    row.second.value = String(percent);
                     row.interpolate = false;
                 }
             }
@@ -295,27 +336,37 @@ function addSavedEfficiencyReset(actions, fallback, resetTo) {
 /** Sort completed kW samples while keeping blank samples before the fixed rated endpoint. */
 function conversionSortPower(row) {
     if (row.rated) return Infinity;
-    return row.first.valueAsNumber || Number.MAX_VALUE;
-}
-
-/** Keep the sampled point on the curve until the user enters an efficiency. */
-function pointEfficiency(row) {
-    return Number.parseFloat(row.second.dataset.precisePercentage ?? row.second.value);
+    return kilowattValue(row.first) || Number.MAX_VALUE;
 }
 
 /** Sample DC watts at an AC-coordinate on the existing directional curve. */
 function insertedEfficiency(points, inserted, charging, ratingWatts) {
-    const samples = points.filter(row => row !== inserted && row.first.validity.valid)
+    const samples = points.filter(row => row !== inserted && kilowattValue(row.first) > 0
+        && hasKilowattPrecision(row.first, row.oldWatts))
         .map(row => ({
             power_w: row.rated ? ratingWatts : originalWatts(row.first, row.oldWatts),
-            efficiency: pointEfficiency(row) / 100,
+            efficiency: stagePercentageValue(row.second) / 100,
         })).sort((left, right) => left.power_w - right.power_w);
-    const acWatts = inserted.first.valueAsNumber * 1000;
+    const acWatts = originalWatts(inserted.first, inserted.oldWatts);
     const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
     const dcWatts = converterOutput(converter, acWatts, charging, {inverse:!charging});
     if (!(dcWatts > 0) || !(acWatts > 0)) return null;
     const efficiency = charging ? dcWatts / acWatts : acWatts / dcWatts;
-    return stagePercent(Math.min(1, Math.max(0.5, efficiency)));
+    return orderedWholeEfficiency(samples, acWatts, charging, 100 * Math.min(1, Math.max(0.5, efficiency)));
+}
+
+/** Prefer the nearest whole percentage that keeps both sides of the converter increasing. */
+function orderedWholeEfficiency(samples, acWatts, charging, percent) {
+    const dc = (watts, efficiency) => charging ? watts * efficiency : watts / efficiency;
+    const previous = samples.findLast(sample => sample.power_w < acWatts);
+    const next = samples.find(sample => sample.power_w > acWatts);
+    const lower = previous ? dc(previous.power_w, previous.efficiency) : 0;
+    const upper = next ? dc(next.power_w, next.efficiency) : Infinity;
+    const nearest = Math.round(percent);
+    return [nearest, Math.floor(percent), Math.ceil(percent)].find(candidate => {
+        const output = dc(acWatts, candidate / 100);
+        return lower < output && output < upper;
+    }) ?? nearest;
 }
 
 /** Connect tab focus and selection without emitting an installation change. */
@@ -409,11 +460,11 @@ function socThresholds(rows, direction, maximum) {
 function socRow(upper, powers, remove) {
     const tr = element("tr");
     const start = element("span");
-    const boundary = stageInput(upper, 0, upper === 100 ? 100 : undefined, upper === 100);
+    const boundary = stagePercentage(upper, 0, upper === 100 ? 100 : undefined, upper === 100);
     const range = stageCell(start);
     range.append(boundary);
     const limits = [0, 1].map(direction => {
-        const input = stageInput(powers[direction] / 1000, 0);
+        const input = stageKilowatts(powers[direction] / 1000, 0);
         input.required = false;
         input.placeholder = "Maximum";
         input.title = "Configured battery maximum when empty";
@@ -429,11 +480,11 @@ function socRow(upper, powers, remove) {
 function readSocBands(bands, readLimit) {
     let lower = 0;
     return bands.map((band, index) => {
-        const upper = band.boundary.valueAsNumber;
-        band.start.textContent = `${lower}% – `;
+        const upper = stagePercentageValue(band.boundary);
+        band.start.textContent = `${Math.round(lower)}% – `;
         band.boundary.setAttribute("aria-label", `Upper SoC (%), row ${index + 1}`);
-        band.button?.setAttribute("aria-label", `Remove SoC boundary ${upper}%`);
-        band.boundary.setCustomValidity(upper > lower && (band.boundary.readOnly || upper < 100) ? "" : "Use a unique boundary between 0% and 100%.");
+        band.button?.setAttribute("aria-label", `Remove SoC boundary ${Math.round(upper)}%`);
+        band.boundary.setCustomValidity(socBoundaryError(band.boundary, lower, upper));
         const powers = band.limits.map((input, direction) => {
             input.setCustomValidity("");
             input.setAttribute("aria-label", `${direction ? "Max. discharge" : "Max. charge"} (kW), row ${index + 1}`);
@@ -446,14 +497,22 @@ function readSocBands(bands, readLimit) {
     });
 }
 
+/** Validate a band without changing an untouched legacy split. */
+function socBoundaryError(input, lower, upper) {
+    if (!hasWholePercentage(input)) return "Enter a whole SoC percentage.";
+    return upper > lower && (input.readOnly || upper < 100) ? "" : "Use a unique boundary between 0% and 100%.";
+}
+
 /** Set the field's limit and preserve exact watts for its rated or saved value. */
 function readSocPower(input, maximum, saved) {
     if (Number.isFinite(maximum)) input.max = String(maximum / 1000);
     else input.removeAttribute("max");
+    input.setCustomValidity(hasKilowattPrecision(input, saved) ? "" : "Enter kW with up to two decimal places.");
     if (input.value === "") return undefined;
-    const kilowatts = input.valueAsNumber;
+    if (!input.validity.valid) return NaN;
+    const kilowatts = kilowattValue(input);
     if (kilowatts === saved / 1000) return saved;
-    return kilowatts === maximum / 1000 ? maximum : kilowatts * 1000;
+    return kilowatts === maximum / 1000 ? maximum : Math.round(kilowatts * 1000);
 }
 
 /** Insert an ordered split and retain the enclosing band's configured limits. */
@@ -461,11 +520,10 @@ function bindSocBoundaryEntry(boundary, add, readBands, append, order, readLimit
     add.onclick = () => {
         const bands = readBands();
         const upper = boundary.valueAsNumber;
-        const including = bands.find(band => band.boundary.valueAsNumber >= upper);
-        const interior = upper > 0 && upper < 100;
-        const unique = including && including.boundary.valueAsNumber !== upper;
-        if (!interior || !unique) {
-            boundary.setCustomValidity("Enter a new SoC boundary between 0% and 100%.");
+        const including = bands.find(band => stagePercentageValue(band.boundary) >= upper);
+        const unique = including && stagePercentageValue(including.boundary) !== upper;
+        if (!hasWholePercentage(boundary) || !(upper > 0 && upper < 100) || !unique) {
+            boundary.setCustomValidity("Enter a new whole SoC percentage between 0% and 100%.");
             boundary.reportValidity();
             return;
         }
@@ -485,7 +543,7 @@ function bindSocBoundaryEntry(boundary, add, readBands, append, order, readLimit
 
 /** Keep the fixed range endpoint after every editable row, including invalid drafts. */
 function socSortBoundary(band) {
-    return band.boundary.readOnly ? Infinity : band.boundary.valueAsNumber || 0;
+    return band.boundary.readOnly ? Infinity : stagePercentageValue(band.boundary) || 0;
 }
 
 /** Edit a common SoC partition while retaining independent directional terminal limits. */
@@ -497,7 +555,7 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
     owner.append(...storage);
     const add = stageButton("Add SoC boundary");
     const reset = stageButton("Restore default");
-    const boundary = stageInput(undefined, 0, 100);
+    const boundary = stagePercentage(undefined, 0, 100);
     boundary.required = false;
     boundary.setAttribute("aria-label", "New SoC boundary (%)");
     boundary.placeholder = "SoC (%)";
@@ -523,7 +581,8 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
         const invalid = schedules.some(schedule => !schedule || schedule.length > MAX_POINTS);
         error.textContent = invalid ? "Keep each direction within its configured maximum. Charge limits can only decrease and discharge limits can only increase as SoC rises. Use up to 12 changes per direction." : "";
         error.hidden = !invalid;
-        bands[0].limits[0].setCustomValidity(invalid ? error.textContent : "");
+        const firstLimit = bands[0].limits[0];
+        if (invalid && firstLimit.validity.valid) firstLimit.setCustomValidity(error.textContent);
         const serialized = schedules.map(schedule => schedule?.map(pair => pair.join(":")).join("\n"));
         savedSchedules ??= serialized;
         storage.forEach((field, index) => {
@@ -689,8 +748,8 @@ function powerPairs(text) {
 
 /** Keep exact coefficients for unchanged points instead of round-tripping editor percentages. */
 function inverterStageRecords(text, saved) {
-    return powerPairs(text || "").map(([power_w, percent], index) => {
-        const previous = saved?.[index];
+    return powerPairs(text || "").map(([power_w, percent]) => {
+        const previous = saved?.find(point => point.power_w === power_w);
         return previous?.power_w === power_w && stagePercent(previous.efficiency) === percent
             ? previous : {power_w, efficiency: percent / 100};
     });
