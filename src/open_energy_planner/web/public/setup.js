@@ -829,11 +829,12 @@ function rememberSolarInverterName(id, row) {
         .replace(/[\p{C}\p{Z}]/gu, " ").trim();
     const characters = Array.from(readable || "Solar");
     const activeIds = solarRows.map(({node}) => node.querySelector('[data-key="inverter_id"]').value.trim());
+    const nameKey = name => name.trim().replace(/\s+/gu, " ").toLowerCase();
     const reserved = new Set(activeIds.flatMap(activeId =>
-        inverterNames.has(activeId) ? [inverterNames.get(activeId).toLowerCase()] : []));
+        inverterNames.has(activeId) ? [nameKey(inverterNames.get(activeId))] : []));
     const withSuffix = suffix => characters.slice(0, 100 - suffix.length).join("").trimEnd() + suffix;
     let name = withSuffix(" inverter");
-    for (let number = 2; reserved.has(name.toLowerCase()); number++) {
+    for (let number = 2; reserved.has(nameKey(name)); number++) {
         name = withSuffix(` inverter ${number}`);
     }
     inverterNames.set(id, name);

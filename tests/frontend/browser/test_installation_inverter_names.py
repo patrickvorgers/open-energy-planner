@@ -94,7 +94,7 @@ def test_generated_solar_name_leaves_later_saved_alias_available(app_page):
         body[key]["expected_version"] = body[key].pop("version")
     body["inverter_names"] = {
         "expected_version": before["inverter_names"]["version"],
-        "names": {other_inverter: "South roof inverter"},
+        "names": {other_inverter: "South  roof inverter"},
     }
     response = page.request.put(
         url + "/v1/setup", headers={"Authorization": f"Bearer {TOKEN}"}, data=body

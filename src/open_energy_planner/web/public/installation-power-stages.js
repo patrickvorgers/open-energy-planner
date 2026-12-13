@@ -443,8 +443,10 @@ function readSocBands(bands, readLimit) {
 function readSocPower(input, maximum, saved) {
     if (Number.isFinite(maximum)) input.max = String(maximum / 1000);
     else input.removeAttribute("max");
-    if (input.valueAsNumber === maximum / 1000) return maximum;
-    return input.value === "" ? undefined : originalWatts(input, saved);
+    if (input.value === "") return undefined;
+    const kilowatts = input.valueAsNumber;
+    if (kilowatts === saved / 1000) return saved;
+    return kilowatts === maximum / 1000 ? maximum : kilowatts * 1000;
 }
 
 /** Insert an ordered split and retain the enclosing band's configured limits. */

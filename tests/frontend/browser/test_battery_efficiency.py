@@ -277,6 +277,9 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     physical["expected_version"] = physical.pop("version")
     physical["inverters"][0]["ac_limit_w"] = 1001
     physical["batteries"][0]["charge_limit_w"] = 2007
+    physical["batteries"][0]["discharge_limit_w"] = 2001
+    saved_cap = {"soc_percent": 80, "power_w": 2000.9999999999998}
+    physical["batteries"][0]["discharge_soc_limits"] = [saved_cap]
     response = page.request.put(
         url + "/v1/installation", headers={"Authorization": f"Bearer {TOKEN}"}, data=physical
     )
@@ -294,7 +297,7 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     editor.get_by_role("button", name="Edit SoC limits", exact=True).click()
     soc = editor.get_by_role("dialog", name="Power limits by state of charge")
     _add_soc_boundary(soc, "90")
-    cap = soc.get_by_label("Max. charge (kW), row 2", exact=True)
+    cap = soc.get_by_label("Max. charge (kW), row 3", exact=True)
     cap.fill("")
     cap.fill("2.007")
     expect(soc.locator(".installation-stage-error")).to_be_hidden()
@@ -308,6 +311,7 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     assert inverter["charge_stages"][0]["power_w"] == inverter["ac_limit_w"] == 1001
     assert battery["charge_soc_limits"][0]["power_w"] == pytest.approx(2006.9)
     assert battery["charge_limit_w"] == 2007
+    assert battery["discharge_soc_limits"] == [saved_cap]
 
 
 def _capture_battery_editor(page, group):
