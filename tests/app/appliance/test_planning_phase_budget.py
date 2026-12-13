@@ -391,8 +391,11 @@ def _report_joint_loads(ev, thermal, vehicles, heat):
     )
 
 
-def test_fresh_household_basis_prepares_all_three_loads_before_publication(service):
-    """Appliance refinement precedes attachment and publication verifies every distinct owner."""
+@pytest.mark.parametrize(("budget", "ev_lead", "thermal_lead"), [(None, 130, 180), (240, 250, 300)])
+def test_fresh_household_basis_prepares_all_three_loads_before_publication(
+    service, budget, ev_lead, thermal_lead
+):
+    """Prepare EV and heat after the round budget plus their own handover, preserving load ownership."""
     from open_energy_planner.app import _prepare_live_appliances
     from open_energy_planner.installation.commands import _validate_controlled_components
     from tests.app.ev.support.devices import POINT, SESSION
@@ -411,6 +414,7 @@ def test_fresh_household_basis_prepares_all_three_loads_before_publication(servi
         service, (ENTITY, "sensor.charger_energy", "sensor.boiler_energy")
     )
 
+    snapshot = replace(snapshot, solver_budget_s=budget)
     prepared = _prepare_live_appliances(snapshot, NOW, thermal, ev, None, (vehicles, None))
 
     assert service.issue is ev.issue is thermal.issue is None
@@ -423,6 +427,8 @@ def test_fresh_household_basis_prepares_all_three_loads_before_publication(servi
         SESSION,
         STORE,
     )
+    assert charging.ready_at == NOW + timedelta(seconds=ev_lead)
+    assert boiler.ready_at == NOW + timedelta(seconds=thermal_lead)
     assert len(boiler.demand_kwh) == len(prepared.problem.intervals)
     assert len(prepared.problem.intervals) > len(snapshot.problem.intervals)
     assert {component.entity_id for component in prepared.load_components} == {

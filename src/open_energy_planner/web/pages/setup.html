@@ -139,16 +139,19 @@
                 <details><summary>Compare optimization goals</summary><small id="strategy-help">Minimize cost chooses the lowest expected economic cost. Minimize consumption first reduces grid import plus the grid energy needed to replace depleted starting battery stock. It then chooses the lowest cost among equivalent plans. Export does not offset import. Mandatory reserve recovery comes first for both strategies.</small></details>
                 <details id="strategy-advanced">
                     <summary>Advanced</summary>
-                    <p id="strategy-tolerance-help">The solver can finish the financial search once the most it could still save fits within the larger of these two tolerances. It applies them after proving higher-priority goals.</p>
+                    <p id="strategy-tolerance-help">After proving higher-priority goals, the solver stops its cost search as soon as the most it could still save is within the larger of the two tolerances. It may stop while there is still time left in the solver budget.</p>
+                    <p id="strategy-budget-help">The primary solver stages share one time budget. Each stage can use the time left by earlier stages. The solver stops when that shared time runs out.</p>
                     <dl id="strategy-tolerance-values" class="settings-summary"></dl>
                     <div id="strategy-tolerance-editor" hidden>
-                        <label for="strategy-absolute">Absolute cost tolerance (plan currency)</label>
+                        <label for="strategy-budget">Solver budget (seconds)</label>
+                        <input id="strategy-budget" data-strategy-setting type="number" step="1" inputmode="numeric" form="wizard" aria-describedby="strategy-budget-help" required disabled>
+                        <label for="strategy-absolute">Absolute cost tolerance (<span id="strategy-currency">plan currency</span>)</label>
                         <input id="strategy-absolute" data-strategy-setting type="number" min="0" step="any" inputmode="decimal" form="wizard" aria-describedby="strategy-tolerance-help" required disabled>
                         <label for="strategy-relative">Relative cost tolerance (%)</label>
                         <input id="strategy-relative" data-strategy-setting type="number" min="0" max="100" step="any" inputmode="decimal" form="wizard" aria-describedby="strategy-tolerance-help" required disabled>
-                        <label hidden><input id="strategy-confirm-tolerance" data-strategy-setting type="checkbox" form="wizard" disabled>Replace saved cost tolerances with these values</label>
+                        <label hidden><input id="strategy-confirm-tolerance" data-strategy-setting type="checkbox" form="wizard" disabled>Replace saved advanced settings with these values</label>
                     </div>
-                    <small>With €0.25 and 0.5%, a €35 plan can finish with up to €0.25 left to save. For a €100 plan, the tolerance is €0.50.</small>
+                    <small>For example, with €0.25 and 0.5%, the solver stops with up to €0.25 left to save on a plan costing €35.00, or €0.50 on a plan costing €100.00.</small>
                 </details>
                 <p id="strategy-status" class="installation-note" role="status" aria-label="Strategy status" aria-live="polite"></p>
             </section>

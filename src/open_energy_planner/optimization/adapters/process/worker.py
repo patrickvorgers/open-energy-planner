@@ -140,15 +140,37 @@ class ProcessSolver:
         if timeout_s <= 0 or solver_time_limit_s <= 0:
             raise ValueError("Worker deadlines must be positive")
 
+    def _primary_timeout(self, options):
+        """Keep the configured worker transport allowance when the solver budget changes."""
+        return self.timeout_s + (options.time_limit_s - self.solver_time_limit_s)
+
+    def _primary_hints(self, options):
+        """Send the same primary budget to the native process and its parent watchdog."""
+        hints = _worker_hints(options)
+        if options.time_limit_s != self.solver_time_limit_s:
+            hints.update(
+                timeout_s=self._primary_timeout(options), solver_time_limit_s=options.time_limit_s
+            )
+        return hints
+
     async def solve(
-        self, problem, *, strategy=Strategy.COST, battery_directions=(), financial_tolerance=None
+        self,
+        problem,
+        *,
+        strategy=Strategy.COST,
+        battery_directions=(),
+        financial_tolerance=None,
+        solver_budget_s=None,
     ):
         """Offload child-process orchestration to a thread instead of blocking the event loop."""
         options = SolveOptions(
-            self.solver_time_limit_s, strategy, battery_directions, financial_tolerance
+            solver_budget_s if solver_budget_s is not None else self.solver_time_limit_s,
+            strategy,
+            battery_directions,
+            financial_tolerance,
         )
         result = await asyncio.to_thread(
-            self._run, problem, options.strategy, **_worker_hints(options)
+            self._run, problem, options.strategy, **self._primary_hints(options)
         )
         await self._capture_failure(problem, options, result)
         return result
@@ -162,10 +184,14 @@ class ProcessSolver:
         check_fallback=None,
         battery_directions=(),
         financial_tolerance=None,
+        solver_budget_s=None,
     ):
         """Give controlled work priority and prepare a verified reserve lane during slow EV search."""
         options = SolveOptions(
-            self.solver_time_limit_s, strategy, battery_directions, financial_tolerance
+            solver_budget_s if solver_budget_s is not None else self.solver_time_limit_s,
+            strategy,
+            battery_directions,
+            financial_tolerance,
         )
         base_options = SolveOptions(
             EV_FALLBACK_BUDGET_SECONDS, options.strategy, financial_tolerance=financial_tolerance
@@ -181,7 +207,7 @@ class ProcessSolver:
                 problem,
                 options.strategy,
                 observe=dispatch.observe,
-                **_worker_hints(options),
+                **self._primary_hints(options),
             )
             primary_seconds = monotonic() - started
             if not eligible_ev_stop(primary):
@@ -210,7 +236,7 @@ class ProcessSolver:
         """Use the opt-in local recorder only for an unsuccessful controlled solve."""
         if self.failed_capture is None or result.plan is not None:
             return
-        inputs = (problem, options, self.timeout_s)
+        inputs = (problem, options, self._primary_timeout(options))
         await asyncio.to_thread(self.failed_capture.store, inputs, result, **alternative)
 
     async def _prepare_fallback(self, problem, options, dispatch, check):
