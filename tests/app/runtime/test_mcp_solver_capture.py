@@ -111,7 +111,14 @@ def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("data", [b'{"private": "do not return"}', b"[" * (4 * 1024 * 1024 + 1)])
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(b'{"private": "do not return"}', id="missing-build"),
+        pytest.param(b'{"build": ["do not return"]}', id="invalid-build"),
+        pytest.param(b"[" * (4 * 1024 * 1024 + 1), id="oversized"),
+    ],
+)
 def test_capture_tool_rejects_malformed_and_oversized_data(tmp_path, data):
     """Report a sanitized status without forwarding a local error or its contents."""
 
@@ -126,6 +133,34 @@ def test_capture_tool_rejects_malformed_and_oversized_data(tmp_path, data):
                 "status": "unavailable",
                 "installation_id": result["installation_id"],
             }
+
+    asyncio.run(scenario())
+
+
+def test_capture_tool_rejects_non_file_and_reads_primary_only_record(tmp_path):
+    """Keep local paths private and return only the available replay command."""
+
+    async def scenario():
+        """Read a rejected filesystem object and a valid one-lane capture via MCP."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], solver=ImmediateSolver())
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            path = tmp_path / CAPTURE_FILE
+            path.mkdir()
+            invalid = (await _call(client, token, _TOOL))["structuredContent"]
+            assert invalid["status"] == "unavailable"
+            path.rmdir()
+            problem = snapshot().problem
+            (tmp_path / CAPTURE_ARM).touch()
+            LocalSolveCapture(tmp_path).store(
+                (problem, SolveOptions(120), 125),
+                SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None),
+            )
+            result = (await _call(client, token, _TOOL))["structuredContent"]
+            assert result["status"] == "available"
+            assert result["base"] is None
+            assert result["local_replay"]["primary_command"] == _COMMAND
+            assert result["local_replay"]["base_command"] is None
 
     asyncio.run(scenario())
 
