@@ -24,18 +24,8 @@ def battery_soc_projection(plan):
 
 
 def _project_intervals(intervals, flows, capacities):
-    """Use the final stored energy of each control group, including shortened first intervals."""
-    samples = []
-    previous_group = None
-    for interval, flow in zip(intervals, flows, strict=True):
-        end = datetime.fromisoformat(interval["start"]) + timedelta(hours=interval["duration_h"])
-        group = interval.get("control_group")
-        sample = (end.isoformat(), flow["batteries"])
-        if samples and group is not None and group == previous_group:
-            samples[-1] = sample
-        else:
-            samples.append(sample)
-        previous_group = group
+    """Project the final stored energy of each control group."""
+    samples = _control_samples(intervals, flows)
     if not 1 <= len(samples) <= MAX_BATTERY_SOC_POINTS:
         return None
 
@@ -47,6 +37,22 @@ def _project_intervals(intervals, flows, capacities):
         for device, stored in row.items():
             values[device].append(_percent(stored, capacities[device]))
     return {"ends": [end for end, _ in samples], "percent": values}
+
+
+def _control_samples(intervals, flows):
+    """Keep the final flow and timestamp for each control group."""
+    samples = []
+    previous_group = None
+    for interval, flow in zip(intervals, flows, strict=True):
+        end = datetime.fromisoformat(interval["start"]) + timedelta(hours=interval["duration_h"])
+        group = interval.get("control_group")
+        sample = (end.isoformat(), flow["batteries"])
+        if samples and group is not None and group == previous_group:
+            samples[-1] = sample
+        else:
+            samples.append(sample)
+        previous_group = group
+    return samples
 
 
 def _percent(stored, capacity):
