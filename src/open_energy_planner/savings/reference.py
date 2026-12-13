@@ -181,11 +181,11 @@ def _local_charge(unit, converter, surplus, terminal_limit):
         return 0, 0
     current_dc = converter.dc_energy(converter.ac)
     target_dc = converter.dc_energy(max(0, converter.ac - surplus))
-    extra = min(terminal_limit, (current_dc - target_dc) * unit.dc_efficiency)
-    dc_used = extra / unit.dc_efficiency
+    remaining_dc = max(target_dc, current_dc - terminal_limit / unit.dc_efficiency)
+    dc_used = current_dc - remaining_dc
     converter.dc = max(0, converter.dc - dc_used)
-    reduced_ac = converter.ac_output(max(0, current_dc - dc_used))
-    return extra, max(0, converter.ac - reduced_ac)
+    reduced_ac = converter.ac_output(remaining_dc)
+    return dc_used * unit.dc_efficiency, max(0, converter.ac - reduced_ac)
 
 
 def _bus_charge(unit, converter, surplus, terminal_limit):

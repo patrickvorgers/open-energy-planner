@@ -226,6 +226,28 @@ def test_reference_charges_from_both_converters_then_replays_stored_energy(
     )
 
 
+def test_reference_charges_from_ac_after_consuming_all_local_dc():
+    """The battery receives 77% of .007 kWh local DC and 1 kWh from the other inverter."""
+    single = problem(pv_kwh=0.007, load_kwh=0)
+    interval = replace(
+        single.intervals[0], pv_kwh=1.007, pv_sources=(("roof", 0.007), ("annex", 1))
+    )
+    physics = replace(
+        single,
+        intervals=(interval,),
+        inverters=(
+            *single.inverters,
+            replace(single.inverters[0], inverter_id="annex-inv", hybrid=False),
+        ),
+        batteries=(replace(single.batteries[0], dc_efficiency=0.77),),
+        pv_sources=(*single.pv_sources, PVUnit("annex", "annex-inv", False)),
+    )
+    plan = plan_document(physics)
+    flow = scenarios(plan, comparison(plan))["self_consumption"]["chart"]["expected_flows"][0]
+    assert flow["grid_export"] == pytest.approx(0)
+    assert flow["batteries"][0]["charge_kwh"] == pytest.approx(0.77539)
+
+
 @pytest.mark.parametrize(
     "different_outcome",
     [
