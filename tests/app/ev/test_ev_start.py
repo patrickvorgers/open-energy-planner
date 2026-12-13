@@ -29,8 +29,8 @@ def test_on_off_helper_uses_one_budget_and_continues_if_no_start(monkeypatch):
     inputs = problem((work(),), prices=(0.5, 0.1) * 4, hours=0.25)
     seen = []
 
-    def reject(native, controls, chosen, expression, target, deadline):
-        seen.append((target, deadline - perf_counter()))
+    def reject(native, fixes, goal, deadline):
+        seen.append((goal[1], deadline - perf_counter()))
 
     monkeypatch.setattr(ev_start, "_checked_start", reject)
     plan = solve(inputs)
@@ -49,7 +49,7 @@ def test_shorter_shared_deadline_bounds_the_start(monkeypatch):
     inputs = problem((work(),), prices=(0.5, 0.1) * 4, hours=0.25)
     seen = []
 
-    def reject(native, controls, chosen, expression, target, deadline):
+    def reject(native, fixes, goal, deadline):
         seen.append(deadline - perf_counter())
 
     monkeypatch.setattr(ev_start, "_checked_start", reject)

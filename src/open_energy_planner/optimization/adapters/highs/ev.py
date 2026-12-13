@@ -264,7 +264,7 @@ def prioritize_service(model, problem, deadline, *, retain=None):
     try:
         for expression, maximum_service in _departure_priorities(model.context, problem.ev_work):
             candidate = offer_ev_start(
-                model.context, problem, expression, maximum_service, deadline
+                model.context, problem, (expression, maximum_service), deadline
             )
             seed_options = {"candidate": candidate} if candidate is not None else {}
             issue = _lock_ev_priority(

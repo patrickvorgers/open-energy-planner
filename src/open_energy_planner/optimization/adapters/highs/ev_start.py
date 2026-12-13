@@ -20,8 +20,9 @@ _QUARTER_HOURS = FINE_INTERVAL_MINUTES / MINUTES_PER_HOUR
 _LOGGER = logging.getLogger(__name__)
 
 
-def offer_ev_start(context, problem, expression, target, deadline):
+def offer_ev_start(context, problem, goal, deadline):
     """Try a bounded start for a single on/off car and preserve the other EV paths."""
+    expression, target = goal
     if len(problem.ev_work) != 1 or problem.ev_work[0].control != "on_off":
         return ev_target_seed(context, expression, target, deadline)
     started = perf_counter()
@@ -33,7 +34,8 @@ def offer_ev_start(context, problem, expression, target, deadline):
     chosen = _choose_controls(problem, work, controls, target)
     candidate = None
     if chosen is not None and perf_counter() < end:
-        candidate = _checked_start(context.native, controls, chosen, expression, target, end)
+        fixes = _control_bounds(controls, chosen)
+        candidate = _checked_start(context.native, fixes, goal, end)
     if candidate is None:
         candidate = ev_target_seed(context, expression, target, end)
     _LOGGER.debug(
@@ -95,42 +97,56 @@ def _matching_pulse(quarters, work, remainder):
     return None
 
 
-def _checked_start(native, controls, chosen, expression, target, deadline):
+def _control_bounds(controls, chosen):
+    """Translate the proposed full windows and pulse into bounds on the auxiliary copy."""
+    bounds = {}
+    for _, on, _, _, tails in controls:
+        indices = [int(on), *(int(tail[2]) for tail in tails)]
+        bounds.update({index: int(index in chosen) for index in indices})
+    return bounds
+
+
+def _checked_start(native, fixes, goal, deadline):
     """Return a full column vector only if it meets the target and original priority locks."""
-    auxiliary = _fixed_model(native, controls, chosen)
+    auxiliary = _fixed_model(native, fixes)
     if auxiliary is None:
         return None
+    solution = _find_candidate(native, auxiliary, deadline)
+    if solution is None or perf_counter() > deadline:
+        return None
+    expression, target = goal
+    if (
+        satisfies_locked_model(native, solution)
+        and expression.evaluate(solution.col_value) >= target - EV_ENERGY_TOLERANCE_KWH
+        and perf_counter() <= deadline
+    ):
+        return list(solution.col_value)
+    return None
+
+
+def _find_candidate(native, auxiliary, deadline):
+    """Accept an integral relaxation or complete discrete choices with the remaining time."""
     auxiliary.setOptionValue("solve_relaxation", True)
     if not _run_with_budget(auxiliary, min(_RELAXATION_SECONDS, deadline - perf_counter())):
         return None
     solution = auxiliary.getSolution()
     if not solution.value_valid:
         return None
-    if not satisfies_locked_model(native, solution):
-        solution = _complete_integer_start(auxiliary, solution, deadline)
-    if (
-        perf_counter() <= deadline
-        and solution is not None
-        and satisfies_locked_model(native, solution)
-        and expression.evaluate(solution.col_value) >= target - EV_ENERGY_TOLERANCE_KWH
-    ):
-        return list(solution.col_value)
-    return None
+    if satisfies_locked_model(native, solution):
+        return solution
+    return _complete_integer_start(auxiliary, solution, deadline)
 
 
-def _fixed_model(native, controls, chosen):
+def _fixed_model(native, fixes):
     """Fix proposed car controls only in the copied model."""
     auxiliary = _copy_model(native)
     if auxiliary is None:
         return None
     for option in ("primal_feasibility_tolerance", "mip_feasibility_tolerance"):
         auxiliary.setOptionValue(option, native.getOptionValue(option)[1])
-    for _, on, _, _, tails in controls:
-        for column in (on, *(tail[2] for tail in tails)):
-            index = int(column)
-            value = int(index in chosen)
-            if auxiliary.changeColBounds(index, value, value) != highspy.HighsStatus.kOk:
-                return None
+    for column, value in fixes.items():
+        if auxiliary.changeColBounds(column, value, value) != highspy.HighsStatus.kOk:
+            return None
     auxiliary.setObjective(highspy.highs_linear_expression())
     return auxiliary
 
