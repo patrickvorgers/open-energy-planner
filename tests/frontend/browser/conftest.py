@@ -324,7 +324,9 @@ def _seed_browser_battery(directory, scenario):
         energy_entity=None if legacy else "sensor.battery_00_energy_entity",
         charge_energy_entity=None if legacy else "sensor.battery_00_charge_energy_entity",
         calibration_enabled=not legacy,
-        charge_soc_limits=(SocPowerLimit(90, 1000),) if legacy else (),
+        charge_soc_limits=(SocPowerLimit(90.01, 1500), SocPowerLimit(90.04, 1000))
+        if legacy
+        else (),
     )
     settings = Installation("sensor.grid", 4000, 4000, (SolarInverter("inv", 4000, 1),), (battery,))
     with closing(SqlPlanRepository(Path(directory))) as repository:

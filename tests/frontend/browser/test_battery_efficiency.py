@@ -92,12 +92,17 @@ def test_manual_battery_efficiencies_retained(app_page):
 def test_legacy_battery_summary_shows_saved_limits(app_page):
     """Match saved settings by device identity when the Energy meter was never saved."""
     page, url = app_page
-    assert read_settings(page, url)["installation"]["batteries"][0].get("energy_entity") is None
+    battery = read_settings(page, url)["installation"]["batteries"][0]
+    assert battery.get("energy_entity") is None
+    assert [point["soc_percent"] for point in battery["charge_soc_limits"]] == [90.01, 90.04]
     _discovered_installation_devices(page, url, "battery", 1)
     connect(page)
     installation_area(page, 2)
     limits = page.get_by_role("table", name="Power limits by state of charge")
     expect(limits.get_by_role("row").nth(2).get_by_role("cell")).to_have_text(
+        ["Near 90.0%", "1.50", "4.00"]
+    )
+    expect(limits.get_by_role("row").nth(3).get_by_role("cell")).to_have_text(
         ["90.0–100.0%", "1.00", "4.00"]
     )
     page.get_by_role("tab", name="Inverter", exact=True).click()

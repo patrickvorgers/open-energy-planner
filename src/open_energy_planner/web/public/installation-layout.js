@@ -117,13 +117,20 @@ function savedInverterCurves(inverter, bidirectional) {
     return tables;
 }
 
+/** Keep a sub-display-precision band visible without presenting a zero-width range. */
+function savedSocRange(lower, upper) {
+    const start = percentage(lower, false);
+    const end = percentage(upper, false);
+    return start === end ? "Near " + end + "%" : start + "–" + end + "%";
+}
+
 /** Show both terminal power caps for each saved state-of-charge range. */
 function appendSavedSocLimits(panel, battery) {
     if (!battery?.charge_soc_limits?.length && !battery?.discharge_soc_limits?.length) return;
     const tables = document.createElement("div");
     tables.className = "inverter-summary-curves battery-summary-limits";
     const rows = batterySocBands(battery).map(({lower, upper, powers}) => [
-        percentage(lower, false) + "–" + percentage(upper),
+        savedSocRange(lower, upper),
         configuredRate((powers[0] ?? battery.charge_limit_w) / 1000),
         configuredRate((powers[1] ?? battery.discharge_limit_w) / 1000),
     ]);
