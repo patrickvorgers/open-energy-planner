@@ -302,10 +302,13 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     cap.fill("2.007")
     _add_soc_boundary(soc, "95")
     expect(soc.get_by_label("Max. charge (kW), row 4", exact=True)).to_have_value("2.007")
+    expect(soc.locator(".installation-stage-error")).to_be_hidden()
     soc.get_by_role("button", name="Remove SoC boundary 95%", exact=True).click()
     expect(soc.locator(".installation-stage-error")).to_be_hidden()
     cap.fill("2.0069")
-    soc.get_by_label("Upper SoC (%), row 1", exact=True).fill("81")
+    # Both discharge caps display as 2.001 kW once explicitly entered.
+    soc.get_by_label("Max. discharge (kW), row 2", exact=True).fill("2.001")
+    soc.get_by_role("button", name="Remove SoC boundary 80%", exact=True).click()
     soc.get_by_role("button", name="Done", exact=True).click()
     save.click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -315,7 +318,7 @@ def test_power_editors_snap_to_exact_saved_watt_limits(app_page):
     assert inverter["charge_stages"][0]["power_w"] == inverter["ac_limit_w"] == 1001
     assert battery["charge_soc_limits"][0]["power_w"] == pytest.approx(2006.9)
     assert battery["charge_limit_w"] == 2007
-    assert battery["discharge_soc_limits"] == [{**saved_cap, "soc_percent": 81}]
+    assert battery["discharge_soc_limits"] == [{**saved_cap, "soc_percent": 90}]
 
 
 def _capture_battery_editor(page, group):
