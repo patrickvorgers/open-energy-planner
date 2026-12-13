@@ -131,14 +131,20 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
         blocks.nth(1).bounding_box()["x"]
         > first.bounding_box()["x"] + first.bounding_box()["width"]
     )
-    geometry = chart.evaluate("""canvas => {
-        const chart = Chart.getChart(canvas), rect = canvas.getBoundingClientRect();
+    full = page.wait_for_function("""() => {
+        const canvas = document.querySelector("#plan-chart");
+        const chart = Chart.getChart(canvas);
+        const block = document.querySelector(".grid-mode-block");
+        const plot = canvas.getBoundingClientRect();
+        const interval = block.getBoundingClientRect();
         const {x} = chart.scales;
-        return [rect.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 6)),
-            rect.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 9)), rect.y + chart.chartArea.bottom];
-    }""")
-    full = first.bounding_box()
-    assert [full["x"], full["x"] + full["width"], full["y"]] == pytest.approx(geometry, abs=1)
+        const left = plot.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 6));
+        const right = plot.x + x.getPixelForValue(Date.UTC(2026, 10, 4, 9));
+        const bottom = plot.y + chart.chartArea.bottom;
+        const aligned = Math.abs(interval.left - left) <= 1
+            && Math.abs(interval.right - right) <= 1 && Math.abs(interval.top - bottom) <= 1;
+        return aligned ? {width: interval.width} : null;
+    }""").json_value()
 
     page.clock.set_fixed_time(START.replace(hour=1, minute=30))
     page.get_by_role("button", name="Next 6 hours", exact=True).click()
