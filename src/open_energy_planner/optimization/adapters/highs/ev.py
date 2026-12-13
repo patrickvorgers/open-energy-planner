@@ -15,7 +15,7 @@ from open_energy_planner.appliances.ev.model import (
 )
 from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
 
-from .priority_seed import ev_target_seed
+from .ev_start import offer_ev_start
 from .recovery import set_time_budget
 
 
@@ -115,6 +115,7 @@ def declare(context, problem):
             )
             continue
         controls = _declare_windows(context, work, problem.intervals)
+        binding.ports["controls"] = tuple(controls)
         ac_rows, stored_rows, power_rows, on_rows = [], [], [], []
         for step in problem.intervals:
             ac, stored, power, on = _interval_ports(step, work, controls)
@@ -262,7 +263,9 @@ def prioritize_service(model, problem, deadline, *, retain=None):
         raise ValueError("EV service objective target is unavailable")
     try:
         for expression, maximum_service in _departure_priorities(model.context, problem.ev_work):
-            candidate = ev_target_seed(model.context, expression, maximum_service, deadline)
+            candidate = offer_ev_start(
+                model.context, problem, expression, maximum_service, deadline
+            )
             seed_options = {"candidate": candidate} if candidate is not None else {}
             issue = _lock_ev_priority(
                 native, expression, maximum_service, deadline, retain=retain, **seed_options
