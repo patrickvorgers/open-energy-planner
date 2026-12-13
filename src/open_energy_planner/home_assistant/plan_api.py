@@ -88,8 +88,9 @@ def _render_plan_response(instance_id, current, context):
     plan = execution_document(current)
     response = {"instance_id": instance_id, "plan": plan, **context}
     encoded = json.dumps(response)
-    if len(encoded) > MAX_HA_PLAN_RESPONSE_BYTES and plan.pop("battery_soc", None):
-        return json.dumps(response)
+    for field in ("grid_power", "battery_soc"):
+        if plan is not None and len(encoded) > MAX_HA_PLAN_RESPONSE_BYTES and plan.pop(field, None):
+            encoded = json.dumps(response)
     return encoded
 
 

@@ -1233,7 +1233,7 @@ def test_actual_config_flow_loads_virtual_devices_and_entities():
         async with running_chain() as (hass, entry, _url, _root):
             assert find(hass, "battery_power_target").state == "-1000"
             assert find(hass, "battery_control_mode").state == "fixed_power"
-            assert find(hass, "grid_power_target").state == "unknown"
+            assert find(hass, "grid_power_target").state == "1000"
             assert find(hass, "open_energy_planner_status").state == "active"
             assert entry.runtime_data.schedule.plan is not None
 

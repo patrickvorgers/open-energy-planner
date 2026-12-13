@@ -262,6 +262,16 @@ class SolarInverter:
             interpolate_power(self.conversion_points(charging=charging), ac_kwh / factor) * factor
         )
 
+    def ac_input(self, dc_kwh, interval_hours):
+        """Return the AC input required for the requested DC charge energy."""
+        if not self.charge_stages:
+            return dc_kwh / self.efficiency
+        factor = interval_hours / 1000
+        return (
+            interpolate_power(self.conversion_points(charging=True), dc_kwh / factor, reverse=True)
+            * factor
+        )
+
     def ac_output(self, dc_kwh, interval_hours):
         """Convert DC bus energy to AC output capped at the inverter rating."""
         factor = interval_hours / 1000

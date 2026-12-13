@@ -106,7 +106,7 @@ class PlannerSensor(PlannerEntity, SensorEntity):
         if self.key == "mode":
             return command.grid_control_mode
         if self.key == "target":
-            return 0 if command.grid_control_mode == "zero_grid" else None
+            return 0 if command.grid_control_mode == "zero_grid" else projection.grid_power_w
         return None
 
     @property

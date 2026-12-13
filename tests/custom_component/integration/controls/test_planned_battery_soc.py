@@ -80,3 +80,45 @@ def test_planned_soc_advances_independently_of_commands():
             assert hass.states.get(entity).state == "unavailable"
 
     asyncio.run(scenario())
+
+
+def test_expected_grid_power_advances_without_a_new_command():
+    """The Grid entity shows positive import, negative export and zero during zero-grid control."""
+
+    async def scenario():
+        """Advance the actual HA entity across independently timed forecast and command boundaries."""
+        async with running_chain() as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            now = dt_util.utcnow()
+            plan = command_plan(now, powers=(0, None), seconds=60)
+            plan["grid_power"] = {
+                "ends": [
+                    (now + timedelta(seconds=seconds)).isoformat() for seconds in (30, 60, 120)
+                ],
+                "watts": [300, -150, -5],
+            }
+            coordinator.schedule.accept(plan, now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+            entity_id = find(hass, "grid_power_target").entity_id
+            assert hass.states.get(entity_id).state == "300"
+            assert hass.states.get(entity_id).attributes["applicable"] is False
+            events = []
+            hass.bus.async_listen(f"{DOMAIN}_command", events.append)
+
+            coordinator.refresh(now + timedelta(seconds=30))
+            await hass.async_block_till_done()
+            assert hass.states.get(entity_id).state == "-150"
+            assert not events
+
+            coordinator.refresh(now + timedelta(seconds=60))
+            await hass.async_block_till_done()
+            assert hass.states.get(entity_id).state == "0"
+            assert hass.states.get(entity_id).attributes["applicable"] is True
+            assert len(events) == 1
+
+            coordinator.refresh(now + timedelta(seconds=120))
+            await hass.async_block_till_done()
+            assert hass.states.get(entity_id).state == "unavailable"
+
+    asyncio.run(scenario())

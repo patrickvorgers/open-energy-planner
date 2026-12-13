@@ -76,14 +76,15 @@ check measured net power.
 
 **Power target**
 
-`0 W` in `zero_grid` mode. `unknown` with `applicable: false` in `inactive` mode. Arbitrary nonzero grid targets are not supported. **Use:** Supply the AC grid-boundary setpoint to a controller when applicable. It is not measured grid power.
+`0 W` when the plan requests zero on the meter. Otherwise it shows the expected average AC grid exchange for the current interval. Positive means import (for example `300 W`) and negative means export (for example `-300 W`). `unknown` means the active plan has no usable forecast for that interval. **Use:** Read the expected exchange here and read your meter for the measured exchange.
 
 
 **Power target** attributes are `applicable`, `mode` and `measurement_side`.
 `mode` is `follow_grid_target` when the grid goal is active, otherwise
 `fixed_power`. `measurement_side: grid_ac` identifies the AC grid boundary.
-Without a usable command, `applicable` is false and the command sensors are
-unavailable.
+`applicable` is true only when the `0 W` goal is active. Automations should use
+**Zero on the meter requested** or **Control mode** to decide when to regulate.
+Without a usable command, the sensor is `unavailable`.
 
 There is one Grid device for the installation. Each participating battery follows
 the same grid target. See [zero-grid examples](#zero-grid-examples) for how to use

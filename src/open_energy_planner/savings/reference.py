@@ -24,6 +24,14 @@ class _Converter:
         """Return the shared AC rating over this interval, in kWh."""
         return self.inverter.ac_limit_w * self.duration_h / WATTS_PER_KW
 
+    def dc_energy(self, ac_energy, *, charging=False):
+        """Read the DC energy at a total AC operating point for this interval."""
+        return self.inverter.dc_energy(ac_energy, self.duration_h, charging=charging)
+
+    def ac_output(self, dc_energy):
+        """Convert total DC supply to the inverter's rated AC output."""
+        return self.inverter.ac_output(dc_energy, self.duration_h)
+
 
 class _ChargeSpace(NamedTuple):
     """Keep terminal stock room, charge rating and already allocated charge together."""
@@ -87,7 +95,7 @@ def _dispatch_battery(unit, converter, old, surplus):
     # Local clipping never reached the AC bus. Storing it sacrifices no load supply.
     inverter = converter.inverter
     clipped = (
-        max(0, converter.dc - max(0, converter.ac) / inverter.efficiency) if inverter.hybrid else 0
+        max(0, converter.dc - converter.dc_energy(max(0, converter.ac))) if inverter.hybrid else 0
     )
     direct = min(room, charge_limit, clipped * unit.dc_efficiency)
     converter.dc -= direct / unit.dc_efficiency
@@ -127,8 +135,7 @@ def _initial_solar_supply(problem, step):
             for source in problem.pv_sources
             if source.inverter_id == inverter.inverter_id
         )
-        limit = inverter.ac_limit_w * step.duration_h / WATTS_PER_KW
-        initial_ac = min(available * inverter.efficiency, limit)
+        initial_ac = inverter.ac_output(available, step.duration_h)
         converters[inverter.inverter_id] = _Converter(
             inverter, step.duration_h, available, initial_ac
         )
@@ -138,32 +145,22 @@ def _initial_solar_supply(problem, step):
 def _discharge_deficit(unit, converter, stored, surplus):
     """Cover the remaining household deficit within battery and converter limits."""
     battery = unit.battery
-    conversion = unit.dc_efficiency * converter.inverter.efficiency
-    headroom = max(0, converter.ac_limit - converter.ac)
+    current_dc = converter.dc_energy(converter.ac)
+    target_ac = min(converter.ac_limit, converter.ac - surplus)
+    dc_headroom = max(0, converter.dc_energy(target_ac) - current_dc)
     discharge = min(
         max(0, stored - battery.minimum_kwh) * battery.discharge_efficiency,
         battery.discharge_limit_w * converter.duration_h / WATTS_PER_KW,
-        min(-surplus, headroom) / conversion,
+        dc_headroom / unit.dc_efficiency,
     )
-    return discharge, discharge * conversion
+    supplied_ac = converter.ac_output(current_dc + discharge * unit.dc_efficiency)
+    return discharge, max(0, supplied_ac - converter.ac)
 
 
 def _charge_surplus(unit, converter, surplus, allowance):
     """Charge from local DC first, then through remaining shared AC capacity."""
     room, charge_limit, charge = allowance
-    inverter = converter.inverter
-    conversion = unit.dc_efficiency * inverter.efficiency
-    if inverter.hybrid and converter.dc > 0:
-        extra = min(
-            room,
-            charge_limit,
-            surplus * unit.dc_efficiency / inverter.efficiency,
-            converter.ac * unit.dc_efficiency / inverter.efficiency,
-        )
-        reduction = extra / unit.dc_efficiency * inverter.efficiency
-        converter.dc -= extra / unit.dc_efficiency
-    else:
-        extra, reduction = _bus_charge(converter, surplus, conversion, (room, charge_limit))
+    extra, reduction = _local_charge(unit, converter, surplus, min(room, charge_limit))
     converter.ac -= reduction
     charge += extra
     surplus -= reduction
@@ -171,19 +168,37 @@ def _charge_surplus(unit, converter, surplus, allowance):
     charge_limit -= extra
     # Remaining surplus from another inverter can use the same AC rating.
     if min(surplus, room, charge_limit) > 0 and converter.ac <= 0:
-        extra, reduction = _bus_charge(converter, surplus, conversion, (room, charge_limit))
+        extra, reduction = _bus_charge(unit, converter, surplus, min(room, charge_limit))
         charge += extra
         converter.ac -= reduction
         surplus -= reduction
     return charge, surplus
 
 
-def _bus_charge(converter, surplus, conversion, bounds):
-    """Translate the remaining AC headroom to a terminal charge and associated AC use."""
-    room, charge_limit = bounds
-    headroom = max(0, converter.ac_limit - abs(converter.ac))
-    extra = min(room, charge_limit, min(surplus, headroom) * conversion)
-    return extra, extra / conversion
+def _local_charge(unit, converter, surplus, terminal_limit):
+    """Divert local PV by moving between two points on the DC-to-AC curve."""
+    if not converter.inverter.hybrid or converter.ac <= 0 or converter.dc <= 0:
+        return 0, 0
+    current_dc = converter.dc_energy(converter.ac)
+    target_dc = converter.dc_energy(max(0, converter.ac - surplus))
+    remaining_dc = max(target_dc, current_dc - terminal_limit / unit.dc_efficiency)
+    dc_used = current_dc - remaining_dc
+    converter.dc = max(0, converter.dc - dc_used)
+    reduced_ac = converter.ac_output(remaining_dc)
+    return dc_used * unit.dc_efficiency, max(0, converter.ac - reduced_ac)
+
+
+def _bus_charge(unit, converter, surplus, terminal_limit):
+    """Charge from AC surplus along the cumulative AC-to-DC curve."""
+    current_ac = -converter.ac
+    target_ac = min(converter.ac_limit, current_ac + surplus)
+    current_dc = converter.dc_energy(current_ac, charging=True)
+    target_dc = converter.dc_energy(target_ac, charging=True)
+    extra = min(terminal_limit, max(0, target_dc - current_dc) * unit.dc_efficiency)
+    required_ac = converter.inverter.ac_input(
+        current_dc + extra / unit.dc_efficiency, converter.duration_h
+    )
+    return extra, min(max(0, required_ac - current_ac), surplus)
 
 
 def _solar_production(problem, step, converters, flows):
@@ -219,8 +234,8 @@ def _used_solar_fraction(problem, converter, available_solar, flows):
         if unit.inverter_id == key
     )
     solar_production = (
-        max(0, converter.ac) / inverter.efficiency
-        - max(0, -converter.ac) * inverter.efficiency
+        converter.dc_energy(max(0, converter.ac))
+        - converter.dc_energy(max(0, -converter.ac), charging=True)
         + terminal_use
     )
     # Proportional clipping describes simulated production, not measured source provenance.

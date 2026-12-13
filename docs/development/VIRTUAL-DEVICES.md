@@ -11,7 +11,7 @@ consumer forecasts, cycle tasks, boilers and EVs, see the
 | Open Energy Planner | Enabled switch | Desired EMS enablement. Pause remains explicit until switched on. |
 | Open Energy Planner | Status sensor | Actual operational state. Separate from enable intent. |
 | Grid | Control mode | `inactive` or `zero_grid`, selected by the app. |
-| Grid | Power target | Active zero-grid means numeric `0 W`. Inactive means `unknown`, `applicable: false`. Arbitrary targets are unsupported. |
+| Grid | Power target | Active zero-grid means `0 W`. Otherwise the sensor shows forecast net AC watts for the current interval, positive for import and negative for export. `applicable` is true only for the zero-grid command. |
 | Each battery | Control mode | `fixed_power` or `follow_grid_target`. Enum options appear in HA. |
 | Each battery | Power target | Signed whole DC watts in fixed mode: positive discharge, negative charge, zero real idle. Following means `unknown`, `applicable: false`. The entity stays enabled. |
 | Controllable solar source | Enabled target | Read-only `on`/`off` enum, only when on/off permission is configured. Fixed production has no command entity. |
