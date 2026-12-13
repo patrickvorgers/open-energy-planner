@@ -122,7 +122,7 @@ const help = {
     learning_start:
         "Optional. Choose a date after replacing panels, changing the meter or another fundamental installation change. Uses midnight in Home Assistant time. Older history is kept but does not train or validate this source.",
     curtailment_entity_id:
-        "Optional. Use a Home Assistant binary sensor that reports actual curtailment. OEP excludes curtailed periods from forecast training and accuracy checks.",
+        "Optional. Select a Home Assistant sensor that reports whether this solar group was switched off. The sensor is on when the group is switched off and off when it is allowed to produce.",
     soc_entity:
         "Battery state of charge in percent. Managed read-only in Home Assistant Energy.",
     power_entity:
@@ -523,11 +523,11 @@ function addSolar(old = {}) {
         old.can_curtail,
         { type: "checkbox" },
     );
+    field(inverterSettings, "Solar on/off feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
     const learningStart = field(node, "Learning data from", "learning_start", old.learning_start ? localDate(old.learning_start) : "", {type: "date"});
     learningStart.closest("label").className = "solar-learning-start";
     learningStart.max = localDate();
     learningStart.addEventListener("input", () => { learningStart.max = localDate(); });
-    field(inverterSettings, "Curtailment feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
 }
 /** Use a meter's own name underneath the Energy Dashboard battery display name. */
 function batteryMeterLabel(entity, metadata = config.catalogue?.data?.entities?.find(item => item.entity_id === entity)) {
@@ -804,6 +804,7 @@ function addBattery(old = {}) {
             (i) => i.inverter_id === old.inverter_id,
         ) || {};
     const node = row("battery-rows", batteryRows, "Battery", old);
+    node.dataset.batteryId = old.device_id;
     node.dataset.standaloneInverter = standaloneBatteryInverter(old, own);
     addBatteryReadings(node, old);
     const limits = addBatteryPowerControls(node, old);

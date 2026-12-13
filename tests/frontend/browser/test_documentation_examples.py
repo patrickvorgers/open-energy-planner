@@ -222,8 +222,11 @@ def _fill_documented_inverter_curve(page, source):
             zip(("0.35", "1", "2"), percentages, strict=True), 1
         ):
             panel.get_by_role("button", name="Add power point", exact=True).click()
-            panel.get_by_label(f"{power_label}, row {index}", exact=True).fill(power)
+            ac_power = panel.get_by_label(f"{power_label}, row {index}", exact=True)
+            ac_power.fill(power)
+            ac_power.blur()
             panel.get_by_label(f"Efficiency (%), row {index}", exact=True).fill(percent)
+        expect(panel.locator("input:invalid")).to_have_count(0)
     dialog.get_by_role("button", name="Done", exact=True).click()
 
 
@@ -691,10 +694,10 @@ def _capture_installation_inverter(page, area):
     page.get_by_role("tab", name="Inverter", exact=True).click()
     panel = page.get_by_role("tabpanel", name="Inverter", exact=True)
     charge = panel.get_by_role("table", name="AC → DC", exact=True)
-    expect(charge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "82.00"])
+    expect(charge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "82"])
     discharge = panel.get_by_role("table", name="DC → AC", exact=True)
     expect(discharge.get_by_role("row")).to_have_count(5)
-    expect(discharge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "78.00"])
+    expect(discharge.get_by_role("row").nth(1).get_by_role("cell")).to_have_text(["0.35", "78"])
     expect(panel.get_by_text("Hybrid", exact=True)).to_be_visible()
     if area == "solar":
         expect(
