@@ -25,7 +25,8 @@ endpoints in `ends` and signed whole AC watts in `watts`. Import is positive
 and export is negative. The app divides the net validated energy by each
 original interval's duration, even when consecutive equipment commands are
 compacted. The integration updates the forecast on its own boundaries without
-emitting a new command event. The separate `zero_grid` mode always shows 0 W.
+emitting a new command event or shortening an equipment command deadline.
+The separate `zero_grid` mode always shows 0 W.
 Missing or over-budget data leaves the inactive-mode forecast unknown and does
 not affect command validation or plan acceptance.
 

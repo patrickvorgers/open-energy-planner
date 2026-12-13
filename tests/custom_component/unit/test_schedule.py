@@ -337,12 +337,16 @@ def test_grid_forecast_advances_inside_one_command():
         "watts": [300, -150],
     }
     schedule = Schedule()
-    assert schedule.next_boundary(NOW) is None
+    assert schedule.next_refresh_boundary(NOW) is None
     with pytest.raises(ValueError, match="Unsupported plan schema"):
         schedule.accept({**plan, "schema": 0}, NOW)
     assert schedule.accept(plan, NOW)
-    assert schedule.next_boundary(NOW) == midpoint
+    # The thermal buffer uses the command deadline, not the intervening grid forecast boundary.
+    assert schedule.next_boundary(NOW) == NOW + timedelta(seconds=60)
+    assert schedule.next_refresh_boundary(NOW) == midpoint
     prior, subsequent = schedule.project(NOW), schedule.project(midpoint)
     assert (prior.grid_power_w, subsequent.grid_power_w) == (300, -150)
     assert prior == subsequent
-    assert schedule.project(NOW + timedelta(seconds=60)).grid_power_w is None
+    expired = NOW + timedelta(seconds=60)
+    assert schedule.project(expired).grid_power_w is None
+    assert schedule.next_refresh_boundary(expired) == schedule.next_boundary(expired)

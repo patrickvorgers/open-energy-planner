@@ -1241,8 +1241,10 @@ def test_buffer_cop_capture_skips_unavailable_invalid_and_stale_sensors(tmp_path
 def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tmp_path):
     """Expose the current mode only while the matching plan and local sensor allow it."""
     from custom_components.open_energy_planner.coordinator import PlanCoordinator
+    from custom_components.open_energy_planner.protocol import Schedule
     from custom_components.open_energy_planner.thermal import next_buffer_boundary
     from custom_components.open_energy_planner.thermal_controls import BufferTarget
+    from tests.ha_contract.support.commands import command_plan
 
     async def scenario():
         """Use actual HA state transitions without an attached valve or heat pump."""
@@ -1283,7 +1285,16 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             data.schedule.project = lambda instant: SimpleNamespace(
                 command=SimpleNamespace(devices=[target]) if instant < boundary else None
             )
-            data.schedule.next_boundary = lambda _instant: boundary
+            forecast_boundary = now + timedelta(minutes=1)
+            plan = command_plan(now, powers=(0,), seconds=600)
+            plan["grid_power"] = {
+                "ends": [forecast_boundary.isoformat(), boundary.isoformat()],
+                "watts": [300, -150],
+            }
+            timing = Schedule()
+            timing.accept(plan, now)
+            data.schedule.next_boundary = timing.next_boundary
+            assert timing.next_refresh_boundary(now) == forecast_boundary
             hass.states.async_set(
                 "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
             )
@@ -1339,6 +1350,7 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
             target.buffer_mode = "direct_heating"
             assert mode.native_value == "direct_heating"
             assert power.available and power.native_value == 0
+            assert expiry.native_value == boundary
             assert not delivery.available
             assert command(data, "room") is False
             target.power_w = 1000

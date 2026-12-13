@@ -974,7 +974,16 @@ class Schedule:
         ]
         values.extend(step_item.end for step_item in self.plan.steps)
         values.extend(step_item.start for step_item in self.plan.steps)
-        for forecast in (self.plan.battery_soc, self.plan.grid_power):
-            if forecast and (index := bisect_right(forecast.ends, now)) < len(forecast.ends):
-                values.append(forecast.ends[index])
+        forecast = self.plan.battery_soc
+        if forecast and (index := bisect_right(forecast.ends, now)) < len(forecast.ends):
+            values.append(forecast.ends[index])
         return min((value_item for value_item in values if value_item > now), default=None)
+
+    def next_refresh_boundary(self, now):
+        """Refresh grid display samples without changing equipment command deadlines."""
+        boundary = self.next_boundary(now)
+        forecast = self.plan.grid_power if boundary is not None else None
+        if forecast is None:
+            return boundary
+        index = bisect_right(forecast.ends, now)
+        return min(boundary, forecast.ends[index]) if index < len(forecast.ends) else boundary

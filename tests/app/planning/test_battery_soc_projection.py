@@ -72,10 +72,10 @@ def test_optional_forecast_yields_to_command_response_budget(monkeypatch):
 def test_execution_grid_prediction_uses_each_original_interval_and_sign(monkeypatch):
     """Five minutes with .025 kWh import is 300 W. Ten minutes with .025 kWh export is -150 W."""
     plan = _original_battery_plan()
-    for flow, (imported, exported) in zip(
+    for interval_flow, (imported, exported) in zip(
         plan["expected_flows"], ((0.025, 0), (0, 0.025), (0, 0)), strict=True
     ):
-        flow.update(grid_import=imported, grid_export=exported)
+        interval_flow.update(grid_import=imported, grid_export=exported)
     packet = execution_document(plan)
     assert packet["grid_power"] == {
         "ends": [
