@@ -38,6 +38,63 @@ def test_exact_boundaries_and_distinct_zero_unknown():
     assert schedule_item.project(NOW + timedelta(seconds=90)).status == "expired"
 
 
+@pytest.mark.parametrize(
+    "bad_percent", (None, [0, 40], [0, False, 40], [0, 101, 40], [0, float("nan"), 40])
+)
+def test_invalid_battery_soc_does_not_discard_valid_commands(bad_percent):
+    """A missing or invalid forecast cannot cause accepted equipment commands to be withdrawn."""
+    plan = command_plan(NOW)
+    if bad_percent is not None:
+        plan["battery_soc"] = {
+            "ends": [step["end"] for step in plan["steps"]],
+            "percent": {"battery": bad_percent},
+        }
+    schedule = Schedule()
+    assert schedule.accept(plan, NOW)
+    assert schedule.plan.battery_soc is None
+    assert schedule.project(NOW).command.devices[0].power_w == -1000
+
+
+@pytest.mark.parametrize("invalid", ("empty", "before_plan", "duplicate", "short", "wrong_device"))
+def test_invalid_battery_soc_boundaries_or_identity_keep_commands(invalid):
+    """Reject optional forecast data from another horizon or battery."""
+    plan = command_plan(NOW)
+    ends = [step["end"] for step in plan["steps"]]
+    forecast = {"ends": ends, "percent": {"battery": [0, 40, 100]}}
+    plan["battery_soc"] = forecast
+    if invalid == "empty":
+        ends.clear()
+    elif invalid == "before_plan":
+        ends[0] = NOW.isoformat()
+    elif invalid == "duplicate":
+        ends[0] = ends[1]
+    elif invalid == "short":
+        ends[-1] = (NOW + timedelta(seconds=80)).isoformat()
+    else:
+        forecast["percent"] = {"other": [0, 40, 100]}
+    schedule = Schedule()
+    assert schedule.accept(plan, NOW)
+    assert schedule.plan.battery_soc is None
+    assert schedule.project(NOW).command.devices[0].power_w == -1000
+
+
+def test_battery_soc_boundary_inside_command_updates_only_forecast():
+    """A forecast sample can end before the command changes."""
+    plan = command_plan(NOW)
+    boundary = NOW + timedelta(seconds=15)
+    ends = [boundary.isoformat(), plan["steps"][-1]["end"]]
+    plan["battery_soc"] = {"ends": ends, "percent": {"battery": [0, 100]}}
+    schedule = Schedule()
+    assert schedule.accept(plan, NOW)
+    assert schedule.plan.battery_soc.percent["battery"] == (0, 100)
+    assert schedule.next_boundary(NOW) == boundary
+    first = schedule.project(NOW)
+    second = schedule.project(boundary)
+    assert first.battery_soc_index == 0
+    assert second.battery_soc_index == 1
+    assert first == second
+
+
 def test_replacement_removes_old_future_transitions():
     """Accept a replacement before an old boundary. Project only the new schedule after that boundary."""
     schedule_item = Schedule()

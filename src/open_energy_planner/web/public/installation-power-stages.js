@@ -624,7 +624,7 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit,
     launch.classList.add("installation-stage-launch");
     launch.setAttribute("aria-haspopup", "dialog");
     launch.onclick = () => dialog.showModal();
-    const summary = element("strong", title);
+    const summary = element("span", title);
     summary.className = "installation-stage-summary";
     section.append(summary, launch, dialog);
     parent.append(section);

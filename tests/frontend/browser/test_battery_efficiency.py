@@ -42,6 +42,7 @@ def test_manual_battery_efficiencies_retained(app_page):
     page.get_by_role("button", name="Continue", exact=True).click()
     editor = page.locator("#battery-rows > fieldset").first
     _assert_battery_meter_labels(page, editor)
+    _assert_battery_editor_order(editor)
     editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
@@ -83,6 +84,15 @@ def _assert_battery_meter_labels(page, editor):
     expect(
         editor.get_by_label("Energy discharged from the battery").locator("option")
     ).to_contain_text("Battery discharge total")
+
+
+def _assert_battery_editor_order(editor):
+    """Keep the SoC and calibration controls above the actual Inverter heading."""
+    label = editor.get_by_text("Power limits by state of charge", exact=True).first
+    heading = editor.get_by_role("heading", name="Inverter", exact=True)
+    calibration = editor.get_by_label("Periodic battery calibration", exact=True)
+    expect(label).to_have_css("font-weight", "400")
+    assert label.bounding_box()["y"] < calibration.bounding_box()["y"] < heading.bounding_box()["y"]
 
 
 def _assert_saved_battery_power_contract(installation):

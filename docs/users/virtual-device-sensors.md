@@ -118,6 +118,22 @@ configuration evidence rather than additional solar commands.
 
 ## Batteries
 
+**Planned state of charge**
+
+One sensor per configured battery gives the planned percentage at the end of the
+current planning interval. Its `forecast` attribute contains the accepted
+plan's points for that battery. Each point has `end` (an ISO timestamp with time
+zone), `soc` (percent), and `zero_on_meter_requested` (whether the plan calls
+for zero grid exchange in that interval). The sensor also exposes the current
+`zero_on_meter_requested` flag. That flag describes the installation-wide
+goal. The battery's **Control mode** shows whether it participates.
+
+The sensor is unavailable without a usable current plan and matching battery
+forecast. Later points describe expected operation even beyond the current
+command's validity. Use the physical SoC sensor for actual charge. Home
+Assistant Recorder can keep the numeric sensor history and the current NoM
+flag. It skips the full `forecast` attribute.
+
 **Control mode**
 
 `fixed_power`: apply this battery's numeric target. `follow_grid_target`: follow the Grid device's target instead. **Use:** Choose the appropriate branch in your battery/inverter automation.
