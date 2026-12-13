@@ -22,8 +22,10 @@ _STOP_REASONS = frozenset(
         "battery_calibration_unproven",
         "candidate_rejected",
         "consumption_infeasible",
+        "consumption_invalid_objective",
         "consumption_native_error",
         "consumption_time_limit",
+        "consumption_unproven",
         "ev_service_error",
         "ev_service_time_limit",
         "ev_service_unproven",
@@ -38,8 +40,10 @@ _STOP_REASONS = frozenset(
         "optimal",
         "optimal_without_candidate",
         "reserve_recovery_infeasible",
+        "reserve_recovery_invalid_objective",
         "reserve_recovery_native_error",
         "reserve_recovery_time_limit",
+        "reserve_recovery_unproven",
         "solution_limit",
         "thermal_service_error",
         "thermal_service_time_limit",
@@ -52,9 +56,7 @@ _STOP_REASONS = frozenset(
         "worker_timeout",
     }
 )
-_REPLAY_COMMAND = (
-    "python -m open_energy_planner.runtime.diagnostics.solver_replay /data/solver-failure.json"
-)
+_REPLAY_COMMAND = f"python -m open_energy_planner.runtime.diagnostics.solver_replay {CAPTURE_FILE}"
 
 
 def _read(path):
@@ -121,7 +123,7 @@ def _summary(raw, modified_at):
         "primary": _lane(record["primary"], record["primary_reason"]),
         "base": base,
         "local_replay": {
-            "run_in": "Open Energy Planner app container",
+            "run_in": "Configured OEP data directory inside the app container",
             "primary_command": _REPLAY_COMMAND,
             "base_command": f"{_REPLAY_COMMAND} --base" if base is not None else None,
         }

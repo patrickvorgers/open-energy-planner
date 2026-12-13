@@ -38,9 +38,7 @@ from tests.app.runtime.test_mcp_oauth import _bridge, _decision, _exchange_code,
 from tests.app.runtime.test_mcp_reports import _call
 
 _TOOL = "get_solver_capture"
-_COMMAND = (
-    "python -m open_energy_planner.runtime.diagnostics.solver_replay /data/solver-failure.json"
-)
+_COMMAND = "python -m open_energy_planner.runtime.diagnostics.solver_replay solver-failure.json"
 
 
 def _capture(directory):
@@ -89,7 +87,7 @@ def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path):
                     "stop_reason": "other",
                 },
                 "local_replay": {
-                    "run_in": "Open Energy Planner app container",
+                    "run_in": "Configured OEP data directory inside the app container",
                     "primary_command": _COMMAND,
                     "base_command": _COMMAND + " --base",
                 },
@@ -137,7 +135,18 @@ def test_capture_tool_rejects_malformed_and_oversized_data(tmp_path, data):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("reason", ["interrupted", "objective_bound", "objective_target"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "interrupted",
+        "objective_bound",
+        "objective_target",
+        "consumption_invalid_objective",
+        "consumption_unproven",
+        "reserve_recovery_invalid_objective",
+        "reserve_recovery_unproven",
+    ],
+)
 def test_capture_tool_rejects_non_file_and_reads_primary_only_record(tmp_path, reason):
     """Keep local paths private and return only the available replay command."""
 

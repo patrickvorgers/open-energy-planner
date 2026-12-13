@@ -6,6 +6,8 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import timedelta
+from os import environ
+from pathlib import Path
 
 import pytest
 
@@ -126,11 +128,13 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
             sys.executable,
             "-m",
             "open_energy_planner.runtime.diagnostics.solver_replay",
-            str(path),
+            path.name,
             "--base",
         ],
         capture_output=True,
         text=True,
+        cwd=tmp_path,
+        env={**environ, "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src")},
         timeout=40,
         check=True,
     )

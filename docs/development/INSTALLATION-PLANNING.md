@@ -328,23 +328,26 @@ diagnostics. Only a final plan that passes the independent checks can publish.
 ### Local replay of a solve
 
 An administrator with a shell inside the app container can create the empty
-file `/data/capture-next-solve` for the next native solve, including a success.
-Use `/data/capture-next-solver-failure` to skip successful controlled solves.
+file `capture-next-solve` in the configured data directory for the next native
+solve, including a success. Use `capture-next-solver-failure` in the same
+directory to skip successful controlled solves.
 If both markers exist, the general marker takes the next solve and the
 failure-only marker stays armed for a subsequent failure.
 OEP consumes the matching marker and atomically replaces the existing
-`/data/solver-failure.json` with one owner-readable case, capped at 4 MiB.
+`solver-failure.json` with one owner-readable case, capped at 4 MiB.
 The record contains the exact
 compiled primary solver problem, build, strategy, budgets and stop reason. For
 an eligible EV stop it also contains the actual conservative base problem and
 its stop reason. The marker is one-shot. The captured file remains until
 deleted or replaced by another explicitly requested capture.
 
-Run the following command inside the same app container to repeat the primary
-solve. Add `--base` to repeat the conservative lane when present.
+To repeat the primary solve, run the replay command from the configured data
+directory inside the same app container. The default directory is `/data`.
+Add `--base` to repeat the conservative lane when present.
 
 ```console
-python -m open_energy_planner.runtime.diagnostics.solver_replay /data/solver-failure.json
+cd /data
+python -m open_energy_planner.runtime.diagnostics.solver_replay solver-failure.json
 ```
 
 Replay checks the build identity, bounds the input and worker runtime, and uses
@@ -360,8 +363,9 @@ capture ID. Without a calculation ID the tool reports the newest local
 capture, including older files created before that link existed. That
 status includes the file modification time, build compatibility, budgets
 and known stop reasons. For a matching build, the tool gives the local
-command for each captured lane. Run it inside the OEP app container. For
-another build, use the app build that produced the capture. The command
+command for each captured lane. Run it from the configured data directory
+inside the OEP app container. For another build, use the app build that
+produced the capture. The command
 checks the typed inputs before running the solver.
 
 The raw capture stays on the Home Assistant host. The app API, MCP, normal
