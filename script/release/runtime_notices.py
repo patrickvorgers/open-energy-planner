@@ -1,8 +1,17 @@
 """Export original wheel notices from the actual standalone runtime."""
 
 import importlib.metadata
+import re
 import sys
 from pathlib import Path
+
+
+def _literal_notice(title, text):
+    """Wrap the original notice in a fence longer than any embedded fence."""
+    width = max((len(run) for run in re.findall(r"`{3,}", text)), default=2) + 1
+    fence = "`" * width
+    return f"### {title}\n\n{fence}text\n{text}\n{fence}\n"
+
 
 sections = [
     "# Standalone runtime third-party notices\n",
@@ -27,7 +36,7 @@ for metadata, distribution in sorted(wheel_metadata, key=lambda wheel: wheel[0][
             text = Path(distribution.locate_file(file)).read_text(
                 encoding="utf-8", errors="replace"
             )
-            sections.append(f"### {file}\n\n```text\n{text}\n```\n")
+            sections.append(_literal_notice(file, text))
     if metadata["Name"] == "xgboost-cpu" and any(file.name.startswith("libgomp") for file in files):
         sections.append(
             "### Bundled GCC libgomp runtime\n\n"
@@ -38,5 +47,5 @@ for metadata, distribution in sorted(wheel_metadata, key=lambda wheel: wheel[0][
         )
         for filename in ("libgomp-NOTICE.txt", "COPYING3", "COPYING.RUNTIME"):
             text = (Path(__file__).parent / "licenses" / filename).read_text(encoding="utf-8")
-            sections.append(f"### GCC {filename}\n\n```text\n{text}\n```\n")
+            sections.append(_literal_notice(f"GCC {filename}", text))
 Path(sys.argv[1]).write_text("\n".join(sections), encoding="utf-8")

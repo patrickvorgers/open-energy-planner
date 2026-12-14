@@ -288,9 +288,12 @@ def test_native_timeout_requires_a_feasible_zero(monkeypatch, incumbent, reporte
     native.setOptionValue("presolve", "off")
     native.setOptionValue("threads", 1)
     choices = [native.addBinary() for _ in range(50)]
-    shortfall = native.addVariable(lb=0, ub=2)
+    # Binary choices keep the deficit nonnegative. The relaxation can go below zero,
+    # so a zero seed alone does not let HiGHS prove optimality before the timeout.
+    shortfall = native.addVariable(lb=-1, ub=2)
     native.addConstr(sum(choices) >= 20.5)
-    native.addConstr(shortfall >= 1 - choices[-1])
+    native.addConstr(shortfall >= -choices[-1])
+    native.addConstr(shortfall >= choices[-1] - 1)
     run = native.run
 
     def run_with_seed():

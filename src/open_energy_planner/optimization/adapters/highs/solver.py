@@ -142,9 +142,22 @@ def _prioritize_service(model, problem, deadline, observer, *, retain_ev_incumbe
     return None
 
 
-def _configure_native(native, time_limit):
-    """Apply the shared solver defaults and the complete round's time limit."""
-    for key, value in dict(NATIVE_OPTIONS, time_limit=time_limit).items():
+def _configure_native(native, problem, time_limit):
+    """Choose native presolve for the installation model before solving or replaying it."""
+    options = dict(NATIVE_OPTIONS, time_limit=time_limit)
+    battery_inverters = {battery.inverter_id for battery in problem.batteries}
+    shared_battery_inverter = len(battery_inverters) < len(problem.batteries)
+    active_calibration = any(
+        unit.calibration_charge
+        or unit.calibration_due_at is not None
+        or unit.calibration_hold_until is not None
+        for unit in problem.batteries
+    )
+    if active_calibration or (shared_battery_inverter and not problem.ev_work):
+        # Full HiGHS 1.16 presolve can misclassify feasible calibration phases.
+        # Light presolve also finds a candidate faster for the shared-inverter battery model.
+        options["presolve_mode"] = 2
+    for key, value in options.items():
         if native.setOptionValue(key, value) != highspy.HighsStatus.kOk:
             raise ValueError(f"Rejected native option: {key}")
 
@@ -365,6 +378,6 @@ class HighsSolver:
         """Build the installation and apply native options and optional directions."""
         _report_progress(observer, SolvePhase.MODEL_BUILD)
         model = self.factory.build(problem)
-        _configure_native(model.context.native, options.time_limit_s)
+        _configure_native(model.context.native, problem, options.time_limit_s)
         _offer_battery_directions(model, options.battery_directions)
         return model

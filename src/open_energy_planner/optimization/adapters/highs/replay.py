@@ -11,7 +11,7 @@ from ....installation.validation import validate
 from ...domain import DEFAULT_REPLAY_TIME_LIMIT_SECONDS
 from .installation import InstallationModelFactory
 from .recovery import prioritize_reserve, set_time_budget
-from .solver import NATIVE_OPTIONS
+from .solver import _configure_native
 
 COMMAND_DEVIATION_TOLERANCE_KWH = 1e-8
 
@@ -38,9 +38,7 @@ def dispatch(problem, step, stored, commands):
     # A previously published command can still be off when realized output is zero.
     model = InstallationModelFactory().build(physical, keep_idle_pv_enabled=False)
     native = model.context.native
-    for name, value in NATIVE_OPTIONS.items():
-        if native.setOptionValue(name, value) != highspy.HighsStatus.kOk:
-            raise ValueError("Replay native option rejected")
+    _configure_native(native, physical, DEFAULT_REPLAY_TIME_LIMIT_SECONDS)
     deadline = perf_counter() + DEFAULT_REPLAY_TIME_LIMIT_SECONDS
     issue = prioritize_reserve(model, physical, deadline)
     if issue == "reserve_recovery_time_limit":

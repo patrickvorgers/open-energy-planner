@@ -18,7 +18,7 @@ RESERVE_ZERO_OBJECTIVE_TARGET_KWH = nextafter(0.0, 1.0)
 
 
 def set_time_budget(native, remaining):
-    """Set seconds remaining: HiGHS 1.15.1 MIP uses a fresh timer per run.
+    """Set seconds remaining: HiGHS MIP uses a fresh timer per run.
 
     Its getRunTime() reports cumulative time, but the MIP limit is checked on
     the separate per-run timer. Adding prior runtime would overrun our budget.
