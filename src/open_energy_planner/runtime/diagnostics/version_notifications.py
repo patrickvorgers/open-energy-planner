@@ -17,7 +17,10 @@ def version_notifications(blocking_mismatch: bool, *, available: bool = True):
                 "release_mismatch",
                 NoticeText(
                     "App and integration versions do not match",
-                    "Update the app and Home Assistant integration from the same installation bundle. "
+                    "Update the app and Home Assistant integration to the same version and build. "
+                    "If Marketplace does not offer the integration update, open Open Energy Planner "
+                    "under Settings > Marketplace and choose Refresh information from its menu. "
+                    "For an administrator-managed installation, use its original update channel. "
                     "A mismatched integration cannot exchange current planning data.",
                     "Check installation",
                     "/setup",

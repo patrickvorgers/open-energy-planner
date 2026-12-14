@@ -188,6 +188,11 @@ def test_loaded_integration_reports_a_different_build_as_action_required(monkeyp
             )
             await entry.runtime_data.sync()
             assert entry.runtime_data.issue == "release_mismatch"
+            message = entry.runtime_data.notification_message
+            assert "Settings > Marketplace" in message
+            assert "Refresh information" in message
+            assert "original update channel" in message
+            assert "normal validity" in message
 
     asyncio.run(scenario())
 

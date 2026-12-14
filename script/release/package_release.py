@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOMAIN = "open_energy_planner"
 DEVELOPMENT_VERSION = "0.0.0.dev0"
 MAX_DOCKER_TAG_LENGTH = 128
+MAX_RELEASE_NOTES_BYTES = 512 * 1024
 
 
 def version_from_tag(tag):
@@ -109,10 +110,32 @@ def _package_integration(destination, version, identity_bytes):
     return integration
 
 
-def build(destination, *, revision=None, build_number=None, release_tag=None):
+def _app_changelog(version, release_tag, release_notes):
+    """Validate and format optional tagged release notes before writing a bundle."""
+    if release_notes is None:
+        return None
+    if release_tag is None:
+        raise ValueError("App changelog requires a release tag")
+    notes = release_notes.replace("\r\n", "\n").rstrip("\n")
+    markdown = f"## {version}\n\n{notes}\n".encode()
+    if len(markdown) > MAX_RELEASE_NOTES_BYTES:
+        raise ValueError("App changelog exceeds the release notes size limit")
+    return markdown
+
+
+def _release_notes_from_json(path, tag):
+    """Use recorded release metadata only when it matches the built tag."""
+    release = json.loads(path.read_text(encoding="utf-8"))
+    if release["tagName"] != tag or not isinstance(release["body"], str):
+        raise ValueError("GitHub release notes do not match the requested tag")
+    return release["body"]
+
+
+def build(destination, *, revision=None, build_number=None, release_tag=None, release_notes=None):
     """Archive only release inputs, retain original sources and bind both artifacts to the same Git revision."""
     release_version(ROOT)
     version = DEVELOPMENT_VERSION if release_tag is None else version_from_tag(release_tag)
+    changelog = _app_changelog(version, release_tag, release_notes)
     revision, source_state = _source_revision(revision, release_tag)
     if build_number is not None and (
         not isinstance(build_number, str)
@@ -131,6 +154,8 @@ def build(destination, *, revision=None, build_number=None, release_tag=None):
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
     app = package(destination / "ha-app-repository")
+    if changelog is not None:
+        (app / "CHANGELOG.md").write_bytes(changelog)
     app_config = app / "config.yaml"
     config = json.loads(app_config.read_text(encoding="utf-8"))
     config["version"] = version
@@ -175,10 +200,27 @@ def main():
     parser.add_argument(
         "--build-number", help="GitHub Actions run number and attempt, for example 142.2"
     )
+    parser.add_argument(
+        "--release-notes-json",
+        type=Path,
+        help="Tagged release metadata from GitHub with tagName and body fields.",
+    )
     args = parser.parse_args()
+    if args.release_notes_json and args.release_tag is None:
+        parser.error("--release-notes-json requires --release-tag")
+    release_notes = (
+        _release_notes_from_json(args.release_notes_json, args.release_tag)
+        if args.release_notes_json
+        else None
+    )
     print(
         json.dumps(
-            build(args.destination, build_number=args.build_number, release_tag=args.release_tag),
+            build(
+                args.destination,
+                build_number=args.build_number,
+                release_tag=args.release_tag,
+                release_notes=release_notes,
+            ),
             indent=2,
         )
     )
