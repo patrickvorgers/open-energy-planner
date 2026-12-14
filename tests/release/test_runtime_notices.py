@@ -19,8 +19,14 @@ def test_reads_each_installed_wheel_metadata_once(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     (metadata_directory / "RECORD").write_text(
-        "example_wheel-1.2.3.dist-info/licenses/LICENSE,,\n", encoding="utf-8"
+        "example_wheel-1.2.3.dist-info/licenses/LICENSE,,\n"
+        "example_wheel-1.2.3.dist-info/licenses/vendor/LICENSE-BOOST,,\n",
+        encoding="utf-8",
     )
+    vendor_directory = notices_directory / "vendor"
+    vendor_directory.mkdir()
+    vendor_licence = "Original bundled dependency licence.\n"
+    (vendor_directory / "LICENSE-BOOST").write_text(vendor_licence, encoding="utf-8")
     licence_text = "Original installed licence.\n```text\nBundled notice.\n```\n"
     (notices_directory / "LICENSE").write_text(licence_text, encoding="utf-8")
     distribution = importlib.metadata.PathDistribution(metadata_directory)
@@ -43,6 +49,7 @@ def test_reads_each_installed_wheel_metadata_once(tmp_path, monkeypatch):
     text = output.read_text(encoding="utf-8")
     assert "## Example Wheel 1.2.3\n\nMetadata: MIT" in text
     assert f"````text\n{licence_text}\n````\n" in text
+    assert f"```text\n{vendor_licence}\n```\n" in text
     assert metadata_reads == ["METADATA"]
 
 
