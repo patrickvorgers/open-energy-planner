@@ -84,6 +84,7 @@ def test_fail_safe_is_full_without_automatic_performance(monkeypatch, failure):
         "compose.yaml",
         "Dockerfile.native-test",
         "requirements.txt",
+        "requirements-ci.txt",
     ],
 )
 def test_complete_diff_cannot_drop_performance_owners(monkeypatch, path, status):

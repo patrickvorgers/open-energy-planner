@@ -794,6 +794,7 @@ def performance_queries_path(path):
     if name in {
         "Dockerfile.native-test",
         "requirements.txt",
+        "requirements-ci.txt",
         "pyproject.toml",
         "compose.yaml",
     }:
