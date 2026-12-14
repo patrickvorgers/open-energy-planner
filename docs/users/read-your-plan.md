@@ -16,7 +16,7 @@ changes captured in newer calculations.
 
 The latest retained plan is the default. **Plan version** lets you inspect history. A historical selection changes the view, not active commands. While the same plan refreshes, the previous complete view can remain visible with an explicit loading status. Choosing a different historical plan clears its predecessor's data until that selection loads.
 
-When a required Home Assistant measurement recovers and all planning inputs are usable, Planning switches back to calculating. The recovery requests one fresh plan as soon as the solver is free. Ordinary measurement updates follow the normal planning schedule.
+When all planning inputs are usable again after a required Home Assistant measurement fails or a report expires, Planning switches back to calculating. The recovery requests one fresh plan as soon as the solver is free. Ordinary measurement updates follow the normal planning schedule.
 
 If two checks for a newer plan fail in a row, Planning shows an update warning and keeps the last loaded plan visible. OEP retries automatically and clears the warning once it can check again.
 

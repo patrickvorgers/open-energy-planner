@@ -102,16 +102,17 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
 
 
 @pytest.mark.parametrize(
-    "seconds,force,busy,admitted",
+    "seconds,force,busy,recovered,admitted",
     [
-        (59, False, False, True),
-        (60, False, False, False),
-        (60, True, False, True),
-        (59, True, True, False),
+        (59, False, False, False, True),
+        (60, False, False, False, False),
+        (60, True, False, False, True),
+        (59, True, True, False, False),
+        (60, False, False, True, True),
     ],
 )
 def test_prepared_ev_session_respects_submission_window_and_authority_order(
-    seconds, force, busy, admitted
+    seconds, force, busy, recovered, admitted
 ):
     """A prepared session is latched while late or busy and recorded only after coordinator submission."""
     config = configuration()
@@ -120,7 +121,14 @@ def test_prepared_ev_session_respects_submission_window_and_authority_order(
     events.execution_deviated.return_value = False
     events.unsubmitted_sessions.return_value = {}
     planner = SimpleNamespace(
-        submit=events.submit, closed=False, busy=False, published=None, active=None, reason=None
+        submit=events.submit,
+        invalidate=Mock(),
+        mark_measurements_recovered=Mock(),
+        closed=False,
+        busy=False,
+        published=None,
+        active=None,
+        reason=None,
     )
     ev = SimpleNamespace(
         issue=None,
@@ -144,6 +152,8 @@ def test_prepared_ev_session_respects_submission_window_and_authority_order(
 
     boundary = NOW + timedelta(minutes=5)
     clock[0] = boundary + timedelta(seconds=seconds)
+    if recovered:
+        live.invalidate("report_expired")
     live.report = parse_report(report_body(now=clock[0]), config, clock[0])
     planner.active = previous
     planner.reason = "stale_input"
@@ -180,6 +190,7 @@ def test_prepared_ev_session_respects_submission_window_and_authority_order(
             ]
         )
     assert events.mock_calls == expected
+    assert planner.mark_measurements_recovered.call_count == int(recovered)
     assert live.replan_requested is (not admitted)
     assert live.last_submission == (clock[0] if admitted else NOW)
 

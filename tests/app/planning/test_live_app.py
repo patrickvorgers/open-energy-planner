@@ -472,7 +472,8 @@ def test_publication_revalidates_inputs_without_logging_expected_invalidation_as
         future = FutureSource()
         async with running_app(tmp_path, future) as (session, url):
             state = await configure(session, url)
-            await send(session, url, state["measurement_config"])
+            selected_config = state["measurement_config"]
+            await send(session, url, selected_config)
             original = await wait_ready(session, url)
             (live,) = captured_live
             clock = live.clock
@@ -520,9 +521,14 @@ def test_publication_revalidates_inputs_without_logging_expected_invalidation_as
             monkeypatch.setattr(CommandMapper, "build", build)
             live.clock = clock
             future.available = True
-            async with session.post(url + "/v1/replan") as response:
-                assert response.status == 200
-            await wait_ready(session, url)
+            if expire_report:
+                recovery = await send(session, url, selected_config)
+                assert recovery["planning"]["status"] in ("calculating", "ready")
+            else:
+                async with session.post(url + "/v1/replan") as response:
+                    assert response.status == 200
+            restored = await wait_ready(session, url)
+            assert restored["plan"]["plan_id"] != archive
 
     asyncio.run(scenario())
 
@@ -796,12 +802,13 @@ def test_real_measurements_reach_solver_preserved_plan_and_known_fault_revokes_i
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("fault_again", [False, True])
+@pytest.mark.parametrize("drain", ["normal", "fault_again", "task_failed"])
 def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
-    tmp_path, monkeypatch, fault_again
+    tmp_path, monkeypatch, caplog, drain
 ):
     """A recovered source requests one fresh plan after the revoked round drains."""
     from open_energy_planner.live_inputs import LiveInputs
+    from open_energy_planner.planning import PlanningCoordinator
 
     live_instances = []
 
@@ -814,8 +821,17 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
 
     async def scenario():
         started = asyncio.Event()
-        recovered = asyncio.Event()
+        recovered_attempt = asyncio.Event()
         release = asyncio.Event()
+        finish_activity = PlanningCoordinator._finish_round_activity
+
+        async def finish_or_fail(planner, *args):
+            """Inject a failure after the revoked round enters the normal audit path."""
+            await finish_activity(planner, *args)
+            if drain == "task_failed" and not recovered_attempt.is_set():
+                raise RuntimeError("private recovery test sentinel")
+
+        monkeypatch.setattr(PlanningCoordinator, "_finish_round_activity", finish_or_fail)
 
         class HeldSolver(Solver):
             """Hold the first calculation across the incoming measurement transitions."""
@@ -829,7 +845,7 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
                     started.set()
                     await release.wait()
                 elif self.attempts == 2:
-                    recovered.set()
+                    recovered_attempt.set()
                 return await super().solve(
                     problem, strategy=strategy, financial_tolerance=financial_tolerance
                 )
@@ -855,18 +871,21 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
                 assert message["phase"] == "calculating"
                 assert not message["active_plan"]
                 assert solver.attempts == 1
-                if fault_again:
+                if drain == "fault_again":
                     blocked = await send(session, url, config, fault=True)
                     assert blocked["planning"]["reason"] == "required_measurement_unavailable"
             finally:
                 release.set()
 
-            if fault_again:
+            if drain == "fault_again":
                 await asyncio.wait_for(live_instances[0].planner.wait(), 3)
                 assert solver.attempts == 1
                 await send(session, url, config, soc=25)
             # Observe the new solve before any snapshot request can refresh the inputs.
-            await asyncio.wait_for(recovered.wait(), 3)
+            await asyncio.wait_for(recovered_attempt.wait(), 3)
+            if drain == "task_failed":
+                assert "Previous planning task failed while draining" in caplog.text
+                assert "private recovery test sentinel" not in caplog.text
             restored = await wait_ready(session, url)
             battery = restored["plan"]["input_snapshot"]["problem"]["batteries"][0]["battery"]
             assert battery["initial_kwh"] == 0.25

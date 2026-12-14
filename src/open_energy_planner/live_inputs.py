@@ -22,7 +22,7 @@ from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
 
 MEASUREMENT_BLOCKERS = frozenset(
-    {"required_measurement_unavailable", "required_measurement_expired"}
+    {"required_measurement_unavailable", "required_measurement_expired", "report_expired"}
 )
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
@@ -199,16 +199,19 @@ class LiveInputs:
         """Recheck recovered inputs when the previous calculation has finished draining."""
         while True:
             await self._measurement_recovery.wait()
-            if self.planner.busy:
-                await asyncio.shield(self.planner.task)
+            task = self.planner.task
+            if task is not None:
+                await asyncio.wait((task,))
+                if not task.cancelled() and task.exception() is not None:
+                    _LOGGER.error("Previous planning task failed while draining")
             async with lock:
                 if not self._measurement_recovery.is_set():
                     continue
                 self._measurement_recovery.clear()
                 try:
                     await self.refresh_async()
-                except Exception:
-                    _LOGGER.exception("Planning measurement recovery refresh failed")
+                except Exception:  # noqa: BLE001 - Contain refresh failures without logging input data.
+                    _LOGGER.error("Planning measurement recovery refresh failed")
 
     async def _wait_until(self, boundary, sleep):
         """Wait for the captured UTC boundary without assuming one sleep reaches it."""
@@ -379,12 +382,12 @@ class LiveInputs:
         return ev_deviation, new_ev_sessions, stale_id
 
     def _submission_due(self, force, boundary, current):
-        """Admit idle first/forced rounds or pending work inside the current clock window."""
+        """Admit idle first, forced or recovered rounds independently of the scheduled window."""
         if boundary is None:
-            scheduled = self.last_submission is None or self._measurement_replan_pending
+            scheduled = self.last_submission is None
         else:
             scheduled = current < boundary + BOUNDARY_START_WINDOW and self.replan_requested
-        return not self.planner.busy and (force or scheduled)
+        return not self.planner.busy and (force or self._measurement_replan_pending or scheduled)
 
     def _submission_reason(self, regular, force, new_ev_sessions, versions):
         """Describe the admitted round using the existing precedence for overlapping causes."""
