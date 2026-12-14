@@ -675,6 +675,7 @@ def test_disabling_and_reenabling_a_direction_keeps_the_curve(
     page.reload()
     connect(page)
     installation_area(page, 2, edit=True)
+    expect(limit).to_have_value("0")
     limit.fill("2.2")
     launch.click()
     dialog.get_by_role("tab", name=direction).click()
