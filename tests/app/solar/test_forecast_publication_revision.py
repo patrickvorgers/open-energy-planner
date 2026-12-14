@@ -2,6 +2,7 @@
 
 import asyncio
 
+from open_energy_planner.live_inputs import LiveInputs
 from open_energy_planner.solar import api as solar_api
 from open_energy_planner.solar.forecast_build import ForecastInputs
 from open_energy_planner.solar.runtime import SolarRuntime
@@ -57,7 +58,10 @@ def test_provider_geometry_replacement_retires_captured_forecast_revision(tmp_pa
     """A captured worker may finish, but only the accepted replacement revision reaches the live API."""
     original_worker = solar_api.worker
     original_install = SolarRuntime.install
+    original_refresh = LiveInputs.refresh_async
     publications = []
+    worker_tasks = set()
+    background_refreshes = []
 
     async def scenario():
         captured, release = asyncio.Event(), asyncio.Event()
@@ -66,6 +70,7 @@ def test_provider_geometry_replacement_retires_captured_forecast_revision(tmp_pa
         async def hold_original_geometry(runtime, job):
             """Pause the first linked configuration and run the actual captured worker afterwards."""
             assert isinstance(job, ForecastInputs)
+            worker_tasks.add(asyncio.current_task())
             configuration = job.configuration
             source = configuration.sources[0]
             if source.ha_imports and source.panels[0].tilt == 25:
@@ -83,6 +88,13 @@ def test_provider_geometry_replacement_retires_captured_forecast_revision(tmp_pa
                 publications.append((result[1].configuration_version, installed))
             return installed
 
+        async def observe_refresh(live, **kwargs):
+            """Record the cancellation policy for the real Solar background task."""
+            if asyncio.current_task() in worker_tasks:
+                background_refreshes.append(kwargs.get("commit_on_cancel", True))
+            await original_refresh(live, **kwargs)
+
+        monkeypatch.setattr(LiveInputs, "refresh_async", observe_refresh)
         monkeypatch.setattr(solar_api, "worker", hold_original_geometry)
         monkeypatch.setattr(SolarRuntime, "install", observe_install)
         monkeypatch.setattr(solar_api, "SOLAR_WORKER_POLL_SECONDS", 0.01)
@@ -98,6 +110,7 @@ def test_provider_geometry_replacement_retires_captured_forecast_revision(tmp_pa
                 assert replacement != original
                 release.set()
                 forecast = await _wait_for_forecast(session, url, replacement)
+                assert background_refreshes and not any(background_refreshes)
                 assert forecast["model"] == "pvwatts-v2"
                 assert len(forecast["energies"]) == 192
                 assert [
