@@ -154,8 +154,11 @@ channel. Use its original update channel and keep only one planner connected to
 the database. Check [what to back up](data-storage.md#understand-what-is-retained)
 before switching channels.
 
-If the Marketplace version is missing or GitHub sign-in fails, see the Home
-Assistant [Marketplace guide](https://www.home-assistant.io/integrations/marketplace/).
+If the intended integration version is missing, open **Settings > Marketplace >
+Open Energy Planner** as an administrator. Open the repository menu and choose
+**Refresh information**, then check the offered version again. For help with
+GitHub sign-in, see the Home Assistant
+[Marketplace guide](https://www.home-assistant.io/integrations/marketplace/).
 For missing app packages, confirm a stable release has finished publication and
 that you are using AMD64 Home Assistant OS.
 

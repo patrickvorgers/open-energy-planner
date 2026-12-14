@@ -50,6 +50,28 @@ def test_ev_wait_notice_shows_whether_the_energy_plan_is_active(app_page):
     popup.screenshot(path=f"results/ci/ev-waiting-for-plan-{width}.png")
 
 
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_release_mismatch_explains_how_to_refresh_marketplace(app_page):
+    """Show the recovery steps from a real mismatched Home Assistant handshake."""
+    page, url = app_page
+    response = page.request.get(
+        url + "/v1/version",
+        headers={"Authorization": "Bearer " + TOKEN, "X-OEP-Release": "0.0.1"},
+    )
+    assert response.status == 409
+    page.goto(url + "/setup")
+    page.get_by_role("button", name=re.compile(r"^Notifications: [1-9]")).click()
+    popup = page.get_by_role("dialog", name="Notifications", exact=True)
+    expect(popup).to_contain_text("App and integration versions do not match")
+    expect(popup).to_contain_text("Settings > Marketplace")
+    expect(popup).to_contain_text("Refresh information")
+    expect(popup).to_contain_text("administrator-managed installation")
+    link = popup.get_by_role("link", name="App and integration versions do not match")
+    expect(link).to_have_attribute("href", url + "/setup#planning-notifications")
+    width = page.viewport_size["width"]
+    popup.screenshot(path=f"results/ci/release-mismatch-marketplace-{width}.png")
+
+
 @pytest.mark.parametrize("app_site", ["measurement_ingress"], indirect=True)
 def test_real_lifecycle_and_sensor_notices_are_short_and_actionable(app_page):
     """Display authenticated synthetic lifecycle and observation evidence on desktop and mobile."""

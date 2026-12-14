@@ -668,6 +668,9 @@ class PlanCoordinator:
             self.action_required(
                 "release_mismatch",
                 "Update the app and integration together to the same version and build. "
+                "If Marketplace does not offer the integration update, open Open Energy Planner "
+                "under Settings > Marketplace and choose Refresh information from its menu. "
+                "For an administrator-managed installation, use its original update channel. "
                 "Existing commands remain usable only within their normal validity.",
             )
         elif isinstance(error, AuthenticationError):

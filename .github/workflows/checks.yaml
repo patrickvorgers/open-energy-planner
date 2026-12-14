@@ -352,11 +352,42 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  read-release-notes:
+    name: Read the tagged GitHub release notes
+    needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # GitHub requires push access to see draft releases. Keep it out of build jobs.
+      contents: write
+    outputs:
+      attempt: ${{ steps.notes.outputs.attempt }}
+    steps:
+      - name: Record the release Markdown as data
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OEP_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          test "$GITHUB_REF" = "refs/tags/$OEP_RELEASE_TAG"
+          gh release view "$OEP_RELEASE_TAG" --json tagName,body > "$RUNNER_TEMP/release-notes.json"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Preserve the metadata from this attempt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes-${{ steps.notes.outputs.attempt }}
+          path: ${{ runner.temp }}/release-notes.json
+          if-no-files-found: error
+          retention-days: 14
+
   quality:
-    needs: [candidate, prepare, tests, ha-minimum]
+    needs: [candidate, prepare, tests, ha-minimum, read-release-notes]
     if: >-
       !cancelled() && needs.candidate.outputs.reuse != 'true' &&
       needs.prepare.result == 'success' && needs.tests.result == 'success' &&
+      (inputs.release_tag == '' || needs.read-release-notes.result == 'success') &&
       (needs.ha-minimum.result == 'success' ||
        !contains(fromJSON(needs.prepare.outputs.matrix).include.*.lane, 'ha'))
     name: Quality and integration (AMD64)
@@ -421,6 +452,12 @@ jobs:
           OEP_CI_PROFILE: ${{ steps.scope.outputs.profile || 'full' }}
           OEP_TESTED_TREE: ${{ steps.source.outputs.tree }}
         run: python -m script.ci.check_suite_completion --profile "$OEP_CI_PROFILE" --tree "$OEP_TESTED_TREE"
+      - name: Download the recorded release Markdown
+        if: inputs.release_tag != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-notes-${{ needs.read-release-notes.outputs.attempt }}
+          path: .local/release-notes
       - name: Build matched private installation bundle
         id: bundle
         if: steps.scope.outputs.documentation_only != 'true' && steps.scope.outputs.test_only != 'true'
@@ -430,7 +467,7 @@ jobs:
         run: |
           arguments=(.local/installation-bundle --build-number "$OEP_BUILD_NUMBER")
           if [[ -n "$OEP_RELEASE_TAG" ]]; then
-            arguments+=(--release-tag "$OEP_RELEASE_TAG")
+            arguments+=(--release-tag "$OEP_RELEASE_TAG" --release-notes-json .local/release-notes/release-notes.json)
           fi
           python -m script.release.package_release "${arguments[@]}"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"

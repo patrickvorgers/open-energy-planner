@@ -64,6 +64,7 @@ def test_matched_bundle_round_trip_and_checksums(tmp_path, monkeypatch, tag, ver
         == manifest["version"]
     )
     with tarfile.open(root / "ha-app-repository.tar.gz") as archive:
+        assert "ha-app-repository/open-energy-planner/CHANGELOG.md" not in archive.getnames()
         app_identity = archive.extractfile(
             "ha-app-repository/open-energy-planner/src/open_energy_planner/build-info.json"
         )
