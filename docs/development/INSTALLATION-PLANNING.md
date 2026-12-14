@@ -368,9 +368,50 @@ inside the OEP app container. For another build, use the app build that
 produced the capture. The command
 checks the typed inputs before running the solver.
 
-The raw capture stays on the Home Assistant host. The app API, MCP, normal
-archive and GitHub reports do not publish it. Solver timings and timeout
-outcomes can vary with CPU load even when the input is identical.
+The raw capture stays on the Home Assistant host unless an administrator
+enables exact input sharing. It is not part of the normal archive. Solver
+timings and timeout outcomes can vary with CPU load even when the input is
+identical.
+
+#### Download a private capture
+
+A Home Assistant administrator turns on **Share exact solver inputs via MCP**
+in **Access**, below the HTTPS connection details. The shipped Supervisor
+panel required administrator consent for the older OAuth connections too.
+Those connections remain eligible while their tokens are valid. OEP checks
+the current export switch and grant on every raw read. A grant carries the
+authority of the administrator who consented. Disconnect OAuth clients in
+**Access** to revoke their existing access.
+
+From the downloading HTTPS OAuth client, get the exact `capture_id` using
+`get_solver_capture`. Call `get_solver_capture_export` with it to obtain the
+exact build, byte size, SHA-256 and number of chunks. Call
+`read_solver_capture_chunk` with that capture ID, manifest `sha256`, and each
+zero-based `index` as a decimal string. Decode the returned
+`base64` fields in order. A chunk carries up to 12 KiB of raw input to leave
+room for the MCP JSON envelope on constrained clients. The local capture
+limit remains 4 MiB.
+
+If your OAuth client can make its current bearer available to local automation,
+run the provided downloader with that token set privately in
+`OEP_MCP_ACCESS_TOKEN`. A client with a managed OAuth session can call the
+two tools directly and produce the verified file from their responses.
+
+```console
+python script/app/download_solver_capture.py https://ha.example/api/open_energy_planner/mcp CAPTURE_ID solver-failure.json
+```
+
+Use the exact original OEP app image identified by the manifest. Run it
+without network access and provide the verified file through a read-only mount.
+Supply `--base` after the replay path to replay the recorded fallback lane.
+
+```console
+docker run --rm --network none --mount type=bind,source=/local/solver-failure.json,target=/capture/solver-failure.json,readonly --entrypoint python OEP_IMAGE -m open_energy_planner.runtime.diagnostics.solver_replay /capture/solver-failure.json
+```
+
+Turning sharing off or disconnecting OAuth clients prevents additional reads.
+Keep previously downloaded bytes in
+private storage and delete them when the investigation is finished.
 
 ## Forecasts, provenance and commands
 

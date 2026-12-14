@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from open_energy_planner.build_info import BUILD_INFO
@@ -59,19 +60,27 @@ _STOP_REASONS = frozenset(
 _REPLAY_COMMAND = f"python -m open_energy_planner.runtime.diagnostics.solver_replay {CAPTURE_FILE}"
 
 
-def _read(path):
-    """Bound the read and reject symlinks and special files before parsing."""
+@contextmanager
+def open_regular(path):
+    """Open a fixed technical file without following symlinks or blocking on a FIFO."""
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with open(path, "rb", opener=lambda name, mode: os.open(name, mode | flags)) as stream:
         metadata = os.fstat(stream.fileno())
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_CAPTURE_BYTES:
+        if not stat.S_ISREG(metadata.st_mode):
             raise ValueError
-        raw = stream.read(MAX_CAPTURE_BYTES + 1)
-    if len(raw) > MAX_CAPTURE_BYTES:
+        yield stream, metadata
+
+
+def read_bounded(stream, size, limit):
+    """Check both the reported size and the bytes actually read."""
+    if size > limit:
         raise ValueError
-    return raw, datetime.fromtimestamp(metadata.st_mtime, UTC).isoformat()
+    raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError
+    return raw
 
 
 def _seconds(value):
@@ -99,7 +108,7 @@ def _lane(lane, reason):
     }
 
 
-def _identity(record, raw):
+def capture_identity(record, raw):
     """Use a stored history link or a stable fingerprint for pre-link captures."""
     identity = record.get("capture_id")
     if identity is None:
@@ -118,7 +127,7 @@ def _summary(raw, modified_at):
     base = None if record["base"] is None else _lane(record["base"], record["base_reason"])
     return {
         "status": "available" if same_build else "different_build",
-        "capture_id": _identity(record, raw),
+        "capture_id": capture_identity(record, raw),
         "file_modified_at": modified_at,
         "primary": _lane(record["primary"], record["primary_reason"]),
         "base": base,
@@ -135,7 +144,9 @@ def _summary(raw, modified_at):
 def capture_summary(directory):
     """Find one local record without returning its private data or running a solve."""
     try:
-        return _summary(*_read(directory / CAPTURE_FILE))
+        with open_regular(directory / CAPTURE_FILE) as (stream, metadata):
+            raw = read_bounded(stream, metadata.st_size, MAX_CAPTURE_BYTES)
+        return _summary(raw, datetime.fromtimestamp(metadata.st_mtime, UTC).isoformat())
     except FileNotFoundError:
         return {"status": "not_captured"}
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):

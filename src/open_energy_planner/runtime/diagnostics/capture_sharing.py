@@ -1,0 +1,115 @@
+"""Serve a private solver file only under the current administrator export policy."""
+
+import hashlib
+import json
+import os
+import re
+from base64 import b64encode
+from threading import Lock
+
+from .capture_summary import capture_identity, open_regular, read_bounded
+from .solver_replay import CAPTURE_FILE, MAX_CAPTURE_BYTES
+
+CHUNK_BYTES = 12 * 1024
+_BUILD_FIELDS = ("version", "build", "revision", "release_tag")
+_BUILD_VALUE = re.compile(r"[A-Za-z0-9._+\-]{1,64}")
+_CAPTURE_ID = re.compile(r"(?:[a-f0-9]{32}|[a-f0-9]{64})")
+
+
+def _signature(metadata):
+    """Identify the exact opened file, including edits and atomic replacement."""
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _safe_build(value):
+    """Expose the release identifiers without returning arbitrary captured fields."""
+    result = {}
+    for field in _BUILD_FIELDS:
+        item = value.get(field)
+        result[field] = item if isinstance(item, str) and _BUILD_VALUE.fullmatch(item) else None
+    return result
+
+
+def _chunk(stream, size, index):
+    """Read one fixed-size slice by index without allocating the complete capture."""
+    offset = index * CHUNK_BYTES
+    if not 0 <= offset < size:
+        return {"status": "invalid_chunk"}
+    expected = min(CHUNK_BYTES, size - offset)
+    stream.seek(offset)
+    content = stream.read(expected)
+    if len(content) != expected:
+        raise ValueError
+    return {"status": "chunk", "index": index, "base64": b64encode(content).decode("ascii")}
+
+
+def _file_manifest(stream, size):
+    """Hash the exact bytes once and keep only the resulting manifest in memory."""
+    raw = read_bounded(stream, size, MAX_CAPTURE_BYTES)
+    record = json.loads(raw)
+    return {
+        "status": "available",
+        "capture_id": capture_identity(record, raw),
+        "size_bytes": len(raw),
+        "chunk_bytes": CHUNK_BYTES,
+        "chunks": (len(raw) + CHUNK_BYTES - 1) // CHUNK_BYTES,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "build": _safe_build(record["build"]),
+    }
+
+
+class SharedCapture:
+    """Recheck the live OAuth export permission around every bounded read."""
+
+    def __init__(self, directory):
+        """Cache the manifest, never the solver input."""
+        self.path = directory / CAPTURE_FILE
+        self.lock = Lock()
+        self.signature = None
+        self.manifest = None
+
+    def _current(self, stream, metadata, signature):
+        """Hash a new file version using only the already opened descriptor."""
+        with self.lock:
+            if signature != self.signature:
+                manifest = _file_manifest(stream, metadata.st_size)
+                if _signature(os.fstat(stream.fileno())) != signature:
+                    raise ValueError
+                self.manifest, self.signature = manifest, signature
+            return self.manifest
+
+    def _read(self, capture_id, sha256, index):
+        """Match exact capture data and reject edits or replacement during a read."""
+        with open_regular(self.path) as (stream, metadata):
+            if os.name == "posix" and (metadata.st_mode & 0o077 or metadata.st_uid != os.geteuid()):
+                raise PermissionError
+            signature = _signature(metadata)
+            manifest = self._current(stream, metadata, signature)
+            if manifest["capture_id"] != capture_id or (
+                index is not None and manifest["sha256"] != sha256
+            ):
+                return {"status": "unavailable"}
+            output = dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
+            if _signature(os.fstat(stream.fileno())) != signature:
+                return {"status": "unavailable"}
+        if _signature(self.path.lstat()) != signature:
+            return {"status": "unavailable"}
+        return output
+
+    def read(self, authorize_export, capture_id, *, sha256=None, index=None):
+        """Require affirmative current permission before opening and before returning evidence."""
+        try:
+            if authorize_export() is not True:
+                return {"status": "disabled"}
+            if not _CAPTURE_ID.fullmatch(capture_id):
+                return {"status": "invalid_capture"}
+            output = self._read(capture_id, sha256, index)
+            return output if authorize_export() is True else {"status": "disabled"}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return {"status": "unavailable"}

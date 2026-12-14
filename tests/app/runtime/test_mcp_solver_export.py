@@ -1,0 +1,337 @@
+"""Verify exact scoped solver-capture downloads and isolated native replay."""
+
+import asyncio
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from open_energy_planner.app import create_app
+from open_energy_planner.mcp.oauth import CONSENT_PATH, OAuthAccess
+from open_energy_planner.mcp.oauth_api import SOLVER_SHARING_PATH
+from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+from open_energy_planner.optimization.domain import SolveOptions, SolveResult, Status
+from open_energy_planner.runtime.diagnostics import capture_sharing
+from open_energy_planner.runtime.diagnostics.solver_replay import (
+    CAPTURE_FILE,
+    CAPTURE_NEXT,
+    LocalSolveCapture,
+    read_capture,
+)
+from open_energy_planner.storage.adapters.lifecycle.files import atomic_json
+from open_energy_planner.synthetic import capture
+from script.app.download_solver_capture import _download
+from tests.app.planning.test_planning_pipeline import ImmediateSolver
+from tests.app.runtime.test_mcp import _ADMIN, _rpc, _settings
+from tests.app.runtime.test_mcp_oauth import (
+    _ADMIN_INGRESS,
+    _INGRESS,
+    _bridge,
+    _decision,
+    _exchange_code,
+    _start,
+    _tools,
+)
+
+_MANIFEST = "get_solver_capture_export"
+_CHUNK = "read_solver_capture_chunk"
+_PYTHONPATH = str(Path(__file__).resolve().parents[3] / "src")
+
+
+async def _oauth_token(client, *, admin=False):
+    """Issue a fresh read grant through actual registration, consent and PKCE."""
+    client_id, handle = await _start(client)
+    code = (await _decision(client, handle, allow=True, admin=admin))["code"][0]
+    return (await _exchange_code(client, client_id, code))["access_token"]
+
+
+async def _export_call(client, token, tool, **arguments):
+    """Read the real paired RPC envelope and verify the full connector response is bounded."""
+    message = {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments},
+    }
+    response = await _bridge(
+        client, "rpc", method="POST", authorization="Bearer " + token, message=message
+    )
+    assert response["status"] == 200
+    assert len(json.dumps(response).encode()) < 50_000
+    body = response["body"]
+    return body["error"] if "error" in body else body["result"]["structuredContent"]
+
+
+async def _sharing(client, enabled):
+    """Operate the actual admin-only settings endpoint."""
+    async with client.put(
+        SOLVER_SHARING_PATH, json={"enabled": enabled}, headers=_ADMIN_INGRESS
+    ) as response:
+        assert response.status == 200 and await response.json() == {"enabled": enabled}
+
+
+def _legacy_grant(directory, token):
+    """Represent a retained OAuth grant created by the original admin-only app."""
+    path = directory / "mcp-oauth.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    grant = next(grant for grant in state["grants"].values() if grant["access"] == digest)
+    grant.pop("authorization")
+    atomic_json(path, state, mode=0o600)
+
+
+def _cli(module, *arguments, directory):
+    """Run the exact local admin or replay entry point with the checkout code."""
+    return subprocess.run(
+        [sys.executable, "-m", module, *map(str, arguments)],
+        cwd=directory,
+        env={**os.environ, "PYTHONPATH": _PYTHONPATH},
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=True,
+    )
+
+
+async def _read_bytes(client, token, manifest):
+    """Reconstruct over multiple real tool calls and check the exact SHA-256."""
+    assert manifest["chunks"] > 1
+    loop = asyncio.get_running_loop()
+
+    class PairedClient:
+        """Drive the command-line reconstruction code through the real paired channel."""
+
+        def call(self, name, **arguments):
+            """Adapt only the transport while retaining every downloader byte check."""
+            result = asyncio.run_coroutine_threadsafe(
+                _export_call(client, token, name, **arguments), loop
+            )
+            return result.result(timeout=30)
+
+    data = await asyncio.to_thread(_download, PairedClient(), manifest, manifest["capture_id"])
+    assert len(data) == manifest["size_bytes"]
+    assert hashlib.sha256(data).hexdigest() == manifest["sha256"]
+    return data
+
+
+def test_admin_enabled_export_replays_the_same_native_input(tmp_path):
+    """Keep existing admin OAuth access and export the exact capture while sharing is on."""
+
+    async def scenario():
+        """Check denial, approval, boundary and reassembly via paired HTTP."""
+        directory = tmp_path / "private configured data"
+        directory.mkdir()
+        problem = capture(datetime(2026, 1, 15, 12, tzinfo=UTC)).problem
+        (directory / CAPTURE_NEXT).touch()
+        result = await ProcessSolver(solve_capture=LocalSolveCapture(directory)).solve(problem)
+        assert result.status is Status.OPTIMAL and result.capture_id
+        capture_id = result.capture_id
+        app = create_app(
+            directory,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            owner = await _oauth_token(client, admin=True)
+            other = await _oauth_token(client)
+            legacy = await _oauth_token(client)
+            _legacy_grant(directory, legacy)
+            lan = (await _settings(client, "POST"))["token"]
+            _, catalogue = await _rpc(client, "tools/list", credential=lan)
+            assert _MANIFEST not in {tool["name"] for tool in catalogue["result"]["tools"]}
+            _, denied_lan = await _rpc(
+                client,
+                "tools/call",
+                {"name": _MANIFEST, "arguments": {"capture_id": capture_id}},
+                credential=lan,
+            )
+            assert denied_lan["error"]["code"] == -32602
+            public = await _tools(client, owner)
+            assert _MANIFEST not in {tool["name"] for tool in public["body"]["result"]["tools"]}
+            async with client.get(SOLVER_SHARING_PATH, headers=_ADMIN_INGRESS) as response:
+                assert await response.json() == {"enabled": False}
+            async with client.put(
+                SOLVER_SHARING_PATH, headers=_INGRESS, json={"enabled": True}
+            ) as response:
+                assert response.status == 403
+            spoofed = {
+                key: value for key, value in _ADMIN_INGRESS.items() if key != "X-Ingress-Path"
+            }
+            async with client.put(
+                SOLVER_SHARING_PATH, headers={**_ADMIN, **spoofed}, json={"enabled": True}
+            ) as response:
+                assert response.status == 403
+            before = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
+            assert before["code"] == -32602
+            await _sharing(client, True)
+            denied = await _export_call(client, other, _MANIFEST, capture_id=capture_id)
+            assert denied["code"] == -32602
+            manifest = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
+            assert manifest["status"] == "available"
+            assert manifest["chunk_bytes"] == 12 * 1024
+            assert await _export_call(client, legacy, _MANIFEST, capture_id=capture_id) == manifest
+            wrong_id = await _export_call(
+                client, owner, _CHUNK, capture_id="0" * 32, sha256=manifest["sha256"], index="0"
+            )
+            assert wrong_id == {"status": "unavailable"}
+            wrong_sha = await _export_call(
+                client, owner, _CHUNK, capture_id=capture_id, sha256="0" * 64, index="0"
+            )
+            assert wrong_sha == {"status": "unavailable"}
+            invalid_chunk = await _export_call(
+                client,
+                owner,
+                _CHUNK,
+                capture_id=capture_id,
+                sha256=manifest["sha256"],
+                index=str(manifest["chunks"]),
+            )
+            assert invalid_chunk == {"status": "invalid_chunk"}
+            payload = await _read_bytes(client, owner, manifest)
+            assert payload == (directory / CAPTURE_FILE).read_bytes()
+            local = tmp_path / "downloaded case.json"
+            local.write_bytes(payload)
+            assert read_capture(local)[0].problem == problem
+            replayed = _cli(
+                "open_energy_planner.runtime.diagnostics.solver_replay",
+                local.name,
+                directory=tmp_path,
+            )
+            assert (
+                "Local solver replay completed. Status: optimal."
+                in replayed.stdout + replayed.stderr
+            )
+            await _sharing(client, False)
+            disabled = await _export_call(
+                client, owner, _CHUNK, capture_id=capture_id, sha256=manifest["sha256"], index="0"
+            )
+            assert disabled["code"] == -32602
+            await _sharing(client, True)
+            async with client.delete(CONSENT_PATH, headers=_ADMIN_INGRESS, json={}) as response:
+                assert response.status == 200
+            assert (await _tools(client, owner))["status"] == 401
+
+    asyncio.run(scenario())
+
+
+def test_replaced_capture_is_never_returned(tmp_path, monkeypatch):
+    """Reject atomic capture replacement during a chunk read."""
+
+    def store_capture():
+        """Write a different ID as the opt-in recorder atomically replaces the case."""
+        (tmp_path / CAPTURE_NEXT).touch()
+        return LocalSolveCapture(tmp_path).store(
+            (capture().problem, SolveOptions(120), 125),
+            SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None),
+        )
+
+    async def scenario():
+        """Ask the actual authorized route for content at and after the boundary."""
+        capture_id = store_capture()
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            owner = await _oauth_token(client, admin=True)
+            await _sharing(client, True)
+            manifest = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
+            read_chunk = capture_sharing._chunk
+
+            def replace_during_read(*arguments):
+                """Replace the case after bytes are read but before the chunk response."""
+                data = read_chunk(*arguments)
+                assert store_capture() != capture_id
+                return data
+
+            monkeypatch.setattr(capture_sharing, "_chunk", replace_during_read)
+            arguments = {"capture_id": capture_id, "sha256": manifest["sha256"], "index": "0"}
+            racing = await _export_call(client, owner, _CHUNK, **arguments)
+            assert racing == {"status": "unavailable"}
+            replaced = await _export_call(client, owner, _CHUNK, **arguments)
+            assert replaced == {"status": "unavailable"}
+
+    asyncio.run(scenario())
+
+
+def test_switch_off_during_chunk_discards_the_in_flight_bytes(tmp_path, monkeypatch):
+    """Revalidate the live administrator policy after reading and before returning bytes."""
+
+    async def scenario():
+        """Disable sharing after opening the file to exercise the final authorization check."""
+        (tmp_path / CAPTURE_NEXT).touch()
+        capture_id = LocalSolveCapture(tmp_path).store(
+            (capture().problem, SolveOptions(120), 125),
+            SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None),
+        )
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            owner = await _oauth_token(client, admin=True)
+            await _sharing(client, True)
+            manifest = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
+            read_chunk = capture_sharing._chunk
+
+            def disable_during_read(*arguments):
+                """Persist the same policy the administrator switch uses."""
+                data = read_chunk(*arguments)
+                OAuthAccess(tmp_path).set_solver_sharing(False)
+                return data
+
+            monkeypatch.setattr(capture_sharing, "_chunk", disable_during_read)
+            result = await _export_call(
+                client, owner, _CHUNK, capture_id=capture_id, sha256=manifest["sha256"], index="0"
+            )
+            assert result == {"status": "disabled"}
+
+    asyncio.run(scenario())
+
+
+def test_refresh_does_not_promote_a_grant_with_unverified_admin_evidence(tmp_path):
+    """Keep explicit unknown provenance invalid for export across token refresh."""
+
+    async def scenario():
+        """Rotate actual OAuth credentials while retaining the stored authorizer evidence."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            client_id, handle = await _start(client)
+            code = (await _decision(client, handle, allow=True))["code"][0]
+            token = await _exchange_code(client, client_id, code)
+            storage = tmp_path / "mcp-oauth.json"
+            state = json.loads(storage.read_text(encoding="utf-8"))
+            next(iter(state["grants"].values()))["authorization"] = None
+            atomic_json(storage, state, mode=0o600)
+            await _sharing(client, True)
+            refreshed = await _bridge(
+                client,
+                "token",
+                args={
+                    "client_id": client_id,
+                    "grant_type": "refresh_token",
+                    "refresh_token": token["refresh_token"],
+                },
+            )
+            credential = refreshed["body"]["access_token"]
+            tools = (await _tools(client, credential))["body"]["result"]["tools"]
+            assert "get_solver_capture" in {tool["name"] for tool in tools}
+            result = await _export_call(client, credential, _MANIFEST, capture_id="0" * 32)
+            assert result["code"] == -32602
+
+    asyncio.run(scenario())

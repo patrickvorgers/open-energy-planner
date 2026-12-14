@@ -4,8 +4,9 @@ import re
 
 from aiohttp import web
 
-from ..ingress import INGRESS_PEER, prefix
+from ..ingress import INGRESS_PEER, administrator, prefix
 from ..runtime.settings_reads import mark_command_free
+from ..storage.adapters.lifecycle.files import BootstrapDurabilityError
 from .access import NO_STORE
 from .network_settings import register_network
 from .oauth import (
@@ -23,6 +24,7 @@ from .oauth import (
 
 MAX_FORM_FIELDS = 20
 MAX_FORM_VALUE_LENGTH = 2048
+SOLVER_SHARING_PATH = "/v1/mcp-oauth/solver-sharing"
 
 
 def resource_metadata(origin, proof):
@@ -71,12 +73,22 @@ def _reply(status=200, body=None, *, challenge=None):
     )
 
 
-async def _rpc(oauth, origin, body, dispatch):
+async def _rpc(oauth, origin, body, dispatch, export_dispatch):
     """Enforce OAuth access before invoking the same read-only MCP protocol."""
-    if not oauth.authorize(origin, body.get("authorization")):
+    authorization = body.get("authorization")
+    if not oauth.authorize(origin, authorization):
         metadata = origin + RESOURCE_METADATA
         return _reply(401, challenge=f'Bearer resource_metadata="{metadata}", scope="{READ_SCOPE}"')
-    status, payload = await dispatch(body.get("method"), body.get("message"), body.get("protocol"))
+
+    def authorize_export():
+        """Revalidate the original bearer and sharing policy before reading raw input."""
+        return oauth.authorize_solver_export(origin, authorization)
+
+    request = (body.get("method"), body.get("message"), body.get("protocol"))
+    if authorize_export() is True:
+        status, payload = await export_dispatch(*request, authorize_export)
+    else:
+        status, payload = await dispatch(*request)
     return _reply(status, payload)
 
 
@@ -89,7 +101,7 @@ async def _bridge_input(request):
     return origin, body
 
 
-def register_oauth(app, oauth, dispatch, app_details):
+def register_oauth(app, oauth, dispatch, export_dispatch, app_details):
     """Register paired transport and the ingress-only administration surface."""
 
     async def exchange(origin, body):
@@ -100,7 +112,7 @@ def register_oauth(app, oauth, dispatch, app_details):
         if operation == "server":
             return _reply(body=server_metadata(origin))
         if operation == "rpc":
-            return await _rpc(oauth, origin, body, dispatch)
+            return await _rpc(oauth, origin, body, dispatch, export_dispatch)
         if operation == "register":
             args = body.get("args")
             if not isinstance(args, dict):
@@ -143,11 +155,43 @@ def register_oauth(app, oauth, dispatch, app_details):
         except OSError:
             raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
 
+    async def sharing(request):
+        """Keep the exact-capture policy on the verified administrator surface."""
+        return await _solver_sharing(request, oauth)
+
     register_network(app, oauth.network)
     app.router.add_post(BRIDGE_PATH, bridge)
     app.router.add_get(CONSENT_PATH, consent)
     app.router.add_post(CONSENT_PATH, consent)
     app.router.add_delete(CONSENT_PATH, consent)
+    app.router.add_get(SOLVER_SHARING_PATH, sharing)
+    app.router.add_put(SOLVER_SHARING_PATH, sharing)
+
+
+async def _solver_sharing(request, oauth):
+    """Allow only verified Home Assistant administrators to change the export policy."""
+    mark_command_free(request)
+    if not administrator(request):
+        raise web.HTTPForbidden(headers=NO_STORE)
+    try:
+        if request.method == "PUT":
+            body = await request.json() if request.content_type == "application/json" else None
+            if (
+                not isinstance(body, dict)
+                or set(body) != {"enabled"}
+                or type(body["enabled"]) is not bool
+            ):
+                raise ValueError
+            oauth.set_solver_sharing(body["enabled"])
+        return web.json_response({"enabled": oauth.solver_sharing()}, headers=NO_STORE)
+    except BootstrapDurabilityError:
+        return web.json_response(
+            {"enabled": body["enabled"], "durability_uncertain": True}, headers=NO_STORE
+        )
+    except (ValueError, TypeError):
+        raise web.HTTPBadRequest(headers=NO_STORE) from None
+    except OSError:
+        raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
 
 
 def _authorize(oauth, origin, args, details):
@@ -191,4 +235,4 @@ def _change_consent(request, oauth, body):
     origin = https_origin(request.headers.get("Origin"))
     if origin is None:
         raise web.HTTPForbidden(headers=NO_STORE)
-    return {"redirect": oauth.decide(handle, origin, body["allow"])}
+    return {"redirect": oauth.decide(handle, origin, body["allow"], admin=administrator(request))}

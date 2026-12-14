@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import secrets
+from datetime import UTC, datetime
 from time import monotonic, time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -17,6 +18,7 @@ from .network_access import NetworkAccess
 RESOURCE_PATH = "/api/open_energy_planner/mcp"
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource" + RESOURCE_PATH
 OAUTH_PATH = "/api/open_energy_planner/oauth"
+_LEGACY_AUTHORIZATION = object()
 BRIDGE_PATH = "/v1/mcp-oauth/bridge"
 CONSENT_PATH = "/v1/mcp-oauth/consent"
 READ_SCOPE = "mcp:read"
@@ -207,17 +209,21 @@ class OAuthAccess:
         atomic_json(self.path, state, mode=0o600)
 
     def authorized_clients(self):
-        """List names once per client with a current OAuth grant."""
+        """List current clients with the latest evidenced original consent time."""
         state = self._read()
         now = self.clock()
-        client_ids = {
-            grant["client_id"] for grant in state["grants"].values() if grant["refresh_until"] > now
-        }
-        names = (
-            state["clients"].get(client_id, {}).get("client_name", "MCP client")
-            for client_id in client_ids
-        )
-        return sorted(names, key=lambda name: (name.casefold(), name))
+        clients = {}
+        for grant in state["grants"].values():
+            if grant["refresh_until"] > now:
+                _record_consent(clients, grant)
+        rows = [
+            {
+                "name": state["clients"].get(client_id, {}).get("client_name", "MCP client"),
+                "authorized_at": authorized_at,
+            }
+            for client_id, authorized_at in clients.items()
+        ]
+        return sorted(rows, key=lambda row: (row["name"].casefold(), row["name"]))
 
     def revoke(self):
         """Revoke grants and pending consent while preserving client registrations."""
@@ -229,6 +235,16 @@ class OAuthAccess:
             self._clear_transient()
             raise
         self._clear_transient()
+
+    def solver_sharing(self):
+        """Older or unset stores leave exact solver sharing disabled."""
+        return self._read().get("share_solver_capture") is True
+
+    def set_solver_sharing(self, enabled):
+        """Change only the opt-in export policy while preserving all current grants."""
+        state = self._read()
+        state["share_solver_capture"] = enabled
+        self._save(state)
 
     def _clear_transient(self):
         """Discard codes and consent requests as soon as the revoked grants are no longer current."""
@@ -314,7 +330,7 @@ class OAuthAccess:
             raise OAuthError("invalid_request")
         return {"client_name": request["name"], "redirect_uri": request["redirect_uri"]}
 
-    def decide(self, handle, origin, allow):
+    def decide(self, handle, origin, allow, *, admin=False):
         """Consume authenticated consent and issue a single-use code only if approved."""
         self._prune()
         request = self.pending.get(handle)
@@ -326,7 +342,11 @@ class OAuthAccess:
         if not allow:
             return _with_query(redirect, error="access_denied", state=state)
         code = _secret()
-        self.codes[_digest(code)] = {**request, "until": self.elapsed() + CODE_LIFETIME}
+        self.codes[_digest(code)] = {
+            **request,
+            "until": self.elapsed() + CODE_LIFETIME,
+            "authorization": {"at": self.clock(), "admin": admin},
+        }
         return _with_query(redirect, code=code, state=state)
 
     def token(self, origin, args):
@@ -356,7 +376,7 @@ class OAuthAccess:
             _challenge(verifier), request["code_challenge"]
         ):
             raise OAuthError("invalid_grant")
-        result = self._issue(origin, request["client_id"])
+        result = self._issue(origin, request["client_id"], authorization=request["authorization"])
         del self.codes[code]
         return result
 
@@ -373,9 +393,14 @@ class OAuthAccess:
             raise OAuthError("invalid_grant")
         if args.get("scope", READ_SCOPE) != READ_SCOPE:
             raise OAuthError("invalid_scope")
-        return self._issue(origin, grant["client_id"], replace=key)
+        return self._issue(
+            origin,
+            grant["client_id"],
+            replace=key,
+            authorization=grant.get("authorization", _LEGACY_AUTHORIZATION),
+        )
 
-    def _issue(self, origin, client_id, *, replace=None):
+    def _issue(self, origin, client_id, *, replace=None, authorization=_LEGACY_AUTHORIZATION):
         """Atomically save a bounded grant and release its credentials once."""
         now = self.clock()
         state = self._read()
@@ -387,13 +412,16 @@ class OAuthAccess:
         if len(grants) >= MAX_GRANTS:
             raise OAuthError("temporarily_unavailable")
         access, refresh = _secret(), _secret()
-        grants[_digest(refresh)] = {
+        grant = {
             "origin": origin,
             "client_id": client_id,
             "access": _digest(access),
             "access_until": now + ACCESS_LIFETIME,
             "refresh_until": now + REFRESH_LIFETIME,
         }
+        if authorization is not _LEGACY_AUTHORIZATION:
+            grant["authorization"] = authorization
+        grants[_digest(refresh)] = grant
         state["grants"] = grants
         state["clients"][client_id]["last_granted"] = now
         try:
@@ -410,14 +438,51 @@ class OAuthAccess:
         }
 
     def authorize(self, origin, authorization):
-        """Accept only a current read grant for this exact HTTPS resource."""
+        """Check the existing read-only authorization contract."""
+        return self._authorized_grant(origin, authorization, self._read()) is not None
+
+    def authorize_solver_export(self, origin, authorization):
+        """Require separate positive authorization for any export handler to be reachable."""
+        state = self._read()
+        if state.get("share_solver_capture") is not True:
+            return False
+        grant = self._authorized_grant(origin, authorization, state)
+        if grant is None:
+            return False
+        if "authorization" not in grant:
+            # Legacy consent was restricted to the shipped Supervisor admin panel.
+            return True
+        evidence = grant["authorization"]
+        return isinstance(evidence, dict) and evidence.get("admin") is True
+
+    def _authorized_grant(self, origin, authorization, state):
+        """Find the particular current grant for this exact HTTPS resource."""
         bearer = _BEARER.fullmatch(authorization) if isinstance(authorization, str) else None
         if bearer is None:
-            return False
+            return None
         digest = _digest(bearer[1])
-        return any(
-            grant["origin"] == origin
-            and grant["access_until"] > self.clock()
-            and hmac.compare_digest(grant["access"], digest)
-            for grant in self._read()["grants"].values()
+        return next(
+            (
+                grant
+                for grant in state["grants"].values()
+                if grant["origin"] == origin
+                and grant["access_until"] > self.clock()
+                and hmac.compare_digest(grant["access"], digest)
+            ),
+            None,
         )
+
+
+def _record_consent(clients, grant):
+    """Aggregate only valid consent instants and omit a date for historical grants."""
+    client_id = grant["client_id"]
+    clients.setdefault(client_id, None)
+    authorization = grant.get("authorization")
+    stamp = authorization.get("at") if isinstance(authorization, dict) else None
+    if type(stamp) not in (int, float):
+        return
+    try:
+        authorized_at = datetime.fromtimestamp(stamp, UTC).isoformat()
+    except (ValueError, OverflowError, OSError):
+        return
+    clients[client_id] = max(clients[client_id] or authorized_at, authorized_at)

@@ -1,5 +1,7 @@
 """Exercise the token lifecycle from the authenticated Access page."""
 
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -111,10 +113,15 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
         "proof": None,
         "matches": False,
         "decision": None,
-        "clients": ["Desktop assistant", "Tablet assistant"],
+        "clients": [
+            {"name": "Desktop assistant", "authorized_at": "2026-12-13T13:15:00+00:00"},
+            {"name": "Tablet assistant", "authorized_at": None},
+        ],
+        "share_solver_capture": False,
     }
     handle_id = "n" * 43
     consent = ingress + "/v1/mcp-oauth/consent"
+    sharing = ingress + "/v1/mcp-oauth/solver-sharing"
     callback = "http://127.0.0.1:4625/callback"
 
     def handle(route):
@@ -139,6 +146,12 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
             route.fulfill(
                 json={"issuer": origin + issuer, "code_challenge_methods_supported": ["S256"]}
             )
+        elif path == sharing:
+            if route.request.method == "PUT":
+                state["share_solver_capture"] = route.request.post_data_json["enabled"]
+            route.fulfill(json={"enabled": state["share_solver_capture"]})
+        elif path == ingress + "/setup/session":
+            route.fulfill(json={"ingress": True, "timezone": "Europe/Amsterdam"})
         elif path == consent:
             if route.request.method == "POST":
                 state["decision"] = route.request.post_data_json
@@ -172,7 +185,11 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     )
     expect(panel.get_by_role("button", name="Copy HTTPS URL")).to_be_hidden()
     clients = panel.get_by_role("region", name="Authorized clients")
-    expect(clients.get_by_role("listitem")).to_have_text(["Desktop assistant", "Tablet assistant"])
+    expect(clients.get_by_role("listitem").first).to_contain_text("Desktop assistant")
+    date = clients.locator("time")
+    expect(date).to_have_attribute("datetime", "2026-12-13T13:15:00+00:00")
+    expect(date).to_have_text(re.compile(r"(?:2:15\s*PM|14:15)", re.IGNORECASE))
+    expect(clients.get_by_role("listitem").last).to_have_text("Tablet assistant")
     revoke = clients.get_by_role("button", name="Disconnect all OAuth clients")
     revoke.click()
     expect(revoke).to_be_hidden()
@@ -190,6 +207,16 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     page.reload()
     https_url = panel.get_by_label("MCP server URL", exact=True)
     expect(https_url).to_have_value(origin + resource)
+    sharing_switch = panel.get_by_role("switch", name="Share exact solver inputs via MCP")
+    expect(sharing_switch).not_to_be_checked()
+    sharing_switch.check()
+    expect(panel.locator("#mcp-solver-sharing-status")).to_have_text("Solver input sharing is on.")
+    assert state["share_solver_capture"]
+    page.reload()
+    expect(sharing_switch).to_be_checked()
+    sharing_switch.uncheck()
+    expect(panel.locator("#mcp-solver-sharing-status")).to_have_text("Solver input sharing is off.")
+    assert not state["share_solver_capture"]
     expect(clients.get_by_role("status")).to_have_text("No authorized clients.")
     assert https_url.evaluate("(field) => field.scrollWidth <= field.clientWidth")
     page.evaluate("""Object.defineProperty(navigator, "clipboard", {value: {

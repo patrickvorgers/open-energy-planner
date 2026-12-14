@@ -153,4 +153,23 @@ production (kWh) alongside forecast irradiance and the retained satellite
 estimate (W/m²). Missing observations stay blank. Open the selected day in
 **Forecast Quality** to refresh satellite observations when they are unavailable.
 
+### Export an exact solver capture
+
+Ordinary MCP access includes solver diagnostics. A private capture can contain
+exact household forecasts, prices and configured device inputs. Export starts
+disabled. A Home Assistant administrator can turn on **Share exact solver
+inputs via MCP** directly below the HTTPS connection details. An existing
+administrator-authorized HTTPS OAuth connection can then download available
+captures. Switching sharing off immediately blocks further exports.
+
+1. If there is no capture, ask the administrator to [record the next solve](../development/INSTALLATION-PLANNING.md#local-replay-of-a-solve).
+2. Read the capture ID with `get_solver_capture`. Use the same signed-in OAuth
+   client to [get the manifest and download the capture](../development/INSTALLATION-PLANNING.md#download-a-private-capture).
+3. Replay the verified file locally using the app image for the recorded
+   build. Keep the downloaded file private.
+
+**Authorized clients** shows the recorded consent date and time in Home
+Assistant's time zone. Older authorizations appear by name when their
+original consent time is unavailable.
+
 **Next:** [Contract and prices](contract.md).
