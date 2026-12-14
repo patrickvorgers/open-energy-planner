@@ -243,9 +243,19 @@ class SolarInverter:
         object.__setattr__(self, "ac_limit_w", float(self.ac_limit_w))
         object.__setattr__(self, "efficiency", float(self.efficiency))
         for name, charging in (("charge_stages", True), ("discharge_stages", False)):
-            stages = normalize_stages(getattr(self, name), self.ac_limit_w, MIN_INVERTER_EFFICIENCY)
+            stages = normalize_stages(
+                getattr(self, name),
+                self.ac_limit_w,
+                MIN_INVERTER_EFFICIENCY,
+                require_full_rating=self.hybrid,
+            )
             power_points(stages, charging)
             object.__setattr__(self, name, stages)
+
+    def conversion_limit(self, *, charging):
+        """Return the directional AC endpoint in watts."""
+        stages = self.charge_stages if charging else self.discharge_stages
+        return stages[-1].power_w if stages else self.ac_limit_w
 
     def conversion_points(self, *, charging):
         """Return AC and DC watts for the explicit curve or the rated fixed-efficiency fallback."""

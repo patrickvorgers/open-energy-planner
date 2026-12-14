@@ -22,8 +22,8 @@ def require_number(value, minimum, maximum):
         raise ValueError("Invalid inverter stage value")
 
 
-def normalize_stages(values, rating_w, minimum_efficiency):
-    """Validate monotone AC samples covering the entire declared inverter rating."""
+def normalize_stages(values, rating_w, minimum_efficiency, *, require_full_rating):
+    """Validate monotone AC samples within the inverter rating."""
     if not isinstance(values, (tuple, list)) or len(values) > MAX_EFFICIENCY_STAGES:
         raise ValueError("Invalid inverter efficiency stages")
     previous = 0
@@ -38,7 +38,7 @@ def normalize_stages(values, rating_w, minimum_efficiency):
             raise ValueError("Inverter stage power must increase")
         stages.append(InverterStage(float(stage.power_w), float(stage.efficiency)))
         previous = stage.power_w
-    if stages and previous != rating_w:
+    if require_full_rating and stages and previous != rating_w:
         raise ValueError("The final inverter stage must match the AC rating")
     return tuple(stages)
 

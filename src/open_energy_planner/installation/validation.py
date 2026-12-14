@@ -245,12 +245,15 @@ def _storage_acceptance_saturated(unit, flow, duration_hours, close):
     )
 
 
-def _validate_converter_bounds(flow, capacity, tolerance):
+def _validate_converter_bounds(flow, ac_input, ac_output, tolerance):
     """Check native directional limits before trusting clipping or DC flow evidence."""
     values = (flow.import_kwh, flow.export_kwh)
     _require(
         type(flow.clipping) is bool
-        and all(isfinite(value) and -tolerance <= value <= capacity + tolerance for value in values)
+        and all(
+            isfinite(value) and -tolerance <= value <= capacity + tolerance
+            for value, capacity in zip(values, (ac_input, ac_output), strict=True)
+        )
         and min(values) <= tolerance,
         "Converter bounds",
     )
@@ -380,8 +383,10 @@ class _PlanValidation:
         problem, close = self.problem, self.close
         for inverter in problem.inverters:
             inverter_flow = flows.inverters[inverter.inverter_id]
-            cap = inverter.ac_limit_w * duration_hours / WATTS_PER_KW
-            _validate_converter_bounds(inverter_flow, cap, self.tolerance)
+            hours_per_kw = duration_hours / WATTS_PER_KW
+            ac_input = inverter.conversion_limit(charging=True) * hours_per_kw
+            ac_output = inverter.conversion_limit(charging=False) * hours_per_kw
+            _validate_converter_bounds(inverter_flow, ac_input, ac_output, self.tolerance)
             local = [
                 (unit, flows.batteries[unit.device_id])
                 for unit in problem.batteries
@@ -403,7 +408,8 @@ class _PlanValidation:
             )
             if inverter_flow.clipping:
                 _require(
-                    close(inverter_flow.export_kwh, cap), "Clipping requires saturated AC output"
+                    close(inverter_flow.export_kwh, ac_output),
+                    "Clipping requires saturated AC output",
                 )
                 _validate_clipped_storage(local, duration_hours, close)
 

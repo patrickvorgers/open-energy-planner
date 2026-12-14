@@ -83,7 +83,11 @@ def test_manual_battery_efficiencies_retained(app_page):
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     updated = read_settings(page, url)["installation"]
-    assert updated["inverters"] == installation["inverters"]
+    assert updated["inverters"][0]["charge_stages"] == installation["inverters"][0]["charge_stages"]
+    assert updated["inverters"][0]["discharge_stages"][-1] == {
+        "power_w": 1800,
+        "efficiency": 0.95,
+    }
     for field in ("charge_efficiency", "discharge_efficiency"):
         assert updated["batteries"][0][field] == installation["batteries"][0][field]
 
@@ -197,11 +201,11 @@ def _assert_saved_battery_power_contract(installation):
     )
     assert inverter["charge_stages"] == [
         {"power_w": 1000, "efficiency": 0.51},
-        {"power_w": 3000, "efficiency": 0.96},
+        {"power_w": 2000, "efficiency": 0.96},
     ]
     assert inverter["discharge_stages"] == [
         {"power_w": 1000, "efficiency": 0.88},
-        {"power_w": 3000, "efficiency": 0.95},
+        {"power_w": 2000, "efficiency": 0.95},
     ]
     assert saved["charge_soc_limits"] == [
         {"soc_percent": 90, "power_w": 1500},
@@ -239,7 +243,7 @@ def _enter_power_settings(page, editor):
     editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
     stages = editor.get_by_role("dialog", name="AC/DC conversion stages")
     charging = stages.get_by_role("tabpanel", name="AC → DC")
-    expect(charging.get_by_label("AC input (kW), row 1")).to_have_value("3")
+    expect(charging.get_by_label("AC input (kW), row 1")).to_have_value("2")
     expect(charging.get_by_label("Efficiency (%), row 1")).to_have_value("96")
     _add_stage(charging, ("AC input (kW)", "Efficiency (%)"), 1, ("1", "51"))
     charging.get_by_label("Efficiency (%), row 2", exact=True).fill("96")
@@ -247,9 +251,9 @@ def _enter_power_settings(page, editor):
     inserted = charging.get_by_label("AC input (kW), row 2", exact=True)
     inserted.fill("0")
     inserted.blur()
-    inserted.fill("2")
+    inserted.fill("1.5")
     inserted.blur()
-    expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("85")
+    expect(charging.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("81")
     _capture_power_editor(page, stages, "suggested-efficiency")
     charging.get_by_role("button", name="Remove row 2", exact=True).click()
     _capture_power_editor(page, stages, "ac-dc")
@@ -257,7 +261,7 @@ def _enter_power_settings(page, editor):
     discharging = stages.get_by_role("tabpanel", name="DC → AC")
     _add_stage(discharging, ("AC output (kW)", "Efficiency (%)"), 1, ("1", "88"))
     discharging.get_by_label("Efficiency (%), row 2", exact=True).fill("95")
-    expect(discharging.get_by_text("3.158", exact=True)).to_be_visible()
+    expect(discharging.get_by_text("2.105", exact=True)).to_be_visible()
     _capture_power_editor(page, stages, "dc-ac")
     stages.get_by_role("button", name="Done", exact=True).click()
 
@@ -333,6 +337,8 @@ def test_conversion_editor_reveals_invalid_direction_and_restores_default(app_pa
     installation_area(page, 2, edit=True)
     editor = page.locator("#battery-rows > fieldset").first
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("12")
+    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("12")
+    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("12")
     editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
     stages = editor.get_by_role("dialog", name="AC/DC conversion stages")
     charging = stages.get_by_role("tabpanel", name="AC → DC")
@@ -449,4 +455,55 @@ def _capture_battery_editor(page, group):
     group.evaluate("element => element.scrollIntoView({block: 'center'})")
     page.screenshot(
         path=str(images / f"manual-battery-efficiency-{page.viewport_size['width']}.png")
+    )
+
+
+@pytest.mark.parametrize(
+    ("app_page", "shared"),
+    [
+        ({"width": 1440, "height": 950}, False),
+        ({"width": 390, "height": 844}, False),
+        ({"width": 390, "height": 844}, True),
+    ],
+    indirect=["app_page"],
+    ids=["own-desktop", "own-mobile", "hybrid-mobile"],
+)
+def test_converter_endpoints_follow_the_connection(app_page, shared):
+    """Use 2.2/1.7 kW on a dedicated inverter and retain the shared 6 kW hybrid rating."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=shared)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2.2")
+    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.7")
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    charge = dialog.get_by_role("tabpanel", name="AC → DC")
+    expect(charge.get_by_label("AC input (kW), row 1", exact=True)).to_have_value(
+        "6" if shared else "2.2"
+    )
+    scope = "hybrid" if shared else "own"
+    _capture_power_editor(page, dialog, f"directional-{scope}-charge")
+    dialog.get_by_role("tab", name="DC → AC").click()
+    discharge = dialog.get_by_role("tabpanel", name="DC → AC")
+    endpoint = discharge.get_by_label("AC output (kW), row 1", exact=True)
+    expect(endpoint).to_have_value("6" if shared else "1.7")
+    expect(endpoint).to_have_attribute("readonly", "")
+    _capture_power_editor(page, dialog, f"directional-{scope}-discharge")
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    physical = read_settings(page, url)["installation"]
+    battery = physical["batteries"][0]
+    inverter = next(
+        item for item in physical["inverters"] if item["inverter_id"] == battery["inverter_id"]
+    )
+    assert battery["charge_limit_w"] == 2200
+    assert battery["discharge_limit_w"] == 1700
+    assert inverter["ac_limit_w"] == 6000
+    assert inverter.get("charge_stages", []) == (
+        [] if shared else [{"power_w": 2200, "efficiency": 0.96}]
+    )
+    assert inverter.get("discharge_stages", []) == (
+        [] if shared else [{"power_w": 1700, "efficiency": 0.96}]
     )

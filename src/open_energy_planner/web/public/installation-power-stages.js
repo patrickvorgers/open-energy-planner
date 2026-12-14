@@ -205,13 +205,24 @@ function renderRow(row, labels, index, state, previous) {
     };
 }
 
-/** Bind one direction to a rating or terminal limit without changing stored legacy values on load. */
+/** Keep the portion of a saved curve that lies within the dedicated converter's directional limit. */
+function curveWithinLimit(samples, limit, charging) {
+    const ratingWatts = samples.at(-1)?.power_w;
+    if (!(limit > 0 && limit < ratingWatts)) return samples;
+    const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
+    const dc = converterOutput(converter, limit, charging, {inverse:!charging});
+    const efficiency = charging ? dc / limit : limit / dc;
+    return [...samples.filter(point => point.power_w < limit), {power_w:limit, efficiency}];
+}
+
+/** Bind one direction to its configured AC power limit. */
 function stageDirection(section, records, options) {
-    const {owner, direction, limitControls, readLimit, signal} = options;
+    const {owner, direction, limitControls, readLimit, readRating, signal} = options;
     const charging = direction === "charge";
     const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
     const key = direction + "_stages";
-    const saved = records[key] || [];
+    const samples = records[key] || [];
+    const saved = readRating ? curveWithinLimit(samples, readLimit(direction), charging) : samples;
     const panel = element("div");
     panel.className = "installation-stage-panel";
     const labels = conversionColumns(charging);
@@ -242,7 +253,8 @@ function stageDirection(section, records, options) {
         error.hidden = !problem;
         table.hidden = points.length === 0;
         status.textContent = Number.isFinite(state.limit) ? "Configured maximum: " + formatPower(state.limit) + " kW." : "";
-        const useLegacy = preferFixed && points.length === 1
+        const useLegacy = (!readRating || limitWatts === readRating())
+            && preferFixed && points.length === 1
             && rendered[0].b === stagePercent(fallback);
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
         add.disabled = points.length >= MAX_POINTS;
@@ -676,7 +688,7 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
 }
 
 /** Hold staged inputs inside the form while presenting them in an accessible modal. */
-export function addPowerStages(parent, records, kind, {limitControls, readLimit, signal}) {
+export function addPowerStages(parent, records, kind, {limitControls, readLimit, readRating, signal}) {
     const section = element("section");
     const inverter = kind === "inverter";
     const title = inverter ? "AC/DC conversion stages" : "Power limits by state of charge";
@@ -696,7 +708,7 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit,
     if (inverter) {
         const entries = [["charge", "AC → DC"], ["discharge", "DC → AC"]]
             .map(([direction, label]) => ({
-                label, panel:stageDirection(dialog, records, {owner:section, direction, limitControls, readLimit, signal}),
+                label, panel:stageDirection(dialog, records, {owner:section, direction, limitControls, readLimit, readRating, signal}),
             }));
         chargeStageAvailability.set(section, stageTabs(dialog, entries, identity));
     } else {

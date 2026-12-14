@@ -19,10 +19,9 @@ class _Converter:
     dc: float
     ac: float
 
-    @property
-    def ac_limit(self):
+    def ac_limit(self, *, charging):
         """Return the shared AC rating over this interval, in kWh."""
-        return self.inverter.ac_limit_w * self.duration_h / WATTS_PER_KW
+        return self.inverter.conversion_limit(charging=charging) * self.duration_h / WATTS_PER_KW
 
     def dc_energy(self, ac_energy, *, charging=False):
         """Read the DC energy at a total AC operating point for this interval."""
@@ -146,7 +145,7 @@ def _discharge_deficit(unit, converter, stored, surplus):
     """Cover the remaining household deficit within battery and converter limits."""
     battery = unit.battery
     current_dc = converter.dc_energy(converter.ac)
-    target_ac = min(converter.ac_limit, converter.ac - surplus)
+    target_ac = min(converter.ac_limit(charging=False), converter.ac - surplus)
     dc_headroom = max(0, converter.dc_energy(target_ac) - current_dc)
     discharge = min(
         max(0, stored - battery.minimum_kwh) * battery.discharge_efficiency,
@@ -191,7 +190,7 @@ def _local_charge(unit, converter, surplus, terminal_limit):
 def _bus_charge(unit, converter, surplus, terminal_limit):
     """Charge from AC surplus along the cumulative AC-to-DC curve."""
     current_ac = -converter.ac
-    target_ac = min(converter.ac_limit, current_ac + surplus)
+    target_ac = min(converter.ac_limit(charging=True), current_ac + surplus)
     current_dc = converter.dc_energy(current_ac, charging=True)
     target_dc = converter.dc_energy(target_ac, charging=True)
     extra = min(terminal_limit, max(0, target_dc - current_dc) * unit.dc_efficiency)

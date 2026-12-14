@@ -708,10 +708,19 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         { type: "number", min: "0.001" },
     );
     addBatteryInverterRename(link, connection, batteryRows.at(-1).old, node.dataset.standaloneInverter);
+    const battery = batteryRows.at(-1).old;
+    const powerLimits = {charge, discharge};
+    const readRating = () => watts(
+        rating.valueAsNumber || Math.max(charge.valueAsNumber || 0, discharge.valueAsNumber || 0) || NaN,
+        own.ac_limit_w,
+    );
     addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],
-        readLimit:() => watts(rating.valueAsNumber || Math.max(...[charge, discharge].map(control =>
-            control.valueAsNumber || 0)) || NaN, own.ac_limit_w),
+        readRating,
+        readLimit:direction => {
+            const power = watts(powerLimits[direction].valueAsNumber, battery[direction + "_limit_w"]);
+            return power > 0 ? Math.min(readRating(), power) : readRating();
+        },
     });
     const shared = addSharedBatteryEditor(settings);
     connection.addEventListener("change", () => syncBatteryConverterStages(node, connection));

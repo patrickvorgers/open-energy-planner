@@ -4,7 +4,7 @@ import {
     TIMESTAMP_ROUNDOFF_MILLISECONDS, deviceContributions, energy, finite, installationDemand, total
 } from "./balance-demand.js";
 
-import {converterOutput} from "./inverter-conversion.js";
+import {converterLimit, converterOutput} from "./inverter-conversion.js";
 
 export {householdForecastEnergy} from "./balance-demand.js";
 export const FLOW_COLORS = Object.freeze({solar: "#23965e", solarAC: "#165c3c", import: "#2586c4", export: "#56bac7", discharge: "#d45464", charge: "#8560b5", load: "#d29323", losses: "#88949f"});
@@ -202,10 +202,11 @@ function archivedDcEnergy(inverter, acEnergy, duration, charging) {
         return charging ? acEnergy * fixed : acEnergy / fixed;
     }
     const scale = duration / 1000;
-    if (acEnergy > ratingWatts * scale + BALANCE_TOLERANCE_KWH) return null;
+    const converter = {ratingWatts, chargeStages, dischargeStages};
+    const limit = converterLimit(converter, charging);
+    if (acEnergy > limit * scale + BALANCE_TOLERANCE_KWH) return null;
     const dcWatts = converterOutput(
-        {ratingWatts, efficiency:fixed, chargeStages, dischargeStages},
-        Math.min(ratingWatts, Math.max(0, acEnergy / scale)), charging, {inverse:!charging}
+        converter, Math.min(limit, Math.max(0, acEnergy / scale)), charging, {inverse:!charging}
     );
     return dcWatts === null ? null : dcWatts * scale;
 }

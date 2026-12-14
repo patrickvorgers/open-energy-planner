@@ -611,6 +611,28 @@ def test_no_feed_in_reference_cannot_sell_battery_energy_or_ignore_surplus(surpl
 
 
 @pytest.mark.planner_scenario
+def test_dedicated_conversion_endpoints_limit_ac_in_each_direction():
+    """Import 500 Wh at 90% and deliver 400 Wh at 80% despite a 1 kW converter rating."""
+    inputs = problem(prices=(-1, 1), loads=(0, 1), pv=(0, 0), initial=0.1)
+    inverter = replace(
+        inputs.inverters[0],
+        hybrid=False,
+        charge_stages=({"power_w": 500, "efficiency": 0.9},),
+        discharge_stages=({"power_w": 400, "efficiency": 0.8},),
+    )
+    with pytest.raises(ValueError, match="The final inverter stage must match the AC rating"):
+        replace(inverter, hybrid=True)
+    intervals = tuple(replace(step, pv_sources=()) for step in inputs.intervals)
+    result = solve(replace(inputs, intervals=intervals, inverters=(inverter,), pv_sources=()))
+    assert result.status == Status.OPTIMAL
+    charge, discharge = result.plan.flows
+    assert charge.grid_import == pytest.approx(0.5)
+    assert charge.batteries[0].charge_kwh == pytest.approx(0.45)
+    assert discharge.grid_import == pytest.approx(0.6)
+    assert discharge.batteries[0].discharge_kwh == pytest.approx(0.5)
+
+
+@pytest.mark.planner_scenario
 def test_stage_interpolation_excludes_nonadjacent_conversion_points():
     """600 W AC is between 400 W at 75% and 800 W at 90%. It stores 510 Wh."""
     inputs = problem(prices=(-1,), loads=(0,), pv=(0,), initial=0, grid=600)
