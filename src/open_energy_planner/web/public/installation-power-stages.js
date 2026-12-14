@@ -211,8 +211,28 @@ function curveWithinLimit(samples, limit, charging) {
     if (!(limit > 0 && limit < ratingWatts)) return samples;
     const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
     const dc = converterOutput(converter, limit, charging, {inverse:!charging});
-    const efficiency = charging ? dc / limit : limit / dc;
+    const originalEfficiency = samples.at(-1).efficiency;
+    const efficiency = dc > 0 ? (charging ? dc / limit : limit / dc) : originalEfficiency;
     return [...samples.filter(point => point.power_w < limit), {power_w:limit, efficiency}];
+}
+
+/** Apply a committed power reduction to the in-memory curve, retaining editable rows below it. */
+function trimDraftCurve(points, previousLimit, limit, charging) {
+    if (!(limit > 0 && limit < previousLimit) || points.length < 2) return points;
+    const samples = points.map(row => ({
+        power_w: row.rated ? previousLimit : originalWatts(row.first, row.oldWatts),
+        efficiency: stagePercentageValue(row.second) / 100,
+    }));
+    const lastRow = points.at(-1);
+    const cutoff = curveWithinLimit(samples, limit, charging).at(-1);
+    const percent = stagePercent(cutoff.efficiency);
+    lastRow.second.value = String(Math.round(percent));
+    storedPercentages.set(lastRow.second, percent);
+    return points.filter((row, index) => {
+        if (row.rated || !(samples[index].power_w >= limit)) return true;
+        row.tr.remove();
+        return false;
+    });
 }
 
 /** Show physical curve limits and the first actionable issue alongside the inputs. */
@@ -262,6 +282,7 @@ function stageDirection(section, records, options) {
     let points = [];
     let preferFixed = !saved.length;
     let savedCurve;
+    let lastValidLimit = readLimit(direction);
 
     /** Update validation, calculated cells and the canonical draft before the form sees the event. */
     function sync() {
@@ -316,7 +337,15 @@ function stageDirection(section, records, options) {
 
     if (saved.length) saved.forEach((point, index) => append(point, index === saved.length - 1));
     else restore(fallback);
-    for (const control of limitControls) control.addEventListener("input", sync, {signal});
+    for (const control of limitControls) {
+        control.addEventListener("input", sync, {signal});
+        control.addEventListener("change", () => {
+            const limit = readLimit(direction);
+            points = trimDraftCurve(points, lastValidLimit, limit, charging);
+            if (limit > 0) lastValidLimit = limit;
+            notify();
+        }, {signal});
+    }
     add.onclick = () => {
         const row = append({efficiency:fallback});
         row.interpolate = true;

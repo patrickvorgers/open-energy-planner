@@ -84,10 +84,10 @@ def test_manual_battery_efficiencies_retained(app_page):
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     updated = read_settings(page, url)["installation"]
     assert updated["inverters"][0]["charge_stages"] == installation["inverters"][0]["charge_stages"]
-    assert updated["inverters"][0]["discharge_stages"][-1] == {
-        "power_w": 1800,
-        "efficiency": 0.95,
-    }
+    updated_endpoint = updated["inverters"][0]["discharge_stages"][-1]
+    expected_dc = 1 / 0.88 + 0.8 * (2 / 0.95 - 1 / 0.88)
+    assert updated_endpoint["power_w"] == 1800
+    assert updated_endpoint["efficiency"] == pytest.approx(1.8 / expected_dc)
     for field in ("charge_efficiency", "discharge_efficiency"):
         assert updated["batteries"][0][field] == installation["batteries"][0][field]
 
@@ -558,3 +558,45 @@ def test_legacy_converter_curve_is_interpolated_at_the_new_endpoint(app_page):
     assert curve[0] == {"power_w": 1000, "efficiency": 0.8}
     assert curve[1]["power_w"] == 1700
     assert curve[1]["efficiency"] == pytest.approx(1700 / 1906.25)
+
+
+@pytest.mark.parametrize(
+    ("area", "row", "new_limit", "limit_label"),
+    [
+        (2, "#battery-rows", "1.7", "Maximum discharge power (kW)"),
+        (2, "#battery-rows", "4", "Own inverter AC rating (kW)"),
+        (1, "#solar-rows", "4", "Inverter AC rating (kW)"),
+    ],
+    ids=["battery-limit", "own-inverter-rating", "hybrid-inverter-rating"],
+)
+def test_lowering_power_trims_conversion_draft(app_page, area, row, new_limit, limit_label):
+    """Prune an out-of-range point, keep the low sample and save the new AC endpoint."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=area == 1)
+    installation_area(page, area, edit=True)
+    editor = page.locator(f"{row} > fieldset").first
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog.get_by_role("tab", name="DC → AC").click()
+    discharge = dialog.get_by_role("tabpanel", name="DC → AC")
+    _add_stage(discharge, ("AC output (kW)", "Efficiency (%)"), 1, ("1", "80"))
+    _add_stage(discharge, ("AC output (kW)", "Efficiency (%)"), 2, ("5", "90"))
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    limit = editor.get_by_label(limit_label, exact=True)
+    limit.fill(new_limit)
+    limit.blur()
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    expect(discharge.get_by_role("row")).to_have_count(3)
+    expect(discharge.get_by_label("AC output (kW), row 1", exact=True)).to_have_value("1")
+    expect(discharge.get_by_label("AC output (kW), row 2", exact=True)).to_have_value(new_limit)
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["installation"]
+    inverter_id = saved["batteries"][0]["inverter_id"]
+    converter = next(item for item in saved["inverters"] if item["inverter_id"] == inverter_id)
+    curve = converter["discharge_stages"]
+    assert curve[0] == {"power_w": 1000, "efficiency": 0.8}
+    assert [point["power_w"] for point in curve] == [1000, int(float(new_limit) * 1000)]
+    expected_dc = 1 / 0.8 + (float(new_limit) - 1) / 4 * (5 / 0.9 - 1 / 0.8)
+    assert curve[1]["efficiency"] == pytest.approx(float(new_limit) / expected_dc)
