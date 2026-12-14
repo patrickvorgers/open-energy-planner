@@ -143,16 +143,15 @@ def _prioritize_service(model, problem, deadline, observer, *, retain_ev_incumbe
 
 
 def _configure_native(native, problem, time_limit):
-    """Apply the solver defaults, using light presolve only for sensitive models."""
+    """Apply solver defaults, using light presolve for active calibration."""
     options = dict(NATIVE_OPTIONS, time_limit=time_limit)
-    if problem.export_bonuses or any(
+    if any(
         unit.calibration_charge
         or unit.calibration_due_at is not None
         or unit.calibration_hold_until is not None
         for unit in problem.batteries
     ):
-        # Full HiGHS 1.16 presolve can misclassify feasible calibration phases
-        # and perturb near-zero export quota results.
+        # Full HiGHS 1.16 presolve can misclassify feasible calibration phases.
         options["presolve_mode"] = 2
     for key, value in options.items():
         if native.setOptionValue(key, value) != highspy.HighsStatus.kOk:

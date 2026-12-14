@@ -144,11 +144,11 @@ although `getRunTime()` reports cumulative runtime. Each new run receives only
 the remaining wall-clock budget. Adding previously spent time would extend the
 total. A multi-stage measured regression guards this distinction.
 
-OEP uses HiGHS 1.16 light presolve for active battery calibration and export-bonus
-models. Full presolve in 1.16.1 can leave otherwise feasible EV and calibration
-priorities unproved and change near-zero calibration or export-bonus results.
-Other models keep full presolve. This preserves the performance of reserve
-recovery over a full horizon when there is no connection headroom.
+OEP uses HiGHS 1.16 light presolve for active battery calibration because full
+presolve in 1.16.1 can classify feasible calibration phases as infeasible.
+Other models keep full presolve so full-horizon reserve recovery and plans with
+both EV charging and an export bonus can find a candidate within their budgets.
+Export-bonus credit is still checked independently against the annual quota.
 
 After proving the priorities, seed the financial run explicitly with that feasible
 column solution. Adding the final priority row otherwise invalidates automatic
