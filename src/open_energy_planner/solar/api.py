@@ -326,7 +326,7 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
                     if runtime.forecast is not None:
                         forecast_logger.success("A new solar forecast is available.")
                     if live:
-                        await live.refresh_async()
+                        await live.refresh_async(commit_on_cancel=False)
                 usable = (
                     installed
                     and forecast_usable(

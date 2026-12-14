@@ -677,7 +677,7 @@ The fixed reference asks what the same installation would do without price plann
 
 If required reserve recovery is enabled below minimum SoC, restore as soon as feasible before either primary objective. All battery/route/inverter/grid limits remain hard. Do not defer recovery for cheap prices or block it under consumption minimization. Normal strategy resumes after recovery. Keep the actually below-reserve initial measurement, forbid further discharge and report limiting capacity rather than relaxing limits. Physical control/protection remains HA's responsibility.
 
-1. Coalesce ordinary measurements. A live timer schedules each UTC quarter plus intervening five-minute boundaries with pending requests. A busy boundary leaves work pending for the next eligible boundary. The first ready plan and explicit operator requests may start when idle. Hard invalidation remains immediate. Measurement freshness is checked on every report and before submission. See [workspace and cadence](../docs/development/EMS-VISUALIZATION.md).
+1. Coalesce ordinary measurements. A live timer schedules each UTC quarter plus intervening five-minute boundaries with pending requests. A busy boundary leaves work pending for the next eligible boundary. The first ready plan, recovery from a required measurement fault or expired measurement report, and explicit operator requests may start when idle outside the boundary window. If a fault revoked an in-flight plan, recovery waits for that round to drain and revalidates the latest inputs before submitting. Hard invalidation remains immediate. Measurement freshness is checked on every report and before submission. See [workspace and cadence](../docs/development/EMS-VISUALIZATION.md).
 2. Validate current required state. Refresh only needed weather/prices/forecasts/contracts, not every download/training on each round.
 3. Freeze input. Plan only remaining time from now, up to available 48-hour coverage.
 4. Assemble/solve in one bounded worker while API/HA remain responsive.
@@ -1201,9 +1201,10 @@ still block publication. If the candidate contains no EV work, an EV revision
 change is coalesced into the next eligible round. This includes a request that
 expires after the planning cut-off for its departure has already passed.
 Material sensor deviations latch one pending request until submission with the latest
-snapshot. Ordinary source updates, readiness recovery and publication retries
-wait for a clock boundary. A busy coordinator keeps the request pending and
-finishes its current calculation. The locked publication callback can request
+snapshot. Ordinary source updates, other readiness recovery and publication
+retries wait for a clock boundary. Recovery from a required measurement fault or
+an expired report can start outside it as soon as the solver is free. A busy
+coordinator keeps the request pending and finishes its current calculation. The locked publication callback can request
 a future round without submitting one directly.
 If no newer generation exists, hard rejection becomes not ready. Genuine
 publication/storage failures remain ERROR with traceback and retain rollback behavior.
