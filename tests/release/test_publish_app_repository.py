@@ -157,7 +157,9 @@ def test_real_packaged_context_is_the_only_installable_app(tmp_path, monkeypatch
 
     monkeypatch.setattr(package_release.subprocess, "check_output", git_output)
     folder = tmp_path / "bundle"
-    package_release.build(folder, build_number="42.1", release_tag="v1.2.3")
+    package_release.build(
+        folder, build_number="42.1", release_tag="v1.2.3", release_notes="Notes for Home Assistant"
+    )
     publisher.publish_app_repository(folder, "example/planner")
     files = github["files"]
     manifests = {
@@ -170,6 +172,7 @@ def test_real_packaged_context_is_the_only_installable_app(tmp_path, monkeypatch
     assert app["version"] == "1.2.3"
     assert app["homeassistant"] == "2026.11.0"
     assert app["arch"] == ["amd64"]
+    assert files["open-energy-planner/CHANGELOG.md"] == b"## 1.2.3\n\nNotes for Home Assistant\n"
     for context_input in ("requirements.lock", "script/ha_app.py", "LICENSE", "NOTICE"):
         assert files["open-energy-planner/" + context_input]
     assert (

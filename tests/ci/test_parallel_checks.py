@@ -74,6 +74,21 @@ def test_hosted_images_share_one_storage_setup_and_failed_machines_cancel_peers(
     )
 
 
+def test_release_notes_use_an_isolated_tagged_job_and_attempt_matched_artifact():
+    """Untrusted candidates keep read-only permissions and never query draft notes."""
+    workflow = (ROOT / ".github/workflows/checks.yaml").read_text(encoding="utf-8")
+    metadata, quality = workflow.split("  read-release-notes:\n", 1)[1].split("\n  quality:\n", 1)
+    quality = quality.split("\n  publish-release:\n", 1)[0]
+    assert "github.event_name == 'workflow_dispatch' && inputs.release_tag != ''" in metadata
+    assert "needs: prepare" in metadata
+    assert "contents: write" in metadata and "actions/checkout" not in metadata
+    assert 'test "$GITHUB_REF" = "refs/tags/$OEP_RELEASE_TAG"' in metadata
+    assert "contents: write" not in quality and "GH_TOKEN" not in quality
+    assert "release-notes-${{ steps.notes.outputs.attempt }}" in metadata
+    assert "release-notes-${{ needs.read-release-notes.outputs.attempt }}" in quality
+    assert "needs.read-release-notes.result == 'success'" in quality
+
+
 @pytest.mark.parametrize("state", ["missing", "existing", "invalid"])
 def test_shared_storage_setup_preserves_configuration_and_rejects_invalid_json(tmp_path, state):
     """The extracted real setup changes only its feature flag and never overwrites malformed settings."""
