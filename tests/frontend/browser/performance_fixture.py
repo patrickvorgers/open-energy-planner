@@ -4,15 +4,16 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.appliances.ev.fallback import EVFallbackAttempt
-from open_energy_planner.optimization.domain import SolveResult, SolveSample, Status
+from open_energy_planner.optimization.domain import SolveOptions, SolveResult, SolveSample, Status
 from open_energy_planner.optimization.performance import CalculationHistory
 from open_energy_planner.planning import PlanningOutcome
+from open_energy_planner.runtime.diagnostics.solver_replay import LocalSolveCapture
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from open_energy_planner.synthetic import capture
 
 
-def seed(directory):
+def seed(directory, *, saved_capture=False):
     """Create three comparable-looking runs with distinct measured timing and proof outcomes.
 
     These are independent UI inputs, not solver performance claims. The final run
@@ -59,6 +60,8 @@ def seed(directory):
             started + timedelta(seconds=duration),
             "published",
         )
+    if saved_capture:
+        _seed_recorded_capture(directory, history, today)
     started = today - timedelta(days=1)
     history.record(
         capture(started),
@@ -72,3 +75,49 @@ def seed(directory):
         "candidate_rejected",
     )
     repository.close()
+
+
+def _seed_recorded_capture(directory, history, today):
+    """Provide one real file and full-day synthetic history for capture evidence."""
+    capture_store = LocalSolveCapture(directory)
+    captured_at = today + timedelta(hours=9)
+    failure = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0.3, 119.7, None)
+    capture_store.schedule("failure")
+    identity = capture_store.store((capture(captured_at).problem, SolveOptions(120), 125), failure)
+    first = today.astimezone(ZoneInfo("Europe/Amsterdam")).replace(hour=0).astimezone(UTC)
+    starts = [first + timedelta(minutes=15 * index) for index in range(96)]
+    starts.append(first + timedelta(hours=23, minutes=55))
+    for index, started in enumerate(starts):
+        if started in (today, today + timedelta(minutes=15), today + timedelta(minutes=30)):
+            continue
+        if started in (captured_at, starts[-1]):
+            result = SolveResult(
+                Status.NO_CANDIDATE,
+                None,
+                "native_time_limit",
+                0.3,
+                119.7,
+                None,
+                capture_id=identity if started == captured_at else None,
+            )
+            reason, document, duration = "planning_error", None, 120
+        else:
+            duration = 9 + (index * 17) % 70
+            result = SolveResult(
+                Status.OPTIMAL,
+                None,
+                "optimal",
+                0.3,
+                duration - 0.3,
+                -0.5,
+                first_candidate_seconds=duration / 4,
+                time_limit_seconds=120,
+            )
+            reason, document = "published", {"plan_id": f"synthetic-{index}", "currency": "EUR"}
+        history.record(
+            capture(started),
+            PlanningOutcome(document, reason, result),
+            started,
+            started + timedelta(seconds=duration),
+            reason,
+        )

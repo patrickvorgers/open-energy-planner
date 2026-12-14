@@ -1357,6 +1357,7 @@ def test_calculation_history_survives_restart_and_selects_dst_day(archive):
     engine, _ = archive
     store = CalculationHistory(SqlDocuments(engine, "planning"))
     snapshot = capture(datetime(2026, 10, 25, tzinfo=UTC))
+    capture_id = "a" * 32
     result = SolveResult(
         Status.OPTIMAL,
         None,
@@ -1367,6 +1368,7 @@ def test_calculation_history_survives_restart_and_selects_dst_day(archive):
         progress=(SolveSample(2, 0, -1), SolveSample(4, -0.5, -1)),
         first_candidate_seconds=2,
         time_limit_seconds=120,
+        capture_id=capture_id,
     )
     for hour in (0, 1, 23):
         started = datetime(2026, 10, 25, hour, 30, tzinfo=UTC)
@@ -1385,7 +1387,10 @@ def test_calculation_history_survives_restart_and_selects_dst_day(archive):
         "2026-10-25T01:30:00+00:00",
     ]
     assert "progress" not in rows[0]
-    assert restored.detail(rows[0]["id"])["progress"][0]["objective"] == 0
+    assert rows[0]["capture_id"] == capture_id
+    detail = restored.detail(rows[0]["id"])
+    assert detail["capture_id"] == capture_id
+    assert detail["progress"][0]["objective"] == 0
     assert rows[0]["first_candidate_seconds"] == 2
     assert rows[0]["plan_id"] is None
     assert len(restored.day("2026-10-26", "Europe/Amsterdam")) == 1

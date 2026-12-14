@@ -97,6 +97,7 @@ class CalculationHistory:
                 detail["solver_status"] = solver_status
             if capture_id is not None:
                 detail["capture_id"] = capture_id
+                row["capture_id"] = capture_id
             if attempt is not None:
                 detail["ev_fallback_attempt"] = attempt
                 row["time_limit_seconds"] = attempt["primary_budget_seconds"]

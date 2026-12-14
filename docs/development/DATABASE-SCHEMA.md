@@ -2277,11 +2277,12 @@ transaction. The authenticated daily endpoint returns summaries. The detail endp
 
 The detail may retain `solver_status`, the native outcome (`optimal`,
 `feasible`, `infeasible`, `unbounded`, `no_candidate` or `error`), independently
-of publication. An explicitly armed successful local capture write adds an
-opaque UUID in `capture_id` to correlate that observation with the one file on
-the app host. The link can outlive the file and older records omit it. No solver
-problem or local capture bytes are stored in the observation or transferred with
-the database. The daily summary omits both fields.
+of publication. The summary and detail both store the optional opaque UUID
+`capture_id` after a successful opt-in capture write. Planning performance
+marks a chart bar only if that identifier matches the capture currently stored
+on the app host. Older summaries can omit the identifier, and a stored link can
+outlive the file. The database archive stores the identifier only. The actual
+solver input stays in the app's local capture file.
 
 Nullable `build_seconds`, `solve_seconds` and `financial_started_seconds` are worker-relative durations. Nullable `worker_start_seconds` aligns the worker with the coordinator. Nullable `first_candidate_seconds` is whole-round elapsed time and requires an observed finite incumbent during final financial search, including a retained service-stage seed. `progress` contains up to 256 observations with whole-round `elapsed_seconds`, finite currency-valued `objective` and nullable finite `best_bound`. Service priorities are already fixed. Native feasibility is distinct from publication. No old archives are rewritten or backfilled.
 

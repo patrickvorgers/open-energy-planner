@@ -94,7 +94,7 @@ class SharedCapture:
                 self.manifest, self.signature = manifest, signature
             return self.manifest
 
-    def _read(self, capture_id, sha256, index):
+    def _read(self, capture_id, sha256, index, *, download=False):
         """Match exact capture data and reject edits or replacement during a read."""
         with open_regular(self.path) as (stream, metadata):
             if not _private_file(metadata):
@@ -103,12 +103,32 @@ class SharedCapture:
             manifest = self._current(stream, metadata, signature)
             if not _matches_capture(manifest, capture_id, sha256, index):
                 return {"status": "unavailable"}
-            output = dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
+            if download:
+                stream.seek(0)
+                output = read_bounded(stream, metadata.st_size, MAX_CAPTURE_BYTES)
+            else:
+                output = (
+                    dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
+                )
             if _signature(os.fstat(stream.fileno())) != signature:
                 return {"status": "unavailable"}
-        if _signature(self.path.lstat()) != signature:
+        path_signature = _signature(self.path.lstat())
+        # Windows reports creation time on the path and change time on the descriptor.
+        if os.name == "nt":
+            path_signature, signature = path_signature[:-1], signature[:-1]
+        if path_signature != signature:
             return {"status": "unavailable"}
         return output
+
+    def download(self, capture_id):
+        """Read the reviewed exact file for the authenticated local download route."""
+        try:
+            if _CAPTURE_ID.fullmatch(capture_id):
+                result = self._read(capture_id, None, None, download=True)
+                return result if isinstance(result, bytes) else None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return None
+        return None
 
     def read(self, authorize_export, capture_id, *, sha256=None, index=None):
         """Require affirmative current permission before opening and before returning evidence."""

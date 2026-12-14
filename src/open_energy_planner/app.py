@@ -1244,18 +1244,17 @@ def _configuration_writer(live, contract_basis, price_refresh_requested):
     ).persist_then_install
 
 
-def _planning_service(directory, source, repository, solver):
+def _planning_service(source, repository, solver, solve_capture):
     """Provide retained publication evidence to the default live solver."""
     from .optimization.adapters.process.worker import ProcessSolver
     from .planning import PlanningService
-    from .runtime.diagnostics.solver_replay import LocalSolveCapture
 
     def published_plan():
         """Read the repository pointer after publication has committed."""
         return repository.state["plan"]
 
     return PlanningService(
-        solver or ProcessSolver(solve_capture=LocalSolveCapture(directory)),
+        solver or ProcessSolver(solve_capture=solve_capture),
         published_plan=published_plan if solver is None and source == "home_assistant" else None,
     )
 
@@ -1416,7 +1415,11 @@ def create_app(
             live, reason, setup_catalogue.value
         )
 
-    service = _planning_service(directory, source, repository, solver)
+    from .runtime.diagnostics.capture_api import register as register_solver_capture
+    from .runtime.diagnostics.solver_replay import LocalSolveCapture
+
+    solve_capture = LocalSolveCapture(directory)
+    service = _planning_service(source, repository, solver, solve_capture)
     planner = PlanningCoordinator(service, publish, explain=notification_center.explain)
     notification_center.register(
         "planning",
@@ -1450,6 +1453,7 @@ def create_app(
     register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
     _set_ingress_peer(app, ingress_peer)
+    register_solver_capture(app, solve_capture)
 
     _register_archive_lifecycle(app, repository, lock, save_state)
 

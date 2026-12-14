@@ -57,6 +57,32 @@ class LocalSolveCapture:
         self.directory = Path(directory)
         self.lock = Lock()
 
+    def pending(self):
+        """Report the next capture mode using the same precedence as the worker."""
+        with self.lock:
+            return self._pending()
+
+    def schedule(self, mode):
+        """Arm one recording without replacing an earlier request or saved capture."""
+        with self.lock:
+            pending = self._pending()
+            if pending is None:
+                marker = CAPTURE_NEXT if mode == "next" else CAPTURE_ARM
+                (self.directory / marker).touch(exist_ok=True)
+            return pending is None
+
+    def cancel(self):
+        """Cancel pending recording only, leaving the last complete file in place."""
+        with self.lock:
+            for marker in (CAPTURE_NEXT, CAPTURE_ARM):
+                (self.directory / marker).unlink(missing_ok=True)
+
+    def _pending(self):
+        """Read the fixed local opt-in markers under the capture lock."""
+        if (self.directory / CAPTURE_NEXT).is_file():
+            return "next"
+        return "failure" if (self.directory / CAPTURE_ARM).is_file() else None
+
     def store(self, primary, result, *, base=None, base_reason=None):
         """Return the matching history ID only after one explicitly armed write succeeds."""
         with self.lock:

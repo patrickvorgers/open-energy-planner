@@ -1,5 +1,6 @@
 """Users compare actual stored attempts by HA day and inspect progress without activating plans."""
 
+import json
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,8 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     expect(page.locator("#performance-summary")).to_be_hidden()
     detail = page.locator("#calculation-detail")
+    expect(detail.get_by_role("heading", name="Fallback plan published")).to_be_visible()
+    expect(page.get_by_role("heading", name="Solver capture", exact=True)).to_have_count(0)
     _inspect_recorded_detail(page, detail)
     page.locator("#performance-chart").focus()
     page.locator("#performance-chart").press("End")
@@ -55,10 +58,11 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
 
     choose_day(page, (today - timedelta(days=1)).isoformat())
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "0")
-    expect(detail).to_be_hidden()
-    expect(page.locator("#calculation-selection")).to_be_hidden()
+    expect(detail.get_by_role("heading", name="No plan published")).to_be_visible()
     choose_day(page, (today - timedelta(days=13)).isoformat())
     expect(page.locator("#performance-summary")).to_contain_text("No completed calculations")
+    expect(detail).to_be_hidden()
+    expect(page.locator("#calculation-selection")).to_be_hidden()
     choose_today(page)
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -66,10 +70,64 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
     _assert_deep_link_and_read_failure(page, url, today, detail)
 
 
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_page):
+    """Show the latest details and a separate, persistent one-shot recording control."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    detail = page.locator("#calculation-detail")
+    expect(detail.get_by_role("heading", name="No plan published", exact=True)).to_be_visible()
+    expect(detail.locator("#calculation-time")).to_contain_text("23:55")
+    expect(
+        page.get_by_role("checkbox", name="Show additional calculations between quarter hours")
+    ).not_to_be_checked()
+    panel = page.get_by_role("region", name="Solver capture")
+    expect(panel).to_be_visible()
+    assert detail.evaluate(
+        "element => Boolean(element.compareDocumentPosition("
+        "document.getElementById('solver-capture')) & Node.DOCUMENT_POSITION_FOLLOWING)"
+    )
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+    panel.get_by_role("button", name="View calculation").click()
+    expect(detail.locator("#calculation-time")).to_contain_text("17:00")
+    expect(detail.locator("#calculation-summary")).to_contain_text("120 s")
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#performance-status")).to_have_text("")
+    expect(detail.locator("#calculation-time")).to_contain_text("17:00")
+    directory = Path("results/ci/planning-performance")
+    directory.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    page.screenshot(path=str(directory / f"solver-capture-ready-{width}.png"), full_page=True)
+    panel.get_by_role("button", name="Record a calculation").click()
+    dialog = page.get_by_role("dialog", name="Record a calculation")
+    expect(dialog.get_by_role("radio", name=re.compile("Next failed calculation"))).to_be_checked()
+    dialog.get_by_role("button", name="Start recording").click()
+    expect(panel).to_contain_text("Scheduled: Waiting for the next failed calculation")
+    expect(panel.get_by_role("button", name="Review download")).to_have_count(0)
+    page.reload()
+    expect(panel).to_contain_text("Scheduled: Waiting for the next failed calculation")
+    panel.scroll_into_view_if_needed()
+    page.screenshot(path=str(directory / f"solver-capture-scheduled-{width}.png"), full_page=True)
+    panel.get_by_role("button", name="Cancel recording").click()
+    expect(panel).to_contain_text("Capture ready to download")
+    panel.get_by_role("button", name="Review download").click()
+    dialog = page.get_by_role("dialog", name="Review solver capture")
+    expect(dialog).to_contain_text("Energy forecasts and prices")
+    with page.expect_download() as downloaded:
+        dialog.get_by_role("button", name="Download solver capture").click()
+    assert downloaded.value.suggested_filename == "solver-failure.json"
+    payload = json.loads(downloaded.value.path().read_bytes())
+    assert payload["primary_reason"] == "native_time_limit"
+    assert payload["primary"]["options"]["time_limit_s"] == 120
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def _inspect_recorded_detail(page, detail):
     """Check inline placement, selected time, and disclosure of measured progress."""
     action = page.locator("#performance-chart")
     action.focus()
+    page.keyboard.press("Home")
     page.keyboard.press("Enter")
     expect(detail).to_be_visible()
     expect(detail.locator("#calculation-summary")).to_contain_text("22 s")

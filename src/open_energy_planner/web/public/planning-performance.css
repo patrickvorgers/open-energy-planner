@@ -1,4 +1,23 @@
-/* Reuse OEP's shell, palette and type. One full-width chart provides calculation details. */
+/* Reuse OEP's shell, palette and type for the calculation and capture cards. */
+#solver-capture[hidden],#solver-capture [hidden],#solver-capture-legend[hidden] {display:none}
+.solver-capture-header,.solver-capture-state,.solver-capture-actions {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.solver-capture-actions {justify-content:flex-end}
+.solver-capture-header h2,.solver-capture-header p,.solver-capture-state p {margin:0}
+.solver-capture-header p,.solver-capture-state p {margin-top:5px}
+.solver-capture-state {margin-top:16px;padding:14px 16px;border:1px solid var(--oep-line);border-radius:12px;background:var(--oep-paper)}
+.solver-capture-dialog {box-sizing:border-box;width:min(34rem,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;border:1px solid var(--oep-line);border-radius:16px;padding:24px;color:inherit}
+.solver-capture-dialog::backdrop {background:#0b254a55}
+.solver-capture-dialog fieldset {border:1px solid var(--oep-line);border-radius:12px;margin:0 0 16px;padding:8px 14px}
+.solver-capture-dialog label {display:flex;align-items:start;gap:9px;padding:8px 0;margin:0}
+.solver-capture-dialog label input {width:auto;flex:none;margin-top:3px}
+.solver-capture-dialog label small {display:block;color:var(--oep-muted)}
+#solver-capture-legend {display:flex;align-items:center;gap:6px;margin:4px 0;font-size:.875rem}
+#solver-capture-legend span {width:9px;height:9px;border-radius:50%;background:var(--oep-teal,#21836d)}
+@media(max-width:640px) {
+ .solver-capture-header,.solver-capture-state {align-items:stretch}
+ .solver-capture-state .solver-capture-actions {justify-content:flex-start}
+ .solver-capture-dialog {padding:16px}
+}
 .performance-workspace {font-variant-numeric:tabular-nums}
 .performance-workspace h1 {font-size:1.5rem}
 .performance-workspace main>section {margin-block:24px}
