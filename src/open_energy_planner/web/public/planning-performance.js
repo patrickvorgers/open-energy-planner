@@ -651,6 +651,16 @@ function openLinkedCalculation() {
  return true;
 }
 
+/** Use a linked or explicitly selected calculation before defaulting to the newest one. */
+function openDayDetail() {
+ if (openLinkedCalculation()) return;
+ const row = rows.find(candidate => candidate.id === manualDetailId) || rows.at(-1);
+ if (!row) return;
+ selectedId = row.id;
+ renderSelection();
+ detail(row, false);
+}
+
 /** Ignore late responses after a day change. Failed reads clear stale data rather than misdate it. */
 async function load() {
  const version = ++requestVersion;
@@ -676,14 +686,7 @@ async function load() {
   loading = false;
   render();
   find("performance-status").textContent = "";
-  if (!openLinkedCalculation()) {
-   const row = rows.find(candidate => candidate.id === manualDetailId) || rows.at(-1);
-   if (row) {
-    selectedId = row.id;
-    renderSelection();
-    detail(row, false);
-   }
-  }
+  openDayDetail();
  } catch (error) {
   if (version !== requestVersion) return;
   rows = [];

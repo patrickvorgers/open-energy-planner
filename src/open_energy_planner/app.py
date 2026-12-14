@@ -1415,7 +1415,8 @@ def create_app(
             live, reason, setup_catalogue.value
         )
 
-    from .runtime.diagnostics.capture_api import register as register_solver_capture
+    from .frontend.solver_capture import register as register_solver_capture
+    from .ingress import administrator
     from .runtime.diagnostics.solver_replay import LocalSolveCapture
 
     solve_capture = LocalSolveCapture(directory)
@@ -1453,7 +1454,9 @@ def create_app(
     register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
     _set_ingress_peer(app, ingress_peer)
-    register_solver_capture(app, solve_capture)
+    register_solver_capture(
+        app, solve_capture, administrator=administrator, mark_command_free=mark_command_free
+    )
 
     _register_archive_lifecycle(app, repository, lock, save_state)
 

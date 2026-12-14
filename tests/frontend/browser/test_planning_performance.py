@@ -121,6 +121,25 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
     assert payload["primary_reason"] == "native_time_limit"
     assert payload["primary"]["options"]["time_limit_s"] == 120
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _assert_new_capture_reloads_history(page, url, panel)
+
+
+def _assert_new_capture_reloads_history(page, url, panel):
+    """Report a replacement on a status poll and stop advertising the stale calculation link."""
+    panel.get_by_role("button", name="Record a calculation").click()
+    dialog = page.get_by_role("dialog", name="Record a calculation")
+    dialog.get_by_role("radio", name="Next calculation").check()
+    dialog.get_by_role("button", name="Start recording").click()
+    expect(panel).to_contain_text("Scheduled: Waiting for the next calculation")
+    state = page.request.get(url + "/v1/solver-capture").json()
+    page.route(
+        "**/v1/solver-capture",
+        lambda route: route.fulfill(json={**state, "pending": None, "capture_id": "d" * 32}),
+    )
+    with page.expect_response(re.compile(r"/v1/planning-performance\?day="), timeout=10000):
+        expect(panel).to_contain_text("Capture ready to download", timeout=10000)
+    expect(panel.get_by_role("button", name="View calculation")).to_have_count(0)
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_hidden()
 
 
 def _inspect_recorded_detail(page, detail):

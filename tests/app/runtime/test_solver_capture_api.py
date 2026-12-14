@@ -6,10 +6,11 @@ from datetime import UTC, datetime
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from open_energy_planner.ingress import INGRESS_PEER
+from open_energy_planner.frontend.solver_capture import register
+from open_energy_planner.ingress import INGRESS_PEER, administrator
 from open_energy_planner.optimization.domain import SolveOptions, SolveResult, Status
-from open_energy_planner.runtime.diagnostics.capture_api import register
 from open_energy_planner.runtime.diagnostics.solver_replay import CAPTURE_FILE, LocalSolveCapture
+from open_energy_planner.runtime.settings_reads import mark_command_free
 from open_energy_planner.synthetic import capture
 
 _PATH = "/v1/solver-capture"
@@ -25,7 +26,12 @@ def test_only_verified_ingress_admin_can_access_or_download_capture(tmp_path):
         for trusted_peer in ("127.0.0.2", "127.0.0.1"):
             app = web.Application()
             app[INGRESS_PEER] = trusted_peer
-            register(app, LocalSolveCapture(tmp_path))
+            register(
+                app,
+                LocalSolveCapture(tmp_path),
+                administrator=administrator,
+                mark_command_free=mark_command_free,
+            )
             async with TestClient(TestServer(app)) as client:
                 headers = _ADMIN if trusted_peer == "127.0.0.2" else _INGRESS
                 assert (await client.get(_PATH, headers=headers)).status == 403
@@ -53,10 +59,11 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path):
         """Exercise state transitions and compare the download with the exact on-disk bytes."""
         app = web.Application()
         app[INGRESS_PEER] = "127.0.0.1"
-        register(app, store)
+        register(app, store, administrator=administrator, mark_command_free=mark_command_free)
         async with TestClient(TestServer(app), headers=_ADMIN) as client:
             response = await client.put(_PATH, data={"mode": "failure"})
             assert response.status == 400
+            assert (await client.put(_PATH, json={"mode": "all"})).status == 400
             response = await client.put(_PATH, json={"mode": "failure"})
             assert (await response.json())["pending"] == "failure"
             assert (await client.put(_PATH, json={"mode": "next"})).status == 409
