@@ -1,8 +1,8 @@
 iniconfig==2.3.0
 lizard==1.26.1
-packaging==26.3
+packaging==26.4
 pathspec==1.1.1
 pluggy==1.6.0
 pygments==2.21.0
 pytest==9.1.1
-ruff==0.17.1
+ruff==0.17.7

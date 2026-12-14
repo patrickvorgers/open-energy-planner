@@ -13,6 +13,14 @@ def _literal_notice(title, text):
     return f"### {title}\n\n{fence}text\n{text}\n{fence}\n"
 
 
+def _is_wheel_notice(file):
+    """Recognize the wheel license directory and older notice filename conventions."""
+    parts = file.parts
+    if len(parts) >= 3 and parts[0].endswith(".dist-info") and parts[1] == "licenses":
+        return True
+    return file.name.lower().startswith(("license", "copying", "notice", "third_party_notices"))
+
+
 sections = [
     "# Standalone runtime third-party notices\n",
     (
@@ -31,8 +39,7 @@ for metadata, distribution in sorted(wheel_metadata, key=lambda wheel: wheel[0][
     sections.append(f"## {metadata['Name']} {version}\n\nMetadata: {licence}\n")
     files = distribution.files or []
     for file in files:
-        name = file.name.lower()
-        if name.startswith(("license", "copying", "notice", "third_party_notices")):
+        if _is_wheel_notice(file):
             text = Path(distribution.locate_file(file)).read_text(
                 encoding="utf-8", errors="replace"
             )
