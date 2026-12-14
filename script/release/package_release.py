@@ -110,8 +110,12 @@ def _package_integration(destination, version, identity_bytes):
     return integration
 
 
-def _app_changelog(version, release_notes):
-    """Keep the draft Markdown as text beneath the packaged app version."""
+def _app_changelog(version, release_tag, release_notes):
+    """Validate and format optional tagged release notes before writing a bundle."""
+    if release_notes is None:
+        return None
+    if release_tag is None:
+        raise ValueError("App changelog requires a release tag")
     notes = release_notes.replace("\r\n", "\n").rstrip("\n")
     markdown = f"## {version}\n\n{notes}\n".encode()
     if len(markdown) > MAX_RELEASE_NOTES_BYTES:
@@ -131,9 +135,7 @@ def build(destination, *, revision=None, build_number=None, release_tag=None, re
     """Archive only release inputs, retain original sources and bind both artifacts to the same Git revision."""
     release_version(ROOT)
     version = DEVELOPMENT_VERSION if release_tag is None else version_from_tag(release_tag)
-    if release_notes is not None and release_tag is None:
-        raise ValueError("App changelog requires a release tag")
-    changelog = _app_changelog(version, release_notes) if release_notes is not None else None
+    changelog = _app_changelog(version, release_tag, release_notes)
     revision, source_state = _source_revision(revision, release_tag)
     if build_number is not None and (
         not isinstance(build_number, str)
