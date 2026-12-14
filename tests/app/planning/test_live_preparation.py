@@ -17,7 +17,10 @@ from tests.ha_contract.test_observation_inputs import NOW, basis, configuration,
 
 @pytest.mark.parametrize("expire", [False, True])
 @pytest.mark.parametrize("close", [False, True])
-def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unlock(expire, close):
+@pytest.mark.parametrize("commit_on_cancel", [True, False])
+def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unlock(
+    expire, close, commit_on_cancel
+):
     """A cancelled worker retains its state lock and only installs still-fresh input on the loop."""
 
     async def scenario():
@@ -67,7 +70,7 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
         async def refresh():
             """Keep application ownership until the preparation worker has stopped."""
             async with lock:
-                await live.refresh_async()
+                await live.refresh_async(commit_on_cancel=commit_on_cancel)
 
         task = asyncio.create_task(refresh())
         try:
@@ -87,11 +90,11 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
         with pytest.raises(asyncio.CancelledError):
             await task
         assert not lock.locked()
-        assert bool(installed) is (not expire and not close)
+        assert bool(installed) is (commit_on_cancel and not expire and not close)
         if installed:
             assert installed[0].price_version == "prices-before"
-        assert (live.current_snapshot is None) is (expire or close)
-        if expire and not close:
+        assert (live.current_snapshot is None) is (expire or close or not commit_on_cancel)
+        if commit_on_cancel and expire and not close:
             notice = invalidate.call_args.kwargs["block_text"]
             invalidate.assert_called_once_with("report_expired", block_text=notice)
             assert notice.expired_at == NOW + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)

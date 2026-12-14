@@ -820,6 +820,7 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
     monkeypatch.setattr(LiveInputs, "run", idle_clock)
 
     async def scenario():
+        """Disable scheduled wakes and observe the replacement solve before snapshot polling."""
         started = asyncio.Event()
         recovered_attempt = asyncio.Event()
         release = asyncio.Event()
@@ -884,7 +885,8 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
             # Observe the new solve before any snapshot request can refresh the inputs.
             await asyncio.wait_for(recovered_attempt.wait(), 3)
             if drain == "task_failed":
-                assert "Previous planning task failed while draining" in caplog.text
+                assert "Previous planning task failed while draining (RuntimeError)" in caplog.text
+                assert "finish_or_fail" in caplog.text
                 assert "private recovery test sentinel" not in caplog.text
             restored = await wait_ready(session, url)
             battery = restored["plan"]["input_snapshot"]["problem"]["batteries"][0]["battery"]

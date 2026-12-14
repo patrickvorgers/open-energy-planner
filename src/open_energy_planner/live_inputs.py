@@ -20,6 +20,7 @@ from .home_assistant.observed_trajectory import trajectory_deviates
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
+from .runtime.diagnostics.logging import failure_trace
 
 MEASUREMENT_BLOCKERS = frozenset(
     {"required_measurement_unavailable", "required_measurement_expired", "report_expired"}
@@ -202,16 +203,24 @@ class LiveInputs:
             task = self.planner.task
             if task is not None:
                 await asyncio.wait((task,))
-                if not task.cancelled() and task.exception() is not None:
-                    _LOGGER.error("Previous planning task failed while draining")
+                if not task.cancelled() and (error := task.exception()) is not None:
+                    _LOGGER.error(
+                        "Previous planning task failed while draining (%s).\n%s",
+                        type(error).__name__,
+                        failure_trace(error),
+                    )
             async with lock:
                 if not self._measurement_recovery.is_set():
                     continue
                 self._measurement_recovery.clear()
                 try:
-                    await self.refresh_async()
-                except Exception:  # noqa: BLE001 - Contain refresh failures without logging input data.
-                    _LOGGER.error("Planning measurement recovery refresh failed")
+                    await self.refresh_async(commit_on_cancel=False)
+                except Exception as error:  # noqa: BLE001 - Contain worker preparation failures.
+                    _LOGGER.error(
+                        "Planning measurement recovery refresh failed (%s).\n%s",
+                        type(error).__name__,
+                        failure_trace(error),
+                    )
 
     async def _wait_until(self, boundary, sleep):
         """Wait for the captured UTC boundary without assuming one sleep reaches it."""
@@ -236,11 +245,12 @@ class LiveInputs:
             except Exception:
                 _LOGGER.exception("Planning boundary refresh failed")
 
-    async def refresh_async(self, *, force=False, boundary=None):
+    async def refresh_async(self, *, force=False, boundary=None, commit_on_cancel=True):
         """Prepare off-loop, draining cancellation before releasing the caller-held state lock.
 
         Coordinator mutation and submission remain on the event loop. The state
         lock protects the domain services borrowed by the preparation worker.
+        Scheduled and recovery work skip installation when cancelled.
         """
         captured = self._capture()
         worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
@@ -253,7 +263,8 @@ class LiveInputs:
                 if worker.cancelled():
                     raise
                 cancellation = error
-        if not self.planner.closed and (boundary is None or cancellation is None):
+        install = cancellation is None or (boundary is None and commit_on_cancel)
+        if install and not self.planner.closed:
             self._install(prepared, force=force, boundary=boundary)
         if cancellation is not None:
             raise cancellation

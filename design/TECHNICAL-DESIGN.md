@@ -1201,9 +1201,10 @@ still block publication. If the candidate contains no EV work, an EV revision
 change is coalesced into the next eligible round. This includes a request that
 expires after the planning cut-off for its departure has already passed.
 Material sensor deviations latch one pending request until submission with the latest
-snapshot. Ordinary source updates, readiness recovery and publication retries
-wait for a clock boundary. A busy coordinator keeps the request pending and
-finishes its current calculation. The locked publication callback can request
+snapshot. Ordinary source updates, other readiness recovery and publication
+retries wait for a clock boundary. Recovery from a required measurement fault or
+an expired report can start outside it as soon as the solver is free. A busy
+coordinator keeps the request pending and finishes its current calculation. The locked publication callback can request
 a future round without submitting one directly.
 If no newer generation exists, hard rejection becomes not ready. Genuine
 publication/storage failures remain ERROR with traceback and retain rollback behavior.

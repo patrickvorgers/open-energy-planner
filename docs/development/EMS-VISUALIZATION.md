@@ -300,14 +300,16 @@ inputs are considered at the next eligible boundary, even if the solver finishes
 in between. If the scheduler wakes after a missed quarter, or state access or
 preparation runs past the boundary minute, the request also stays pending. The
 first ready plan and explicit configuration, resume or replan actions can still
-start when idle. Hard input invalidation and publication safety checks remain
-immediate. Ordinary sensor captures and measurement freshness
-deadlines are never solve timers. Each submission logs its reason and elapsed
+start when idle. Recovery from a required measurement fault or expired Home
+Assistant report also starts when inputs are usable and the solver is free,
+independently of the clock boundary. Hard input invalidation and publication
+safety checks remain immediate. Ordinary sensor captures and measurement
+freshness deadlines are never solve timers. Each submission logs its reason and elapsed
 time since the previous submission. The performance chart records actual start
 times, including worker and event-loop scheduling delays.
 
-The clock decides when pending work can run. The final check decides whether a
-completed calculation can publish with the current constraints.
+The clock decides when ordinary pending work can run. The final check decides
+whether a completed calculation can publish with the current constraints.
 
 ```mermaid
 sequenceDiagram
