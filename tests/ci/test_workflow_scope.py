@@ -169,7 +169,7 @@ def test_new_or_removed_workflow_stays_full(workflow_trees, added):
     "extra",
     [
         "script/ci/future.py",
-        "requirements.lock",
+        "requirements.txt",
         "src/open_energy_planner/storage/adapters/queries/read.py",
     ],
 )

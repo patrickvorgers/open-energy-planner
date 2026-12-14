@@ -70,6 +70,20 @@ ranges and their execution counts. V8 reports character offsets in the served sc
 Map the offsets against the corresponding served asset to determine source lines.
 The flag writes local reports and has no effect on ordinary test runs.
 
+## Dependency updates
+
+Dependabot checks Python dependencies in the repository root and in
+`docs/site` each week alongside Docker images and GitHub Actions.
+The root `requirements.txt` is the hash-pinned runtime lockfile generated
+from `pyproject.toml`. Check that direct dependency updates agree in both
+files and that the Linux AMD64 and ARM64 wheels install with hash checking.
+Refresh the bundled notices when a runtime dependency's wheel notices change.
+
+`requirements-ci*.txt` files pin the Python tools used by the CI images and
+coverage workflow. Keep shared tool versions aligned across these files and
+the project's development extra. When Playwright changes,
+the browser image installs Chromium for the updated Python package.
+
 ## Development and review
 
 Inspect formal GitHub change requests before Ready and again before merge.

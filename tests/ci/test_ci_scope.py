@@ -5,10 +5,13 @@ import re
 import runpy
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from threading import Event, Lock
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 from script.ci import check_images, check_suite_completion
 from script.ci.check_browser import worker_arguments
@@ -58,18 +61,51 @@ def test_ha_minimum_image_matches_installer_metadata():
     assert tested_version == [marketplace["homeassistant"]] == [app["homeassistant"]]
 
 
-def test_browser_image_client_and_developer_runtime_share_playwright_version():
-    """Keep installed browser revisions compatible with the Python client in CI and development."""
-    browser_recipe = (ROOT / "Dockerfile.ui-test").read_text(encoding="utf-8")
-    developer_recipe = (ROOT / ".devcontainer/Dockerfile.supervisor").read_text(encoding="utf-8")
-    image_version = re.findall(
-        r"^FROM mcr\.microsoft\.com/playwright/python:v([\d.]+)-", browser_recipe, re.MULTILINE
+def test_browser_image_and_developer_runtime_install_chromium_for_the_shared_client():
+    """Give each Python client its matching browser, even when the base image pin differs."""
+    requirements = ROOT / "requirements-ci-browser.txt"
+    assert re.search(
+        r"^playwright==[0-9.]+$", requirements.read_text(encoding="utf-8"), re.MULTILINE
     )
-    client_version = re.findall(r"playwright==([\d.]+)", browser_recipe)
-    developer_version = re.findall(r"playwright==([\d.]+)", developer_recipe)
-    assert len(image_version) == 1
-    assert client_version == image_version
-    assert developer_version == image_version
+    for recipe, install_flag in (
+        ("Dockerfile.ui-test", "-r requirements-ci-browser.txt"),
+        (
+            ".devcontainer/Dockerfile.supervisor",
+            "-c /tmp/oep-dependencies/requirements-ci-browser.txt",
+        ),
+    ):
+        dockerfile = (ROOT / recipe).read_text(encoding="utf-8")
+        assert install_flag in dockerfile
+        assert dockerfile.index(install_flag) < dockerfile.index("python -m playwright install")
+
+
+def test_pinned_python_dependencies_agree_across_build_inputs():
+    """Catch dependency updates that leave a Docker or development pin behind."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    lock = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    pinned_runtime = [
+        Requirement(line.removesuffix("\\").strip())
+        for line in lock.splitlines()
+        if line and line[0].isalnum()
+    ]
+    runtime_versions = {
+        canonicalize_name(requirement.name): requirement.specifier for requirement in pinned_runtime
+    }
+    for requirement in map(Requirement, project["dependencies"]):
+        assert requirement.specifier == runtime_versions[canonicalize_name(requirement.name)]
+
+    tool_versions = {}
+    for requirements in sorted(ROOT.glob("requirements-ci*.txt")):
+        for declaration in requirements.read_text(encoding="utf-8").splitlines():
+            if not declaration.strip() or declaration.lstrip().startswith("#"):
+                continue
+            requirement = Requirement(declaration)
+            name = canonicalize_name(requirement.name)
+            version = str(requirement.specifier)
+            assert tool_versions.setdefault(name, version) == version
+    for requirement in map(Requirement, project["optional-dependencies"]["dev"]):
+        name = canonicalize_name(requirement.name)
+        assert tool_versions[name].removeprefix("==") in requirement.specifier
 
 
 def raw_change(path, old_mode="100644", new_mode="100644", status="M"):
@@ -220,7 +256,7 @@ def test_diagnostic_sources_keep_browser_payload_consumers_without_full_ci(git_d
         "src/app.py",
         "script/ci/ci_scope.py",
         ".github/workflows/checks.yaml",
-        "requirements.lock",
+        "requirements.txt",
         "compose.yaml",
         "THIRD_PARTY_NOTICES.md",
         "unknown.md",
