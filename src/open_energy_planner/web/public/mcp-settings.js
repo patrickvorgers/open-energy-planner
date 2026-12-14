@@ -8,6 +8,7 @@ const connect = document.getElementById("connect");
 const accessStatus = document.getElementById("access-status");
 const READ_TIMEOUT_MS = 10000;
 let installationToken = "";
+let installationTimezone = null;
 
 /** Use the installation credential only on Open Energy Planner's same-origin administration routes. */
 async function api(path, method = "GET", body) {
@@ -74,7 +75,7 @@ function bindMcpSettings() {
         localHost.value = location.hostname;
         if (address) showEndpoint(new URL(address, location.origin));
         else manualEndpoint();
-        void discoverOAuth(proof);
+        return discoverOAuth(proof, installationTimezone);
     }
 
     localHost.oninput = manualEndpoint;
@@ -108,10 +109,11 @@ function bindMcpSettings() {
     return async () => {
         try {
             const state = await api("/v1/mcp-access");
-            renderAddress(state);
+            const discovery = renderAddress(state);
             render(state);
             issue.disabled = false;
             field("access").hidden = false;
+            await discovery;
             return true;
         } catch {
             field("access").hidden = true;
@@ -143,6 +145,7 @@ connect.onsubmit = event => {
     void loadAccess();
 };
 api("setup/session").then(session => {
+    installationTimezone = session.timezone;
     if (session.ingress) return loadAccess();
 }).catch(() => {
     accessStatus.textContent = "Connection status is unavailable. Refresh to try again.";

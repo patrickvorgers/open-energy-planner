@@ -33,6 +33,11 @@ _BRIDGE = {
     **{header: BUILD_INFO[field] or "" for field, header in HEADER_FIELDS.items()},
 }
 _INGRESS = {"X-Ingress-Path": "/api/hassio_ingress/test_token"}
+_ADMIN_INGRESS = {
+    **_INGRESS,
+    "X-Remote-User-Id": "f" * 32,
+    "X-Remote-User-Groups": "system-admin",
+}
 _ISSUER = "https://home.example.test"
 _REDIRECT = "http://127.0.0.1:4625/callback"
 _VERIFIER = "q" * 64
@@ -81,7 +86,7 @@ async def _start(client):
     return registered, authorization["body"]["handle"]
 
 
-async def _decision(client, handle, *, allow):
+async def _decision(client, handle, *, allow, admin=False):
     """The public or installation-token route cannot approve a browser decision."""
     args = {"request": handle, "allow": allow}
     async with client.post(CONSENT_PATH, headers=_ADMIN, json=args) as response:
@@ -93,7 +98,7 @@ async def _decision(client, handle, *, allow):
     wrong_origin = {**_INGRESS, "Origin": "https://other.example"}
     async with client.post(CONSENT_PATH, headers=wrong_origin, json=args) as response:
         assert response.status == 404
-    authenticated = {**_INGRESS, "Origin": _ISSUER}
+    authenticated = {**(_ADMIN_INGRESS if admin else _INGRESS), "Origin": _ISSUER}
     async with client.post(CONSENT_PATH, headers=authenticated, json=args) as response:
         assert response.status == 200
         redirect = urlsplit((await response.json())["redirect"])
@@ -208,7 +213,9 @@ def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
             assert await _authorized_clients(client) == []
             code = (await _decision(client, handle, allow=True))["code"][0]
             tokens = await _exchange_code(client, registered, code)
-            assert await _authorized_clients(client) == ["Test client"]
+            original_clients = await _authorized_clients(client)
+            assert [row["name"] for row in original_clients] == ["Test client"]
+            assert original_clients[0]["authorized_at"].endswith("+00:00")
             public = await _tools(client, tokens["access_token"])
             authorization = "bearER   " + tokens["access_token"]
             for version, expected in (("bad-version", 400), ("2025-11-25", 405)):
@@ -245,10 +252,15 @@ def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
                 "error": "invalid_grant"
             }
             assert (await _tools(client, rotated["access_token"]))["status"] == 200
-            assert await _authorized_clients(client) == ["Test client"]
+            assert await _authorized_clients(client) == original_clients
             storage = tmp_path / "mcp-oauth.json"
             saved = json.loads(storage.read_text(encoding="utf-8"))
             grant = next(iter(saved["grants"].values()))
+            legacy = {key: value for key, value in grant.items() if key != "authorization"}
+            atomic_json(storage, {**saved, "grants": {"historical": legacy}})
+            assert await _authorized_clients(client) == [
+                {"name": "Test client", "authorized_at": None}
+            ]
             atomic_json(storage, {**saved, "grants": {"expired": {**grant, "refresh_until": 0}}})
             assert await _authorized_clients(client) == []
             atomic_json(storage, saved)

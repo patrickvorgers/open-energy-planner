@@ -124,6 +124,7 @@ flowchart TD
 | `get_contract` | Saved price and bonus rules for the selected time and the currently measured annual bonus budget. |
 | `get_recent_activity` | Current and scheduled work and a page of up to 20 retained activities, including outcomes and explanations. Defaults to today and uses seven-day retention. |
 | `get_planning_performance` | Up to 30 recent calculation summaries for a day, plus the total and the slowest run for the whole day. Supply a calculation ID for its phases and recorded solver progress. |
+| `get_solver_capture` | With a calculation ID from `get_planning_performance`, reads the recorded outcome, available timings, time limits and EV fallback evidence for a successful or failed calculation. It also checks for an exact local replay capture of that calculation. Omit the ID to check the latest local capture only. See [how to record and replay a solve](../development/INSTALLATION-PLANNING.md#local-replay-of-a-solve). |
 | `get_data_storage` | Active database size and capacity, plus retained growth measurements for a week, month or quarter. |
 
 List and time-series tools use their own row or time-window limits. Use the
@@ -151,5 +152,26 @@ source ID to request hourly details. The tool shows forecast and measured
 production (kWh) alongside forecast irradiance and the retained satellite
 estimate (W/m²). Missing observations stay blank. Open the selected day in
 **Forecast Quality** to refresh satellite observations when they are unavailable.
+
+### Export an exact solver capture
+
+Ordinary MCP access includes solver diagnostics. A private capture can contain
+exact household forecasts, prices and configured device inputs. Export starts
+disabled. A Home Assistant administrator can turn on **Share exact solver
+inputs via MCP** directly below the HTTPS connection details. An existing
+administrator-authorized HTTPS OAuth connection can then download available
+captures. On first enablement, eligible connections from earlier versions are
+recognized automatically. Switching sharing off immediately blocks further
+exports.
+
+1. If there is no capture, ask the administrator to [record the next solve](../development/INSTALLATION-PLANNING.md#local-replay-of-a-solve).
+2. Read the capture ID with `get_solver_capture`. Use the same signed-in OAuth
+   client to [get the manifest and download the capture](../development/INSTALLATION-PLANNING.md#download-a-private-capture).
+3. Replay the verified file locally using the app image for the recorded
+   build. Keep the downloaded file private.
+
+**Authorized clients** shows the recorded consent date and time in Home
+Assistant's time zone. Older authorizations appear by name when their
+original consent time is unavailable.
 
 **Next:** [Contract and prices](contract.md).

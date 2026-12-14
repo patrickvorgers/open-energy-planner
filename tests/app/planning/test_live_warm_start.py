@@ -194,7 +194,7 @@ def test_failure_replay_preserves_warm_primary_and_cold_ev_fallback(monkeypatch,
     from open_energy_planner.runtime.diagnostics.solver_replay import (
         CAPTURE_ARM,
         CAPTURE_FILE,
-        FailedSolveCapture,
+        LocalSolveCapture,
         ReplayInput,
         read_capture,
         replay,
@@ -216,15 +216,16 @@ def test_failure_replay_preserves_warm_primary_and_cold_ev_fallback(monkeypatch,
 
     monkeypatch.setattr(worker, "run_child", observe)
     (tmp_path / CAPTURE_ARM).touch()
-    solver = ProcessSolver(failed_capture=FailedSolveCapture(tmp_path))
+    solver = ProcessSolver(solve_capture=LocalSolveCapture(tmp_path))
     result, attempt = asyncio.run(
         solver.solve_with_ev_fallback(primary, fallback, battery_directions=hints)
     )
-    assert result is stop and attempt is not None
+    assert replace(result, capture_id=None) == stop and attempt is not None
     primary_options = SolveOptions(120, Strategy.COST, hints)
     base_options = SolveOptions(30, Strategy.COST)
     assert calls == [(True, 125, primary_options), (False, 35, base_options)]
     recorded, base = read_capture(tmp_path / CAPTURE_FILE)
+    assert result.capture_id
     assert recorded == ReplayInput(primary, primary_options, 125)
     assert base == ReplayInput(fallback, base_options, 35)
 

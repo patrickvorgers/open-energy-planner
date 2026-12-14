@@ -18,3 +18,12 @@ def prefix(request):
     ):
         return value
     return None
+
+
+def administrator(request):
+    """Use only the identity and group headers rewritten by trusted Supervisor ingress."""
+    if prefix(request) is None:
+        return False
+    identity = request.headers.get("X-Remote-User-Id", "")
+    groups = request.headers.get("X-Remote-User-Groups", "").split(",")
+    return bool(re.fullmatch(r"[a-f0-9]{32}", identity) and "system-admin" in groups)

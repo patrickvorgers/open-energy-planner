@@ -1,6 +1,8 @@
 """Expose bounded read-only diagnostics and operating summaries."""
 
+import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 
 from aiohttp import web
 
@@ -9,6 +11,7 @@ from ..contracts.api import SAVED_CONTRACT
 from ..installation.api import INSTALLATION_SETTINGS
 from ..notifications.api import NOTIFICATIONS
 from ..optimization.performance import CALCULATION_DAY, CALCULATION_DETAIL, HISTORY_RETENTION_DAYS
+from ..runtime.diagnostics.capture_summary import capture_summary
 from ..storage.adapters.lifecycle.retention import (
     ALL_PLANS_HOURS,
     HOURLY_PLANS_DAYS,
@@ -17,6 +20,7 @@ from ..storage.adapters.lifecycle.retention import (
 from ..storage.api import STORAGE_CAPACITY, STORAGE_HISTORY
 from .planning import PlanningToolError, _instant
 from .reports import _DATE, _INSTANT, _fields, _tool
+from .solver_capture import calculation_capture
 
 _MAX_NOTIFICATIONS = 16
 _MAX_DEVICES = 24
@@ -112,6 +116,13 @@ INSIGHT_TOOLS = (
         {"day": _DATE, "calculation_id": "Calculation ID returned by the daily summary."},
     ),
     _tool(
+        "get_solver_capture",
+        "Read solver diagnostics for a calculation, or the latest opt-in local capture status.",
+        {
+            "calculation_id": "Calculation ID returned by get_planning_performance. Omit for local capture status only."
+        },
+    ),
+    _tool(
         "get_data_storage",
         "Read active database capacity and recently retained daily size measurements.",
         {"period": "week, month or quarter. Defaults to month."},
@@ -122,10 +133,11 @@ INSIGHT_TOOLS = (
 class InsightTools:
     """Read the same domain owners as the corresponding screens."""
 
-    def __init__(self, app, planning):
+    def __init__(self, app, planning, directory):
         """Keep storage, notices and calculation ownership in their app services."""
         self.app = app
         self.planning = planning
+        self.directory = Path(directory)
 
     def _result(self, result):
         """Attach the installation ID to each view."""
@@ -215,10 +227,7 @@ class InsightTools:
         if calculation_id is not None:
             if day is not None:
                 raise PlanningToolError("Choose either a day or a calculation ID.")
-            try:
-                row = await self.app[CALCULATION_DETAIL](calculation_id)
-            except (web.HTTPNotFound, web.HTTPGone):
-                raise PlanningToolError("Calculation not found in retained history.") from None
+            row = await self._calculation_detail(calculation_id)
             progress = row.get("progress", [])
             return self._result(
                 {
@@ -243,6 +252,20 @@ class InsightTools:
                 "truncated": len(rows) > _MAX_CALCULATIONS,
             }
         )
+
+    async def _calculation_detail(self, calculation_id):
+        """Use the same retained identity and error handling for both solver views."""
+        try:
+            return await self.app[CALCULATION_DETAIL](calculation_id)
+        except (web.HTTPNotFound, web.HTTPGone):
+            raise PlanningToolError("Calculation not found in retained history.") from None
+
+    async def get_solver_capture(self, *, calculation_id=None):
+        """Check recorded evidence without returning inputs or starting a solve."""
+        if calculation_id is None:
+            return self._result(await asyncio.to_thread(capture_summary, self.directory))
+        recorded = await self._calculation_detail(calculation_id)
+        return self._result(await calculation_capture(self.directory, calculation_id, recorded))
 
     async def get_data_storage(self, *, period="month"):
         """Read observed capacity and bounded growth without connection or recovery secrets."""

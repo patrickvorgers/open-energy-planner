@@ -10,6 +10,7 @@ from aiohttp import web
 
 from ..core.units import BYTES_PER_KIB
 from ..pairing import PAIRING_KEY
+from ..runtime.diagnostics.capture_sharing import SharedCapture
 from ..runtime.diagnostics.logging import request_error_message
 from ..runtime.settings_reads import mark_command_free
 from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
@@ -19,6 +20,7 @@ from .oauth import OAuthAccess
 from .oauth_api import register_oauth
 from .reports import REPORT_TOOLS, ReportTools
 from .schedules import SCHEDULE_TOOLS, ScheduleTools
+from .solver_export import EXPORT_TOOLS, export_handlers
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -56,7 +58,7 @@ TOOLS = (
     *SCHEDULE_TOOLS,
     *FORECAST_TOOLS,
 )
-_SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
+_SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in (*TOOLS, *EXPORT_TOOLS)}
 _LOGGER = logging.getLogger(__name__)
 _READ_ERROR_FALLBACK = (
     "OEP could not read this evidence. Check the application diagnostics and retry."
@@ -171,6 +173,8 @@ async def _call(identifier, params, handlers):
         name, arguments = _tool_args(params)
     except ValueError:
         return _error(identifier, -32602, "Invalid tool or arguments")
+    if name not in handlers:
+        return _error(identifier, -32602, "Invalid tool or arguments")
     try:
         output = handlers[name](**arguments)
         result = _tool_result(await output if isawaitable(output) else output)
@@ -213,7 +217,13 @@ async def _invoke(identifier, method, params, handlers):
         "tools/list": partial(
             _reply,
             identifier,
-            result={"tools": [{**tool, "annotations": {"readOnlyHint": True}} for tool in TOOLS]},
+            result={
+                "tools": [
+                    {**tool, "annotations": {"readOnlyHint": True}}
+                    for tool in (*TOOLS, *EXPORT_TOOLS)
+                    if tool["name"] in handlers
+                ]
+            },
         ),
     }.get(method)
     return path() if path else _error(identifier, -32601, "Method not found")
@@ -243,13 +253,13 @@ async def _read(request):
     return json.loads(body)
 
 
-def _register_endpoint(app, access, planning):
+def _register_endpoint(app, access, planning, directory):
     """Register one bearer-only endpoint separately from browser and HA administration."""
 
     handlers = {tool["name"]: getattr(planning, tool["name"]) for tool in _PLANNING_TOOLS}
     for definitions, owner in (
         (REPORT_TOOLS, ReportTools(app, planning)),
-        (INSIGHT_TOOLS, InsightTools(app, planning)),
+        (INSIGHT_TOOLS, InsightTools(app, planning, directory)),
         (SCHEDULE_TOOLS, ScheduleTools(app, planning)),
         (FORECAST_TOOLS, ForecastTools(app, planning)),
     ):
@@ -276,22 +286,31 @@ def _register_endpoint(app, access, planning):
 
     app.router.add_route("*", MCP_PATH, endpoint)
 
-    async def oauth_dispatch(method, message, protocol):
+    shared_capture = SharedCapture(Path(directory))
+
+    async def oauth_dispatch(method, message, protocol, scoped_handlers=None):
         """Use the same protocol and read handlers with an independent HTTPS credential."""
         if protocol is not None and protocol not in PROTOCOL_VERSIONS:
             return 400, {"error": "Unsupported MCP protocol version"}
         if method != "POST":
             return 405, None
-        response = await _dispatch(message, handlers)
+        response = await _dispatch(
+            message, handlers if scoped_handlers is None else scoped_handlers
+        )
         return response.status, json.loads(response.text) if response.text else None
 
-    return oauth_dispatch
+    async def oauth_export_dispatch(method, message, protocol, export_checks):
+        """Register raw handlers with worker and request-loop authorization checks."""
+        scoped_handlers = {**handlers, **export_handlers(shared_capture, export_checks)}
+        return await oauth_dispatch(method, message, protocol, scoped_handlers)
+
+    return oauth_dispatch, oauth_export_dispatch
 
 
 def register(app, directory, planning, host_port=None):
     """Share one credential store between the MCP and installation routes."""
     access = MCPAccess(directory)
     oauth = OAuthAccess(Path(directory))
-    dispatch = _register_endpoint(app, access, planning)
+    dispatch, export_dispatch = _register_endpoint(app, access, planning, directory)
     register_settings(app, access, planning.installation_id, host_port, oauth)
-    register_oauth(app, oauth, dispatch, lambda: app[PAIRING_KEY].ui_url)
+    register_oauth(app, oauth, dispatch, export_dispatch, lambda: app[PAIRING_KEY].ui_url)

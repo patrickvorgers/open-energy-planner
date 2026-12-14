@@ -1,9 +1,11 @@
 /** Discover and approve read-only OAuth access through the paired Home Assistant origin. */
+import {when} from "./display.js";
 import {bindCopy} from "./mcp-copy.js";
 import {bindNetwork} from "./mcp-network.js";
 
 const CONSENT_STORAGE = "open-energy-planner:mcp-consent";
 const CONSENT_PATH = "/v1/mcp-oauth/consent";
+const SOLVER_SHARING_PATH = "/v1/mcp-oauth/solver-sharing";
 const RESOURCE = "/api/open_energy_planner/mcp";
 const RESOURCE_METADATA = "/.well-known/oauth-protected-resource" + RESOURCE;
 const ISSUER = "/api/open_energy_planner/oauth";
@@ -97,6 +99,7 @@ function bindConsent(api, field) {
 export function bindOAuth(api, field) {
     const checkConsent = bindConsent(api, field);
     const loadClients = bindAuthorizedClients(api, field);
+    const loadSharing = bindSolverSharing(api, field);
     const url = field("https-url");
     const prompt = field("https-setup-prompt");
     const copyStatus = field("https-copy-status");
@@ -109,15 +112,51 @@ export function bindOAuth(api, field) {
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
         ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
     ), prompt, copyStatus, "HTTPS setup prompt");
-    return async proof => {
+    return async (proof, timezone) => {
         if (!proof) return;
         installationProof = proof;
         const httpsPanel = field("https");
         httpsPanel.hidden = false;
-        void checkConsent();
-        void loadClients();
-        await refresh(proof, await loadNetwork());
+        await Promise.allSettled([
+            checkConsent(), loadClients(timezone), loadSharing(),
+            loadNetwork().then(policy => refresh(proof, policy)),
+        ]);
     };
+}
+
+/** Present the live administrator policy and replace uncertain control state from the server. */
+function bindSolverSharing(api, field) {
+    const panel = field("solver-sharing");
+    const toggle = field("solver-sharing-enabled");
+    const status = field("solver-sharing-status");
+
+    async function load() {
+        try {
+            const settings = await api(SOLVER_SHARING_PATH);
+            panel.hidden = false;
+            toggle.checked = settings.enabled;
+            toggle.disabled = false;
+        } catch {
+            toggle.disabled = true;
+        }
+    }
+
+    toggle.onchange = async () => {
+        toggle.disabled = true;
+        try {
+            const settings = await api(SOLVER_SHARING_PATH, "PUT", {enabled: toggle.checked});
+            toggle.checked = settings.enabled;
+            status.textContent = settings.durability_uncertain
+                ? "The change is active. Storage could not confirm it will survive a restart."
+                : settings.enabled ? "Solver input sharing is on." : "Solver input sharing is off.";
+            toggle.disabled = false;
+        } catch {
+            status.textContent = "Could not confirm the change. Check the current setting or reload.";
+            await load();
+        }
+    };
+
+    return load;
 }
 
 /** Show names from the authenticated grant inventory and keep disconnect feedback nearby. */
@@ -125,11 +164,18 @@ function bindAuthorizedClients(api, field) {
     const list = field("clients");
     const status = field("clients-status");
     const revoke = field("https-revoke");
+    let timezone;
 
     function render(clients, message) {
-        const rows = clients.map(name => {
+        const rows = clients.map(client => {
             const row = document.createElement("li");
-            row.textContent = name;
+            row.textContent = typeof client === "string" ? client : client.name;
+            if (timezone && client.authorized_at && Number.isFinite(Date.parse(client.authorized_at))) {
+                const date = document.createElement("time");
+                date.dateTime = client.authorized_at;
+                date.textContent = when(client.authorized_at, {}, timezone);
+                row.append(" · ", date);
+            }
             return row;
         });
         list.replaceChildren(...rows);
@@ -149,7 +195,8 @@ function bindAuthorizedClients(api, field) {
         }
     };
 
-    return async () => {
+    return async zone => {
+        timezone = zone;
         try {
             const {clients} = await api(CONSENT_PATH);
             render(clients);

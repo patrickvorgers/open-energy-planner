@@ -2275,6 +2275,14 @@ publication checks. The summary keeps the primary solver budget and omits the
 attempt detail. Legacy rows may omit the field. Both writes share one
 transaction. The authenticated daily endpoint returns summaries. The detail endpoint loads one record by validated opaque ID when requested.
 
+The detail may retain `solver_status`, the native outcome (`optimal`,
+`feasible`, `infeasible`, `unbounded`, `no_candidate` or `error`), independently
+of publication. An explicitly armed successful local capture write adds an
+opaque UUID in `capture_id` to correlate that observation with the one file on
+the app host. The link can outlive the file and older records omit it. No solver
+problem or local capture bytes are stored in the observation or transferred with
+the database. The daily summary omits both fields.
+
 Nullable `build_seconds`, `solve_seconds` and `financial_started_seconds` are worker-relative durations. Nullable `worker_start_seconds` aligns the worker with the coordinator. Nullable `first_candidate_seconds` is whole-round elapsed time and requires an observed finite incumbent during final financial search, including a retained service-stage seed. `progress` contains up to 256 observations with whole-round `elapsed_seconds`, finite currency-valued `objective` and nullable finite `best_bound`. Service priorities are already fixed. Native feasibility is distinct from publication. No old archives are rewritten or backfilled.
 
 When a solver worker reaches its parent deadline without returning, the detail can contain `timeout_progress`. It records the last reported `phase` and a `financial_candidate_seen` boolean. The conservative EV base and a controlled timeout that led to fallback retain their own phase evidence in `ev_fallback_attempt.fallback_timeout_progress` and `ev_fallback_attempt.primary_timeout_progress`. Phase evidence is absent for a worker that sent no report and for older records. Daily summaries omit both detail objects. A native candidate observation contains no schedule and does not authorize publication.

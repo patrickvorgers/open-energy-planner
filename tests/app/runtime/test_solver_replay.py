@@ -6,6 +6,8 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import timedelta
+from os import environ
+from pathlib import Path
 
 import pytest
 
@@ -23,7 +25,8 @@ from open_energy_planner.optimization.domain import (
 from open_energy_planner.runtime.diagnostics.solver_replay import (
     CAPTURE_ARM,
     CAPTURE_FILE,
-    FailedSolveCapture,
+    CAPTURE_NEXT,
+    LocalSolveCapture,
     ReplayInput,
     read_capture,
     replay,
@@ -43,7 +46,7 @@ def test_replay_dispatches_the_tolerance_restored_for_each_lane(monkeypatch, tmp
     )
     result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
     (tmp_path / CAPTURE_ARM).touch()
-    FailedSolveCapture(tmp_path).store(
+    LocalSolveCapture(tmp_path).store(
         (problem, inputs.options, inputs.timeout_s),
         result,
         base=(base, alternative.options, alternative.timeout_s),
@@ -89,11 +92,11 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
     inputs = ReplayInput(problem, SolveOptions(120, financial_tolerance=tolerance), 125)
     alternative = ReplayInput(base, SolveOptions(30, financial_tolerance=tolerance), 35)
     result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
-    capture = FailedSolveCapture(tmp_path)
+    capture = LocalSolveCapture(tmp_path)
     capture.store((problem, inputs.options, inputs.timeout_s), result)
     assert not list(tmp_path.iterdir())
     (tmp_path / CAPTURE_ARM).touch()
-    solver = ProcessSolver(failed_capture=capture)
+    solver = ProcessSolver(solve_capture=capture)
     run = solver._run
 
     def stop_controlled(dispatched, strategy, **options):
@@ -125,11 +128,13 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
             sys.executable,
             "-m",
             "open_energy_planner.runtime.diagnostics.solver_replay",
-            str(path),
+            path.name,
             "--base",
         ],
         capture_output=True,
         text=True,
+        cwd=tmp_path,
+        env={**environ, "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src")},
         timeout=40,
         check=True,
     )
@@ -145,7 +150,7 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
 def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, tmp_path):
     """Bind the compiled failed input and actual worker settings through the production solver port."""
     problem = snapshot().problem
-    lane = ProcessSolver(15, 10, failed_capture=FailedSolveCapture(tmp_path))
+    lane = ProcessSolver(15, 10, solve_capture=LocalSolveCapture(tmp_path))
     (tmp_path / CAPTURE_ARM).touch()
 
     def stop(dispatched, strategy):
@@ -162,6 +167,56 @@ def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, 
     )
 
 
+def test_failure_capture_marker_survives_the_general_marker(tmp_path):
+    """Arming both markers reserves two distinct one-shot captures."""
+    inputs = (snapshot().problem, SolveOptions(120), 125)
+    failure = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+    capture = LocalSolveCapture(tmp_path)
+    (tmp_path / CAPTURE_NEXT).touch()
+    (tmp_path / CAPTURE_ARM).touch()
+
+    next_id = capture.store(inputs, failure)
+    assert next_id
+    assert not (tmp_path / CAPTURE_NEXT).exists()
+    assert (tmp_path / CAPTURE_ARM).exists()
+    failure_id = capture.store(inputs, failure)
+    assert failure_id and failure_id != next_id
+    assert not (tmp_path / CAPTURE_ARM).exists()
+    assert json.loads((tmp_path / CAPTURE_FILE).read_bytes())["capture_id"] == failure_id
+    assert capture.store(inputs, failure) is None
+
+
+def test_rejected_base_capture_preserves_native_stop_reason(monkeypatch, tmp_path):
+    """Keep the real base solver stop distinct from an independent rejection."""
+    original = snapshot()
+    primary = original.problem
+    fallback = uncontrolled_snapshot(original).problem
+    worker = ProcessSolver(solve_capture=LocalSolveCapture(tmp_path))
+    native = worker._run
+    failure = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+
+    def run(problem, strategy, **options):
+        """Stop the primary and let the native worker solve the base."""
+        return failure if problem is primary else native(problem, strategy, **options)
+
+    async def reject(result):
+        """Decline a real native base candidate before it can be selected."""
+        assert result.status is Status.OPTIMAL and result.plan is not None
+        return False
+
+    monkeypatch.setattr(worker, "_run", run)
+    (tmp_path / CAPTURE_ARM).touch()
+    selected, attempt = asyncio.run(
+        worker.solve_with_ev_fallback(primary, fallback, check_fallback=reject)
+    )
+    assert selected.stop_reason == "ev_service_time_limit"
+    assert not attempt.used
+    assert attempt.fallback_reason == "candidate_rejected"
+    captured = json.loads((tmp_path / CAPTURE_FILE).read_bytes())
+    assert captured["capture_id"] == selected.capture_id
+    assert captured["base_reason"] == "optimal"
+
+
 @pytest.mark.parametrize("with_buffer", [False, True])
 def test_replay_restores_thermal_work_with_or_without_a_buffer(tmp_path, with_buffer):
     """Ordinary and coupled thermal work both resolve their nested runtime types."""
@@ -173,7 +228,7 @@ def test_replay_restores_thermal_work_with_or_without_a_buffer(tmp_path, with_bu
     (tmp_path / CAPTURE_ARM).touch()
     options = SolveOptions(120, Strategy.COST)
     result = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
-    FailedSolveCapture(tmp_path).store((original, options, 125), result)
+    LocalSolveCapture(tmp_path).store((original, options, 125), result)
     assert read_capture(tmp_path / CAPTURE_FILE) == (ReplayInput(original, options, 125), None)
 
 
@@ -201,7 +256,7 @@ def test_replay_rejects_an_invalid_scalar_in_a_same_build_capture(tmp_path, fiel
     inputs = ReplayInput(problem, SolveOptions(10, Strategy.COST), 15)
     failure = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None)
     (tmp_path / CAPTURE_ARM).touch()
-    FailedSolveCapture(tmp_path).store((problem, inputs.options, inputs.timeout_s), failure)
+    LocalSolveCapture(tmp_path).store((problem, inputs.options, inputs.timeout_s), failure)
     path = tmp_path / CAPTURE_FILE
     assert read_capture(path) == (inputs, None)
 

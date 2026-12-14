@@ -41,6 +41,11 @@
             <textarea id="mcp-https-setup-prompt" aria-label="HTTPS setup prompt" readonly rows="4" hidden></textarea>
             <p id="mcp-https-copy-status" class="mcp-feedback" role="status"></p>
         </div>
+        <div id="mcp-solver-sharing" class="mcp-authorized-clients" hidden>
+            <label><input id="mcp-solver-sharing-enabled" type="checkbox" role="switch" aria-describedby="mcp-solver-sharing-help" disabled> Share exact solver inputs via MCP</label>
+            <p id="mcp-solver-sharing-help">Authorized HTTPS clients can download available captures. They can contain household consumption, forecasts, energy prices and device inputs.</p>
+            <p id="mcp-solver-sharing-status" class="mcp-feedback" role="status"></p>
+        </div>
         <section class="mcp-authorized-clients" aria-labelledby="mcp-clients-heading">
             <h4 id="mcp-clients-heading">Authorized clients</h4>
             <ul id="mcp-clients" hidden></ul>

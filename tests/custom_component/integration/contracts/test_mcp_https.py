@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import ClientSession, web
@@ -13,7 +14,12 @@ from tests.custom_component.support.chain import running_chain
 ORIGIN = "https://home.example.test"
 CALLBACK = "http://127.0.0.1:4625/callback"
 VERIFIER = "p" * 64
-INGRESS = {"X-Ingress-Path": "/api/hassio_ingress/test_token", "Origin": ORIGIN}
+INGRESS = {
+    "X-Ingress-Path": "/api/hassio_ingress/test_token",
+    "Origin": ORIGIN,
+    "X-Remote-User-Id": "e" * 32,
+    "X-Remote-User-Groups": "system-admin",
+}
 
 
 async def _discover(public, resource, oauth):
@@ -89,6 +95,61 @@ async def _approve_and_exchange(public, app_url, oauth, client_id, handle):
         return (await response.json())["access_token"]
 
 
+async def _verify_enabled_export(public, resource, token, app_url, directory):
+    """Keep shared chunk bytes intact over the real pinned integration bridge."""
+    from open_energy_planner.mcp.oauth_api import SOLVER_SHARING_PATH
+    from open_energy_planner.optimization.domain import SolveOptions, SolveResult, Status
+    from open_energy_planner.runtime.diagnostics.solver_replay import (
+        CAPTURE_FILE,
+        CAPTURE_NEXT,
+        LocalSolveCapture,
+    )
+    from open_energy_planner.synthetic import capture
+
+    def store_capture():
+        """Explicitly create a synthetic file through the normal owner."""
+        (directory / CAPTURE_NEXT).touch()
+        return LocalSolveCapture(directory).store(
+            (capture().problem, SolveOptions(120), 125),
+            SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None),
+        )
+
+    capture_id = await asyncio.to_thread(store_capture)
+
+    async def call(name, **arguments):
+        """Read a tool through HA's real HTTPS view and its authenticated app bridge."""
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }
+        async with public.post(
+            resource, json=payload, headers={"Authorization": "Bearer " + token}
+        ) as response:
+            assert response.status == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            body = await response.read()
+        assert len(body) < 50_000
+        return json.loads(body)["result"]["structuredContent"]
+
+    async with (
+        ClientSession() as session,
+        session.put(
+            app_url + SOLVER_SHARING_PATH, json={"enabled": True}, headers=INGRESS
+        ) as response,
+    ):
+        assert response.status == 200 and await response.json() == {"enabled": True}
+    manifest = await call("get_solver_capture_export", capture_id=capture_id)
+    assert manifest["status"] == "available"
+    output = await call(
+        "read_solver_capture_chunk", capture_id=capture_id, sha256=manifest["sha256"], index="0"
+    )
+    assert output["status"] == "chunk"
+    raw = await asyncio.to_thread((directory / CAPTURE_FILE).read_bytes)
+    assert base64.b64decode(output["base64"], validate=True) == raw[: 12 * 1024]
+
+
 def test_paired_ha_https_mcp_reuses_app_read_protocol():
     """Reject cleartext and cross-origin credential reuse while serving the trusted HTTPS resource."""
     from homeassistant.components.http import KEY_HASS
@@ -107,7 +168,7 @@ def test_paired_ha_https_mcp_reuses_app_read_protocol():
 
     async def scenario():
         """Exercise the actual integration view, paired TLS socket and app REST boundary."""
-        async with running_chain(peer_gateway=True, mcp_ingress=True) as (hass, _, app_url, _):
+        async with running_chain(peer_gateway=True, mcp_ingress=True) as (hass, _, app_url, root):
             hass.config.external_url = "https://different-configured-home.example:8123"
             site = web.Application(middlewares=[tls_proxy])
             site[KEY_HASS] = hass
@@ -125,6 +186,7 @@ def test_paired_ha_https_mcp_reuses_app_read_protocol():
                     tools = (await response.json())["result"]["tools"]
                     assert any(tool["name"] == "get_active_plan" for tool in tools)
                     assert all(tool["annotations"]["readOnlyHint"] for tool in tools)
+                await _verify_enabled_export(public, RESOURCE_PATH, token, app_url, root / "app")
                 async with public.post(
                     RESOURCE_PATH, json=payload, headers={**headers, "Host": "other.example"}
                 ) as response:

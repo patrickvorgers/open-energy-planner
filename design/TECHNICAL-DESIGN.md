@@ -66,7 +66,23 @@ Authorization requests are short-lived and codes are single-use, with S256
 PKCE and exact registered callback binding. The app persists access and refresh
 token verifiers in its private technical data directory, outside the
 transferable archive. Manual and OAuth credentials have independent lifecycles
-and both use the same read-only MCP tools. See [MCP access](../docs/users/access.md).
+and share the read-only MCP metadata tools. See [MCP access](../docs/users/access.md).
+
+MCP can read a retained calculation's outcome, timings and budgets. An
+explicitly armed local solver capture links to its calculation through an
+opaque ID and can record successful or failed solves. The one private file
+stays on the host with the raw problems, forecasts and device data. Metadata
+reports build compatibility and local replay commands. The administrator-only
+Supervisor ingress can enable a default-off policy for exact input downloads
+by administrator-authorized HTTPS OAuth grants. New grants preserve the
+original consent time and administrator evidence across refresh. Legacy
+grants from the shipped admin-only panel have an unknown consent time.
+Before and after reading, the app verifies the current export policy and
+OAuth grant. The capture identity, file fingerprint and SHA-256 prevent
+pieces from different files being combined. The policy and capture are
+outside transferable database history.
+Local replay verifies build identity and validates any result without publishing
+a plan.
 
 Published-price composition automatically prefers a uniquely compatible loaded
 official HA Nord Pool entry. The integration owns discovery and public action

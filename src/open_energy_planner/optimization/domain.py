@@ -243,6 +243,7 @@ class SolveResult:
     started_at: datetime | None = None
     timeout_progress: SolveProgress | None = None
     reserve_proof: ReserveProof | None = None
+    capture_id: str | None = None
 
 
 def _validated_margin(value, maximum):

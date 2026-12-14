@@ -1,4 +1,4 @@
-"""Capture and replay one opt-in local solver failure without opening an API."""
+"""Capture and replay one opt-in local solve without opening an execution API."""
 
 import argparse
 import asyncio
@@ -7,8 +7,10 @@ import logging
 from dataclasses import asdict, dataclass, fields, is_dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 from types import UnionType
 from typing import get_args, get_origin, get_type_hints
+from uuid import uuid4
 
 from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.contracts.model import TariffEvidence
@@ -22,6 +24,7 @@ from .logging import configure_logging
 # Module execution uses __main__, but must keep the app's logging level.
 _LOGGER = logging.getLogger(__spec__.name if __spec__ is not None else __name__)
 CAPTURE_ARM = "capture-next-solver-failure"
+CAPTURE_NEXT = "capture-next-solve"
 CAPTURE_FILE = "solver-failure.json"
 MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 MAX_REPLAY_SECONDS = 300
@@ -46,27 +49,44 @@ class ReplayInput:
             raise ValueError("Invalid local replay time limit")
 
 
-class FailedSolveCapture:
+class LocalSolveCapture:
     """Consume one filesystem opt-in and atomically replace one private local record."""
 
     def __init__(self, directory):
         """Use only the app's local data directory, independent of the database."""
         self.directory = Path(directory)
+        self.lock = Lock()
 
     def store(self, primary, result, *, base=None, base_reason=None):
-        """Capture a failing lane once. Never expose the payload to logs or archives."""
+        """Return the matching history ID only after one explicitly armed write succeeds."""
+        with self.lock:
+            armed = self._consume(CAPTURE_NEXT)
+            if not armed and result.plan is None:
+                armed = self._consume(CAPTURE_ARM)
+            if armed:
+                return self._record(primary, result, base, base_reason)
+        return None
+
+    def _consume(self, marker):
+        """Take one marker, preserving failure-only opt-in across successful solves."""
         try:
-            (self.directory / CAPTURE_ARM).unlink()
+            (self.directory / marker).unlink()
         except FileNotFoundError:
-            return
+            return False
         except OSError:
             _LOGGER.warning(
                 "Local solver capture could not read its opt-in. Check access to the data directory."
             )
-            return
+            return False
+        return True
+
+    def _record(self, primary, result, base, base_reason):
+        """Keep the original file contract and add only an opaque correlation ID."""
+        capture_id = uuid4().hex
         try:
             self._write(
                 {
+                    "capture_id": capture_id,
                     "build": BUILD_INFO,
                     "primary": asdict(ReplayInput(*primary)),
                     "primary_reason": result.stop_reason,
@@ -81,6 +101,8 @@ class FailedSolveCapture:
             _LOGGER.warning(
                 "Local solver capture could not be saved. Check data-directory access and capture size."
             )
+            return None
+        return capture_id
 
     def _write(self, record):
         """Write owner-readable JSON with a bounded scratch name and atomic replacement."""

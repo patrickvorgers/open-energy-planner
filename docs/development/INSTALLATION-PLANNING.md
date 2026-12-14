@@ -325,31 +325,97 @@ optimality and a financial bound are unavailable for this path.
 The parent waits under one absolute deadline and treats these reports as
 diagnostics. Only a final plan that passes the independent checks can publish.
 
-### Local replay of a failed solve
+### Local replay of a solve
 
-An administrator with a shell inside the app container can create an empty
-`/data/capture-next-solver-failure` file. OEP consumes that marker on the next
-failed native solve and atomically replaces `/data/solver-failure.json` with
-one owner-readable case, capped at 4 MiB. The record contains the exact
+An administrator with a shell inside the app container can create the empty
+file `capture-next-solve` in the configured data directory for the next native
+solve, including a success. Use `capture-next-solver-failure` in the same
+directory to skip successful controlled solves.
+If both markers exist, the general marker takes the next solve and the
+failure-only marker stays armed for a subsequent failure.
+OEP consumes the matching marker and atomically replaces the existing
+`solver-failure.json` with one owner-readable case, capped at 4 MiB.
+The record contains the exact
 compiled primary solver problem, build, strategy, budgets and stop reason. For
 an eligible EV stop it also contains the actual conservative base problem and
 its stop reason. The marker is one-shot. The captured file remains until
 deleted or replaced by another explicitly requested capture.
 
-Run the following command inside the same app container to repeat the primary
-solve. Add `--base` to repeat the conservative lane when present.
+To repeat the primary solve, run the replay command from the configured data
+directory inside the same app container. The default directory is `/data`.
+Add `--base` to repeat the conservative lane when present.
 
 ```console
-python -m open_energy_planner.runtime.diagnostics.solver_replay /data/solver-failure.json
+cd /data
+python -m open_energy_planner.runtime.diagnostics.solver_replay solver-failure.json
 ```
 
 Replay checks the build identity, bounds the input and worker runtime, and uses
 the original strategy and solver budget. It validates any returned plan and
 logs the result status. It never writes an active plan or sends commands. The
 capture contains private forecast and device inputs. Keep it on the local
-Home Assistant host and remove it when finished. Neither the app API, MCP,
-normal archive, nor a GitHub report exposes the capture. Solver timings and
-timeout outcomes can vary with CPU load even when the input is identical.
+Home Assistant host and remove it when finished. The read-only MCP tool
+`get_solver_capture` reads recorded solver status, timings, budgets and
+fallback evidence by an ID from `get_planning_performance`. Historical
+evidence follows Planning Performance's 14-day retention. The replay file
+matches only when that calculation and the file share the same opaque
+capture ID. Without a calculation ID the tool reports the newest local
+capture, including older files created before that link existed. That
+status includes the file modification time, build compatibility, budgets
+and known stop reasons. For a matching build, the tool gives the local
+command for each captured lane. Run it from the configured data directory
+inside the OEP app container. For another build, use the app build that
+produced the capture. The command
+checks the typed inputs before running the solver.
+
+The raw capture stays on the Home Assistant host unless an administrator
+enables exact input sharing. It is not part of the normal archive. Solver
+timings and timeout outcomes can vary with CPU load even when the input is
+identical.
+
+#### Download a private capture
+
+A Home Assistant administrator turns on **Share exact solver inputs via MCP**
+in **Access**, below the HTTPS connection details. The shipped Supervisor
+panel required administrator consent for the older OAuth connections too.
+The first enablement records separate historical evidence on compatible
+existing grants with a valid refresh lifetime. Refresh retains that evidence
+only for the same grant. It records no guessed consent time. A later grant
+with missing or invalid evidence keeps ordinary read access, but cannot export.
+New grants require administrator evidence and a recorded consent time.
+OEP checks the current grant and switch around each raw read and checks for
+expiry, refresh, revocation or a policy change again before preparing the
+response. Disconnect OAuth clients in **Access** to revoke their existing access.
+
+From the downloading HTTPS OAuth client, get the exact `capture_id` using
+`get_solver_capture`. Call `get_solver_capture_export` with it to obtain the
+exact build, byte size, SHA-256 and number of chunks. Call
+`read_solver_capture_chunk` with that capture ID, manifest `sha256`, and each
+zero-based `index` as a decimal string. Decode the returned
+`base64` fields in order. A chunk carries up to 12 KiB of raw input to leave
+room for the MCP JSON envelope on constrained clients. The local capture
+limit remains 4 MiB.
+
+If your OAuth client can make its current bearer available to local automation,
+run the provided downloader with that token set privately in
+`OEP_MCP_ACCESS_TOKEN`. A client with a managed OAuth session can call the
+two tools directly and produce the verified file from their responses.
+
+```console
+python script/app/download_solver_capture.py https://ha.example/api/open_energy_planner/mcp CAPTURE_ID solver-failure.json
+```
+
+Use the exact original OEP app image identified by the manifest. Run it
+without network access and provide the verified file through a read-only mount.
+Supply `--base` after the replay path to replay the recorded fallback lane.
+
+```console
+docker run --rm --network none --mount type=bind,source=/local/solver-failure.json,target=/capture/solver-failure.json,readonly --entrypoint python OEP_IMAGE -m open_energy_planner.runtime.diagnostics.solver_replay /capture/solver-failure.json
+```
+
+Turning sharing off or disconnecting OAuth clients prevents additional reads.
+Keep previously downloaded bytes in
+private storage and delete them when the investigation is finished.
 
 ## Forecasts, provenance and commands
 
