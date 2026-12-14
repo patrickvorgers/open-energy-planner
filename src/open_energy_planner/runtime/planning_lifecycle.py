@@ -11,6 +11,9 @@ from aiohttp import web
 
 from open_energy_planner.home_assistant.plan_api import command_mode
 
+from .diagnostics.input_expiry import PlanningIntervalElapsed
+from .diagnostics.planning_notifications import INTERVAL_NOTICE_ATTEMPTS
+
 if TYPE_CHECKING:
     from open_energy_planner.live_inputs import LiveInputs
     from open_energy_planner.planning import InputSnapshot, PlanningCoordinator
@@ -78,8 +81,28 @@ def _waiting_planning_message(reason, blocker):
     return "waiting", WAITING_TITLES.get(reason, fallback_title), detail
 
 
+def _current_plan_message(plan, acknowledged):
+    """Describe an active plan whose command validity has already been checked."""
+    if plan["plan_id"] == acknowledged:
+        return "confirmed", "Plan confirmed by Home Assistant", ""
+    return "confirming", "Waiting for Home Assistant to confirm the plan", ""
+
+
+def _elapsed_interval_message(planner, plan, acknowledged):
+    """Keep transient retries quiet while reporting repeated loss of a usable plan."""
+    if plan:
+        return _current_plan_message(plan, acknowledged)
+    if planner.interval_misses >= INTERVAL_NOTICE_ATTEMPTS:
+        return "retry", planner.block_text.title, planner.block_text.message
+    return "waiting", "Waiting for the next planning attempt", "Planning retries automatically."
+
+
 def planning_message(planner, plan, acknowledged):
     """Describe the live phase using the current command authority."""
+    if planner.status in {"failed", "not_ready"} and isinstance(
+        planner.block_text, PlanningIntervalElapsed
+    ):
+        return _elapsed_interval_message(planner, plan, acknowledged)
     if planner.status == "failed":
         phase, title, detail = _failed_planning_message(planner)
         if plan:
@@ -93,9 +116,7 @@ def planning_message(planner, plan, acknowledged):
     if planner.status == "not_ready":
         return _waiting_planning_message(planner.reason, planner.block_text)
     if plan:
-        if plan["plan_id"] == acknowledged:
-            return "confirmed", "Plan confirmed by Home Assistant", ""
-        return "confirming", "Waiting for Home Assistant to confirm the plan", ""
+        return _current_plan_message(plan, acknowledged)
     if planner.status == "calculating":
         title = (
             "Calculating a new plan"

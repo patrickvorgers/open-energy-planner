@@ -35,6 +35,7 @@ from open_energy_planner.runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
 )
+from open_energy_planner.runtime.planning_lifecycle import planning_message
 from open_energy_planner.synthetic import capture
 
 NOW = datetime(2026, 10, 19, tzinfo=UTC)
@@ -267,7 +268,7 @@ def test_input_expiring_during_solve_is_rejected_after_validation(monkeypatch):
         ("report", 300, 301, "Home Assistant measurement report", "/setup"),
         ("forecast", 60, 61, "Solar production forecast", "/overview"),
         ("prices", 60, 61, "Market prices from example", "/overview"),
-        ("interval", 1800, 901, "first planned energy transfer interval", "/planning-performance"),
+        ("interval", 1800, 901, "Planning interval elapsed", "/planning-performance"),
     ],
 )
 @pytest.mark.parametrize("stage", ["solve", "publish"])
@@ -334,18 +335,53 @@ def test_expiry_notice_retains_the_frozen_deadline(
             coordinator.reason,
             coordinator.blocked_since,
             block_text=coordinator.block_text,
+            interval_misses=coordinator.interval_misses,
         )
+        if expired == "interval":
+            assert state.interval_misses == 1
+            assert planning_notifications(state, lambda _reason: None) == ()
+            assert planning_message(coordinator, None, None)[0] == "waiting"
+            assert coordinator.estimate_round_duration(snapshot, instant) == timedelta(
+                seconds=seconds
+            )
+            instant = NOW
+            coordinator.submit(snapshot)
+            await coordinator.wait()
+            assert coordinator.interval_misses == 2
+            assert planning_message(coordinator, None, None)[:2] == (
+                "retry",
+                "Planning interval elapsed",
+            )
+            assert (
+                planning_message(coordinator, {"plan_id": "current"}, "current")[0] == "confirmed"
+            )
+            assert coordinator.estimate_round_duration(
+                snapshot, instant + timedelta(minutes=30)
+            ) == timedelta(0)
+            state = replace(state, interval_misses=coordinator.interval_misses)
+            assert (
+                planning_notifications(replace(state, has_active_plan=True), lambda _reason: None)
+                == ()
+            )
         (notice,) = planning_notifications(state, lambda _reason: None)
         assert expected in notice.text.title + notice.text.message
         assert "sensor.optional" not in notice.text.message
         assert notice.text.action_path == action
         assert notice.document("planning")["expired_at"] == deadline.isoformat()
         assert "Planning retries automatically" in notice.text.message
+        if expired == "interval":
+            assert "using a later interval" in notice.text.message
+            assert "while this condition remains" not in notice.text.message
 
     with caplog.at_level(logging.INFO, logger="open_energy_planner.planning"):
         asyncio.run(scenario())
     assert "Planning blocked:" in caplog.text
-    assert "A planning deadline elapsed. See Notifications for details." in caplog.text
+    diagnostic = (
+        "A planning interval ended before publication. Planning retries automatically."
+        if expired == "interval"
+        else "A planning deadline elapsed. See Notifications for details."
+    )
+    assert diagnostic in caplog.text
     assert "sensor.example_soc" not in caplog.text
 
 

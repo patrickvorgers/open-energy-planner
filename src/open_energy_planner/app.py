@@ -1078,6 +1078,7 @@ def _restore_app_live_inputs(
     repository.state["plan"] = None
     repository.save()
     live = LiveInputs(planner, repository, basis_source, ev=ev)
+    live.estimate_round_duration = planner.estimate_round_duration
     live.command_authority_changed = publish_plan_status
     live.prepare_snapshot = lambda snapshot, now: _prepare_live_appliances(
         snapshot, now, thermal, ev, demand, get_appliance_context()
@@ -1400,6 +1401,8 @@ def create_app(
             planner.block_reason,
             has_published=planner.published is not None,
             block_text=planner.block_text,
+            interval_misses=planner.interval_misses,
+            has_active_plan=active_plan is not None,
             ev_fallback_active=bool(active_plan and active_plan.get("ev_control_deferred")),
             ev_fallback_reason=active_plan.get("ev_fallback_reason") if active_plan else None,
         )

@@ -18,6 +18,8 @@ The latest retained plan is the default. **Plan version** lets you inspect histo
 
 When all planning inputs are usable again after a required Home Assistant measurement fails or a report expires, Planning switches back to calculating. The recovery requests one fresh plan as soon as the solver is free. Ordinary measurement updates follow the normal planning schedule.
 
+If a calculation finishes after its opening planning interval ends, OEP retries automatically using a later interval. A single miss appears in **Planning performance**. **Planning interval elapsed** appears in Notifications only after two consecutive misses when there is no active plan.
+
 If two checks for a newer plan fail in a row, Planning shows an update warning and keeps the last loaded plan visible. OEP retries automatically and clears the warning once it can check again.
 
 The selected plan's graph, prices and interval values appear first. Its power scale initially follows the original plan. When the two simulations arrive, their visible flows join one shared scale update. The two simulation graphs and their cost comparisons follow without waiting for the detailed evidence. A simulation read failure leaves the selected plan usable and shows a retry message. Choose **Refresh overview** to retry. A plan opened through a direct link stays selected during this retry.

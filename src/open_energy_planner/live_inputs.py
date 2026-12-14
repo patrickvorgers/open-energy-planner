@@ -110,6 +110,7 @@ class LiveInputs:
         self.requested_strategy = lambda: Strategy.COST
         self.financial_tolerance = lambda: None
         self.solver_budget = lambda: None
+        self.estimate_round_duration = lambda _snapshot, _now: timedelta(0)
         self.strategy_issue = lambda: None
         self.prepare_snapshot = lambda snapshot, now: snapshot
         self.command_authority_changed = lambda: None
@@ -194,7 +195,16 @@ class LiveInputs:
                 self.replan_requested = True
             boundary = _clock_boundary(now, REPLAN_BOUNDARY_MINUTES)
             if self.replan_requested and not self.planner.busy:
-                await self._refresh_at_boundary(lock, boundary)
+                await self._run_scheduled_refresh(lock, boundary, sleep)
+
+    async def _run_scheduled_refresh(self, lock, boundary, sleep):
+        """Give a short physical interval one early retry within the clock block."""
+        retry_at = await self._refresh_at_boundary(lock, boundary)
+        if retry_at is None or retry_at >= boundary + timedelta(minutes=REPLAN_BOUNDARY_MINUTES):
+            return
+        await self._wait_until(retry_at, sleep)
+        if self.replan_requested and not self.planner.busy:
+            await self._refresh_at_boundary(lock, retry_at)
 
     async def run_measurement_recovery(self, lock):
         """Recheck recovered inputs when the previous calculation has finished draining."""
@@ -241,7 +251,7 @@ class LiveInputs:
             if self.clock() >= boundary + BOUNDARY_START_WINDOW:
                 return
             try:
-                await self.refresh_async(boundary=boundary, commit_on_cancel=False)
+                return await self.refresh_async(boundary=boundary, commit_on_cancel=False)
             except Exception:
                 _LOGGER.exception("Planning boundary refresh failed")
 
@@ -263,10 +273,12 @@ class LiveInputs:
                 if worker.cancelled():
                     raise
                 cancellation = error
+        retry_at = None
         if not self.planner.closed and (cancellation is None or commit_on_cancel):
-            self._install(prepared, force=force, boundary=boundary)
+            retry_at = self._install(prepared, force=force, boundary=boundary)
         if cancellation is not None:
             raise cancellation
+        return retry_at
 
     def _capture(self):
         """Capture coherent nonblocking source views before yielding the event loop.
@@ -338,12 +350,25 @@ class LiveInputs:
         self._mark_measurement_recovery()
         if not self._submission_due(force, boundary, current):
             return
+        retry_at = self._short_interval_retry(snapshot, current, boundary, force=force)
+        if retry_at is not None:
+            return retry_at
         _, new_ev_sessions, stale_id = changes
         reason = self._submission_reason(regular, force, new_ev_sessions, versions)
         self._submit_prepared(observation, reason, elapsed)
         if self.ev is not None:
             self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
             self.ev.accept_execution_deviations(now)
+
+    def _short_interval_retry(self, snapshot, current, boundary, *, force):
+        """Avoid starting scheduled work that is likely to outlast the first physical step."""
+        if boundary is None or force or self._measurement_replan_pending:
+            return None
+        remaining = snapshot.first_interval_end - current
+        estimate = self.estimate_round_duration(snapshot, current)
+        if remaining <= estimate:
+            return max(current, snapshot.first_interval_end)
+        return None
 
     def _mark_measurement_recovery(self):
         """Dismiss the measurement blocker after complete inputs have passed validation."""
