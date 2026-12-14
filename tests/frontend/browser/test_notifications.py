@@ -117,7 +117,7 @@ def test_real_lifecycle_and_sensor_notices_are_short_and_actionable(app_page):
     "expired,limit,seconds,expected,destination",
     [
         ("sensor", 60, 61, "Battery state of charge (sensor.example_soc)", "setup"),
-        ("interval", 1800, 901, "first planned energy transfer interval", "planning-performance"),
+        ("interval", 1800, 901, "Planning interval elapsed", "planning-performance"),
     ],
 )
 def test_expired_input_notice_shows_the_source_and_deadline(
@@ -140,6 +140,7 @@ def test_expired_input_notice_shows_the_source_and_deadline(
         "input_expired_during_solve",
         blocked_since,
         block_text=expired_input_notice(snapshot, blocked_since),
+        interval_misses=2 if expired == "interval" else 0,
     )
     (notice,) = planning_notifications(state, lambda _reason: None)
     page.route(
@@ -152,6 +153,9 @@ def test_expired_input_notice_shows_the_source_and_deadline(
     expect(popup).to_contain_text(expected)
     expect(popup).to_contain_text("Expired at:")
     expect(popup).to_contain_text("Planning retries automatically")
+    if expired == "interval":
+        expect(popup).to_contain_text("using a later interval")
+        expect(popup).not_to_contain_text("while this condition remains")
     expect(popup.get_by_role("link", name=notice.text.title, exact=True)).to_have_attribute(
         "href", re.compile(re.escape(url) + rf"/{destination}(?:[?#]|$)")
     )

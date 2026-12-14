@@ -5,6 +5,10 @@ from datetime import timedelta
 from open_energy_planner.notifications.model import NoticeText
 
 
+class PlanningIntervalElapsed(NoticeText):
+    """Identify timing-only expiry independently of the notification wording."""
+
+
 def expired_input_notice(snapshot, now):
     """Explain the first expired deadline without reclassifying the rejection."""
     if snapshot.source != "home_assistant":
@@ -12,17 +16,15 @@ def expired_input_notice(snapshot, now):
     if now < snapshot.measured_at:
         return _future_report_notice()
     age = (now - snapshot.measured_at).total_seconds()
-    first = snapshot.problem.intervals[0]
-    interval_end = first.start + timedelta(hours=first.duration_h)
+    interval_end = snapshot.first_interval_end
     if (
         age < snapshot.maximum_input_age_s
         or (interval_end - snapshot.measured_at).total_seconds() < snapshot.maximum_input_age_s
     ):
-        return NoticeText(
-            "First planning interval elapsed",
-            "The first planned energy transfer interval ended before this plan could be published. "
-            "Planning retries automatically with a new interval. If this keeps happening, "
-            "check calculation duration in Planning performance.",
+        return PlanningIntervalElapsed(
+            "Planning interval elapsed",
+            "Recent calculations finished too late for the time slot they started in. "
+            "Planning retries automatically using a later interval.",
             "View calculation history",
             "/planning-performance",
             "info",
