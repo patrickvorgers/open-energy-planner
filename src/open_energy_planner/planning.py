@@ -37,7 +37,7 @@ from .optimization.domain import (
     Status,
     Strategy,
 )
-from .runtime.diagnostics.input_expiry import expired_input_notice
+from .runtime.diagnostics.input_expiry import PlanningIntervalElapsed, expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import (
     explain_planning_problem,
@@ -45,6 +45,7 @@ from .runtime.diagnostics.planning_notifications import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+ROUND_TIMING_MAX_AGE = timedelta(minutes=30)
 
 # Fixed reasons from independent installation/EV/thermal validation and command mapping.
 VALIDATION_MESSAGES = (
@@ -221,6 +222,12 @@ class InputSnapshot:
         body = json.dumps(self.record(), sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(body.encode()).hexdigest()
 
+    @property
+    def first_interval_end(self):
+        """Return the end of the first physical step, including an appliance or EV split."""
+        first = self.problem.intervals[0]
+        return first.start + timedelta(hours=first.duration_h)
+
     def current_at(self, now):
         """Require fresh measurements and a live candidate's first transfer interval still usable.
 
@@ -228,9 +235,8 @@ class InputSnapshot:
         candidate that finishes after that interval, without shortening an already
         accepted plan's command validity to its first step.
         """
-        first = self.problem.intervals[0]
         return 0 <= (now - self.measured_at).total_seconds() < self.maximum_input_age_s and (
-            self.source != "home_assistant" or now < first.start + timedelta(hours=first.duration_h)
+            self.source != "home_assistant" or now < self.first_interval_end
         )
 
 
@@ -789,6 +795,46 @@ class PlanningCoordinator:
         self.blocked_since = None
         self.block_reason = None
         self.block_text = None
+        self.interval_misses = 0
+        self._round_timing = None
+
+    @staticmethod
+    def _timing_key(snapshot):
+        """Compare rounds with the same configured strategy, budget and device work revisions."""
+        return (
+            snapshot.config_revision,
+            snapshot.strategy,
+            snapshot.solver_budget_s,
+            snapshot.appliance_revision,
+            snapshot.ev_revision,
+            snapshot.thermal_revision,
+        )
+
+    def estimate_round_duration(self, snapshot, now):
+        """Use only the last recent round that produced a usable solver candidate."""
+        if self._round_timing is not None:
+            key, finished, duration = self._round_timing
+            if (
+                key == self._timing_key(snapshot)
+                and timedelta(0) <= now - finished < ROUND_TIMING_MAX_AGE
+            ):
+                return duration
+        return timedelta(0)
+
+    def _remember_round_timing(self, snapshot, outcome, reason, calculation_started):
+        """Keep measured time through validation and publication, even for an expired candidate."""
+        if outcome is None or outcome.result is None or not _candidate_available(outcome.result):
+            return
+        if reason == "published" or (
+            reason in {"input_expired_during_solve", "publication_inputs_expired"}
+            and isinstance(self.block_text, PlanningIntervalElapsed)
+        ):
+            finished = self.clock()
+            self._round_timing = (
+                self._timing_key(snapshot),
+                finished,
+                finished - calculation_started,
+            )
 
     def _set_status(self, status, reason=None, *, block_text=None):
         """Overwrite status and reason, logging changed blockers once.
@@ -801,8 +847,13 @@ class PlanningCoordinator:
         text = None
         if status in {"not_ready", "failed"} and reason:
             text = self._retain_blocker(reason, now, block_text)
-        elif status == "ready" and self.block_reason:
-            self._clear_blocker(now)
+            self.interval_misses = (
+                self.interval_misses + 1 if isinstance(block_text, PlanningIntervalElapsed) else 0
+            )
+        elif status == "ready":
+            self.interval_misses = 0
+            if self.block_reason:
+                self._clear_blocker(now)
         self.status, self.reason = status, reason
         if self.events and status != "calculating":
             self._report_availability(status, reason, text)
@@ -821,7 +872,7 @@ class PlanningCoordinator:
             "Planning blocked: %s (previous: %s). %s",
             reason,
             previous or "none",
-            planning_diagnostic(reason, deadline_elapsed=text.expired_at is not None),
+            planning_diagnostic(reason, text),
         )
         self.block_reason = reason
         return text
@@ -861,11 +912,7 @@ class PlanningCoordinator:
                 health = Health.UNAVAILABLE
             elif status == "failed":
                 health = Health.DEGRADED
-        message = (
-            planning_diagnostic(reason, deadline_elapsed=text.expired_at is not None)
-            if text is not None
-            else default
-        )
+        message = planning_diagnostic(reason, text) if text is not None else default
         self.events.availability("planning", health, message)
 
     @property
@@ -967,6 +1014,7 @@ class PlanningCoordinator:
                 self._set_status("failed", "planning_error")
         finally:
             self.first_round_finished = True
+            self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
             await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest

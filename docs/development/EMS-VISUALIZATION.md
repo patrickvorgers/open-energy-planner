@@ -308,6 +308,8 @@ freshness deadlines are never solve timers. Each submission logs its reason and 
 time since the previous submission. The performance chart records actual start
 times, including worker and event-loop scheduling delays.
 
+Before starting scheduled work, compare the actual first physical interval with the last completed candidate of the same configuration, strategy, solver budget and device work revisions. Use that duration for up to 30 minutes. When a short interval would likely elapse, skip the solve and recheck with current inputs at its end, at most once before the next five-minute boundary. Keep explicit replans, first admission and measurement recovery immediate. Record interval expiry in calculation history and show a notice only after two consecutive misses without an active plan.
+
 The clock decides when ordinary pending work can run. The final check decides
 whether a completed calculation can publish with the current constraints.
 

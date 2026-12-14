@@ -6,6 +6,10 @@ from datetime import datetime
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
 from open_energy_planner.notifications.model import Lifecycle, NoticeText, Notification
 
+from .input_expiry import PlanningIntervalElapsed
+
+INTERVAL_NOTICE_ATTEMPTS = 2
+
 _EV_STOP_EXPLANATIONS = {
     "ev_service_time_limit": "The EV charging calculation reached its time limit.",
     "ev_service_unproven": "The solver could not verify the EV charging schedule.",
@@ -30,6 +34,8 @@ class PlanningStatus:
     block_text: NoticeText | None = None
     ev_fallback_active: bool = False
     ev_fallback_reason: str | None = None
+    interval_misses: int = 0
+    has_active_plan: bool = False
 
     @property
     def unknown(self):
@@ -49,7 +55,22 @@ class PlanningStatus:
 def planning_notice(state: PlanningStatus, text: NoticeText) -> Notification:
     """Keep a diagnosed planning cause active until publication, including recovery calculation."""
     recovering = state.status == "calculating"
-    content = (
+    content = _planning_notice_content(state, text, recovering)
+    return Notification(
+        f"planning:{state.cause}",
+        "planning_resuming" if recovering else state.cause,
+        content,
+        state=Lifecycle.RECOVERING if recovering else Lifecycle.ACTIVE,
+        blocks=("planning",),
+        since=state.blocked_since,
+    )
+
+
+def _planning_notice_content(state, text, recovering):
+    """Describe automatic retries independently of ongoing input blockers."""
+    if isinstance(text, PlanningIntervalElapsed):
+        return text
+    return (
         NoticeText(
             "Calculating a new energy plan",
             (
@@ -69,14 +90,6 @@ def planning_notice(state: PlanningStatus, text: NoticeText) -> Notification:
             message=text.message
             + "\n\nNo new energy plan can be published while this condition remains.",
         )
-    )
-    return Notification(
-        f"planning:{state.cause}",
-        "planning_resuming" if recovering else state.cause,
-        content,
-        state=Lifecycle.RECOVERING if recovering else Lifecycle.ACTIVE,
-        blocks=("planning",),
-        since=state.blocked_since,
     )
 
 
@@ -106,6 +119,10 @@ def planning_notifications(state: PlanningStatus, explain):
     if state.status == "ready" or not state.cause:
         return ()
     text = _notice_explanation(state, explain)
+    if isinstance(text, PlanningIntervalElapsed) and (
+        state.interval_misses < INTERVAL_NOTICE_ATTEMPTS or state.has_active_plan
+    ):
+        return ()
     return (planning_notice(state, text),)
 
 
@@ -384,8 +401,10 @@ def explain_planning_problem(reason: str, _detail: str | None = None) -> NoticeT
     return _UNKNOWN_PLANNING_NOTICE
 
 
-def planning_diagnostic(reason: str, *, deadline_elapsed: bool) -> str:
+def planning_diagnostic(reason: str, notice: NoticeText) -> str:
     """Use a fixed deadline message or a known reason label for logs and Activity."""
-    if deadline_elapsed:
+    if isinstance(notice, PlanningIntervalElapsed):
+        return "A planning interval ended before publication. Planning retries automatically."
+    if notice.expired_at is not None:
         return "A planning deadline elapsed. See Notifications for details."
     return _PLANNING_NOTICES.get(reason, _UNKNOWN_PLANNING_NOTICE).title

@@ -11,6 +11,7 @@ import pytest
 
 from open_energy_planner.home_assistant.observation_wire import parse_report
 from open_energy_planner.home_assistant.observations import MAX_OBSERVATION_AGE_SECONDS
+from open_energy_planner.installation.model import slice_interval
 from open_energy_planner.live_inputs import LiveInputs
 from tests.ha_contract.test_observation_inputs import NOW, basis, configuration, report_body
 
@@ -213,6 +214,66 @@ def _ev_submission_calls(previous, snapshot, published, sessions, admitted):
             ]
         )
     return calls
+
+
+@pytest.mark.parametrize("estimate_seconds", [30, 75])
+def test_scheduled_round_rechecks_fresh_inputs_after_a_short_interval(estimate_seconds):
+    """A short physical step can defer the solver without waiting until the next five-minute tick."""
+    config = configuration()
+    boundary = NOW + timedelta(minutes=5)
+    short_end = boundary + timedelta(seconds=60)
+    instant = boundary
+    submitted = []
+    planner = SimpleNamespace(
+        busy=False,
+        closed=False,
+        reason=None,
+        submit=submitted.append,
+    )
+    live = LiveInputs(
+        planner,
+        Mock(),
+        SimpleNamespace(current=lambda *_a, **_kw: basis(config)),
+        clock=lambda: instant,
+    )
+    live.configuration = config
+    live.last_submission = NOW
+    live.replan_requested = True
+
+    def send(soc):
+        live.report = parse_report(report_body(now=instant, soc=soc), config, instant)
+
+    def simulate_split(snapshot, now):
+        """Keep the original quarter energy while giving it an interior device boundary."""
+        if now >= short_end:
+            return snapshot
+        first, *rest = snapshot.problem.intervals
+        first_end = first.start + timedelta(hours=first.duration_h)
+        steps = (
+            slice_interval(first, first.start, short_end),
+            slice_interval(first, short_end, first_end),
+            *rest,
+        )
+        return replace(snapshot, problem=replace(snapshot.problem, intervals=steps))
+
+    async def advance(seconds):
+        nonlocal instant
+        assert seconds == 60
+        assert not submitted
+        instant += timedelta(seconds=seconds)
+        send(25)
+
+    live.prepare_snapshot = simulate_split
+    live.estimate_round_duration = lambda _snapshot, _now: timedelta(seconds=estimate_seconds)
+    send(75)
+    initial_version = live.report.version
+    asyncio.run(live._run_scheduled_refresh(asyncio.Lock(), boundary, advance))
+
+    (snapshot,) = submitted
+    assert (snapshot.measurement_version != initial_version) is (estimate_seconds == 75)
+    assert snapshot.measurement_version == live.report.version
+    assert snapshot.measured_at == snapshot.problem.intervals[0].start == instant
+    assert not live.replan_requested
 
 
 def test_prepared_forecasts_expire_before_submission_while_measurements_remain_fresh():
