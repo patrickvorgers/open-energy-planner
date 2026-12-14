@@ -8,6 +8,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import get_ident
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -334,7 +335,11 @@ def test_switch_off_during_chunk_discards_the_in_flight_bytes(tmp_path, monkeypa
     asyncio.run(scenario())
 
 
-def test_refresh_does_not_promote_a_grant_with_unverified_admin_evidence(tmp_path):
+@pytest.mark.parametrize(
+    "evidence",
+    [None, {"admin": True}, {"admin": True, "at": "unknown"}, {"admin": True, "at": 9999999999}],
+)
+def test_refresh_does_not_promote_a_grant_with_unverified_admin_evidence(tmp_path, evidence):
     """Keep explicit unknown provenance invalid for export across token refresh."""
 
     async def scenario():
@@ -351,7 +356,7 @@ def test_refresh_does_not_promote_a_grant_with_unverified_admin_evidence(tmp_pat
             token = await _exchange_code(client, client_id, code)
             storage = tmp_path / "mcp-oauth.json"
             state = json.loads(storage.read_text(encoding="utf-8"))
-            next(iter(state["grants"].values()))["authorization"] = None
+            next(iter(state["grants"].values()))["authorization"] = evidence
             atomic_json(storage, state, mode=0o600)
             await _sharing(client, True)
             refreshed = await _bridge(
@@ -396,15 +401,25 @@ class InterruptedCaptureOutput:
 
     def write(self, payload):
         """Leave partial bytes before reporting the configured write failure."""
-        if self.failure_stage == "write":
+        if self.failure_stage in {"write", "interrupt"}:
             self.file.write(payload[:4])
+            if self.failure_stage == "interrupt":
+                raise KeyboardInterrupt
             raise OSError("simulated capture write failure")
         return self.file.write(payload)
 
 
-@pytest.mark.parametrize("failure_stage", ["write", "close", "cleanup"])
+@pytest.mark.parametrize(
+    ("failure_stage", "error"),
+    [
+        ("write", SystemExit),
+        ("close", SystemExit),
+        ("cleanup", SystemExit),
+        ("interrupt", KeyboardInterrupt),
+    ],
+)
 def test_cli_retries_after_local_save_failure_without_overwriting(
-    tmp_path, monkeypatch, capsys, failure_stage
+    tmp_path, monkeypatch, capsys, failure_stage, error
 ):
     """Retry at the same path after I/O errors and preserve an existing verified file."""
     output = tmp_path / "capture.json"
@@ -436,9 +451,10 @@ def test_cli_retries_after_local_save_failure_without_overwriting(
         injection.setattr(download_solver_capture, "open", failing_open, raising=False)
         if failure_stage == "cleanup":
             injection.setattr(Path, "unlink", blocked_unlink)
-        with pytest.raises(SystemExit) as failure:
+        with pytest.raises(error) as failure:
             download_solver_capture.main()
-        assert failure.value.code == 2
+        if isinstance(failure.value, SystemExit):
+            assert failure.value.code == 2
     if failure_stage == "cleanup":
         assert "Could not remove the incomplete output" in capsys.readouterr().err
         assert output.read_bytes() == payload[:4]
@@ -451,3 +467,95 @@ def test_cli_retries_after_local_save_failure_without_overwriting(
         download_solver_capture.main()
     assert rejected.value.code == 2
     assert output.read_bytes() == payload
+
+
+def test_cli_hides_rejected_https_hostname(tmp_path, monkeypatch, capsys):
+    """Keep the raw hostname out of diagnostics when the HTTP client rejects it."""
+    hostname = "private invalid-host.example.test"
+    url = f"https://{hostname}/api/open_energy_planner/mcp"
+    output = tmp_path / "capture.json"
+    monkeypatch.setattr(sys, "argv", ["download_solver_capture", url, "0" * 32, str(output)])
+    monkeypatch.setenv("OEP_MCP_ACCESS_TOKEN", "synthetic-access-token")
+    with pytest.raises(SystemExit) as rejected:
+        download_solver_capture.main()
+    assert rejected.value.code == 2
+    assert capsys.readouterr().err == (
+        "Could not download and verify the capture. Check sharing, OAuth and output.\n"
+    )
+    assert not output.exists()
+
+
+def test_https_catalogue_reads_one_off_loop_grant_snapshot(tmp_path, monkeypatch):
+    """Resolve read and export eligibility together without blocking the request loop."""
+
+    async def scenario():
+        """Exercise the normal paired MCP request from a real administrator grant."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            owner = await _oauth_token(client, admin=True)
+            await _sharing(client, True)
+            event_loop_thread = get_ident()
+            read_threads = []
+            original_read = OAuthAccess._read
+
+            def track_read(access):
+                """Record the actual persistent store access from the HTTP path."""
+                read_threads.append(get_ident())
+                return original_read(access)
+
+            monkeypatch.setattr(OAuthAccess, "_read", track_read)
+            catalogue = await _tools(client, owner)
+            assert _MANIFEST in {tool["name"] for tool in catalogue["body"]["result"]["tools"]}
+            assert len(read_threads) == 1
+            assert read_threads[0] != event_loop_thread
+
+    asyncio.run(scenario())
+
+
+def test_revocation_after_worker_finishes_prevents_serializing_chunk(tmp_path, monkeypatch):
+    """Revoke the real grant after worker checks and before a chunk resumes on the loop."""
+
+    async def scenario():
+        """Verify a successful worker result does not escape after revocation."""
+        (tmp_path / CAPTURE_NEXT).touch()
+        capture_id = LocalSolveCapture(tmp_path).store(
+            (capture().problem, SolveOptions(120), 125),
+            SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None),
+        )
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            owner = await _oauth_token(client, admin=True)
+            await _sharing(client, True)
+            manifest = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
+            real_read = capture_sharing.SharedCapture.read
+            loop = asyncio.get_running_loop()
+
+            async def revoke_owner():
+                """Revoke through the real ingress API on the request loop."""
+                async with client.delete(CONSENT_PATH, headers=_ADMIN_INGRESS, json={}) as response:
+                    assert response.status == 200
+
+            def revoke_after_read(shared, *arguments, **options):
+                """Hold the completed chunk until the administrator action finishes."""
+                result = real_read(shared, *arguments, **options)
+                assert result["status"] == "chunk"
+                asyncio.run_coroutine_threadsafe(revoke_owner(), loop).result(timeout=5)
+                return result
+
+            monkeypatch.setattr(capture_sharing.SharedCapture, "read", revoke_after_read)
+            result = await _export_call(
+                client, owner, _CHUNK, capture_id=capture_id, sha256=manifest["sha256"], index="0"
+            )
+            assert result == {"status": "disabled"}
+
+    asyncio.run(scenario())

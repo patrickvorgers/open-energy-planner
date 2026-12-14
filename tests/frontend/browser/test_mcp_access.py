@@ -178,8 +178,31 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
             )
 
     page.route(origin + "/**", handle)
+    page.add_init_script("""(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = (input, ...options) => {
+        const path = new URL(input.url ?? input, location.origin).pathname;
+        if (path.startsWith('/.well-known/oauth-protected-resource/') &&
+            !sessionStorage.getItem('oep-test-discovery-delayed')) {
+          sessionStorage.setItem('oep-test-discovery-delayed', 'true');
+          return new Promise(resolve => {
+            window.releaseOepDiscovery = () => resolve(originalFetch(input, ...options));
+          });
+        }
+        return originalFetch(input, ...options);
+      };
+    })();""")
     page.goto(origin + ingress + "/access")
     panel = page.get_by_role("region", name="MCP access")
+    connect = page.locator("#connect button")
+    expect(panel.get_by_label("Local MCP server URL")).to_have_value(
+        "http://home.example.test:61531/mcp"
+    )
+    page.wait_for_function("typeof window.releaseOepDiscovery === 'function'")
+    expect(connect).to_be_disabled()
+    page.evaluate("window.releaseOepDiscovery()")
+    expect(connect).to_be_enabled()
+    assert connect.evaluate("button => button.form.hidden")
     expect(panel.get_by_role("region", name="Connect with HTTPS")).to_contain_text(
         "MCP is not reachable over HTTPS at this address."
     )

@@ -1,5 +1,6 @@
 """Expose bounded OAuth exchanges to the paired Home Assistant transport."""
 
+import asyncio
 import re
 
 from aiohttp import web
@@ -76,7 +77,8 @@ def _reply(status=200, body=None, *, challenge=None):
 async def _rpc(oauth, origin, body, dispatch, export_dispatch):
     """Enforce OAuth access before invoking the same read-only MCP protocol."""
     authorization = body.get("authorization")
-    if not oauth.authorize(origin, authorization):
+    export_access = await asyncio.to_thread(oauth.rpc_authorization, origin, authorization)
+    if export_access is None:
         metadata = origin + RESOURCE_METADATA
         return _reply(401, challenge=f'Bearer resource_metadata="{metadata}", scope="{READ_SCOPE}"')
 
@@ -85,7 +87,7 @@ async def _rpc(oauth, origin, body, dispatch, export_dispatch):
         return oauth.authorize_solver_export(origin, authorization)
 
     request = (body.get("method"), body.get("message"), body.get("protocol"))
-    if authorize_export() is True:
+    if export_access:
         status, payload = await export_dispatch(*request, authorize_export)
     else:
         status, payload = await dispatch(*request)

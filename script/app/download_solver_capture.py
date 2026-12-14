@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from base64 import b64decode
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -117,7 +118,7 @@ def _save_capture(output, payload):
         ) as file:
             identity = os.fstat(file.fileno())
             file.write(payload)
-    except OSError:
+    except (OSError, KeyboardInterrupt):
         _discard_partial(output, identity)
         raise
 
@@ -139,7 +140,15 @@ def main():
             raise ValueError
         payload = _download(client, manifest, args.capture_id)
         _save_capture(args.output, payload)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (
+        OSError,
+        HTTPException,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        RecursionError,
+    ):
         parser.exit(
             2, "Could not download and verify the capture. Check sharing, OAuth and output.\n"
         )

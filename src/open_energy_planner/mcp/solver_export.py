@@ -29,17 +29,25 @@ EXPORT_TOOLS = (
 )
 
 
+async def _authorized_read(shared_capture, authorize_export, capture_id, **options):
+    """Recheck permission on the event loop before serializing a completed raw read."""
+    output = await asyncio.to_thread(shared_capture.read, authorize_export, capture_id, **options)
+    if output["status"] in {"available", "chunk"} and authorize_export() is not True:
+        return {"status": "disabled"}
+    return output
+
+
 async def _manifest(shared_capture, authorize_export, *, capture_id):
     """Return a manifest only for the current authorized capture."""
-    return await asyncio.to_thread(shared_capture.read, authorize_export, capture_id)
+    return await _authorized_read(shared_capture, authorize_export, capture_id)
 
 
 async def _read_chunk(shared_capture, authorize_export, *, capture_id, sha256, index):
     """Read one bounded slice through the same gate as the manifest."""
     if not re.fullmatch(r"[0-9]{1,3}", index) or not re.fullmatch(r"[a-f0-9]{64}", sha256):
         return {"status": "invalid_chunk"}
-    return await asyncio.to_thread(
-        shared_capture.read, authorize_export, capture_id, sha256=sha256, index=int(index)
+    return await _authorized_read(
+        shared_capture, authorize_export, capture_id, sha256=sha256, index=int(index)
     )
 
 

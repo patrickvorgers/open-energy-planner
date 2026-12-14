@@ -300,9 +300,7 @@ def _register_endpoint(app, access, planning, directory):
         return response.status, json.loads(response.text) if response.text else None
 
     async def oauth_export_dispatch(method, message, protocol, authorize_export):
-        """Register raw handlers only behind a positive, rechecked server authorization."""
-        if authorize_export() is not True:
-            return await oauth_dispatch(method, message, protocol)
+        """Register raw handlers after dispatch authorization and recheck actual reads."""
         scoped_handlers = {**handlers, **export_handlers(shared_capture, authorize_export)}
         return await oauth_dispatch(method, message, protocol, scoped_handlers)
 

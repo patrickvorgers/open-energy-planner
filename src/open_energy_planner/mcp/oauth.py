@@ -215,7 +215,7 @@ class OAuthAccess:
         clients = {}
         for grant in state["grants"].values():
             if grant["refresh_until"] > now:
-                _record_consent(clients, grant)
+                _record_consent(clients, grant, now)
         rows = [
             {
                 "name": state["clients"].get(client_id, {}).get("client_name", "MCP client"),
@@ -442,18 +442,16 @@ class OAuthAccess:
         return self._authorized_grant(origin, authorization, self._read()) is not None
 
     def authorize_solver_export(self, origin, authorization):
-        """Require separate positive authorization for any export handler to be reachable."""
+        """Require positive current authorization for any export handler to be reachable."""
+        return self.rpc_authorization(origin, authorization) is True
+
+    def rpc_authorization(self, origin, authorization):
+        """Return no access, read-only access or export access from one grant snapshot."""
         state = self._read()
-        if state.get("share_solver_capture") is not True:
-            return False
         grant = self._authorized_grant(origin, authorization, state)
         if grant is None:
-            return False
-        if "authorization" not in grant:
-            # Legacy consent was restricted to the shipped Supervisor admin panel.
-            return True
-        evidence = grant["authorization"]
-        return isinstance(evidence, dict) and evidence.get("admin") is True
+            return None
+        return state.get("share_solver_capture") is True and _export_consent(grant, self.clock())
 
     def _authorized_grant(self, origin, authorization, state):
         """Find the particular current grant for this exact HTTPS resource."""
@@ -473,16 +471,35 @@ class OAuthAccess:
         )
 
 
-def _record_consent(clients, grant):
+def _consent_instant(evidence, now):
+    """Require a representable recorded instant that has already occurred."""
+    stamp = evidence.get("at") if isinstance(evidence, dict) else None
+    if type(stamp) not in (int, float) or not 0 < stamp <= now:
+        return None
+    try:
+        return datetime.fromtimestamp(stamp, UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _export_consent(grant, now):
+    """Recognize grandfathered consent and require complete evidence for new grants."""
+    if "authorization" not in grant:
+        # Legacy consent was restricted to the shipped Supervisor admin panel.
+        return True
+    evidence = grant["authorization"]
+    return (
+        isinstance(evidence, dict)
+        and evidence.get("admin") is True
+        and _consent_instant(evidence, now) is not None
+    )
+
+
+def _record_consent(clients, grant, now):
     """Aggregate only valid consent instants and omit a date for historical grants."""
     client_id = grant["client_id"]
     clients.setdefault(client_id, None)
-    authorization = grant.get("authorization")
-    stamp = authorization.get("at") if isinstance(authorization, dict) else None
-    if type(stamp) not in (int, float):
-        return
-    try:
-        authorized_at = datetime.fromtimestamp(stamp, UTC).isoformat()
-    except (ValueError, OverflowError, OSError):
-        return
-    clients[client_id] = max(clients[client_id] or authorized_at, authorized_at)
+    instant = _consent_instant(grant.get("authorization"), now)
+    if instant is not None:
+        authorized_at = instant.isoformat()
+        clients[client_id] = max(clients[client_id] or authorized_at, authorized_at)

@@ -75,7 +75,7 @@ function bindMcpSettings() {
         localHost.value = location.hostname;
         if (address) showEndpoint(new URL(address, location.origin));
         else manualEndpoint();
-        void discoverOAuth(proof, installationTimezone);
+        return discoverOAuth(proof, installationTimezone);
     }
 
     localHost.oninput = manualEndpoint;
@@ -109,10 +109,11 @@ function bindMcpSettings() {
     return async () => {
         try {
             const state = await api("/v1/mcp-access");
-            renderAddress(state);
+            const discovery = renderAddress(state);
             render(state);
             issue.disabled = false;
             field("access").hidden = false;
+            await discovery;
             return true;
         } catch {
             field("access").hidden = true;

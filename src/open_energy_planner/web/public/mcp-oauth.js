@@ -117,10 +117,10 @@ export function bindOAuth(api, field) {
         installationProof = proof;
         const httpsPanel = field("https");
         httpsPanel.hidden = false;
-        void checkConsent();
-        void loadClients(timezone);
-        void loadSharing();
-        await refresh(proof, await loadNetwork());
+        await Promise.allSettled([
+            checkConsent(), loadClients(timezone), loadSharing(),
+            loadNetwork().then(policy => refresh(proof, policy)),
+        ]);
     };
 }
 
