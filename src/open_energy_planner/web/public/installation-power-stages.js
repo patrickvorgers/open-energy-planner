@@ -231,26 +231,36 @@ function setEndpointEfficiency(row, efficiency) {
     storedPercentages.set(row.second, percent);
 }
 
-/** Apply a committed power reduction to the in-memory curve, retaining editable rows below it. */
-function trimDraftCurve(points, previousLimit, limit, charging) {
-    if (!(limit > 0 && limit < previousLimit) || points.length < 2) return points;
-    const samples = points.map(row => ({
+/** Capture each row's editable values before moving the rated endpoint. */
+function draftCurveSample(row, previousLimit) {
+    return {
         power_w: row.rated ? previousLimit : originalWatts(row.first, row.oldWatts),
         efficiency: stagePercentageValue(row.second) / 100,
         validInput: hasWholePercentage(row.second) && (row.rated || hasKilowattPrecision(row.first, row.oldWatts)),
-    }));
-    const complete = samples.filter(sample => isCompleteCurveSample(sample) && sample.power_w <= previousLimit);
-    const endpoint = samples.at(-1);
-    if (complete.at(-1) === endpoint) {
-        const cutoff = curveWithinLimit(complete, limit, charging).at(-1);
-        if (cutoff !== endpoint) setEndpointEfficiency(points.at(-1), cutoff.efficiency);
-    }
+    };
+}
+
+/** Remove superseded complete rows while keeping incomplete rows visible for validation. */
+function discardSupersededCurveRows(points, samples, limit) {
     return points.filter((row, index) => {
         const sample = samples[index];
         if (row.rated || !isCompleteCurveSample(sample) || sample.power_w < limit) return true;
         row.tr.remove();
         return false;
     });
+}
+
+/** Apply a committed power reduction to the in-memory curve, retaining editable rows below it. */
+function trimDraftCurve(points, previousLimit, limit, charging) {
+    if (!(limit > 0 && limit < previousLimit) || points.length < 2) return points;
+    const samples = points.map(row => draftCurveSample(row, previousLimit));
+    const complete = samples.filter(sample => isCompleteCurveSample(sample) && sample.power_w <= previousLimit);
+    const endpoint = samples.at(-1);
+    if (complete.at(-1) === endpoint) {
+        const cutoff = curveWithinLimit(complete, limit, charging).at(-1);
+        if (cutoff !== endpoint) setEndpointEfficiency(points.at(-1), cutoff.efficiency);
+    }
+    return discardSupersededCurveRows(points, samples, limit);
 }
 
 /** Show physical curve limits and the first actionable issue alongside the inputs. */
