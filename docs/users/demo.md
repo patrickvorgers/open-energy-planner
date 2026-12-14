@@ -29,7 +29,7 @@ On Linux or macOS:
 Install the pinned runtime and the local package without resolving its dependencies again:
 
 ```console
-python -m pip install -r requirements.lock
+python -m pip install -r requirements.txt
 python -m pip install --no-deps -e .
 ```
 

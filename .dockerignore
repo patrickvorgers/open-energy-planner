@@ -1,7 +1,8 @@
 *
 !pyproject.toml
 !hacs.json
-!requirements.lock
+!requirements.txt
+!requirements-ci*.txt
 !Dockerfile.chain-test
 !Dockerfile.ui-test
 !compose.yaml

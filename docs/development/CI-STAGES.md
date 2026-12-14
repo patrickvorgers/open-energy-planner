@@ -1588,7 +1588,7 @@ The immutable base selects performance checks for storage and SQL owners,
 including nested domain storage, schema/lifecycle code and moves out of those
 areas. Changes anywhere in the shared `tests/database/support/` directory or the
 database conftest retain both database groups, without a fixture filename list.
-Changes to performance cases, the native image, `requirements.lock`, database
+Changes to performance cases, the native image, `requirements.txt`, database
 dependencies and the shared database environment retain the group. CI controllers,
 workflows and selection metadata alone do not add query measurements. Shared
 execution and unknown CI owners still retain their full functional coverage.

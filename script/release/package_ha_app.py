@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BRAND_ICON = "custom_components/open_energy_planner/brand/icon.png"
 APP_INPUTS = (
     "ha_app",
-    "requirements.lock",
+    "requirements.txt",
     "LICENSE",
     "NOTICE",
     "THIRD_PARTY_NOTICES.md",
@@ -71,7 +71,7 @@ def package(destination):
         shutil.copy2(ROOT / "ha_app" / name, app / name)
     for artwork_filename in ("icon.png", "logo.png"):
         shutil.copy2(ROOT / BRAND_ICON, app / artwork_filename)
-    for name in ("requirements.lock", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
+    for name in ("requirements.txt", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, app / name)
     shutil.copytree(
         ROOT / "src", app / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc")

@@ -793,7 +793,8 @@ def performance_queries_path(path):
     name = str(path)
     if name in {
         "Dockerfile.native-test",
-        "requirements.lock",
+        "requirements.txt",
+        "requirements-ci.txt",
         "pyproject.toml",
         "compose.yaml",
     }:
