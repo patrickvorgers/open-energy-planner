@@ -175,24 +175,31 @@ def test_prepared_ev_session_respects_submission_window_and_authority_order(
     snapshot = live.current_snapshot
     assert snapshot.measured_at == clock[0]
     assert previous.measured_at == NOW
-    expected = [
-        call.execution_deviated(published, clock[0]),
+    assert events.mock_calls == _ev_submission_calls(
+        previous, snapshot, published, sessions, admitted
+    )
+    assert planner.mark_measurements_recovered.call_count == int(recovered)
+    assert live.replan_requested is (not admitted)
+    assert live.last_submission == (clock[0] if admitted else NOW)
+
+
+def _ev_submission_calls(previous, snapshot, published, sessions, admitted):
+    """Describe the EV inspection and command authority order observed by the coordinator."""
+    calls = [
+        call.execution_deviated(published, snapshot.measured_at),
         call.unsubmitted_sessions(snapshot.problem, previous.snapshot_id),
     ]
     if admitted:
-        expected.extend(
+        calls.extend(
             [
                 call.submit(snapshot),
                 call.record_submitted_sessions(
                     sessions, snapshot.snapshot_id, previous.snapshot_id
                 ),
-                call.accept_execution_deviations(clock[0]),
+                call.accept_execution_deviations(snapshot.measured_at),
             ]
         )
-    assert events.mock_calls == expected
-    assert planner.mark_measurements_recovered.call_count == int(recovered)
-    assert live.replan_requested is (not admitted)
-    assert live.last_submission == (clock[0] if admitted else NOW)
+    return calls
 
 
 def test_prepared_forecasts_expire_before_submission_while_measurements_remain_fresh():
