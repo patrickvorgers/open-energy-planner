@@ -783,10 +783,7 @@ def test_real_measurements_reach_solver_preserved_plan_and_known_fault_revokes_i
             assert state["plan_invalidated"] is True
             assert state["planning"]["reason"] == "required_measurement_unavailable"
             assert read_plan(tmp_path, archived) == original
-            state = await send(session, url, config, soc=25)
-            assert state["plan"] is None
-            async with session.post(url + "/v1/replan") as response:
-                assert response.status == 200
+            await send(session, url, config, soc=25)
             restored = await wait_ready(session, url)
             assert restored["plan"]["plan_id"] != plan["plan_id"]
             assert (
@@ -795,6 +792,81 @@ def test_real_measurements_reach_solver_preserved_plan_and_known_fault_revokes_i
                 ]
                 == 0.25
             )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault_again", [False, True])
+def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
+    tmp_path, monkeypatch, fault_again
+):
+    """A recovered source requests one fresh plan after the revoked round drains."""
+    from open_energy_planner.live_inputs import LiveInputs
+
+    live_instances = []
+
+    async def idle_clock(live, _lock):
+        """Capture the real coordinator without running the ordinary boundary clock."""
+        live_instances.append(live)
+        await asyncio.Future()
+
+    monkeypatch.setattr(LiveInputs, "run", idle_clock)
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        class HeldSolver(Solver):
+            """Hold the first calculation across the incoming measurement transitions."""
+
+            attempts = 0
+
+            async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
+                """Record each attempt and release the first only when the test asks."""
+                self.attempts += 1
+                if self.attempts == 1:
+                    started.set()
+                    await release.wait()
+                return await super().solve(
+                    problem, strategy=strategy, financial_tolerance=financial_tolerance
+                )
+
+        solver = HeldSolver()
+        future = FutureSource()
+        async with running_app(tmp_path, future, solver) as (session, url):
+            config = (await configure(session, url))["measurement_config"]
+            try:
+                await send(session, url, config, soc=75)
+                await asyncio.wait_for(started.wait(), 3)
+                fault = await send(session, url, config, fault=True)
+                assert fault["planning"]["reason"] == "required_measurement_unavailable"
+
+                future.available = False
+                still_waiting = await send(session, url, config, soc=35)
+                assert still_waiting["planning"]["status"] == "not_ready"
+                future.available = True
+                await send(session, url, config, soc=30)
+                await send(session, url, config, soc=25)
+                async with session.get(url + "/v1/planning-readiness") as response:
+                    message = (await response.json())["message"]
+                assert message["phase"] == "calculating"
+                assert not message["active_plan"]
+                assert solver.attempts == 1
+                if fault_again:
+                    blocked = await send(session, url, config, fault=True)
+                    assert blocked["planning"]["reason"] == "required_measurement_unavailable"
+            finally:
+                release.set()
+
+            if fault_again:
+                await asyncio.wait_for(live_instances[0].planner.wait(), 3)
+                assert solver.attempts == 1
+                await send(session, url, config, soc=25)
+            restored = await wait_ready(session, url)
+            battery = restored["plan"]["input_snapshot"]["problem"]["batteries"][0]["battery"]
+            assert battery["initial_kwh"] == 0.25
+            await send(session, url, config, soc=25)
+            assert solver.attempts == 2
 
     asyncio.run(scenario())
 

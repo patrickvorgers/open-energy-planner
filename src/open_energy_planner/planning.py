@@ -887,6 +887,11 @@ class PlanningCoordinator:
         self.published = None
         self._set_status("not_ready", reason, block_text=block_text)
 
+    def mark_measurements_recovered(self):
+        """Replace an obsolete blocker with progress while no valid plan is available."""
+        if self.status == "not_ready":
+            self._set_status("calculating")
+
     def publication_rejection(self, document, now, current):
         """Keep snapshot evidence and reject hard changes or infeasible unexpired dispatch only."""
         original = self.active

@@ -126,12 +126,13 @@ class PlanningLifecycle:
 
     async def cleanup(self, _app):
         """Drain the app's live clock and appliance ticks before closing the planner."""
-        schedule = asyncio.create_task(self.live.run(self.lock)) if self.live else None
-        appliance_clock = asyncio.create_task(self.tick_appliances())
+        tasks = [asyncio.create_task(self.tick_appliances())]
+        if self.live:
+            tasks.append(asyncio.create_task(self.live.run(self.lock)))
+            tasks.append(asyncio.create_task(self.live.run_measurement_recovery(self.lock)))
         try:
             yield
         finally:
-            tasks = [task for task in (schedule, appliance_clock) if task is not None]
             for task in tasks:
                 task.cancel()
             try:
