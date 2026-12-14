@@ -724,7 +724,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         readRating,
         readLimit:direction => {
             const power = watts(powerLimits[direction].valueAsNumber, battery[direction + "_limit_w"]);
-            return power > 0 ? Math.min(readRating(), power) : readRating();
+            return Number.isFinite(power) ? Math.min(readRating(), power) : readRating();
         },
     });
     const shared = addSharedBatteryEditor(settings);

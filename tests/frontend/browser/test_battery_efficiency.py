@@ -639,3 +639,54 @@ def test_conversion_editor_accepts_positive_subwatt_limits(app_page):
     assert battery["minimum_soc"] == 12
     assert inverter["charge_stages"] == [{"power_w": 0.5, "efficiency": 0.96}]
     assert inverter["discharge_stages"] == [{"power_w": 0.25, "efficiency": 0.96}]
+
+
+@pytest.mark.parametrize(
+    ("direction", "power_label", "limit_label", "stage_key"),
+    [
+        ("AC → DC", "AC input (kW)", "Maximum charge power (kW)", "charge_stages"),
+        ("DC → AC", "AC output (kW)", "Maximum discharge power (kW)", "discharge_stages"),
+    ],
+    ids=["charge", "discharge"],
+)
+def test_disabling_and_reenabling_a_direction_keeps_the_curve(
+    app_page, direction, power_label, limit_label, stage_key
+):
+    """Persist a disabled direction and restore its unchanged 2.2 kW efficiency curve."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    limit = editor.get_by_label(limit_label, exact=True)
+    limit.fill("2.2")
+    launch = editor.get_by_role("button", name="Edit conversion stages", exact=True)
+    launch.click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    dialog.get_by_role("tab", name=direction).click()
+    panel = dialog.get_by_role("tabpanel", name=direction)
+    _add_stage(panel, (power_label, "Efficiency (%)"), 1, ("1", "80"))
+    panel.get_by_label("Efficiency (%), row 2", exact=True).fill("90")
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    limit.fill("0")
+    limit.blur()
+    save = page.get_by_role("button", name="Save installation", exact=True)
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    page.reload()
+    connect(page)
+    installation_area(page, 2, edit=True)
+    limit.fill("2.2")
+    launch.click()
+    dialog.get_by_role("tab", name=direction).click()
+    expect(panel.get_by_label(f"{power_label}, row 2", exact=True)).to_have_value("2.2")
+    expect(panel.get_by_label("Efficiency (%), row 2", exact=True)).to_have_value("90")
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    save.click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["installation"]
+    inverter_id = saved["batteries"][0]["inverter_id"]
+    converter = next(item for item in saved["inverters"] if item["inverter_id"] == inverter_id)
+    assert converter[stage_key] == [
+        {"power_w": 1000, "efficiency": 0.8},
+        {"power_w": 2200, "efficiency": 0.9},
+    ]

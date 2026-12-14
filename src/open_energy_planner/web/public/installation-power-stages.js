@@ -266,7 +266,14 @@ function stageDirection(section, records, options) {
     const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
     const key = direction + "_stages";
     const samples = records[key] || [];
-    const saved = curveWithinLimit(samples, readLimit(direction), charging);
+    const rating = () => readRating(direction);
+    const operatingLimit = () => readLimit(direction);
+    let lastValidLimit = operatingLimit() || samples.at(-1)?.power_w || rating();
+    const curveLimit = () => {
+        const limit = operatingLimit();
+        return limit === 0 ? Math.min(lastValidLimit, rating()) : limit;
+    };
+    const saved = curveWithinLimit(samples, curveLimit(), charging);
     const panel = element("div");
     panel.className = "installation-stage-panel";
     const labels = conversionColumns(charging);
@@ -285,16 +292,15 @@ function stageDirection(section, records, options) {
     let points = [];
     let preferFixed = !saved.length;
     let savedCurve;
-    let lastValidLimit = readLimit(direction);
 
     /** Update validation, calculated cells and the canonical draft before the form sees the event. */
     function sync() {
-        const limitWatts = readLimit(direction);
+        const limitWatts = curveLimit();
         const state = {charging, limit:limitWatts / 1000, limitWatts};
         const rendered = [];
         points.forEach((row, index) => rendered.push(renderRow(row, labels, index, state, rendered.at(-1))));
         showCurveValidation(rendered, state.limit, {error, table, status, add});
-        const useLegacy = preferFixed && canUseScalarFallback(rendered, fallback, limitWatts, readRating(direction));
+        const useLegacy = preferFixed && canUseScalarFallback(rendered, fallback, limitWatts, rating());
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
         const curve = curveEditSignature(useLegacy, points, rendered);
         savedCurve ??= curve;
@@ -321,7 +327,7 @@ function stageDirection(section, records, options) {
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
         row.first.addEventListener("change", () => {
-            applyInsertedSuggestion(points, row, charging, readLimit(direction));
+            applyInsertedSuggestion(points, row, charging, curveLimit());
             points.sort((left, right) => conversionSortPower(left) - conversionSortPower(right));
             points.forEach((item, index) => {
                 if (rows.children[index] !== item.tr) rows.insertBefore(item.tr, rows.children[index]);
@@ -343,7 +349,7 @@ function stageDirection(section, records, options) {
     for (const control of limitControls) {
         control.addEventListener("input", sync, {signal});
         control.addEventListener("change", () => {
-            const limit = readLimit(direction);
+            const limit = curveLimit();
             points = trimDraftCurve(points, lastValidLimit, limit, charging);
             if (limit > 0) lastValidLimit = limit;
             notify();
