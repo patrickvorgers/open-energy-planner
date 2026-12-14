@@ -2167,6 +2167,9 @@ def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     directory = Path("results/ci")
     directory.mkdir(parents=True, exist_ok=True)
+    expect(page.get_by_role("heading", name="Daily use stays separate", exact=True)).to_have_count(
+        0
+    )
     page.screenshot(path=str(directory / f"appliance-learning-{width}.png"), full_page=True)
     expect(page.get_by_role("heading", name="Detected cycles", exact=True)).to_have_count(0)
     device["shiftable"] = False
