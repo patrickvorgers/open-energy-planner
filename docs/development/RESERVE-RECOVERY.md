@@ -139,7 +139,7 @@ ceiling still applies. A financial timeout can retain an independently
 validated feasible candidate without certifying the tolerance. Without a candidate, or with an unproved
 priority, no new plan is published. Existing plan validity is not extended.
 
-HiGHS 1.15.1's [MIP timer is local to each run](https://github.com/ERGO-Code/HiGHS/blob/v1.15.1/highs/mip/HighsMipSolver.cpp#L88-L94),
+The [HiGHS MIP timer is local to each run](https://github.com/ERGO-Code/HiGHS/blob/v1.16.1/highs/mip/HighsMipSolver.cpp#L101-L108),
 although `getRunTime()` reports cumulative runtime. Each new run receives only
 the remaining wall-clock budget. Adding previously spent time would extend the
 total. A multi-stage measured regression guards this distinction.
