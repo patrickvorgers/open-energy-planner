@@ -5,6 +5,7 @@ import json
 import runpy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -157,20 +158,47 @@ def test_retry_before_any_upload_uses_successful_quality_attempt(release_cli, mo
 def test_release_retry_feeds_original_packaged_bytes_to_repository_admission(
     release_cli, monkeypatch
 ):
-    """A final-release retry must decode the same staged app artifact and manifest bytes."""
+    """The release command freezes the Markdown that every publication retry must preserve."""
     from script.release import package_release, publish_app_repository
 
     state, bundles = release_cli
     original = bundles["1"].with_name("packaged-attempt-one")
+    release_notes = "- Fix charging at 20 °C.\r\n- Show literal `$(echo example)`.\r\n"
+
+    notes_file = original.with_name("release-notes.json")
+    notes_file.write_text(
+        json.dumps({"tagName": "v1.2.3", "body": release_notes}), encoding="utf-8"
+    )
 
     def source_identity(arguments, **kwargs):
-        """Provide the immutable release revision while packaging repository sources locally."""
+        """Provide the immutable source identity to the real release command."""
         return "a" * 40 if arguments[:2] == ["git", "rev-parse"] else ""
 
     with monkeypatch.context() as packaging:
         packaging.setattr(package_release.subprocess, "check_output", source_identity)
-        package_release.build(original, build_number="42.1", release_tag="v1.2.3")
+        packaging.setattr(
+            sys,
+            "argv",
+            [
+                "package_release",
+                str(original),
+                "--build-number",
+                "42.1",
+                "--release-tag",
+                "v1.2.3",
+                "--release-notes-json",
+                str(notes_file),
+            ],
+        )
+        package_release.main()
+        package_release.build(
+            bundles["2"].with_name("packaged-attempt-two"),
+            build_number="42.2",
+            release_tag="v1.2.3",
+            release_notes="These draft notes were edited after the original bundle was built.",
+        )
     bundles["1"] = original
+    bundles["2"] = bundles["2"].with_name("packaged-attempt-two")
     expected_manifest = (original / "release-manifest.json").read_bytes()
     expected_archive = (original / "ha-app-repository.tar.gz").read_bytes()
     expected_icon = (
@@ -185,6 +213,9 @@ def test_release_retry_feeds_original_packaged_bytes_to_repository_admission(
         assert files["release-manifest.json"] == state["assets"]["release-manifest.json"]
         assert files["release-manifest.json"] == expected_manifest
         assert files["open-energy-planner/icon.png"] == expected_icon
+        assert files["open-energy-planner/CHANGELOG.md"].decode("utf-8") == (
+            "## 1.2.3\n\n- Fix charging at 20 °C.\n- Show literal `$(echo example)`.\n"
+        )
         assert manifest["build"] == "42.1"
         record_app_publication(bundle, repository)
 

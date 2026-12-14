@@ -15,9 +15,22 @@ from open_energy_planner.live_inputs import LiveInputs
 from tests.ha_contract.test_observation_inputs import NOW, basis, configuration, report_body
 
 
-@pytest.mark.parametrize("expire", [False, True])
-@pytest.mark.parametrize("close", [False, True])
-def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unlock(expire, close):
+@pytest.mark.parametrize(
+    "expire,close,commit_on_cancel,outcome",
+    [
+        (False, False, True, "installed"),
+        (True, False, True, "expired"),
+        (False, True, True, "skipped"),
+        (True, True, True, "skipped"),
+        (False, False, False, "skipped"),
+        (True, False, False, "skipped"),
+        (False, True, False, "skipped"),
+        (True, True, False, "skipped"),
+    ],
+)
+def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unlock(
+    expire, close, commit_on_cancel, outcome
+):
     """A cancelled worker retains its state lock and only installs still-fresh input on the loop."""
 
     async def scenario():
@@ -67,7 +80,7 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
         async def refresh():
             """Keep application ownership until the preparation worker has stopped."""
             async with lock:
-                await live.refresh_async()
+                await live.refresh_async(commit_on_cancel=commit_on_cancel)
 
         task = asyncio.create_task(refresh())
         try:
@@ -87,11 +100,11 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
         with pytest.raises(asyncio.CancelledError):
             await task
         assert not lock.locked()
-        assert bool(installed) is (not expire and not close)
+        assert bool(installed) is (outcome == "installed")
         if installed:
             assert installed[0].price_version == "prices-before"
-        assert (live.current_snapshot is None) is (expire or close)
-        if expire and not close:
+        assert (live.current_snapshot is None) is (outcome != "installed")
+        if outcome == "expired":
             notice = invalidate.call_args.kwargs["block_text"]
             invalidate.assert_called_once_with("report_expired", block_text=notice)
             assert notice.expired_at == NOW + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)
@@ -102,16 +115,17 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
 
 
 @pytest.mark.parametrize(
-    "seconds,force,busy,admitted",
+    "seconds,force,busy,recovered,admitted",
     [
-        (59, False, False, True),
-        (60, False, False, False),
-        (60, True, False, True),
-        (59, True, True, False),
+        (59, False, False, False, True),
+        (60, False, False, False, False),
+        (60, True, False, False, True),
+        (59, True, True, False, False),
+        (60, False, False, True, True),
     ],
 )
 def test_prepared_ev_session_respects_submission_window_and_authority_order(
-    seconds, force, busy, admitted
+    seconds, force, busy, recovered, admitted
 ):
     """A prepared session is latched while late or busy and recorded only after coordinator submission."""
     config = configuration()
@@ -120,7 +134,14 @@ def test_prepared_ev_session_respects_submission_window_and_authority_order(
     events.execution_deviated.return_value = False
     events.unsubmitted_sessions.return_value = {}
     planner = SimpleNamespace(
-        submit=events.submit, closed=False, busy=False, published=None, active=None, reason=None
+        submit=events.submit,
+        invalidate=Mock(),
+        mark_measurements_recovered=Mock(),
+        closed=False,
+        busy=False,
+        published=None,
+        active=None,
+        reason=None,
     )
     ev = SimpleNamespace(
         issue=None,
@@ -144,6 +165,8 @@ def test_prepared_ev_session_respects_submission_window_and_authority_order(
 
     boundary = NOW + timedelta(minutes=5)
     clock[0] = boundary + timedelta(seconds=seconds)
+    if recovered:
+        live.invalidate("report_expired")
     live.report = parse_report(report_body(now=clock[0]), config, clock[0])
     planner.active = previous
     planner.reason = "stale_input"
@@ -165,23 +188,31 @@ def test_prepared_ev_session_respects_submission_window_and_authority_order(
     snapshot = live.current_snapshot
     assert snapshot.measured_at == clock[0]
     assert previous.measured_at == NOW
-    expected = [
-        call.execution_deviated(published, clock[0]),
+    assert events.mock_calls == _ev_submission_calls(
+        previous, snapshot, published, sessions, admitted
+    )
+    assert planner.mark_measurements_recovered.call_count == int(recovered)
+    assert live.replan_requested is (not admitted)
+    assert live.last_submission == (clock[0] if admitted else NOW)
+
+
+def _ev_submission_calls(previous, snapshot, published, sessions, admitted):
+    """Describe the EV inspection and command authority order observed by the coordinator."""
+    calls = [
+        call.execution_deviated(published, snapshot.measured_at),
         call.unsubmitted_sessions(snapshot.problem, previous.snapshot_id),
     ]
     if admitted:
-        expected.extend(
+        calls.extend(
             [
                 call.submit(snapshot),
                 call.record_submitted_sessions(
                     sessions, snapshot.snapshot_id, previous.snapshot_id
                 ),
-                call.accept_execution_deviations(clock[0]),
+                call.accept_execution_deviations(snapshot.measured_at),
             ]
         )
-    assert events.mock_calls == expected
-    assert live.replan_requested is (not admitted)
-    assert live.last_submission == (clock[0] if admitted else NOW)
+    return calls
 
 
 def test_prepared_forecasts_expire_before_submission_while_measurements_remain_fresh():

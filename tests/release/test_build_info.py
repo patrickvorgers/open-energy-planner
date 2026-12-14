@@ -1,6 +1,7 @@
 """Loaded identity, peer mismatch and deployment proof independent of checkout state."""
 
 import asyncio
+import json
 
 import pytest
 from aiohttp import ClientSession, web
@@ -115,6 +116,25 @@ def test_invalid_release_tag_is_rejected(tag):
     """Malformed tags cannot become app or integration versions."""
     with pytest.raises(ValueError, match="semantic version"):
         package_release.version_from_tag(tag)
+
+
+@pytest.mark.parametrize(
+    "release", [{"tagName": "v1.2.2", "body": "Notes"}, {"tagName": "v1.2.3", "body": None}]
+)
+def test_release_notes_reject_unmatched_or_invalid_metadata(tmp_path, release):
+    """Release notes must come from the selected tag and be Markdown text."""
+    metadata = tmp_path / "release-notes.json"
+    metadata.write_text(json.dumps(release), encoding="utf-8")
+    with pytest.raises(ValueError, match="do not match the requested tag"):
+        package_release._release_notes_from_json(metadata, "v1.2.3")
+
+
+def test_oversized_release_notes_fail_before_creating_bundle(tmp_path):
+    """Bound archival input by bytes, including multibyte release text."""
+    destination = tmp_path / "oversized"
+    with pytest.raises(ValueError, match="changelog exceeds"):
+        package_release.build(destination, release_tag="v1.2.3", release_notes="€" * 180_000)
+    assert not destination.exists()
 
 
 def test_release_tag_must_identify_the_built_commit(tmp_path, monkeypatch):

@@ -20,7 +20,11 @@ from .home_assistant.observed_trajectory import trajectory_deviates
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
+from .runtime.diagnostics.logging import failure_trace
 
+MEASUREMENT_BLOCKERS = frozenset(
+    {"required_measurement_unavailable", "required_measurement_expired", "report_expired"}
+)
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
 BOUNDARY_RETRY_REASONS = (
@@ -100,6 +104,8 @@ class LiveInputs:
         self.last_submission = None
         self.last_basis = None
         self.replan_requested = False
+        self._measurement_replan_pending = False
+        self._measurement_recovery = asyncio.Event()
         self.configuration_issue = lambda: None
         self.requested_strategy = lambda: Strategy.COST
         self.financial_tolerance = lambda: None
@@ -116,6 +122,9 @@ class LiveInputs:
     def invalidate(self, reason, *, block_text=None):
         """Revoke the current planning generation and persisted publication with a readiness reason."""
         self.current_snapshot = None
+        self._measurement_recovery.clear()
+        if reason in MEASUREMENT_BLOCKERS:
+            self._measurement_replan_pending = True
         if self.last_submission is not None:
             self.replan_requested = True
         self.planner.invalidate(reason, block_text=block_text)
@@ -135,6 +144,8 @@ class LiveInputs:
         self.report = None
         self.current_snapshot = None
         self.last_basis = None
+        self._measurement_replan_pending = False
+        self._measurement_recovery.clear()
         self.replan_requested = True
         self.planner.invalidate("waiting_for_measurements")
         self.repository.invalidate_plan()
@@ -185,6 +196,32 @@ class LiveInputs:
             if self.replan_requested and not self.planner.busy:
                 await self._refresh_at_boundary(lock, boundary)
 
+    async def run_measurement_recovery(self, lock):
+        """Recheck recovered inputs when the previous calculation has finished draining."""
+        while True:
+            await self._measurement_recovery.wait()
+            task = self.planner.task
+            if task is not None:
+                await asyncio.wait((task,))
+                if not task.cancelled() and (error := task.exception()) is not None:
+                    _LOGGER.error(
+                        "Previous planning task failed while draining (%s).\n%s",
+                        type(error).__name__,
+                        failure_trace(error),
+                    )
+            async with lock:
+                if not self._measurement_recovery.is_set():
+                    continue
+                self._measurement_recovery.clear()
+                try:
+                    await self.refresh_async(commit_on_cancel=False)
+                except Exception as error:  # noqa: BLE001 - Contain worker preparation failures.
+                    _LOGGER.error(
+                        "Planning measurement recovery refresh failed (%s).\n%s",
+                        type(error).__name__,
+                        failure_trace(error),
+                    )
+
     async def _wait_until(self, boundary, sleep):
         """Wait for the captured UTC boundary without assuming one sleep reaches it."""
         while (now := self.clock()) < boundary:
@@ -204,15 +241,16 @@ class LiveInputs:
             if self.clock() >= boundary + BOUNDARY_START_WINDOW:
                 return
             try:
-                await self.refresh_async(boundary=boundary)
+                await self.refresh_async(boundary=boundary, commit_on_cancel=False)
             except Exception:
                 _LOGGER.exception("Planning boundary refresh failed")
 
-    async def refresh_async(self, *, force=False, boundary=None):
+    async def refresh_async(self, *, force=False, boundary=None, commit_on_cancel=True):
         """Prepare off-loop, draining cancellation before releasing the caller-held state lock.
 
         Coordinator mutation and submission remain on the event loop. The state
         lock protects the domain services borrowed by the preparation worker.
+        Scheduled and recovery work skip installation when cancelled.
         """
         captured = self._capture()
         worker = asyncio.create_task(asyncio.to_thread(self._prepare, captured))
@@ -225,7 +263,7 @@ class LiveInputs:
                 if worker.cancelled():
                     raise
                 cancellation = error
-        if not self.planner.closed and (boundary is None or cancellation is None):
+        if not self.planner.closed and (cancellation is None or commit_on_cancel):
             self._install(prepared, force=force, boundary=boundary)
         if cancellation is not None:
             raise cancellation
@@ -297,6 +335,7 @@ class LiveInputs:
         changes = self._ev_changes(snapshot, now)
         regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
         self.replan_requested = self._replan_needed(observation, regular, force, changes)
+        self._mark_measurement_recovery()
         if not self._submission_due(force, boundary, current):
             return
         _, new_ev_sessions, stale_id = changes
@@ -305,6 +344,14 @@ class LiveInputs:
         if self.ev is not None:
             self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
             self.ev.accept_execution_deviations(now)
+
+    def _mark_measurement_recovery(self):
+        """Dismiss the measurement blocker after complete inputs have passed validation."""
+        if not self._measurement_replan_pending:
+            return
+        self.planner.mark_measurements_recovered()
+        if self.planner.busy:
+            self._measurement_recovery.set()
 
     def _revalidate(self, basis):
         """Check observation and forecast expiry again before installing completed preparation."""
@@ -345,15 +392,17 @@ class LiveInputs:
         return ev_deviation, new_ev_sessions, stale_id
 
     def _submission_due(self, force, boundary, current):
-        """Admit idle first/forced rounds or pending work inside the current clock window."""
+        """Admit idle first, forced or recovered rounds independently of the scheduled window."""
         if boundary is None:
             scheduled = self.last_submission is None
         else:
             scheduled = current < boundary + BOUNDARY_START_WINDOW and self.replan_requested
-        return not self.planner.busy and (force or scheduled)
+        return not self.planner.busy and (force or self._measurement_replan_pending or scheduled)
 
     def _submission_reason(self, regular, force, new_ev_sessions, versions):
         """Describe the admitted round using the existing precedence for overlapping causes."""
+        if self._measurement_replan_pending:
+            return "required Home Assistant measurements recovered"
         changed = (
             ", ".join(
                 label
@@ -405,6 +454,8 @@ class LiveInputs:
         )
         self.last_submission, self.last_basis = observation.now, versions
         self.replan_requested = False
+        self._measurement_replan_pending = False
+        self._measurement_recovery.clear()
         self.planner.submit(snapshot)
 
     def deviated(self, snapshot, now):

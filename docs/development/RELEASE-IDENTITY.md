@@ -9,6 +9,15 @@ build metadata are rejected because HA uses the version as a Docker image tag.
 The version after removing the optional v prefix must not exceed 128 characters.
 CI never increments a release number automatically.
 
+The tagged release build reads the draft release description and stores its
+Markdown under the version heading in the app's `CHANGELOG.md`. Home Assistant
+Supervisor reads that file from the published app repository when it displays
+update details. Finish editing the release description before dispatching Checks.
+The changelog is part of the original checksummed bundle, so publication retries
+retain the notes from that build. A tagged-release job reads the draft with the
+repository permission GitHub requires for draft access and passes the metadata
+from that attempt to the read-only build job. Development builds skip the lookup.
+
 The Checks workflow runs the full suite for a requested draft release. It stamps the
 tag's version into both HA manifests and both packaged identity files without
 editing repository sources. Packaging verifies that the tag identifies the
@@ -25,6 +34,7 @@ No deployment to HA is automatic.
 1. Create an immutable version tag on the intended verified commit on `main`.
    Push that tag without moving an existing tag. Prepare a GitHub **draft release**
    for that existing tag, including its release notes and intended prerelease flag.
+   Start the draft notes with the [standard update section](#standard-release-notes).
 2. Dispatch **Checks** on that same tag with the matching **release_tag** input.
    With an authenticated GitHub CLI, run:
 
@@ -58,6 +68,29 @@ the job fails and must be resumed before announcing the release. Users keep
 paired updates under their own control rather than enabling independent automatic
 updates. Existing version/build mismatch checks continue to refuse an unmatched
 connection during an incomplete update.
+
+### Standard release notes
+
+Copy this section as the first section of each release description. Put the
+release-specific changes below it.
+
+```markdown
+## Updating Open Energy Planner
+
+1. In Home Assistant, open **Settings > Marketplace > Open Energy Planner** and
+   check the integration update. If the matching version is missing, open the
+   repository menu and choose **Refresh information** as an administrator.
+2. In **Settings > Apps > Open Energy Planner**, check the planner app update.
+   Install both components from their respective channels at the same release
+   version and build.
+3. Restart Home Assistant to load the updated integration, then verify the app
+   and integration are connected.
+
+For administrator-managed installations, use the original update channel and a
+matched app and integration bundle.
+
+[Installation and update guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/#updates-and-existing-installations)
+```
 
 ## Marketplace and app-store publication
 

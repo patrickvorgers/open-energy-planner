@@ -342,6 +342,11 @@ def test_current_failure_and_recovery_projection_keep_unknowns_explicit():
         "release_mismatch",
         "planning_error",
     ]
+    mismatch = failed["notifications"][0]
+    assert "Settings > Marketplace" in mismatch["message"]
+    assert "Refresh information" in mismatch["message"]
+    assert "original update channel" in mismatch["message"]
+    assert mismatch["blocks"] == ["home_assistant_exchange"]
     assert failed["notifications"][1]["since"] == "2026-10-30T12:45:00+00:00"
     recovering = notification_document(
         "calculating", None, since, block_reason="bonus_counter_baseline_required"
