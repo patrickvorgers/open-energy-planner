@@ -20,7 +20,7 @@ class _Converter:
     ac: float
 
     def ac_limit(self, *, charging):
-        """Return the shared AC rating over this interval, in kWh."""
+        """Return the direction's AC limit over this interval, in kWh."""
         return self.inverter.conversion_limit(charging=charging) * self.duration_h / WATTS_PER_KW
 
     def dc_energy(self, ac_energy, *, charging=False):

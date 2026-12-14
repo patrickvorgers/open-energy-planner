@@ -459,19 +459,35 @@ def _capture_battery_editor(page, group):
 
 
 @pytest.mark.parametrize(
-    ("app_page", "shared"),
+    ("app_page", "scope", "charge_limit", "discharge_limit", "charge_stages", "discharge_stages"),
     [
-        ({"width": 1440, "height": 950}, False),
-        ({"width": 390, "height": 844}, False),
-        ({"width": 390, "height": 844}, True),
+        (
+            {"width": 1440, "height": 950},
+            "own",
+            "2.2",
+            "1.7",
+            [{"power_w": 2200, "efficiency": 0.96}],
+            [{"power_w": 1700, "efficiency": 0.96}],
+        ),
+        (
+            {"width": 390, "height": 844},
+            "own",
+            "2.2",
+            "1.7",
+            [{"power_w": 2200, "efficiency": 0.96}],
+            [{"power_w": 1700, "efficiency": 0.96}],
+        ),
+        ({"width": 390, "height": 844}, "hybrid", "6", "6", [], []),
     ],
     indirect=["app_page"],
     ids=["own-desktop", "own-mobile", "hybrid-mobile"],
 )
-def test_converter_endpoints_follow_the_connection(app_page, shared):
+def test_converter_endpoints_follow_the_connection(
+    app_page, scope, charge_limit, discharge_limit, charge_stages, discharge_stages
+):
     """Use 2.2/1.7 kW on a dedicated inverter and retain the shared 6 kW hybrid rating."""
     page, url = app_page
-    _configure_summary_capacities(page, url, 1, shared_converter=shared)
+    _configure_summary_capacities(page, url, 1, shared_converter=scope == "hybrid")
     installation_area(page, 2, edit=True)
     editor = page.locator("#battery-rows > fieldset").first
     editor.get_by_label("Maximum charge power (kW)", exact=True).fill("2.2")
@@ -479,15 +495,12 @@ def test_converter_endpoints_follow_the_connection(app_page, shared):
     editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
     dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
     charge = dialog.get_by_role("tabpanel", name="AC → DC")
-    expect(charge.get_by_label("AC input (kW), row 1", exact=True)).to_have_value(
-        "6" if shared else "2.2"
-    )
-    scope = "hybrid" if shared else "own"
+    expect(charge.get_by_label("AC input (kW), row 1", exact=True)).to_have_value(charge_limit)
     _capture_power_editor(page, dialog, f"directional-{scope}-charge")
     dialog.get_by_role("tab", name="DC → AC").click()
     discharge = dialog.get_by_role("tabpanel", name="DC → AC")
     endpoint = discharge.get_by_label("AC output (kW), row 1", exact=True)
-    expect(endpoint).to_have_value("6" if shared else "1.7")
+    expect(endpoint).to_have_value(discharge_limit)
     expect(endpoint).to_have_attribute("readonly", "")
     _capture_power_editor(page, dialog, f"directional-{scope}-discharge")
     dialog.get_by_role("button", name="Done", exact=True).click()
@@ -501,9 +514,47 @@ def test_converter_endpoints_follow_the_connection(app_page, shared):
     assert battery["charge_limit_w"] == 2200
     assert battery["discharge_limit_w"] == 1700
     assert inverter["ac_limit_w"] == 6000
-    assert inverter.get("charge_stages", []) == (
-        [] if shared else [{"power_w": 2200, "efficiency": 0.96}]
+    assert inverter.get("charge_stages", []) == charge_stages
+    assert inverter.get("discharge_stages", []) == discharge_stages
+
+
+def test_legacy_converter_curve_is_interpolated_at_the_new_endpoint(app_page):
+    """Keep the original discharge curve below 1.7 kW when its old last point was 6 kW."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    physical = read_settings(page, url)["installation"]
+    physical["expected_version"] = physical.pop("version")
+    battery = physical["batteries"][0]
+    battery["discharge_limit_w"] = 1700
+    inverter = next(
+        item for item in physical["inverters"] if item["inverter_id"] == battery["inverter_id"]
     )
-    assert inverter.get("discharge_stages", []) == (
-        [] if shared else [{"power_w": 1700, "efficiency": 0.96}]
-    )
+    inverter["discharge_stages"] = [
+        {"power_w": 1000, "efficiency": 0.8},
+        {"power_w": 1800, "efficiency": 0.9},
+        {"power_w": 6000, "efficiency": 0.96},
+    ]
+    assert page.request.put(
+        url + "/v1/installation", headers={"Authorization": f"Bearer {TOKEN}"}, data=physical
+    ).ok
+    page.reload()
+    connect(page)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    dialog.get_by_role("tab", name="DC → AC").click()
+    discharge = dialog.get_by_role("tabpanel", name="DC → AC")
+    expect(discharge.get_by_label("AC output (kW), row 2", exact=True)).to_have_value("1.7")
+    expect(discharge.get_by_role("row")).to_have_count(3)
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("12")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["installation"]
+    curve = next(
+        item for item in saved["inverters"] if item["inverter_id"] == battery["inverter_id"]
+    )["discharge_stages"]
+    assert curve[0] == {"power_w": 1000, "efficiency": 0.8}
+    assert curve[1]["power_w"] == 1700
+    assert curve[1]["efficiency"] == pytest.approx(1700 / 1906.25)

@@ -673,6 +673,12 @@ function addBatteryEfficiencies(node, old) {
     node.append(group);
 }
 
+/** Derive a fallback rating from positive configured battery power. */
+function defaultBatteryInverterRating(limits) {
+    const powers = Object.values(limits).map(control => control.valueAsNumber).filter(power => power > 0);
+    return powers.length ? Math.max(...powers) : NaN;
+}
+
 /** Keep each hybrid converter option tied to its stable inverter ID. */
 function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     const settings = document.createElement("section");
@@ -711,8 +717,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     const battery = batteryRows.at(-1).old;
     const powerLimits = {charge, discharge};
     const readRating = () => watts(
-        rating.valueAsNumber || Math.max(charge.valueAsNumber || 0, discharge.valueAsNumber || 0) || NaN,
-        own.ac_limit_w,
+        rating.valueAsNumber || defaultBatteryInverterRating(powerLimits), own.ac_limit_w,
     );
     addPowerStages(settings, own.hybrid ? {} : own, "inverter", {
         limitControls:[rating, charge, discharge],

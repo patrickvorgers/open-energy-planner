@@ -215,6 +215,27 @@ function curveWithinLimit(samples, limit, charging) {
     return [...samples.filter(point => point.power_w < limit), {power_w:limit, efficiency}];
 }
 
+/** Show physical curve limits and the first actionable issue alongside the inputs. */
+function showCurveValidation(points, limit, {error, table, status, add}) {
+    const problem = points.find(point => point.error);
+    error.textContent = problem?.error ?? "";
+    error.hidden = !problem;
+    table.hidden = points.length === 0;
+    status.textContent = Number.isFinite(limit) ? "Configured maximum: " + formatPower(limit) + " kW." : "";
+    add.disabled = points.length >= MAX_POINTS;
+}
+
+/** A scalar can represent a single rated sample, including the direction's power limit. */
+function canUseScalarFallback(points, efficiency, limit, rating) {
+    return points.length === 1 && points[0].b === stagePercent(efficiency) && limit === rating;
+}
+
+/** A changing rated endpoint is derived from the form and does not count as a curve edit. */
+function curveEditSignature(useLegacy, points, rendered) {
+    return JSON.stringify([useLegacy, rendered.map(({pair}, index) =>
+        points[index].rated ? [pair[1]] : pair)]);
+}
+
 /** Bind one direction to its configured AC power limit. */
 function stageDirection(section, records, options) {
     const {owner, direction, limitControls, readLimit, readRating, signal} = options;
@@ -222,7 +243,7 @@ function stageDirection(section, records, options) {
     const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
     const key = direction + "_stages";
     const samples = records[key] || [];
-    const saved = readRating ? curveWithinLimit(samples, readLimit(direction), charging) : samples;
+    const saved = curveWithinLimit(samples, readLimit(direction), charging);
     const panel = element("div");
     panel.className = "installation-stage-panel";
     const labels = conversionColumns(charging);
@@ -248,19 +269,10 @@ function stageDirection(section, records, options) {
         const state = {charging, limit:limitWatts / 1000, limitWatts};
         const rendered = [];
         points.forEach((row, index) => rendered.push(renderRow(row, labels, index, state, rendered.at(-1))));
-        const problem = rendered.find(point => point.error);
-        error.textContent = problem?.error || "";
-        error.hidden = !problem;
-        table.hidden = points.length === 0;
-        status.textContent = Number.isFinite(state.limit) ? "Configured maximum: " + formatPower(state.limit) + " kW." : "";
-        const useLegacy = (!readRating || limitWatts === readRating())
-            && preferFixed && points.length === 1
-            && rendered[0].b === stagePercent(fallback);
+        showCurveValidation(rendered, state.limit, {error, table, status, add});
+        const useLegacy = preferFixed && canUseScalarFallback(rendered, fallback, limitWatts, readRating(direction));
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
-        add.disabled = points.length >= MAX_POINTS;
-        // The rated endpoint follows the rating field and is compared by efficiency alone.
-        const curve = JSON.stringify([useLegacy, rendered.map(({pair}, index) =>
-            points[index].rated ? [pair[1]] : pair)]);
+        const curve = curveEditSignature(useLegacy, points, rendered);
         savedCurve ??= curve;
         storage.toggleAttribute("data-curve-edited", curve !== savedCurve);
     }
@@ -688,7 +700,7 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
 }
 
 /** Hold staged inputs inside the form while presenting them in an accessible modal. */
-export function addPowerStages(parent, records, kind, {limitControls, readLimit, readRating, signal}) {
+export function addPowerStages(parent, records, kind, {limitControls, readLimit, readRating = readLimit, signal}) {
     const section = element("section");
     const inverter = kind === "inverter";
     const title = inverter ? "AC/DC conversion stages" : "Power limits by state of charge";
