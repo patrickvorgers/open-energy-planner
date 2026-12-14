@@ -12,20 +12,20 @@ CI never increments a release number automatically.
 The tagged release build reads the draft release description and stores its
 Markdown under the version heading in the app's `CHANGELOG.md`. Home Assistant
 Supervisor reads that file from the published app repository when it displays
-update details. Finish editing the release description before dispatching Checks.
+update details. Finish editing the release description before dispatching Release.
 The changelog is part of the original checksummed bundle, so publication retries
 retain the notes from that build. A tagged-release job reads the draft with the
 repository permission GitHub requires for draft access and passes the metadata
 from that attempt to the read-only build job. Development builds skip the lookup.
 
-The Checks workflow runs the full suite for a requested draft release. It stamps the
+The Release workflow calls Checks to run the full suite for the selected tag. Checks stamps the
 tag's version into both HA manifests and both packaged identity files without
 editing repository sources. Packaging verifies that the tag identifies the
 actual checked-out commit. A release-only job attaches the tested app repository,
 integration ZIP, manifest and hashes to that existing GitHub release. It cannot
 run for pull requests and does not replace existing release assets on retries.
-The release tag must include this workflow. Tags on older code cannot gain a
-workflow that did not exist at that commit. Full checks run before distribution.
+The release tag must include both workflow files. Tags on older code keep the
+workflow available at their own commit. Full checks run before distribution.
 Assets remain in the draft until checks and app-channel publication succeed.
 No deployment to HA is automatic.
 
@@ -35,16 +35,17 @@ No deployment to HA is automatic.
    Push that tag without moving an existing tag. Prepare a GitHub **draft release**
    for that existing tag, including its release notes and intended prerelease flag.
    Start the draft notes with the [standard update section](#standard-release-notes).
-2. Dispatch **Checks** on that same tag with the matching **release_tag** input.
-   With an authenticated GitHub CLI, run:
+2. Open **Actions > Release > Run workflow** and select that tag. With an
+   authenticated GitHub CLI, run:
 
    ```console
-   gh workflow run checks.yaml --ref v0.3.0 -f release_tag=v0.3.0
+   gh workflow run release.yaml --ref v0.3.0
    ```
 
-3. Open **Actions > Checks** and wait for full validation, the matched installation bundle and publication.
-   The workflow rejects a different selected ref/tag. A manual run without
-   `release_tag` performs validation only and cannot publish a release.
+3. Open the **Release** run and wait for full validation, the matched installation
+   bundle and publication. Release passes the selected tag to Checks, which
+   verifies the ref and checked-out commit. Selecting a branch fails that check.
+   Starting **Checks** directly on a commit containing both workflows runs validation.
 4. The publisher attaches or verifies every original asset while the release is
    still a draft. For stable releases, it then publishes and verifies the app
    channel. Only afterward does it make the GitHub release public, allowing
@@ -52,7 +53,7 @@ No deployment to HA is automatic.
    publication job succeeds and both channels show the matching release.
 
 Do not publish the GitHub release manually before running this procedure.
-Publishing a release in the GitHub UI does not start Checks. An app publication
+Publishing a release in the GitHub UI does not start the Release workflow. An app publication
 failure leaves the integration asset in its draft rather than exposing a newer
 integration with an old app. GitHub prereleases retain their flag and do not
 advance the stable app channel, including when their tag is numeric.

@@ -389,14 +389,20 @@ def test_success_requires_public_release_readback(release_cli):
 
 def test_release_workflow_requires_explicit_tag_request_after_quality():
     """The publication boundary is a deliberate tagged dispatch with successful full quality."""
-    workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/checks.yaml").read_text(
-        encoding="utf-8"
-    )
-    triggers = workflow.split("\npermissions:", 1)[0]
+    workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+    entrypoint = (workflows / "release.yaml").read_text(encoding="utf-8")
+    workflow = (workflows / "checks.yaml").read_text(encoding="utf-8")
+    triggers, call = workflow.split("\n  workflow_call:\n", 1)
+    call = call.split("\npermissions:", 1)[0]
     publication = workflow.split("\n  publish-release:\n", 1)[1]
     # These Actions expressions are the structural authorization contract.
+    assert "on:\n  workflow_dispatch:\n\njobs:" in entrypoint
+    assert "uses: ./.github/workflows/checks.yaml" in entrypoint
+    assert "release_tag: ${{ github.ref_name }}" in entrypoint
     assert "\n  release:" not in triggers
-    assert "workflow_dispatch:" in triggers and "release_tag:" in triggers
+    assert triggers.splitlines()[-1] == "  workflow_dispatch:"
+    assert "release_tag:" not in triggers
+    assert "release_tag:" in call and "required: true" in call
     assert "if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''" in publication
     assert "needs: quality" in publication
     assert (
