@@ -241,7 +241,7 @@ class LiveInputs:
             if self.clock() >= boundary + BOUNDARY_START_WINDOW:
                 return
             try:
-                await self.refresh_async(boundary=boundary)
+                await self.refresh_async(boundary=boundary, commit_on_cancel=False)
             except Exception:
                 _LOGGER.exception("Planning boundary refresh failed")
 
@@ -263,8 +263,7 @@ class LiveInputs:
                 if worker.cancelled():
                     raise
                 cancellation = error
-        install = cancellation is None or (boundary is None and commit_on_cancel)
-        if install and not self.planner.closed:
+        if not self.planner.closed and (cancellation is None or commit_on_cancel):
             self._install(prepared, force=force, boundary=boundary)
         if cancellation is not None:
             raise cancellation
