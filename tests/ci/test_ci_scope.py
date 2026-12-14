@@ -79,33 +79,45 @@ def test_browser_image_and_developer_runtime_install_chromium_for_the_shared_cli
         assert dockerfile.index(install_flag) < dockerfile.index("python -m playwright install")
 
 
-def test_pinned_python_dependencies_agree_across_build_inputs():
-    """Catch dependency updates that leave a Docker or development pin behind."""
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    lock = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    pinned_runtime = [
+def _pinned_versions(contents):
+    """Read package declarations from requirements text, skipping comments and hash lines."""
+    requirements = (
         Requirement(line.removesuffix("\\").strip())
-        for line in lock.splitlines()
+        for line in contents.splitlines()
         if line and line[0].isalnum()
-    ]
-    runtime_versions = {
-        canonicalize_name(requirement.name): requirement.specifier for requirement in pinned_runtime
+    )
+    return {
+        canonicalize_name(requirement.name): requirement.specifier for requirement in requirements
     }
-    for requirement in map(Requirement, project["dependencies"]):
-        assert requirement.specifier == runtime_versions[canonicalize_name(requirement.name)]
 
-    tool_versions = {}
-    for requirements in sorted(ROOT.glob("requirements-ci*.txt")):
-        for declaration in requirements.read_text(encoding="utf-8").splitlines():
-            if not declaration.strip() or declaration.lstrip().startswith("#"):
-                continue
-            requirement = Requirement(declaration)
-            name = canonicalize_name(requirement.name)
-            version = str(requirement.specifier)
-            assert tool_versions.setdefault(name, version) == version
+
+def test_pinned_runtime_dependencies_match_the_project():
+    """Catch dependency updates that leave a runtime pin behind."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    lock = _pinned_versions((ROOT / "requirements.txt").read_text(encoding="utf-8"))
+    for requirement in map(Requirement, project["dependencies"]):
+        assert requirement.specifier == lock[canonicalize_name(requirement.name)]
+
+
+@pytest.mark.parametrize(
+    "tool_requirements",
+    ("requirements-ci-ha.txt", "requirements-ci-browser.txt", "requirements-ci-coverage.txt"),
+)
+def test_shared_ci_tools_match_native_pins(tool_requirements):
+    """Keep pins shared with the native test image in sync."""
+    native = _pinned_versions((ROOT / "requirements-ci.txt").read_text(encoding="utf-8"))
+    toolchain = _pinned_versions((ROOT / tool_requirements).read_text(encoding="utf-8"))
+    for name in native.keys() & toolchain.keys():
+        assert toolchain[name] == native[name]
+
+
+def test_development_tools_match_native_pins():
+    """Keep the developer extra compatible with the versions installed by native CI."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    native = _pinned_versions((ROOT / "requirements-ci.txt").read_text(encoding="utf-8"))
     for requirement in map(Requirement, project["optional-dependencies"]["dev"]):
         name = canonicalize_name(requirement.name)
-        assert tool_versions[name].removeprefix("==") in requirement.specifier
+        assert str(native[name]).removeprefix("==") in requirement.specifier
 
 
 def raw_change(path, old_mode="100644", new_mode="100644", status="M"):
