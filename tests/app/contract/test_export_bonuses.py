@@ -181,9 +181,11 @@ def test_192_step_cap_counts_early_unpaid_export_before_small_paid_exports(solve
     result = solver.solve(problem)
     assert result.status == Status.OPTIMAL
     checked = validate(problem, result.plan)
-    assert checked.bonus_income == pytest.approx(0, abs=1e-10, rel=0)
+    quota_tolerance_kwh = 1e-8
+    paid_rate = 0.1
+    assert checked.bonus_income == pytest.approx(0, abs=quota_tolerance_kwh * paid_rate, rel=0)
     assert result.plan.export_bonus_results[0].quota_kwh[150:] == pytest.approx(
-        (0,) * 42, abs=1e-8, rel=0
+        (0,) * 42, abs=quota_tolerance_kwh, rel=0
     )
 
 

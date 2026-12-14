@@ -1723,12 +1723,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Metadata: MIT
 
-### highspy-1.16.1.dist-info/licenses/
-
-```text
-
-```
-
 ### highspy-1.16.1.dist-info/licenses/LICENSE.txt
 
 ```text
@@ -1758,7 +1752,7 @@ SOFTWARE.
 
 ### highspy-1.16.1.dist-info/licenses/THIRD_PARTY_NOTICES.md
 
-```text
+````text
 # Third Party Licenses and Acknowledgements
 
 The majority of the HiGHS source code is available under the [MIT license](https://opensource.org/license/MIT).
@@ -2133,7 +2127,7 @@ The full text of the Apache License 2.0, which applies to metis and QDLDL:
    limitations under the License.
 ```
 
-```
+````
 
 ## idna 3.20
 
