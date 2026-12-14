@@ -378,12 +378,14 @@ identical.
 A Home Assistant administrator turns on **Share exact solver inputs via MCP**
 in **Access**, below the HTTPS connection details. The shipped Supervisor
 panel required administrator consent for the older OAuth connections too.
-Those connections remain eligible while their tokens are valid. New grants
-must have both administrator evidence and a valid recorded consent time for
-export. OEP checks the current export switch and grant around each raw read
-and again before preparing the response. A grant carries the authority of
-the administrator who consented. Disconnect OAuth clients in **Access** to
-revoke their existing access.
+The first enablement records separate historical evidence on compatible
+existing grants with a valid refresh lifetime. Refresh retains that evidence
+only for the same grant. It records no guessed consent time. A later grant
+with missing or invalid evidence keeps ordinary read access, but cannot export.
+New grants require administrator evidence and a recorded consent time.
+OEP checks the current grant and switch around each raw read and checks for
+expiry, refresh, revocation or a policy change again before preparing the
+response. Disconnect OAuth clients in **Access** to revoke their existing access.
 
 From the downloading HTTPS OAuth client, get the exact `capture_id` using
 `get_solver_capture`. Call `get_solver_capture_export` with it to obtain the

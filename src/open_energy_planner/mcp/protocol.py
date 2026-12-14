@@ -299,9 +299,9 @@ def _register_endpoint(app, access, planning, directory):
         )
         return response.status, json.loads(response.text) if response.text else None
 
-    async def oauth_export_dispatch(method, message, protocol, authorize_export):
-        """Register raw handlers after dispatch authorization and recheck actual reads."""
-        scoped_handlers = {**handlers, **export_handlers(shared_capture, authorize_export)}
+    async def oauth_export_dispatch(method, message, protocol, export_checks):
+        """Register raw handlers with worker and request-loop authorization checks."""
+        scoped_handlers = {**handlers, **export_handlers(shared_capture, export_checks)}
         return await oauth_dispatch(method, message, protocol, scoped_handlers)
 
     return oauth_dispatch, oauth_export_dispatch

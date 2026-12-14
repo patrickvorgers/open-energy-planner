@@ -77,8 +77,8 @@ def _reply(status=200, body=None, *, challenge=None):
 async def _rpc(oauth, origin, body, dispatch, export_dispatch):
     """Enforce OAuth access before invoking the same read-only MCP protocol."""
     authorization = body.get("authorization")
-    export_access = await asyncio.to_thread(oauth.rpc_authorization, origin, authorization)
-    if export_access is None:
+    snapshot = await asyncio.to_thread(oauth.rpc_authorization, origin, authorization)
+    if not oauth.current(snapshot):
         metadata = origin + RESOURCE_METADATA
         return _reply(401, challenge=f'Bearer resource_metadata="{metadata}", scope="{READ_SCOPE}"')
 
@@ -86,9 +86,13 @@ async def _rpc(oauth, origin, body, dispatch, export_dispatch):
         """Revalidate the original bearer and sharing policy before reading raw input."""
         return oauth.authorize_solver_export(origin, authorization)
 
+    def current_export():
+        """Check request freshness on the loop after the worker finishes a raw read."""
+        return oauth.current(snapshot)
+
     request = (body.get("method"), body.get("message"), body.get("protocol"))
-    if export_access:
-        status, payload = await export_dispatch(*request, authorize_export)
+    if snapshot.export:
+        status, payload = await export_dispatch(*request, (authorize_export, current_export))
     else:
         status, payload = await dispatch(*request)
     return _reply(status, payload)

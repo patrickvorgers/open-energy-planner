@@ -160,7 +160,9 @@ exact household forecasts, prices and configured device inputs. Export starts
 disabled. A Home Assistant administrator can turn on **Share exact solver
 inputs via MCP** directly below the HTTPS connection details. An existing
 administrator-authorized HTTPS OAuth connection can then download available
-captures. Switching sharing off immediately blocks further exports.
+captures. On first enablement, eligible connections from earlier versions are
+recognized automatically. Switching sharing off immediately blocks further
+exports.
 
 1. If there is no capture, ask the administrator to [record the next solve](../development/INSTALLATION-PLANNING.md#local-replay-of-a-solve).
 2. Read the capture ID with `get_solver_capture`. Use the same signed-in OAuth

@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic, time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -19,6 +20,9 @@ RESOURCE_PATH = "/api/open_energy_planner/mcp"
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource" + RESOURCE_PATH
 OAUTH_PATH = "/api/open_energy_planner/oauth"
 _LEGACY_AUTHORIZATION = object()
+_LEGACY_ATTESTATION = "solver_legacy_attested"
+_LEGACY_ADMIN_AT = "legacy_admin_attested_at"
+_LEGACY_GRANT_FIELDS = {"origin", "client_id", "access", "access_until", "refresh_until"}
 BRIDGE_PATH = "/v1/mcp-oauth/bridge"
 CONSENT_PATH = "/v1/mcp-oauth/consent"
 READ_SCOPE = "mcp:read"
@@ -49,7 +53,17 @@ _PUBLIC_ERRORS = (
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 _BEARER = re.compile(r"(?i:Bearer) +([A-Za-z0-9_-]{43})")
+_GRANT_DIGEST = re.compile(r"[a-f0-9]{64}")
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class RPCGrant:
+    """Keep the authorization result and its request-loop freshness limits."""
+
+    revision: int
+    expires_at: float
+    export: bool
 
 
 class OAuthError(ValueError):
@@ -186,6 +200,7 @@ class OAuthAccess:
         self.network = NetworkAccess(directory)
         self.clock = clock
         self.elapsed = elapsed
+        self.authorization_revision = 0
         self.proof = _secret()
         self.pending = {}
         self.codes = {}
@@ -204,9 +219,13 @@ class OAuthAccess:
             raise TypeError("Invalid OAuth data")
         return state
 
-    def _save(self, state):
-        """Replace one bounded credential snapshot atomically."""
-        atomic_json(self.path, state, mode=0o600)
+    def _save(self, state, *, invalidate=False):
+        """Replace the store, invalidating in-flight grant snapshots after security writes."""
+        try:
+            atomic_json(self.path, state, mode=0o600)
+        finally:
+            if invalidate:
+                self.authorization_revision += 1
 
     def authorized_clients(self):
         """List current clients with the latest evidenced original consent time."""
@@ -230,7 +249,7 @@ class OAuthAccess:
         state = self._read()
         state["grants"] = {}
         try:
-            self._save(state)
+            self._save(state, invalidate=True)
         except BootstrapDurabilityError:
             self._clear_transient()
             raise
@@ -241,10 +260,12 @@ class OAuthAccess:
         return self._read().get("share_solver_capture") is True
 
     def set_solver_sharing(self, enabled):
-        """Change only the opt-in export policy while preserving all current grants."""
+        """Apply administrator opt-in and attest legitimate pre-existing legacy grants once."""
         state = self._read()
+        if enabled and _LEGACY_ATTESTATION not in state:
+            _attest_legacy_grants(state, self.clock())
         state["share_solver_capture"] = enabled
-        self._save(state)
+        self._save(state, invalidate=True)
 
     def _clear_transient(self):
         """Discard codes and consent requests as soon as the revoked grants are no longer current."""
@@ -425,7 +446,7 @@ class OAuthAccess:
         state["grants"] = grants
         state["clients"][client_id]["last_granted"] = now
         try:
-            self._save(state)
+            self._save(state, invalidate=True)
         except BootstrapDurabilityError:
             # The replacement is current. Return its credentials so neither code nor refresh is stranded.
             _LOGGER.warning("MCP OAuth grant is active, but its storage durability is uncertain.")
@@ -439,19 +460,32 @@ class OAuthAccess:
 
     def authorize(self, origin, authorization):
         """Check the existing read-only authorization contract."""
-        return self._authorized_grant(origin, authorization, self._read()) is not None
+        return self.current(self.rpc_authorization(origin, authorization))
 
     def authorize_solver_export(self, origin, authorization):
-        """Require positive current authorization for any export handler to be reachable."""
-        return self.rpc_authorization(origin, authorization) is True
+        """Require a fresh store check around every raw capture read in the worker."""
+        snapshot = self.rpc_authorization(origin, authorization)
+        return self.current(snapshot) and snapshot.export
 
     def rpc_authorization(self, origin, authorization):
-        """Return no access, read-only access or export access from one grant snapshot."""
+        """Give read and export decisions together from a single store snapshot."""
+        revision = self.authorization_revision
         state = self._read()
         grant = self._authorized_grant(origin, authorization, state)
         if grant is None:
             return None
-        return state.get("share_solver_capture") is True and _export_consent(grant, self.clock())
+        export = state.get("share_solver_capture") is True and _export_consent(
+            grant, self.clock(), state.get(_LEGACY_ATTESTATION)
+        )
+        return RPCGrant(revision, grant["access_until"], export)
+
+    def current(self, snapshot):
+        """Recheck active expiry and intervening local mutations without rereading storage."""
+        return (
+            snapshot is not None
+            and snapshot.revision == self.authorization_revision
+            and snapshot.expires_at > self.clock()
+        )
 
     def _authorized_grant(self, origin, authorization, state):
         """Find the particular current grant for this exact HTTPS resource."""
@@ -482,17 +516,59 @@ def _consent_instant(evidence, now):
         return None
 
 
-def _export_consent(grant, now):
-    """Recognize grandfathered consent and require complete evidence for new grants."""
-    if "authorization" not in grant:
-        # Legacy consent was restricted to the shipped Supervisor admin panel.
-        return True
-    evidence = grant["authorization"]
+def _eligible_legacy_grant(grant, clients, now):
+    """Recognize the original admin-only grant format and its live refresh lineage."""
+    if not isinstance(grant, dict) or grant.keys() != _LEGACY_GRANT_FIELDS:
+        return False
+    client_id = grant.get("client_id")
+    client = clients.get(client_id) if isinstance(client_id, str) else None
+    if (
+        not isinstance(client, dict)
+        or _consent_instant({"at": client.get("registered_at")}, now) is None
+    ):
+        return False
+    origin = grant.get("origin")
+    if not origin or https_origin(origin) != origin or client.get("origin") != origin:
+        return False
+    access_digest = grant["access"]
     return (
-        isinstance(evidence, dict)
-        and evidence.get("admin") is True
-        and _consent_instant(evidence, now) is not None
+        isinstance(access_digest, str)
+        and _GRANT_DIGEST.fullmatch(access_digest) is not None
+        and _legacy_lifetime(grant, now)
     )
+
+
+def _legacy_lifetime(grant, now):
+    """Allow an expired access token only while its historical refresh is still valid."""
+    access_until, refresh_until = grant["access_until"], grant["refresh_until"]
+    return (
+        type(access_until) in (int, float)
+        and type(refresh_until) in (int, float)
+        and 0 < access_until < refresh_until
+        and now < refresh_until <= now + REFRESH_LIFETIME
+    )
+
+
+def _attest_legacy_grants(state, now):
+    """Record evidence once from the grants present at the administrator's first enablement."""
+    for refresh_digest, grant in state["grants"].items():
+        if _GRANT_DIGEST.fullmatch(refresh_digest) and _eligible_legacy_grant(
+            grant, state["clients"], now
+        ):
+            grant["authorization"] = {_LEGACY_ADMIN_AT: now}
+    state[_LEGACY_ATTESTATION] = now
+
+
+def _export_consent(grant, now, first_enablement):
+    """Require current consent or historical evidence bound to the first administrator enablement."""
+    evidence = grant.get("authorization")
+    if not isinstance(evidence, dict):
+        return False
+    if set(evidence) == {_LEGACY_ADMIN_AT}:
+        return evidence[_LEGACY_ADMIN_AT] == first_enablement and (
+            _consent_instant({"at": first_enablement}, now) is not None
+        )
+    return evidence.get("admin") is True and _consent_instant(evidence, now) is not None
 
 
 def _record_consent(clients, grant, now):

@@ -46,11 +46,45 @@ _CHUNK = "read_solver_capture_chunk"
 _PYTHONPATH = str(Path(__file__).resolve().parents[3] / "src")
 
 
-async def _oauth_token(client, *, admin=False):
+async def _oauth_grant(client, *, admin=False):
     """Issue a fresh read grant through actual registration, consent and PKCE."""
     client_id, handle = await _start(client)
     code = (await _decision(client, handle, allow=True, admin=admin))["code"][0]
-    return (await _exchange_code(client, client_id, code))["access_token"]
+    return client_id, await _exchange_code(client, client_id, code)
+
+
+async def _oauth_token(client, *, admin=False):
+    """Return the active credential from a real OAuth grant."""
+    _, grant = await _oauth_grant(client, admin=admin)
+    return grant["access_token"]
+
+
+async def _rotate(client, client_id, grant):
+    """Use a real OAuth refresh to exercise the stored authorization lineage."""
+    result = await _bridge(
+        client,
+        "token",
+        args={
+            "client_id": client_id,
+            "grant_type": "refresh_token",
+            "refresh_token": grant["refresh_token"],
+        },
+    )
+    assert result["status"] == 200
+    return result["body"]["access_token"]
+
+
+async def _revoke_all(client):
+    """Revoke through the real ingress API on the request loop."""
+    async with client.delete(CONSENT_PATH, headers=_ADMIN_INGRESS, json={}) as response:
+        assert response.status == 200
+
+
+async def _catalogue(client, token):
+    """List the names allowed by the actual paired HTTPS OAuth paths."""
+    response = await _tools(client, token)
+    assert response["status"] == 200
+    return {tool["name"] for tool in response["body"]["result"]["tools"]}
 
 
 async def _export_call(client, token, tool, **arguments):
@@ -84,6 +118,7 @@ def _mark_latest_grant_legacy(directory):
     state = json.loads(path.read_text(encoding="utf-8"))
     grant = next(reversed(state["grants"].values()))
     grant.pop("authorization")
+    state["clients"][grant["client_id"]].pop("last_granted")
     atomic_json(path, state, mode=0o600)
 
 
@@ -177,7 +212,7 @@ def test_admin_enabled_export_replays_the_same_native_input(tmp_path):
         async with TestClient(TestServer(app)) as client:
             owner = await _oauth_token(client, admin=True)
             other = await _oauth_token(client)
-            legacy = await _oauth_token(client)
+            legacy = await _oauth_token(client, admin=True)
             _mark_latest_grant_legacy(directory)
             await _verify_lan_scope(client, capture_id)
             public = await _tools(client, owner)
@@ -489,7 +524,12 @@ def test_https_catalogue_reads_one_off_loop_grant_snapshot(tmp_path, monkeypatch
     """Resolve read and export eligibility together without blocking the request loop."""
 
     async def scenario():
-        """Exercise the normal paired MCP request from a real administrator grant."""
+        """Exercise the catalogue and export manifest from a real administrator grant."""
+        (tmp_path / CAPTURE_NEXT).touch()
+        capture_id = LocalSolveCapture(tmp_path).store(
+            (capture().problem, SolveOptions(120), 125),
+            SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 0, None),
+        )
         app = create_app(
             tmp_path,
             _ADMIN["Authorization"].split()[-1],
@@ -509,10 +549,14 @@ def test_https_catalogue_reads_one_off_loop_grant_snapshot(tmp_path, monkeypatch
                 return original_read(access)
 
             monkeypatch.setattr(OAuthAccess, "_read", track_read)
-            catalogue = await _tools(client, owner)
-            assert _MANIFEST in {tool["name"] for tool in catalogue["body"]["result"]["tools"]}
+            assert _MANIFEST in await _catalogue(client, owner)
             assert len(read_threads) == 1
             assert read_threads[0] != event_loop_thread
+            read_threads.clear()
+            manifest = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
+            assert manifest["status"] == "available"
+            assert len(read_threads) == 3
+            assert event_loop_thread not in read_threads
 
     asyncio.run(scenario())
 
@@ -540,16 +584,11 @@ def test_revocation_after_worker_finishes_prevents_serializing_chunk(tmp_path, m
             real_read = capture_sharing.SharedCapture.read
             loop = asyncio.get_running_loop()
 
-            async def revoke_owner():
-                """Revoke through the real ingress API on the request loop."""
-                async with client.delete(CONSENT_PATH, headers=_ADMIN_INGRESS, json={}) as response:
-                    assert response.status == 200
-
             def revoke_after_read(shared, *arguments, **options):
                 """Hold the completed chunk until the administrator action finishes."""
                 result = real_read(shared, *arguments, **options)
                 assert result["status"] == "chunk"
-                asyncio.run_coroutine_threadsafe(revoke_owner(), loop).result(timeout=5)
+                asyncio.run_coroutine_threadsafe(_revoke_all(client), loop).result(timeout=5)
                 return result
 
             monkeypatch.setattr(capture_sharing.SharedCapture, "read", revoke_after_read)
@@ -557,5 +596,107 @@ def test_revocation_after_worker_finishes_prevents_serializing_chunk(tmp_path, m
                 client, owner, _CHUNK, capture_id=capture_id, sha256=manifest["sha256"], index="0"
             )
             assert result == {"status": "disabled"}
+
+    asyncio.run(scenario())
+
+
+def test_legacy_admin_attestation_is_retained_only_on_the_original_grant_lineage(tmp_path):
+    """Attest a compatible historical grant at enablement without a second consent flow."""
+
+    async def scenario():
+        """Exercise first enablement, real refresh, disabling and revocation via HTTP."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            client_id, grant = await _oauth_grant(client, admin=True)
+            _mark_latest_grant_legacy(tmp_path)
+            original = grant["access_token"]
+            assert _MANIFEST not in await _catalogue(client, original)
+            await _sharing(client, True)
+            assert _MANIFEST in await _catalogue(client, original)
+            active = await _rotate(client, client_id, grant)
+            assert (await _tools(client, original))["status"] == 401
+            assert _MANIFEST in await _catalogue(client, active)
+            async with client.get(CONSENT_PATH, headers=_ADMIN_INGRESS) as response:
+                rows = (await response.json())["clients"]
+                assert len(rows) == 1 and rows[0]["authorized_at"] is None
+            await _sharing(client, False)
+            assert _MANIFEST not in await _catalogue(client, active)
+            await _sharing(client, True)
+            assert _MANIFEST in await _catalogue(client, active)
+            await _revoke_all(client)
+            assert (await _tools(client, active))["status"] == 401
+
+    asyncio.run(scenario())
+
+
+def test_later_missing_and_malformed_legacy_evidence_remain_read_only(tmp_path):
+    """Never promote absent or malformed records outside the original compatibility snapshot."""
+
+    async def scenario():
+        """Use intact ordinary OAuth service with synthetic corrupted grant metadata."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            malformed = await _oauth_token(client, admin=True)
+            _mark_latest_grant_legacy(tmp_path)
+            storage = tmp_path / "mcp-oauth.json"
+            state = json.loads(storage.read_text(encoding="utf-8"))
+            next(iter(state["clients"].values()))["origin"] = "https://different.example.test"
+            atomic_json(storage, state, mode=0o600)
+            await _sharing(client, True)
+            assert _MANIFEST not in await _catalogue(client, malformed)
+            client_id, late = await _oauth_grant(client, admin=True)
+            _mark_latest_grant_legacy(tmp_path)
+            late_token = await _rotate(client, client_id, late)
+            await _sharing(client, False)
+            await _sharing(client, True)
+            assert _MANIFEST not in await _catalogue(client, late_token)
+            assert "get_solver_capture" in await _catalogue(client, late_token)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mutation", ["revoke", "rotate"])
+def test_metadata_dispatch_rejects_an_oauth_snapshot_invalidated_on_the_loop(
+    tmp_path, monkeypatch, mutation
+):
+    """Do not dispatch ordinary MCP reads with a worker result invalidated by an OAuth mutation."""
+
+    async def scenario():
+        """Time the real OAuth operation after snapshot capture and before it is returned."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            client_id, grant = await _oauth_grant(client, admin=True)
+            real_snapshot = OAuthAccess.rpc_authorization
+            loop = asyncio.get_running_loop()
+
+            def invalidate_after_read(access, *arguments):
+                """Hold the stale result until the competing OAuth operation finishes."""
+                snapshot = real_snapshot(access, *arguments)
+                operation = (
+                    _revoke_all(client)
+                    if mutation == "revoke"
+                    else _rotate(client, client_id, grant)
+                )
+                asyncio.run_coroutine_threadsafe(operation, loop).result(timeout=5)
+                return snapshot
+
+            monkeypatch.setattr(OAuthAccess, "rpc_authorization", invalidate_after_read)
+            result = await _tools(client, grant["access_token"])
+            assert result["status"] == 401
 
     asyncio.run(scenario())
