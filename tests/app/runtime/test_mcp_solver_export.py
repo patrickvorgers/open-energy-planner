@@ -402,9 +402,9 @@ class InterruptedCaptureOutput:
         return self.file.write(payload)
 
 
-@pytest.mark.parametrize("failure_stage", ["write", "close"])
+@pytest.mark.parametrize("failure_stage", ["write", "close", "cleanup"])
 def test_cli_retries_after_local_save_failure_without_overwriting(
-    tmp_path, monkeypatch, failure_stage
+    tmp_path, monkeypatch, capsys, failure_stage
 ):
     """Retry at the same path after I/O errors and preserve an existing verified file."""
     output = tmp_path / "capture.json"
@@ -424,13 +424,26 @@ def test_cli_retries_after_local_save_failure_without_overwriting(
 
     def failing_open(*arguments, **options):
         """Keep exclusive creation real while injecting exactly one local failure."""
-        return InterruptedCaptureOutput(open(*arguments, **options), failure_stage)
+        stage = "write" if failure_stage == "cleanup" else failure_stage
+        return InterruptedCaptureOutput(open(*arguments, **options), stage)
+
+    def blocked_unlink(path):
+        """Simulate a filesystem that denies deletion of the new file."""
+        assert path == output
+        raise PermissionError("simulated capture cleanup failure")
 
     with monkeypatch.context() as injection:
         injection.setattr(download_solver_capture, "open", failing_open, raising=False)
+        if failure_stage == "cleanup":
+            injection.setattr(Path, "unlink", blocked_unlink)
         with pytest.raises(SystemExit) as failure:
             download_solver_capture.main()
         assert failure.value.code == 2
+    if failure_stage == "cleanup":
+        assert "Could not remove the incomplete output" in capsys.readouterr().err
+        assert output.read_bytes() == payload[:4]
+        output.unlink()
+    else:
         assert not output.exists()
     assert download_solver_capture.main() == 0
     assert output.read_bytes() == payload

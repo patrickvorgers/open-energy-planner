@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 from base64 import b64decode
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -98,8 +99,13 @@ def _discard_partial(output, identity):
     try:
         if identity is not None and os.path.samestat(identity, output.lstat()):
             output.unlink()
+    except FileNotFoundError:
+        return
     except OSError:
-        pass
+        print(
+            "Could not remove the incomplete output. Check the file before retrying.",
+            file=sys.stderr,
+        )
 
 
 def _save_capture(output, payload):
