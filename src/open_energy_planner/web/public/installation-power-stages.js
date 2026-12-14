@@ -213,10 +213,22 @@ function curveWithinLimit(samples, limit, charging) {
     if (!(limit > 0 && limit < ratingWatts)) return samples;
     const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
     const dc = converterOutput(converter, limit, charging, {inverse:!charging});
-    const originalEfficiency = samples.at(-1).efficiency;
+    if (!(dc > 0)) return samples;
     const ratio = charging ? dc / limit : limit / dc;
-    const efficiency = dc > 0 ? Math.min(1, Math.max(0.5, ratio)) : originalEfficiency;
+    const efficiency = Math.min(1, Math.max(0.5, ratio));
     return [...samples.filter(point => point.power_w < limit), {power_w:limit, efficiency}];
+}
+
+/** Exclude unfinished samples without affecting their visible validation. */
+function isCompleteCurveSample({power_w, efficiency, validInput}) {
+    return validInput && Number.isFinite(power_w) && power_w > 0 && within(efficiency, 0.5, 1);
+}
+
+/** Keep the interpolated coefficient exact until the user edits its displayed percentage. */
+function setEndpointEfficiency(row, efficiency) {
+    const percent = stagePercent(efficiency);
+    row.second.value = String(Math.round(percent));
+    storedPercentages.set(row.second, percent);
 }
 
 /** Apply a committed power reduction to the in-memory curve, retaining editable rows below it. */
@@ -225,14 +237,17 @@ function trimDraftCurve(points, previousLimit, limit, charging) {
     const samples = points.map(row => ({
         power_w: row.rated ? previousLimit : originalWatts(row.first, row.oldWatts),
         efficiency: stagePercentageValue(row.second) / 100,
+        validInput: hasWholePercentage(row.second) && (row.rated || hasKilowattPrecision(row.first, row.oldWatts)),
     }));
-    const lastRow = points.at(-1);
-    const cutoff = curveWithinLimit(samples, limit, charging).at(-1);
-    const percent = stagePercent(cutoff.efficiency);
-    lastRow.second.value = String(Math.round(percent));
-    storedPercentages.set(lastRow.second, percent);
+    const complete = samples.filter(sample => isCompleteCurveSample(sample) && sample.power_w <= previousLimit);
+    const endpoint = samples.at(-1);
+    if (complete.at(-1) === endpoint) {
+        const cutoff = curveWithinLimit(complete, limit, charging).at(-1);
+        if (cutoff !== endpoint) setEndpointEfficiency(points.at(-1), cutoff.efficiency);
+    }
     return points.filter((row, index) => {
-        if (row.rated || !(samples[index].power_w >= limit)) return true;
+        const sample = samples[index];
+        if (row.rated || !isCompleteCurveSample(sample) || sample.power_w < limit) return true;
         row.tr.remove();
         return false;
     });

@@ -52,9 +52,10 @@ def power_points(stages, charging):
         )
         for stage in stages
     )
-    if any(right[1] <= left[1] for left, right in pairwise(points)):
+    curve = ((0.0, 0.0), *points)
+    if any(right[1] <= left[1] for left, right in pairwise(curve)):
         raise ValueError("Inverter DC stage power must increase")
-    return ((0.0, 0.0), *points)
+    return curve
 
 
 def interpolate_power(points, power, *, reverse=False, clip=False):

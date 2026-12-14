@@ -610,6 +610,16 @@ def test_no_feed_in_reference_cannot_sell_battery_energy_or_ignore_surplus(surpl
     assert result["batteries"]["battery"]["discharge_kwh"] == pytest.approx(0.5)
 
 
+def test_conversion_requires_positive_dc_power_after_the_origin():
+    """Reject underflow at the origin while preserving ordinary fractional-watt samples."""
+    inverter = SolarInverter(
+        "converter", 1000, charge_stages=({"power_w": 0.5, "efficiency": 0.5},)
+    )
+    assert inverter.conversion_points(charging=True) == ((0.0, 0.0), (0.5, 0.25))
+    with pytest.raises(ValueError, match="Inverter DC stage power must increase"):
+        replace(inverter, charge_stages=({"power_w": 5e-324, "efficiency": 0.5},))
+
+
 @pytest.mark.planner_scenario
 def test_dedicated_conversion_endpoints_limit_ac_in_each_direction():
     """Import 500 Wh at 90% and deliver 400 Wh at 80% despite a 1 kW converter rating."""

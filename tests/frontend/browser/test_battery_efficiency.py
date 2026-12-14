@@ -691,3 +691,35 @@ def test_disabling_and_reenabling_a_direction_keeps_the_curve(
         {"power_w": 1000, "efficiency": 0.8},
         {"power_w": 2200, "efficiency": 0.9},
     ]
+
+
+def test_conversion_cutoff_ignores_an_unfinished_sample(app_page):
+    """Keep an unfinished row visible while interpolating the cutoff from valid points."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    limit = editor.get_by_label("Maximum discharge power (kW)", exact=True)
+    launch = editor.get_by_role("button", name="Edit conversion stages", exact=True)
+    launch.click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    dialog.get_by_role("tab", name="DC → AC").click()
+    panel = dialog.get_by_role("tabpanel", name="DC → AC")
+    _add_stage(panel, ("AC output (kW)", "Efficiency (%)"), 1, ("1", "80"))
+    _add_stage(panel, ("AC output (kW)", "Efficiency (%)"), 2, ("5", "90"))
+    panel.get_by_role("button", name="Add power point", exact=True).click()
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    limit.fill("5.5")
+    launch.click()
+    expect(panel.get_by_label("AC output (kW), row 3", exact=True)).to_have_value("")
+    expect(panel.get_by_label("AC output (kW), row 4", exact=True)).to_have_value("5.5")
+    panel.get_by_role("button", name="Remove row 3", exact=True).click()
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["installation"]
+    inverter_id = saved["batteries"][0]["inverter_id"]
+    converter = next(item for item in saved["inverters"] if item["inverter_id"] == inverter_id)
+    endpoint = converter["discharge_stages"][-1]
+    assert endpoint["power_w"] == 5500
+    assert endpoint["efficiency"] == pytest.approx(5.5 / ((5 / 0.9 + 6 / 0.96) / 2))
