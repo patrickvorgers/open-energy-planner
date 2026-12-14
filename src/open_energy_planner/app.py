@@ -1103,12 +1103,16 @@ def _prepare_live_appliances(snapshot, now, thermal, ev, demand, context):
     )
 
 
-def _set_ingress_peer(app, ingress_peer):
-    """Attach the optional ingress peer before enabling app routes."""
-    from .ingress import INGRESS_PEER
+def _register_ingress(app, ingress_peer, solve_capture):
+    """Attach the trusted peer and register the browser's administrator capture route."""
+    from .frontend.solver_capture import register as register_solver_capture
+    from .ingress import INGRESS_PEER, administrator
 
     if ingress_peer:
         app[INGRESS_PEER] = ingress_peer
+    register_solver_capture(
+        app, solve_capture, administrator=administrator, mark_command_free=mark_command_free
+    )
 
 
 def _register_local_pairing(app, *, directory, token, instance_id, discovery_options):
@@ -1244,19 +1248,23 @@ def _configuration_writer(live, contract_basis, price_refresh_requested):
     ).persist_then_install
 
 
-def _planning_service(source, repository, solver, solve_capture):
-    """Provide retained publication evidence to the default live solver."""
+def _planning_service(directory, source, repository, solver):
+    """Build the planning service and its shared one-shot capture store."""
     from .optimization.adapters.process.worker import ProcessSolver
     from .planning import PlanningService
+    from .runtime.diagnostics.solver_replay import LocalSolveCapture
+
+    solve_capture = LocalSolveCapture(directory)
 
     def published_plan():
         """Read the repository pointer after publication has committed."""
         return repository.state["plan"]
 
-    return PlanningService(
+    service = PlanningService(
         solver or ProcessSolver(solve_capture=solve_capture),
         published_plan=published_plan if solver is None and source == "home_assistant" else None,
     )
+    return service, solve_capture
 
 
 def _forecast_runtimes(repository, source, demand_scorer):
@@ -1415,12 +1423,7 @@ def create_app(
             live, reason, setup_catalogue.value
         )
 
-    from .frontend.solver_capture import register as register_solver_capture
-    from .ingress import administrator
-    from .runtime.diagnostics.solver_replay import LocalSolveCapture
-
-    solve_capture = LocalSolveCapture(directory)
-    service = _planning_service(source, repository, solver, solve_capture)
+    service, solve_capture = _planning_service(directory, source, repository, solver)
     planner = PlanningCoordinator(service, publish, explain=notification_center.explain)
     notification_center.register(
         "planning",
@@ -1453,10 +1456,7 @@ def create_app(
     app = _create_http_application(token, repository, lock, save_state)
     register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
-    _set_ingress_peer(app, ingress_peer)
-    register_solver_capture(
-        app, solve_capture, administrator=administrator, mark_command_free=mark_command_free
-    )
+    _register_ingress(app, ingress_peer, solve_capture)
 
     _register_archive_lifecycle(app, repository, lock, save_state)
 
