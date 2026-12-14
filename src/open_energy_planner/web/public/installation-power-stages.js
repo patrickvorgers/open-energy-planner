@@ -84,7 +84,9 @@ function stageButton(label) {
 
 /** Format the result in kW with enough precision to read small power points. */
 function formatPower(value) {
-    return Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:3}) : "—";
+    if (!Number.isFinite(value)) return "—";
+    const precision = value > 0 && value < 0.001 ? {maximumSignificantDigits:3} : {maximumFractionDigits:3};
+    return value.toLocaleString(undefined, precision);
 }
 
 /** Use the exact saved watt value while its kW projection is still unchanged. */
@@ -135,7 +137,7 @@ function stagesTable(labels) {
 /** Create the AC-power and efficiency inputs for a conversion point. */
 function conversionInputs(point, rated) {
     return [
-        stageKilowatts(point.power_w / 1000, 0.001, undefined, rated),
+        stageKilowatts(point.power_w / 1000, 0, undefined, rated),
         stagePercentage(stagePercent(point.efficiency), 50, 100),
     ];
 }
@@ -167,7 +169,7 @@ function within(value, minimum, maximum) {
 
 /** Enforce the rated AC bound and an increasing physical curve on both sides. */
 function conversionPointError(ac, percent, previous, {charging, limit}) {
-    if (!within(ac, 0.001, limit) || !within(percent, 50, 100)) {
+    if (!(ac > 0 && ac <= limit) || !within(percent, 50, 100)) {
         return "Use the displayed power and efficiency limits.";
     }
     const dc = charging ? ac * percent / 100 : ac * 100 / percent;
@@ -212,7 +214,8 @@ function curveWithinLimit(samples, limit, charging) {
     const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
     const dc = converterOutput(converter, limit, charging, {inverse:!charging});
     const originalEfficiency = samples.at(-1).efficiency;
-    const efficiency = dc > 0 ? (charging ? dc / limit : limit / dc) : originalEfficiency;
+    const ratio = charging ? dc / limit : limit / dc;
+    const efficiency = dc > 0 ? Math.min(1, Math.max(0.5, ratio)) : originalEfficiency;
     return [...samples.filter(point => point.power_w < limit), {power_w:limit, efficiency}];
 }
 

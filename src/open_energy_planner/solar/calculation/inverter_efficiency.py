@@ -32,7 +32,7 @@ def normalize_stages(values, rating_w, minimum_efficiency, *, require_full_ratin
         stage = InverterStage(**value) if isinstance(value, dict) else value
         if not isinstance(stage, InverterStage):
             raise TypeError("Invalid inverter efficiency stage")
-        require_number(stage.power_w, 1, rating_w)
+        require_number(stage.power_w, 0, rating_w)
         require_number(stage.efficiency, minimum_efficiency, 1)
         if stage.power_w <= previous:
             raise ValueError("Inverter stage power must increase")

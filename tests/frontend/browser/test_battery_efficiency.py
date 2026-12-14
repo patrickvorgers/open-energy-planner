@@ -79,6 +79,11 @@ def test_manual_battery_efficiencies_retained(app_page):
     _assert_saved_power_settings(editor)
     discharge.focus()
     expect(discharge).to_have_value("0.00015")
+    _lower_discharge_limit(page, url, editor, installation)
+
+
+def _lower_discharge_limit(page, url, editor, installation):
+    """Keep battery factors and the charge curve when shortening only discharge."""
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("1.8")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -600,3 +605,37 @@ def test_lowering_power_trims_conversion_draft(app_page, area, row, new_limit, l
     assert [point["power_w"] for point in curve] == [1000, int(float(new_limit) * 1000)]
     expected_dc = 1 / 0.8 + (float(new_limit) - 1) / 4 * (5 / 0.9 - 1 / 0.8)
     assert curve[1]["efficiency"] == pytest.approx(float(new_limit) / expected_dc)
+
+
+def test_conversion_editor_accepts_positive_subwatt_limits(app_page):
+    """Restore the fixed factors at 0.5 and 0.25 W without blocking reserve edits."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("0.0005")
+    editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("0.00025")
+    editor.get_by_role("button", name="Edit conversion stages", exact=True).click()
+    dialog = page.get_by_role("dialog", name="AC/DC conversion stages")
+    for direction, power_label, limit in (
+        ("AC → DC", "AC input (kW)", "0.0005"),
+        ("DC → AC", "AC output (kW)", "0.00025"),
+    ):
+        dialog.get_by_role("tab", name=direction).click()
+        panel = dialog.get_by_role("tabpanel", name=direction)
+        panel.get_by_role("button", name="Restore default", exact=True).click()
+        expect(panel.get_by_label(f"{power_label}, row 1", exact=True)).to_have_value(limit)
+        expect(panel.get_by_text(f"Configured maximum: {limit} kW.", exact=True)).to_be_visible()
+        expect(panel.locator("input:invalid")).to_have_count(0)
+    dialog.get_by_role("button", name="Done", exact=True).click()
+    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("12")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["installation"]
+    battery = saved["batteries"][0]
+    inverter = next(
+        item for item in saved["inverters"] if item["inverter_id"] == battery["inverter_id"]
+    )
+    assert battery["minimum_soc"] == 12
+    assert inverter["charge_stages"] == [{"power_w": 0.5, "efficiency": 0.96}]
+    assert inverter["discharge_stages"] == [{"power_w": 0.25, "efficiency": 0.96}]
