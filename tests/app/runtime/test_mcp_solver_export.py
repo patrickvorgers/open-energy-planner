@@ -26,6 +26,7 @@ from open_energy_planner.runtime.diagnostics.solver_replay import (
 )
 from open_energy_planner.storage.adapters.lifecycle.files import atomic_json
 from open_energy_planner.synthetic import capture
+from script.app import download_solver_capture
 from script.app.download_solver_capture import MCPClient, _download
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
 from tests.app.runtime.test_mcp import _ADMIN, _rpc, _settings
@@ -369,3 +370,71 @@ def test_refresh_does_not_promote_a_grant_with_unverified_admin_evidence(tmp_pat
             assert result["code"] == -32602
 
     asyncio.run(scenario())
+
+
+class InterruptedCaptureOutput:
+    """Use a real exclusively created file and fail during writing or closing."""
+
+    def __init__(self, file, failure_stage):
+        """Remember where to fail while allowing the real file to be closed."""
+        self.file = file
+        self.failure_stage = failure_stage
+
+    def __enter__(self):
+        """Expose the injected file wrapper."""
+        return self
+
+    def __exit__(self, *_exception):
+        """Flush and close before optionally reporting a close failure."""
+        self.file.close()
+        if self.failure_stage == "close":
+            raise OSError("simulated capture close failure")
+
+    def fileno(self):
+        """Provide the real descriptor identity for cleanup."""
+        return self.file.fileno()
+
+    def write(self, payload):
+        """Leave partial bytes before reporting the configured write failure."""
+        if self.failure_stage == "write":
+            self.file.write(payload[:4])
+            raise OSError("simulated capture write failure")
+        return self.file.write(payload)
+
+
+@pytest.mark.parametrize("failure_stage", ["write", "close"])
+def test_cli_retries_after_local_save_failure_without_overwriting(
+    tmp_path, monkeypatch, failure_stage
+):
+    """Retry at the same path after I/O errors and preserve an existing verified file."""
+    output = tmp_path / "capture.json"
+    payload = b"synthetic replay input"
+    url = "https://home.example.test/api/open_energy_planner/mcp"
+    monkeypatch.setattr(sys, "argv", ["download_solver_capture", url, "0" * 32, str(output)])
+    monkeypatch.setenv("OEP_MCP_ACCESS_TOKEN", "synthetic-access-token")
+    monkeypatch.setattr(
+        MCPClient,
+        "call",
+        lambda *_args, **_kwargs: {
+            "status": "available",
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        },
+    )
+    monkeypatch.setattr(download_solver_capture, "_download", lambda *_args: payload)
+
+    def failing_open(*arguments, **options):
+        """Keep exclusive creation real while injecting exactly one local failure."""
+        return InterruptedCaptureOutput(open(*arguments, **options), failure_stage)
+
+    with monkeypatch.context() as injection:
+        injection.setattr(download_solver_capture, "open", failing_open, raising=False)
+        with pytest.raises(SystemExit) as failure:
+            download_solver_capture.main()
+        assert failure.value.code == 2
+        assert not output.exists()
+    assert download_solver_capture.main() == 0
+    assert output.read_bytes() == payload
+    with pytest.raises(SystemExit) as rejected:
+        download_solver_capture.main()
+    assert rejected.value.code == 2
+    assert output.read_bytes() == payload

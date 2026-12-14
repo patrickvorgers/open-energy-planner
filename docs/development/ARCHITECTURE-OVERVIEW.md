@@ -211,7 +211,7 @@ flowchart TD
     SERVICE --> SOLVE["optimization/adapters/process/<br/>Solve in the isolated native HiGHS worker"]
     SERVICE -->|Slow EV search or eligible stop| BASE["Conservative base worker<br/>Keep charger demand and grid headroom"]
     BASE -->|Check independently| CHECK
-    SOLVE -.->|Explicit local opt-in| REPLAY["One failed input for local replay"]
+    SOLVE -.->|Explicit local opt-in| REPLAY["Inputs from one armed solve, successful or failed"]
     SOLVE --> CHECK["installation/validation.py<br/>Recompute balances, limits and financial results"]
     CHECK -->|Valid selected candidate| MAP["CommandMapper<br/>Build device commands and grid control mode"]
     MAP --> PUBLISH["PlanningCoordinator and app publication<br/>Check validity, archive and expose the plan"]

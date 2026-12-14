@@ -93,6 +93,29 @@ def _download(client, manifest, capture_id):
     return payload
 
 
+def _discard_partial(output, identity):
+    """Best-effort cleanup of only the file created by this invocation."""
+    try:
+        if identity is not None and os.path.samestat(identity, output.lstat()):
+            output.unlink()
+    except OSError:
+        pass
+
+
+def _save_capture(output, payload):
+    """Create a private file exclusively and remove it if writing or closing fails."""
+    identity = None
+    try:
+        with open(
+            output, "xb", opener=lambda filename, flags: os.open(filename, flags, 0o600)
+        ) as file:
+            identity = os.fstat(file.fileno())
+            file.write(payload)
+    except OSError:
+        _discard_partial(output, identity)
+        raise
+
+
 def main():
     """Write the verified file without overwriting an existing file."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -109,10 +132,7 @@ def main():
         if manifest.get("status") != "available":
             raise ValueError
         payload = _download(client, manifest, args.capture_id)
-        with os.fdopen(
-            os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb"
-        ) as file:
-            file.write(payload)
+        _save_capture(args.output, payload)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         parser.exit(
             2, "Could not download and verify the capture. Check sharing, OAuth and output.\n"
