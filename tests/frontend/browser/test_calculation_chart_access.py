@@ -76,6 +76,8 @@ def daily_history(app_page):
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "95")
+    expect(page.locator("#calculation-summary")).to_contain_text("Total calculation")
+    assert detail_reads == ["synthetic-calculation-095"]
     return page, evidence, detail_reads, daily_reads
 
 
@@ -126,6 +128,7 @@ def test_chart_keyboard_access_preserves_all_records_and_detail_identity(daily_h
     canvas = page.locator("#performance-chart")
     selection = page.locator("#performance-chart")
     expect(selection).to_have_attribute("aria-valuemax", "95")
+    expect(selection).to_have_attribute("aria-valuenow", "95")
     expect(canvas).to_have_role("slider")
     expect(page.get_by_role("heading", name="Calculations", exact=True)).to_have_count(0)
     expect(page.locator("#performance-list")).to_have_count(0)
@@ -142,7 +145,7 @@ def test_chart_keyboard_access_preserves_all_records_and_detail_identity(daily_h
     detail = page.locator("#calculation-detail")
     expect(detail).to_be_visible()
     expect(page.locator("#calculation-summary")).to_contain_text("Total")
-    assert detail_reads == ["synthetic-calculation-095"]
+    assert detail_reads == ["synthetic-calculation-095", "synthetic-calculation-095"]
     page.keyboard.press("Escape")
     expect(canvas).to_be_focused()
     expect(selection).to_have_attribute("aria-valuenow", "95")
@@ -204,7 +207,7 @@ def _assert_responsive_calculation_chart(page, canvas):
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
 def test_chart_access_waits_for_reads_and_recovers_without_stale_day_data(daily_history):
     """Pending, failed and superseded reads cannot open a calculation under another selected day."""
-    page, evidence, _, _ = daily_history
+    page, evidence, detail_reads, _ = daily_history
     pending = []
     received = 0
 
@@ -225,7 +228,8 @@ def test_chart_access_waits_for_reads_and_recovers_without_stale_day_data(daily_
     expect(page.locator("#performance-status")).to_contain_text("Loading")
     canvas.focus()
     canvas.press("Enter")
-    expect(page.locator("#calculation-detail")).not_to_be_visible()
+    expect(page.locator("#calculation-selection")).to_have_text("Selected calculation 23:45")
+    assert detail_reads == ["synthetic-calculation-095"]
     page.wait_for_function("count => window.calculationReadCount === count", arg=1)
     assert len(pending) == 1
     pending.pop().fulfill(status=503, body="private provider response")
@@ -241,6 +245,7 @@ def test_chart_access_waits_for_reads_and_recovers_without_stale_day_data(daily_
     old_day = (datetime.fromisoformat(evidence["day"]) - timedelta(days=2)).date().isoformat()
     empty_day = (datetime.fromisoformat(evidence["day"]) - timedelta(days=3)).date().isoformat()
     choose_day(page, old_day)
+    expect(page.locator("#calculation-detail")).to_be_hidden()
     page.wait_for_function("count => window.calculationReadCount === count", arg=3)
     choose_today(page)
     page.wait_for_function("count => window.calculationReadCount === count", arg=4)
@@ -349,8 +354,14 @@ def test_stacked_calculation_tooltip_combines_sections_and_rounds_seconds(
         if urlsplit(route.request.url).path.endswith("/v1/planning-performance"):
             route.fulfill(json={**evidence, "calculations": rows})
         else:
-            detail_reads.append(route.request.url.rsplit("/", 1)[-1])
-            route.fulfill(json=calculation)
+            identity = route.request.url.rsplit("/", 1)[-1]
+            detail_reads.append(identity)
+            selected = (
+                calculation
+                if identity == rows[4]["id"]
+                else {**original_detail, **rows[-1], "progress": []}
+            )
+            route.fulfill(json=selected)
 
     with browser.new_context(
         viewport=original_page.viewport_size,
@@ -364,6 +375,7 @@ def test_stacked_calculation_tooltip_combines_sections_and_rounds_seconds(
         page.get_by_label("Installation API token").fill(TOKEN)
         page.get_by_role("button", name="Connect", exact=True).click()
         expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "95")
+        expect(page.locator("#calculation-summary")).to_contain_text("Total calculation")
 
         def hover_segment(canvas, dataset_index, row_index):
             """Move the actual pointer into a rendered segment, then read the tooltip produced by Chart.js."""
@@ -413,12 +425,14 @@ def test_stacked_calculation_tooltip_combines_sections_and_rounds_seconds(
             "Plan available",
         ]
         hover_segment(canvas, 0, 4)
-        page.mouse.down()
-        page.mouse.up()
+        with page.expect_response("**/v1/planning-performance/synthetic-calculation-004"):
+            page.mouse.down()
+            page.mouse.up()
         detail = page.locator("#calculation-detail")
         expect(detail).to_be_visible()
+        expect(page.locator("#calculation-selection")).to_have_text("Selected calculation 01:00")
         expect(page.locator("#calculation-summary")).to_contain_text("Total")
-        assert detail_reads == ["synthetic-calculation-004"]
+        assert detail_reads == ["synthetic-calculation-095", "synthetic-calculation-004"]
         detail.get_by_text("Cost optimization", exact=True).click()
         page.wait_for_function(
             "() => Boolean(Chart.getChart(document.getElementById('improvement-chart')))"
@@ -441,8 +455,8 @@ def test_chart_modifier_shortcuts_do_not_select_or_open_calculations(daily_histo
             for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ']) {
                 const event = new KeyboardEvent('keydown', {key, [modifier]: true, bubbles: true, cancelable: true});
                 canvas.dispatchEvent(event);
-                const opened = !document.querySelector('#calculation-detail').hidden;
-                results.push({modifier, key, prevented: event.defaultPrevented, opened,
+                results.push({modifier, key, prevented: event.defaultPrevented,
+                    inspected: document.querySelector('#calculation-selection').textContent,
                     selected: document.querySelector('#performance-selected').textContent});
             }
         }
@@ -450,18 +464,21 @@ def test_chart_modifier_shortcuts_do_not_select_or_open_calculations(daily_histo
         }"""
     )
     assert all(
-        not event["prevented"] and not event["opened"] and event["selected"] == original
+        not event["prevented"]
+        and event["selected"] == original
+        and event["inspected"] == "Selected calculation 23:45"
         for event in observed
     ), observed
-    assert not detail_reads
-    canvas.press("ArrowRight")
+    assert detail_reads == ["synthetic-calculation-095"]
+    canvas.press("ArrowLeft")
     expect(page.locator("#performance-selected")).not_to_have_text(original)
-    canvas.press("Home")
+    canvas.press("End")
     expect(page.locator("#performance-selected")).to_have_text(original)
+    canvas.press("Home")
     canvas.press("Enter")
     expect(page.locator("#calculation-detail")).to_be_visible()
     expect(page.locator("#calculation-summary")).to_contain_text("Total")
-    assert detail_reads == ["synthetic-calculation-000"]
+    assert detail_reads == ["synthetic-calculation-095", "synthetic-calculation-000"]
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
