@@ -1,4 +1,4 @@
-"""Download one explicitly approved OEP solver capture from an HTTPS MCP client."""
+"""Download an exact OEP solver capture over administrator-enabled HTTPS MCP."""
 
 import argparse
 import hashlib

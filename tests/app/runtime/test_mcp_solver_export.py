@@ -9,6 +9,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
@@ -25,7 +26,7 @@ from open_energy_planner.runtime.diagnostics.solver_replay import (
 )
 from open_energy_planner.storage.adapters.lifecycle.files import atomic_json
 from open_energy_planner.synthetic import capture
-from script.app.download_solver_capture import _download
+from script.app.download_solver_capture import MCPClient, _download
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
 from tests.app.runtime.test_mcp import _ADMIN, _rpc, _settings
 from tests.app.runtime.test_mcp_oauth import (
@@ -75,18 +76,52 @@ async def _sharing(client, enabled):
         assert response.status == 200 and await response.json() == {"enabled": enabled}
 
 
-def _legacy_grant(directory, token):
+def _mark_latest_grant_legacy(directory):
     """Represent a retained OAuth grant created by the original admin-only app."""
     path = directory / "mcp-oauth.json"
     state = json.loads(path.read_text(encoding="utf-8"))
-    digest = hashlib.sha256(token.encode()).hexdigest()
-    grant = next(grant for grant in state["grants"].values() if grant["access"] == digest)
+    grant = next(reversed(state["grants"].values()))
     grant.pop("authorization")
     atomic_json(path, state, mode=0o600)
 
 
+async def _verify_disabled_access(client, owner, capture_id):
+    """Reject default-off requests and untrusted or non-administrator setting writes."""
+    async with client.get(SOLVER_SHARING_PATH, headers=_ADMIN_INGRESS) as response:
+        assert await response.json() == {"enabled": False}
+    async with client.put(
+        SOLVER_SHARING_PATH, headers=_ADMIN_INGRESS, json={"enabled": "true"}
+    ) as response:
+        assert response.status == 400
+    async with client.put(
+        SOLVER_SHARING_PATH, headers=_INGRESS, json={"enabled": True}
+    ) as response:
+        assert response.status == 403
+    spoofed = {key: value for key, value in _ADMIN_INGRESS.items() if key != "X-Ingress-Path"}
+    async with client.put(
+        SOLVER_SHARING_PATH, headers={**_ADMIN, **spoofed}, json={"enabled": True}
+    ) as response:
+        assert response.status == 403
+    before = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
+    assert before["code"] == -32602
+
+
+async def _verify_lan_scope(client, capture_id):
+    """Keep raw tools unavailable to the manual token."""
+    lan = (await _settings(client, "POST"))["token"]
+    _, catalogue = await _rpc(client, "tools/list", credential=lan)
+    assert _MANIFEST not in {tool["name"] for tool in catalogue["result"]["tools"]}
+    _, denied = await _rpc(
+        client,
+        "tools/call",
+        {"name": _MANIFEST, "arguments": {"capture_id": capture_id}},
+        credential=lan,
+    )
+    assert denied["error"]["code"] == -32602
+
+
 def _cli(module, *arguments, directory):
-    """Run the exact local admin or replay entry point with the checkout code."""
+    """Run the local replay entry point with the checkout code."""
     return subprocess.run(
         [sys.executable, "-m", module, *map(str, arguments)],
         cwd=directory,
@@ -141,34 +176,11 @@ def test_admin_enabled_export_replays_the_same_native_input(tmp_path):
             owner = await _oauth_token(client, admin=True)
             other = await _oauth_token(client)
             legacy = await _oauth_token(client)
-            _legacy_grant(directory, legacy)
-            lan = (await _settings(client, "POST"))["token"]
-            _, catalogue = await _rpc(client, "tools/list", credential=lan)
-            assert _MANIFEST not in {tool["name"] for tool in catalogue["result"]["tools"]}
-            _, denied_lan = await _rpc(
-                client,
-                "tools/call",
-                {"name": _MANIFEST, "arguments": {"capture_id": capture_id}},
-                credential=lan,
-            )
-            assert denied_lan["error"]["code"] == -32602
+            _mark_latest_grant_legacy(directory)
+            await _verify_lan_scope(client, capture_id)
             public = await _tools(client, owner)
             assert _MANIFEST not in {tool["name"] for tool in public["body"]["result"]["tools"]}
-            async with client.get(SOLVER_SHARING_PATH, headers=_ADMIN_INGRESS) as response:
-                assert await response.json() == {"enabled": False}
-            async with client.put(
-                SOLVER_SHARING_PATH, headers=_INGRESS, json={"enabled": True}
-            ) as response:
-                assert response.status == 403
-            spoofed = {
-                key: value for key, value in _ADMIN_INGRESS.items() if key != "X-Ingress-Path"
-            }
-            async with client.put(
-                SOLVER_SHARING_PATH, headers={**_ADMIN, **spoofed}, json={"enabled": True}
-            ) as response:
-                assert response.status == 403
-            before = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
-            assert before["code"] == -32602
+            await _verify_disabled_access(client, owner, capture_id)
             await _sharing(client, True)
             denied = await _export_call(client, other, _MANIFEST, capture_id=capture_id)
             assert denied["code"] == -32602
@@ -218,6 +230,28 @@ def test_admin_enabled_export_replays_the_same_native_input(tmp_path):
             assert (await _tools(client, owner))["status"] == 401
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://home.example.test/api/open_energy_planner/mcp",
+        "https://home.example.test/api/open_energy_planner/other",
+        "https://user@home.example.test/api/open_energy_planner/mcp",
+        "https://home.example.test/api/open_energy_planner/mcp?other=1",
+        "https://home.example.test/api/open_energy_planner/mcp#fragment",
+    ],
+)
+def test_downloader_refuses_alternate_or_non_https_destinations(url):
+    """Reject destinations that could misdirect the OAuth bearer."""
+    with pytest.raises(ValueError):
+        MCPClient(url, "synthetic-credential")
+
+
+def test_downloader_accepts_a_normal_https_mcp_resource():
+    """Allow the explicit HTTPS endpoint without initiating a connection."""
+    url = "https://home.example.test/api/open_energy_planner/mcp"
+    assert MCPClient(url, "synthetic-credential").url == url
 
 
 def test_replaced_capture_is_never_returned(tmp_path, monkeypatch):

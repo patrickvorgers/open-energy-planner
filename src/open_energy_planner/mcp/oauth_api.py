@@ -174,24 +174,29 @@ async def _solver_sharing(request, oauth):
     if not administrator(request):
         raise web.HTTPForbidden(headers=NO_STORE)
     try:
-        if request.method == "PUT":
-            body = await request.json() if request.content_type == "application/json" else None
-            if (
-                not isinstance(body, dict)
-                or set(body) != {"enabled"}
-                or type(body["enabled"]) is not bool
-            ):
-                raise ValueError
-            oauth.set_solver_sharing(body["enabled"])
-        return web.json_response({"enabled": oauth.solver_sharing()}, headers=NO_STORE)
-    except BootstrapDurabilityError:
-        return web.json_response(
-            {"enabled": body["enabled"], "durability_uncertain": True}, headers=NO_STORE
+        settings = (
+            await _save_solver_sharing(request, oauth)
+            if request.method == "PUT"
+            else {"enabled": oauth.solver_sharing()}
         )
+        return web.json_response(settings, headers=NO_STORE)
     except (ValueError, TypeError):
         raise web.HTTPBadRequest(headers=NO_STORE) from None
     except OSError:
         raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
+
+
+async def _save_solver_sharing(request, oauth):
+    """Apply only an exact boolean setting and return the storage result."""
+    body = await request.json() if request.content_type == "application/json" else None
+    if not isinstance(body, dict) or set(body) != {"enabled"} or type(body["enabled"]) is not bool:
+        raise ValueError
+    enabled = body["enabled"]
+    try:
+        oauth.set_solver_sharing(enabled)
+    except BootstrapDurabilityError:
+        return {"enabled": enabled, "durability_uncertain": True}
+    return {"enabled": enabled}
 
 
 def _authorize(oauth, origin, args, details):

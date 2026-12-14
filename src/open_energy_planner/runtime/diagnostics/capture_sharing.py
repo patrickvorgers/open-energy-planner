@@ -27,6 +27,16 @@ def _signature(metadata):
     )
 
 
+def _private_file(metadata):
+    """Demand expected ownership and private permissions on POSIX."""
+    return os.name != "posix" or (not metadata.st_mode & 0o077 and metadata.st_uid == os.geteuid())
+
+
+def _matches_capture(manifest, capture_id, sha256, index):
+    """Require the manifest checksum for every requested chunk."""
+    return manifest["capture_id"] == capture_id and (index is None or manifest["sha256"] == sha256)
+
+
 def _safe_build(value):
     """Expose the release identifiers without returning arbitrary captured fields."""
     result = {}
@@ -87,13 +97,11 @@ class SharedCapture:
     def _read(self, capture_id, sha256, index):
         """Match exact capture data and reject edits or replacement during a read."""
         with open_regular(self.path) as (stream, metadata):
-            if os.name == "posix" and (metadata.st_mode & 0o077 or metadata.st_uid != os.geteuid()):
+            if not _private_file(metadata):
                 raise PermissionError
             signature = _signature(metadata)
             manifest = self._current(stream, metadata, signature)
-            if manifest["capture_id"] != capture_id or (
-                index is not None and manifest["sha256"] != sha256
-            ):
+            if not _matches_capture(manifest, capture_id, sha256, index):
                 return {"status": "unavailable"}
             output = dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
             if _signature(os.fstat(stream.fileno())) != signature:
