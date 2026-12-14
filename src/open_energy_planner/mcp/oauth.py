@@ -520,21 +520,25 @@ def _eligible_legacy_grant(grant, clients, now):
     """Recognize the original admin-only grant format and its live refresh lineage."""
     if not isinstance(grant, dict) or grant.keys() != _LEGACY_GRANT_FIELDS:
         return False
-    client_id = grant.get("client_id")
-    client = clients.get(client_id) if isinstance(client_id, str) else None
-    if (
-        not isinstance(client, dict)
-        or _consent_instant({"at": client.get("registered_at")}, now) is None
-    ):
-        return False
-    origin = grant.get("origin")
-    if not origin or https_origin(origin) != origin or client.get("origin") != origin:
-        return False
     access_digest = grant["access"]
     return (
         isinstance(access_digest, str)
         and _GRANT_DIGEST.fullmatch(access_digest) is not None
         and _legacy_lifetime(grant, now)
+        and _legacy_client_matches(grant, clients, now)
+    )
+
+
+def _legacy_client_matches(grant, clients, now):
+    """Verify historical registration and resource identities independently of token lifetime."""
+    client_id = grant["client_id"]
+    client = clients.get(client_id) if isinstance(client_id, str) else None
+    origin = grant["origin"]
+    if not isinstance(client, dict) or not isinstance(origin, str):
+        return False
+    return (
+        https_origin(origin) == origin == client.get("origin")
+        and _consent_instant({"at": client.get("registered_at")}, now) is not None
     )
 
 
