@@ -814,6 +814,7 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
 
     async def scenario():
         started = asyncio.Event()
+        recovered = asyncio.Event()
         release = asyncio.Event()
 
         class HeldSolver(Solver):
@@ -827,6 +828,8 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
                 if self.attempts == 1:
                     started.set()
                     await release.wait()
+                elif self.attempts == 2:
+                    recovered.set()
                 return await super().solve(
                     problem, strategy=strategy, financial_tolerance=financial_tolerance
                 )
@@ -862,6 +865,8 @@ def test_measurement_recovery_rechecks_latest_input_after_busy_solver(
                 await asyncio.wait_for(live_instances[0].planner.wait(), 3)
                 assert solver.attempts == 1
                 await send(session, url, config, soc=25)
+            # Observe the new solve before any snapshot request can refresh the inputs.
+            await asyncio.wait_for(recovered.wait(), 3)
             restored = await wait_ready(session, url)
             battery = restored["plan"]["input_snapshot"]["problem"]["batteries"][0]["battery"]
             assert battery["initial_kwh"] == 0.25
