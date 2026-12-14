@@ -221,8 +221,21 @@ def test_every_ci_job_uses_fixed_github_hosted_capacity():
     workflows = sorted((*directory.glob("*.yaml"), *directory.glob("*.yml")))
     assert workflows
     for path in workflows:
-        labels = re.findall(r"^\s+runs-on:\s*(.+)$", path.read_text(), re.MULTILINE)
-        assert labels and all(label == "ubuntu-24.04" for label in labels), path
+        source = path.read_text()
+        labels = re.findall(r"^\s+runs-on:\s*(.+)$", source, re.MULTILINE)
+        if labels:
+            assert all(label == "ubuntu-24.04" for label in labels), path
+            continue
+        # A caller-only workflow delegates capacity to another workflow checked here.
+        jobs = source.split("\njobs:\n", 1)[-1]
+        job_names = re.findall(r"^  [\w-]+:\s*$", jobs, re.MULTILINE)
+        delegates = re.findall(r"^    uses: (.+)$", jobs, re.MULTILINE)
+        assert job_names and len(delegates) == len(job_names), path
+        assert all(
+            reference
+            in {f"./.github/workflows/{target.name}" for target in workflows if target != path}
+            for reference in delegates
+        ), path
 
 
 @pytest.mark.parametrize("extension", ["yaml", "yml"])

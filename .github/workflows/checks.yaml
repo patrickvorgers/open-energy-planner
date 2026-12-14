@@ -5,26 +5,29 @@ on:
   pull_request:
     types: [ready_for_review, converted_to_draft, labeled]
   workflow_dispatch:
+  workflow_call:
     inputs:
       release_tag:
-        description: 'Existing tag of a draft release. Run this workflow on the same tag. Leave empty for validation only.'
-        required: false
-        default: ''
+        description: 'Existing tag of the draft release selected by the Release workflow.'
+        required: true
         type: string
 
 permissions:
   contents: read
 
 concurrency:
+  # Validation-only runs on a tag must not cancel an active release.
   # Other label edits must not cancel a deliberately requested candidate run.
   group: >-
-    ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci: run'
+    ${{ inputs.release_tag != '' && format('oep-release-checks-{0}', github.ref)
+        || github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci: run'
         && format('ignored-label-{0}', github.run_id)
         || format('pr-ci-{0}', github.event.pull_request.number || github.ref) }}
   # A delayed ordinary Ready event must not cancel an active explicit candidate.
   cancel-in-progress: >-
-    ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' ||
-        github.event.pull_request.user.login == 'dependabot[bot]' }}
+    ${{ inputs.release_tag == '' &&
+        (github.event_name != 'pull_request' || github.event.action != 'ready_for_review' ||
+         github.event.pull_request.user.login == 'dependabot[bot]') }}
 
 jobs:
   candidate:
