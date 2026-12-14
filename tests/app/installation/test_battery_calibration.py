@@ -1269,7 +1269,10 @@ def test_rolling_calibration_selects_the_cheap_night_inside_the_window():
     assert 5 <= start_index <= 7
     assert inputs.intervals[start_index].start + timedelta(hours=3) <= unit.calibration_due_at
     assert result.plan.flows[4].batteries[0].charge_kwh == pytest.approx(2)
-    assert all(flow.batteries[0].charge_kwh == 0 for flow in result.plan.flows[:4])
+    # Light presolve can return floating-point noise around an idle interval.
+    assert [flow.batteries[0].charge_kwh for flow in result.plan.flows[:4]] == pytest.approx(
+        [0.0] * 4, abs=1e-12, rel=0
+    )
     with pytest.raises(ValueError, match="after the planning window"):
         validate(inputs, replace(result.plan, calibration_starts=(("battery", 9),)))
 

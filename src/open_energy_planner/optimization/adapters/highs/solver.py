@@ -33,6 +33,8 @@ from open_energy_planner.optimization.domain import (
 
 NATIVE_OPTIONS = {
     "threads": 1,
+    # Full HiGHS 1.16 presolve can misclassify feasible calibration phases.
+    "presolve_mode": 2,
     "random_seed": 0,
     "mip_rel_gap": 0,
     "mip_abs_gap": 0,

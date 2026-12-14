@@ -144,6 +144,11 @@ although `getRunTime()` reports cumulative runtime. Each new run receives only
 the remaining wall-clock budget. Adding previously spent time would extend the
 total. A multi-stage measured regression guards this distinction.
 
+OEP uses HiGHS 1.16 light presolve. Full presolve in 1.16.1 can leave
+otherwise feasible EV and calibration priorities unproved and change near-zero
+calibration or export-bonus results. The light mode retains generic model
+simplification and passes the existing physical and financial regressions.
+
 After proving the priorities, seed the financial run explicitly with that feasible
 column solution. Adding the final priority row otherwise invalidates automatic
 incumbent reuse. A short financial search can then retain known feasible recovery
