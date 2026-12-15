@@ -56,9 +56,10 @@ No deployment to HA is automatic.
      rerun its failed jobs. Its original artifacts remain tied to that run.
    - To stop publication before it completes, cancel the original Checks run.
      Cancelling the Release request does not cancel the independently scheduled run.
-   - A Release request dispatches only on its first attempt. If GitHub could
-     not confirm the dispatch, check **Actions > Checks** for an existing run
-     before starting a new Release request.
+   - A Release request dispatches only on its first attempt. If that attempt
+     was canceled before dispatch, start a new Release request. If dispatch ran
+     or its outcome is uncertain, check **Actions > Checks** for the original
+     run before retrying.
 4. The publisher attaches or verifies every original asset while the release is
    still a draft. For stable releases, it then publishes and verifies the app
    channel. Only afterward does it make the GitHub release public, allowing

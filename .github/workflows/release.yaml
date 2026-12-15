@@ -23,7 +23,8 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
-            echo 'This Release request can dispatch only on its first attempt. Find the original Checks run before requesting a new release run.' >&2
+            echo 'If the first attempt was canceled before dispatch, start a new Release request.' >&2
+            echo 'If dispatch ran or its outcome is uncertain, check Actions for the original Checks run before retrying.' >&2
             exit 1
           fi
           if [[ "$GITHUB_REF_TYPE" != tag ]]; then
