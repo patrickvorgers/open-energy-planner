@@ -200,55 +200,72 @@ class ConsumerForecasts:
         if configuration is None or self.issue or not self.catalogue_known:
             return None
         available = {item["entity_id"] for item in self.options}
+        configuration_version = digest([configuration.version, self.version])
         for item in self.selected:
-            entity = item["entity_id"]
-            if entity not in available or now < self.retry_after.get(entity, now):
-                continue
-            if self.released_history.get(entity) == now.astimezone(UTC).date():
-                continue
-            pending = self.history_import.request(
-                entity, digest([configuration.version, self.version]), now
-            )
+            pending = self._selected_request(item, available, configuration_version, now)
             if pending is not None:
                 return pending
         return None
+
+    def _selected_request(self, item, available, configuration_version, now):
+        """Request the next unfinished transfer for one selected meter, if it is eligible."""
+        entity = item["entity_id"]
+        if entity not in available or now < self.retry_after.get(entity, now):
+            return None
+        if self.released_history.get(entity) == now.astimezone(UTC).date():
+            return None
+        return self.history_import.request(entity, configuration_version, now)
 
     def receive(self, pending, report=None, error=None, *, now):
         """Install complete meter cohorts and retain accepted history during temporary failures."""
         entity = pending["entity_id"]
         if error:
-            from open_energy_planner.demand.runtime import HISTORY_RETRY_MINUTES
-
-            if error == "unsupported_statistics":
-                self.history_import.set_projection_blocked(entity)
-            if entity in self.history_import.projection_blocked and entity not in self.histories:
-                self.result = None
-            self.failures[entity] = error
-            self.retry_after[entity] = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
+            self._record_transfer_error(entity, error, now)
         else:
-            complete = False
-            with self.history_import.transaction():
-                history = self.history_import.receive(pending, report, now)
-                complete = (
-                    history is not None or self.history_import.binding_documents is not None
-                ) and self.history_import.request(
-                    entity, pending["configuration_version"], now
-                ) is None
-                if complete:
-                    self._publish_history_cohort(entity, history)
+            self._receive_report(entity, pending, report, now)
+
+    def _record_transfer_error(self, entity, error, now):
+        """Retain a failed transfer and its bounded retry backoff."""
+        from open_energy_planner.demand.runtime import HISTORY_RETRY_MINUTES
+
+        if error == "unsupported_statistics":
+            self.history_import.set_projection_blocked(entity)
+        if entity in self.history_import.projection_blocked and entity not in self.histories:
+            self.result = None
+        self.failures[entity] = error
+        self.retry_after[entity] = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
+
+    def _receive_report(self, entity, pending, report, now):
+        """Apply one validated report and install its cohort when the import completes."""
+        complete = False
+        with self.history_import.transaction():
+            history = self.history_import.receive(pending, report, now)
+            complete = self._transfer_complete(entity, pending, history, now)
             if complete:
-                self.released_history.pop(entity, None)
-                if history is not None:
-                    self.histories[entity] = history
-                    self.accepted_versions[entity] = self.history_import.checkpoint((entity,))[
-                        entity
-                    ]
-                else:
-                    self.histories.pop(entity, None)
-                    self.accepted_versions.pop(entity, None)
-                    self.result = None
-            self.failures.pop(entity, None)
-            self.retry_after.pop(entity, None)
+                self._publish_history_cohort(entity, history)
+        if complete:
+            self._install_cohort(entity, history)
+        self.failures.pop(entity, None)
+        self.retry_after.pop(entity, None)
+
+    def _transfer_complete(self, entity, pending, history, now):
+        """Check that usable evidence arrived and no follow-up transfer is pending."""
+        usable = history is not None or self.history_import.binding_documents is not None
+        return (
+            usable
+            and self.history_import.request(entity, pending["configuration_version"], now) is None
+        )
+
+    def _install_cohort(self, entity, history):
+        """Retain the accepted cohort or forget a series removed from Recorder."""
+        self.released_history.pop(entity, None)
+        if history is not None:
+            self.histories[entity] = history
+            self.accepted_versions[entity] = self.history_import.checkpoint((entity,))[entity]
+        else:
+            self.histories.pop(entity, None)
+            self.accepted_versions.pop(entity, None)
+            self.result = None
 
     def _publish_history_cohort(self, entity, history):
         """Retain a usable cohort or forget a series removed from Recorder."""
@@ -470,6 +487,20 @@ class ReplayCohorts:
     evidence: Mapping[str, tuple] | None = None
 
 
+@dataclass(frozen=True)
+class _ComponentBuild:
+    """Shared inputs for separating ready consumers and forecasting the residual."""
+
+    configuration: DemandConfiguration
+    household_histories: Sequence[EnergyHistory]
+    issue: ForecastIssue
+    histories: tuple
+    versions: Mapping[str, str]
+    released: frozenset[str]
+    controlled_days: Mapping[str, Collection[str]]
+    control_history_unavailable: bool
+
+
 def build_components(
     configuration: DemandConfiguration,
     household_histories: Sequence[EnergyHistory],
@@ -498,85 +529,24 @@ def build_components(
         return None, None
     if admission_issue := _component_admission_issue(configuration, selected, options):
         return None, {"status": admission_issue, "devices": []}
-
     replay = ReplayCohorts() if replay is None else replay
     controlled_days = controlled_days or {}
-    control_history_unavailable = any("*" in days for days in controlled_days.values())
-
-    def forecast_selected(single, samples, item):
-        """Apply the selected meter's replay and control-history policy."""
-        weather_sensitive = item["weather_sensitive"]
-        component_replay = (
-            replay if weather_sensitive else replace(replay, windows=replay.calendar_windows)
-        )
-        return component(
-            single,
-            samples,
-            replace(
-                issue,
-                recorder_version=versions.get(item["entity_id"]),
-                reuse_accepted=item["entity_id"] in released,
-            ),
-            ComponentPolicy(
-                weather_sensitive=weather_sensitive,
-                learner=item["entity_id"],
-                excluded_dates=("*",)
-                if control_history_unavailable
-                else controlled_days.get(item["entity_id"], ()),
-            ),
-            replay_cohorts=component_replay,
-            retained_only=needs_retained_fit(
-                single.entities, histories, issue.blocked_retained_sources
-            ),
-        )
-
-    reconstruct = DemandReconstructor().reconstruct
-    records, forecasts = _separate_ready_consumers(
-        configuration.timezone,
-        selected,
-        partial(reconstruct, histories=histories, before=issue.now),
-        forecast_selected,
-    )
-    separated = [item["entity_id"] for item in records]
-    configuration = replace(
+    scope = _ComponentBuild(
         configuration,
-        exclusions=tuple(
-            ExcludedLoad(digest(entity)[:CONSUMER_ID_HEX_LENGTH], entity) for entity in separated
-        ),
+        household_histories,
+        issue,
+        histories,
+        versions,
+        released,
+        controlled_days,
+        any("*" in days for days in controlled_days.values()),
     )
+    records, forecasts, separated = _separate_components(scope, selected, replay)
+    configuration = _excluded_configuration(configuration, separated)
     try:
-        residual = reconstruct(configuration, (*household_histories, *histories), before=issue.now)
-        residual_configuration = replace(configuration, exclusions=())
-        _, remaining, residual_selection, baseline_forecast = component(
-            residual_configuration,
-            residual,
-            replace(
-                issue,
-                recorder_version=digest(
-                    [
-                        issue.recorder_version,
-                        sorted((entity, versions.get(entity)) for entity in separated),
-                    ]
-                )
-                if issue.recorder_version is not None
-                else None,
-                reuse_accepted=issue.reuse_accepted or bool(released.intersection(separated)),
-            ),
-            ComponentPolicy(
-                weather_sensitive=True,
-                boundary=configuration.version,
-                learner="residual",
-                excluded_dates=("*",)
-                if control_history_unavailable
-                else _residual_controlled_dates(controlled_days, separated),
-            ),
-            retained_only=needs_retained_fit(
-                configuration.entities,
-                (*household_histories, *histories),
-                issue.blocked_retained_sources,
-            ),
+        remaining, residual_selection, baseline = _residual_baseline(
+            scope, configuration, separated
         )
-        baseline = forecast_document(baseline_forecast)
     except ValueError:
         return None, _unavailable_composition(records)
     return _combine_ready_consumers(
@@ -591,6 +561,95 @@ def build_components(
         },
         has_unavailable_components=len(records) != len(selected),
     )
+
+
+def _excluded_configuration(configuration, separated):
+    """Bind ready consumer entities to their excluded-load identities for the residual."""
+    return replace(
+        configuration,
+        exclusions=tuple(
+            ExcludedLoad(digest(entity)[:CONSUMER_ID_HEX_LENGTH], entity) for entity in separated
+        ),
+    )
+
+
+def _separate_components(scope, selected, replay):
+    """Forecast ready consumers and return their records, forecasts and entities."""
+    issue = scope.issue
+
+    def forecast_selected(single, samples, item):
+        """Apply the selected meter's replay and control-history policy."""
+        weather_sensitive = item["weather_sensitive"]
+        component_replay = (
+            replay if weather_sensitive else replace(replay, windows=replay.calendar_windows)
+        )
+        return component(
+            single,
+            samples,
+            replace(
+                issue,
+                recorder_version=scope.versions.get(item["entity_id"]),
+                reuse_accepted=item["entity_id"] in scope.released,
+            ),
+            ComponentPolicy(
+                weather_sensitive=weather_sensitive,
+                learner=item["entity_id"],
+                excluded_dates=("*",)
+                if scope.control_history_unavailable
+                else scope.controlled_days.get(item["entity_id"], ()),
+            ),
+            replay_cohorts=component_replay,
+            retained_only=needs_retained_fit(
+                single.entities, scope.histories, issue.blocked_retained_sources
+            ),
+        )
+
+    reconstruct = DemandReconstructor().reconstruct
+    records, forecasts = _separate_ready_consumers(
+        scope.configuration.timezone,
+        selected,
+        partial(reconstruct, histories=scope.histories, before=issue.now),
+        forecast_selected,
+    )
+    return records, forecasts, [item["entity_id"] for item in records]
+
+
+def _residual_baseline(scope, configuration, separated):
+    """Reconstruct the residual household with ready consumers excluded and fit its baseline."""
+    issue = scope.issue
+    residual = DemandReconstructor().reconstruct(
+        configuration, (*scope.household_histories, *scope.histories), before=issue.now
+    )
+    _, remaining, residual_selection, baseline_forecast = component(
+        replace(configuration, exclusions=()),
+        residual,
+        replace(
+            issue,
+            recorder_version=digest(
+                [
+                    issue.recorder_version,
+                    sorted((entity, scope.versions.get(entity)) for entity in separated),
+                ]
+            )
+            if issue.recorder_version is not None
+            else None,
+            reuse_accepted=issue.reuse_accepted or bool(scope.released.intersection(separated)),
+        ),
+        ComponentPolicy(
+            weather_sensitive=True,
+            boundary=configuration.version,
+            learner="residual",
+            excluded_dates=("*",)
+            if scope.control_history_unavailable
+            else _residual_controlled_dates(scope.controlled_days, separated),
+        ),
+        retained_only=needs_retained_fit(
+            configuration.entities,
+            (*scope.household_histories, *scope.histories),
+            issue.blocked_retained_sources,
+        ),
+    )
+    return remaining, residual_selection, forecast_document(baseline_forecast)
 
 
 def _component_admission_issue(configuration, selected, options):
@@ -805,6 +864,18 @@ def _needs_component_replay(jobs, documents, windows, models):
     return jobs is not None and documents is not None and bool(windows) and len(models) > 1
 
 
+@dataclass(frozen=True)
+class _ComponentRequest:
+    """Inputs shared by the component model selection steps."""
+
+    configuration: DemandConfiguration
+    samples: Sequence[DemandHour]
+    issue: ForecastIssue
+    policy: ComponentPolicy
+    replay_cohorts: ReplayCohorts | None = None
+    retained_only: bool = False
+
+
 def component(
     configuration: DemandConfiguration,
     samples: Sequence[DemandHour],
@@ -837,15 +908,25 @@ def component(
         freezes original predictions after midnight. Controlled local dates cannot
         provide promotion evidence. Unreadable comparison evidence keeps the baseline.
     """
-    from open_energy_planner.forecast_selection import device_history as replay
-    from open_energy_planner.forecast_selection.accuracy import DailyComparison, choose_daily
-
     if not retained_only and not component_history_ready(configuration, samples):
         raise ValueError("At least seven complete days covering every hour are required")
+    request = _ComponentRequest(
+        configuration, samples, issue, policy, replay_cohorts, retained_only
+    )
+    fitted = _fitted_component_models(request)
+    models, forecasts = _component_predictions(request, fitted)
+    selection, family = _component_daily_selection(request, models, forecasts)
+    _queue_component_replay(request, models, family, selection)
+    return _component_selection_result(models, forecasts, selection)
+
+
+def _fitted_component_models(request):
+    """Fit the applicable demand models and require at least one compatible model."""
+    issue, policy = request.issue, request.policy
     fitted = daily_models(
         issue.documents,
-        configuration,
-        samples,
+        request.configuration,
+        request.samples,
         issue.now,
         temperatures=issue.temperatures,
         weather_sensitive=policy.weather_sensitive,
@@ -854,52 +935,85 @@ def component(
         learner=policy.learner,
         recorder_version=issue.recorder_version,
         reuse_accepted=issue.reuse_accepted,
-        retained_only=retained_only,
+        retained_only=request.retained_only,
         on_complete=issue.completed,
     )
     if not fitted:
         raise ValueError("No compatible retained demand model is available")
+    return fitted
+
+
+def _component_predictions(request, fitted):
+    """Prepare the forecast inputs and predict every fitted candidate model."""
+    issue, policy = request.issue, request.policy
     weather = issue.temperatures if policy.weather_sensitive else ()
     predict_model = prepare_prediction(
-        configuration, samples, issue.now, grid=issue.grid, weather_version=issue.weather_version
+        request.configuration,
+        request.samples,
+        issue.now,
+        grid=issue.grid,
+        weather_version=issue.weather_version,
     )
+    replay_cohorts = request.replay_cohorts
     replay_windows = replay_cohorts.windows if replay_cohorts is not None else None
     models, forecasts = _predict_component_candidates(
-        predict_model, fitted, weather, _recent_component_kwh(samples, issue.now, replay_windows)
+        predict_model,
+        fitted,
+        weather,
+        _recent_component_kwh(request.samples, issue.now, replay_windows),
     )
+    return models, forecasts
+
+
+def _component_daily_selection(request, models, forecasts):
+    """Choose the daily comparison candidate and collect current replay baselines."""
+    from open_energy_planner.forecast_selection import device_history as replay
+    from open_energy_planner.forecast_selection.accuracy import DailyComparison, choose_daily
+
+    issue, policy = request.issue, request.policy
+    replay_cohorts = request.replay_cohorts
     replays = None
+    family = None
     if replay_cohorts is not None:
-        family = replay.replay_family(configuration, models)
+        family = replay.replay_family(request.configuration, models)
         replays = replay.current_replays(replay_cohorts.evidence, family, replay_cohorts.windows)
     selection = choose_daily(
         issue.documents,
         DailyComparison(
-            _component_selection_identity(configuration, policy.boundary, models),
-            configuration.timezone,
+            _component_selection_identity(request.configuration, policy.boundary, models),
+            request.configuration.timezone,
             {name: forecast_document(forecast) for name, forecast in forecasts.items()},
-            {sample.start: sample.residual_kwh for sample in samples},
+            {sample.start: sample.residual_kwh for sample in request.samples},
             issue.now,
             excluded_dates=policy.excluded_dates,
             replays=replays,
         ),
     )
+    return selection, family
+
+
+def _queue_component_replay(request, models, family, selection):
+    """Queue a daily replay comparison when retained evidence can score every candidate."""
+    from open_energy_planner.forecast_selection import device_history as replay
+
+    issue, policy, replay_cohorts = request.issue, request.policy, request.replay_cohorts
     if (
-        not retained_only
-        and replay_cohorts is not None
-        and _needs_component_replay(
+        request.retained_only
+        or replay_cohorts is None
+        or not _needs_component_replay(
             replay_cohorts.jobs, issue.documents, replay_cohorts.windows, models
         )
     ):
-        replay_inputs = replay.DeviceReplayInputs(
-            configuration,
-            samples,
-            weather,
-            replay_cohorts.windows,
-            models,
-            _replay_exclusions(policy.excluded_dates, selection["windows"]),
-            issue.now,
-        )
-        replay_cohorts.jobs.append(
-            (family, policy.learner, partial(replay.evaluate, issue.documents, replay_inputs))
-        )
-    return _component_selection_result(models, forecasts, selection)
+        return
+    replay_inputs = replay.DeviceReplayInputs(
+        request.configuration,
+        request.samples,
+        issue.temperatures if policy.weather_sensitive else (),
+        replay_cohorts.windows,
+        models,
+        _replay_exclusions(policy.excluded_dates, selection["windows"]),
+        issue.now,
+    )
+    replay_cohorts.jobs.append(
+        (family, policy.learner, partial(replay.evaluate, issue.documents, replay_inputs))
+    )
