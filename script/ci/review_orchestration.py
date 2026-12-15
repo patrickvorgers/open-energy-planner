@@ -69,9 +69,15 @@ PROVIDER_BOT_LOGINS = (
     "kody-ai[bot]",
     "chatgpt-codex-connector[bot]",
 )
-CODERABBIT_QUOTA_HEADER = (
-    "<!-- coderabbit-ai-generated:v1 -->\n\n"
-    "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+CODERABBIT_REPLY_MARKER = "<!-- This is an auto-generated reply by CodeRabbit -->"
+CODERABBIT_QUOTA_HEADER = f"<!-- coderabbit-ai-generated:v1 -->\n\n{CODERABBIT_REPLY_MARKER}\n"
+CODERABBIT_RATE_LIMIT_PHRASES = (
+    "Review limit reached",
+    "You've used all free OSS reviews for now",
+)
+CODERABBIT_RATE_LIMIT_RETRY = (
+    r"(?:Next included review available in|available in|Please wait)\s+"
+    r"([1-9][0-9]{0,4})\s+(seconds?|minutes?|hours?)"
 )
 CODERABBIT_QUOTA_SUBJECT = r"CodeRabbit review (?:quota|(?:rate )?limit)"
 CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
@@ -423,6 +429,8 @@ def _quota_plan_prefix(prefix):
 def quota_reply(body, created):
     """Read the provider's final quota line outside the optional learning content."""
     body = body.replace("\r\n", "\n")
+    if _is_coderabbit_rate_limit(body):
+        return _rate_limit_reply(body, created)
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
     if message == body:
         if (
@@ -446,6 +454,17 @@ def quota_reply(body, created):
     ):
         return "unknown", None
     return _legacy_quota_reply(body, created)
+
+
+def _is_coderabbit_rate_limit(body):
+    """Recognize quota exhaustion from either observed CodeRabbit phrase."""
+    return any(phrase in body for phrase in CODERABBIT_RATE_LIMIT_PHRASES)
+
+
+def _rate_limit_reply(body, created):
+    """Treat either observed CodeRabbit rate-limit phrase as confirmed quota exhaustion."""
+    wait = re.search(CODERABBIT_RATE_LIMIT_RETRY, body)
+    return "limited", _quota_retry_time(wait, created) if wait else None
 
 
 def _legacy_quota_reply(body, created):
@@ -709,6 +728,11 @@ def command_marker(state):
     return f"<!-- oep-review-command:{state['request']}:{state['sequence']} -->"
 
 
+def _is_coderabbit_availability_comment(body):
+    """Recognize the authenticated reply marker and either rate-limit phrase."""
+    return CODERABBIT_REPLY_MARKER in body or _is_coderabbit_rate_limit(body)
+
+
 def _recognized_availability_reply(state, comments, reply):
     """Match one attributable reply to the immediately preceding CodeRabbit command."""
     if state["phase"] not in {"quota", "coderabbit"} or not is_bot(reply, "coderabbitai[bot]"):
@@ -718,7 +742,7 @@ def _recognized_availability_reply(state, comments, reply):
     created = instant(reply["created_at"])
     if created < instant(state["sent"]):
         raise VerificationError("Validated CodeRabbit availability reply changed")
-    if "<!-- This is an auto-generated reply by CodeRabbit -->" not in reply["body"]:
+    if not _is_coderabbit_availability_comment(reply["body"]):
         raise VerificationError("Validated CodeRabbit availability reply changed")
     return quota_reply(reply["body"], created)[0]
 
@@ -1169,10 +1193,7 @@ def _coderabbit_availability_reply(fresh):
     """Select at most one recognized availability reply from the current request."""
     replies = []
     for row in fresh:
-        if (
-            is_bot(row, "coderabbitai[bot]")
-            and "<!-- This is an auto-generated reply by CodeRabbit -->" in row["body"]
-        ):
+        if is_bot(row, "coderabbitai[bot]") and _is_coderabbit_availability_comment(row["body"]):
             availability, resume = quota_reply(row["body"], instant(row["created_at"]))
             if availability != "unrelated":
                 replies.append((row, availability, resume))
