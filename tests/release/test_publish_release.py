@@ -407,9 +407,7 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     assert "format('pr-ci-{0}', github.event.pull_request.number || github.ref)" in workflow
     assert "release_revision:" in dispatch and "release_request_id:" in dispatch
     assert "OEP_RELEASE_REVISION: ${{ inputs.release_revision }}" in workflow
-    assert (
-        "python -m unittest discover -s tests/release -p test_release_workflow_steps.py" in workflow
-    )
+    assert "python -m unittest discover -s script/ci/host_tests" in workflow
     assert "uses: ./.github/workflows/checks.yaml" not in launcher
     assert "\n  workflow_call:" not in triggers
     assert "\n  release:" not in triggers

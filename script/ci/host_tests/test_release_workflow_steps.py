@@ -10,7 +10,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 TAG = "v0.3.2"
 REPOSITORY = "example/private-repository"
 RAW_FAILURE = "raw-private-diagnostic"
@@ -46,10 +46,6 @@ def workflow_step(workflow, name):
     return textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
 
 
-@unittest.skipUnless(
-    sys.platform == "linux" and all(shutil.which(tool) for tool in ("bash", "git", "jq")),
-    "Executed on the Linux Checks runner with Bash, Git and jq",
-)
 class ReleaseWorkflowStepsTest(unittest.TestCase):
     """Run the same shell commands as the release workflows without network access."""
 

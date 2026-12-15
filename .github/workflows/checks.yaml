@@ -134,7 +134,7 @@ jobs:
               exit 1
             fi
           done
-          python -m unittest discover -s tests/release -p test_release_workflow_steps.py -v
+          python -m unittest discover -s script/ci/host_tests -v
       - name: Capture the checked-out source tree
         id: source
         run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
