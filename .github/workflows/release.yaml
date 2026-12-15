@@ -42,4 +42,4 @@ jobs:
             exit 1
           fi
           printf 'Checks run ID: %s\n\n' "$run_id" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' 'Checks accepted the release request. Use gh run view <run-id> --web to open the exact run for publication status, cancellation or recovery.' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Checks accepted the release request. Open the exact run with `gh run view %s --web` for publication status, cancellation or recovery.\n' "$run_id" >> "$GITHUB_STEP_SUMMARY"
