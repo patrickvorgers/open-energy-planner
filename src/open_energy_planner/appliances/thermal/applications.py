@@ -1,6 +1,7 @@
 """Validate thermal applications and derive one forecast membership per physical Energy meter."""
 
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from itertools import pairwise
@@ -317,17 +318,28 @@ def _ordered_mode_reports(samples):
     return reports
 
 
-def attribute_history(history, samples, linked_ids, start, validity, *, limit_to_retained=False):
+@dataclass(frozen=True)
+class AttributionRequest:
+    """History, reports and validity window used to attribute one meter's metered hours."""
+
+    history: object
+    samples: object
+    linked_ids: object
+    start: datetime
+    validity: timedelta
+    limit_to_retained: bool = False
+
+
+def attribute_history(request):
     """Allocate a complete metered hour only when fresh reports agree throughout it."""
-    reports = _ordered_mode_reports(samples)
+    reports = _ordered_mode_reports(request.samples)
     times = [reported for reported, _application in reports]
-    totals = {identity: 0.0 for identity in linked_ids}
+    totals = {identity: 0.0 for identity in request.linked_ids}
     unknown = 0.0
-    retained_from = _retained_window_start(start, times, limit_to_retained)
-    if retained_from is not None:
-        start = retained_from
-    for beginning, usage in _metered_application_hours(history.hours, start):
-        assigned = _complete_hour_mode((reports, times), totals, beginning, validity)
+    retained_from = _retained_window_start(request.start, times, request.limit_to_retained)
+    start = retained_from if retained_from is not None else request.start
+    for beginning, usage in _metered_application_hours(request.history.hours, start):
+        assigned = _complete_hour_mode((reports, times), totals, beginning, request.validity)
         if assigned is None:
             unknown += usage
         else:

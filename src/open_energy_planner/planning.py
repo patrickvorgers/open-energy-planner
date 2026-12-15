@@ -586,6 +586,20 @@ class PublicationSuperseded(Exception):
         self.block_text = block_text
 
 
+def _interval_energy_change(flow, before, batteries, interval, current, until):
+    """Project one interval's flow onto its remaining valid fraction and tracked batteries."""
+    start, end = interval.start, interval.start + timedelta(hours=interval.duration_h)
+    remaining_start, remaining_end = max(start, current.measured_at), min(end, until)
+    fraction = (
+        max(0, (remaining_end - remaining_start).total_seconds()) / (end - start).total_seconds()
+    )
+    ends = {
+        battery_item["device_id"]: battery_item["end_kwh"] for battery_item in flow["batteries"]
+    }
+    changed = {key: (ends[key] - before[key]) * fraction for key in batteries}
+    return fraction, remaining_start, remaining_end, ends, changed
+
+
 def battery_dispatch_available(document, original, current):
     """Check remaining valid dispatch against measured storage, without treating forecast drift as a fault.
 
@@ -608,18 +622,11 @@ def battery_dispatch_available(document, original, current):
     steps = iter(_command_windows(document)) if limited else iter(())
     command = next(steps, None)
     for interval, flow in zip(original.problem.intervals, document["expected_flows"], strict=True):
-        start, end = interval.start, interval.start + timedelta(hours=interval.duration_h)
-        if start >= until:
+        if interval.start >= until:
             break
-        remaining_start, remaining_end = max(start, current.measured_at), min(end, until)
-        fraction = (
-            max(0, (remaining_end - remaining_start).total_seconds())
-            / (end - start).total_seconds()
+        fraction, remaining_start, remaining_end, ends, changed = _interval_energy_change(
+            flow, before, batteries, interval, current, until
         )
-        ends = {
-            battery_item["device_id"]: battery_item["end_kwh"] for battery_item in flow["batteries"]
-        }
-        changed = {key: (ends[key] - before[key]) * fraction for key in batteries}
         if not _project_battery_energy(energy, batteries, changed):
             return False
         if limited and fraction > 0:

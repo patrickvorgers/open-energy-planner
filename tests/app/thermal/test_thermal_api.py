@@ -9,7 +9,10 @@ import pytest
 from aiohttp import ClientSession, Fingerprint
 
 from open_energy_planner.app import create_app
-from open_energy_planner.appliances.thermal.applications import attribute_history
+from open_energy_planner.appliances.thermal.applications import (
+    AttributionRequest,
+    attribute_history,
+)
 from open_energy_planner.discovery import certificate, connection_app
 from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
 from open_energy_planner.pairing import PAIRING_KEY
@@ -397,7 +400,9 @@ def test_shared_source_attribution_uses_only_complete_agreeing_mode_reports():
         for minute in range(0, 60, 4)
     ]
     reports.append({"observed_at": (start + 2 * hour).isoformat(), "application_id": "room"})
-    result = attribute_history(history, reports, {"room", "water"}, start, timedelta(minutes=5))
+    result = attribute_history(
+        AttributionRequest(history, reports, {"room", "water"}, start, timedelta(minutes=5))
+    )
     assert result == {"applications_kwh": {"room": 0, "water": 2}, "unknown_kwh": 7}
 
 
