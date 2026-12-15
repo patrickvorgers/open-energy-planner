@@ -142,6 +142,21 @@ def _add_cash_breakdown(totals):
     totals["breakdown"] = breakdown
 
 
+def _prepare_frame_batch(stamped, retained, context):
+    """Compare retained evidence and stage only unrecorded immutable interval rows."""
+    inserts = []
+    for start, frame in stamped:
+        document = canonical({"frame": frame.record(), "context": context})
+        previous = retained.get(start)
+        if previous is None:
+            payload = encode_payload(document)
+            inserts.append({"start": start, "end": stamp(frame.end), "payload": payload})
+            retained[start] = payload
+        elif decode_payload(previous) != document:
+            raise ValueError("Settlement evidence is immutable")
+    return inserts
+
+
 class SettlementStore:
     """Borrow the active engine and its writer guard. Never hide a storage failure.
 
@@ -358,18 +373,7 @@ class SettlementStore:
                     retained = {start: payload for start, payload, _ in rows if start is not None}
                 else:
                     retained = dict(connection.execute(stored).all())
-                inserts = []
-                for start, frame in stamped:
-                    document = canonical({"frame": frame.record(), "context": context})
-                    previous = retained.get(start)
-                    if previous is None:
-                        payload = encode_payload(document)
-                        inserts.append(
-                            {"start": start, "end": stamp(frame.end), "payload": payload}
-                        )
-                        retained[start] = payload
-                    elif decode_payload(previous) != document:
-                        raise ValueError("Settlement evidence is immutable")
+                inserts = _prepare_frame_batch(stamped, retained, context)
                 if inserts:
                     for frame_id, row in enumerate(inserts, first_id):
                         row["id"] = frame_id
