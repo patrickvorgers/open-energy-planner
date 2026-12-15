@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from os import environ
 from pathlib import Path
@@ -177,9 +178,19 @@ class _FormalReviewHistory:
         return next_cursor
 
 
-def require_clear_formal_reviews(
-    repository, number, head, base, client, *, reassessment_before=None
-):
+@dataclass(frozen=True)
+class FormalReviewRequest:
+    """Frozen PR revision and client used for one formal review clearance check."""
+
+    repository: str
+    number: int
+    head: str
+    base: str
+    client: object
+    reassessment_before: object = None
+
+
+def require_clear_formal_reviews(request):
     """Reject effective formal objections, independent of thread and provider completion.
 
     Paginate GitHub's own latest opinionated review per actor on the frozen open
@@ -189,19 +200,24 @@ def require_clear_formal_reviews(
     Initial Greptile reassessment can supply a cutoff for proven earlier revisions.
     Ready and merge always use the default and reject every effective objection.
     """
-    owner, name = repository.split("/")
+    owner, name = request.repository.split("/")
     cursor = None
-    history = _FormalReviewHistory(reassessment_before)
+    history = _FormalReviewHistory(request.reassessment_before)
     for _ in range(MAX_THREAD_PAGES):
-        response = client.post(
+        response = request.client.post(
             "graphql",
             {
                 "query": FORMAL_REVIEW_QUERY,
-                "variables": {"owner": owner, "name": name, "number": number, "cursor": cursor},
+                "variables": {
+                    "owner": owner,
+                    "name": name,
+                    "number": request.number,
+                    "cursor": cursor,
+                },
             },
         )
         try:
-            cursor = history.accept_page(response, head, base)
+            cursor = history.accept_page(response, request.head, request.base)
             if cursor is None:
                 return
         except (KeyError, TypeError) as error:

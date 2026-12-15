@@ -7,6 +7,7 @@ findings, marks a PR Ready or executes contributor code.
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from os import environ
@@ -19,6 +20,7 @@ from script.ci.check_ci_candidate import (
     GREPTILE_APP_ID,
     GREPTILE_BOT_ID,
     KODY_APP_ID,
+    ReviewTarget,
     changed_files,
     codex_review_state,
     current_checks,
@@ -32,7 +34,11 @@ from script.ci.check_ci_candidate import (
     review_comments,
 )
 from script.ci.check_commit_signatures import GitHub, VerificationError, sha
-from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
+from script.ci.pr_readiness import (
+    FormalReviewRequest,
+    require_clear_formal_reviews,
+    require_resolved_threads,
+)
 from script.ci.review_preflight import (
     GITHUB_ACTIONS_BOT_ID,
     GITHUB_ACTIONS_BOT_LOGIN,
@@ -386,23 +392,36 @@ def _quota_retry_time(wait, created):
     return created + timedelta(seconds=seconds)
 
 
+LEARNING_CLOSURE = r"</?details(?:\s|>)"
+
+
+def _next_learning_fence(marker, fence):
+    """Track opening or closing of a fenced block, ignoring mismatched fences."""
+    if fence is None:
+        return marker[1]
+    if marker[1].startswith(fence) and not marker[2].strip():
+        return None
+    return fence
+
+
+def _closed_learning_content(content):
+    """Reject learning text that closes details outside a closed code fence."""
+    fence = None
+    for line in content.splitlines():
+        marker = re.fullmatch(r"[ \t]*(`{3,}|~{3,})(.*)", line)
+        if marker is not None:
+            fence = _next_learning_fence(marker, fence)
+        elif fence is None and re.search(LEARNING_CLOSURE, line, re.IGNORECASE):
+            return False
+    return fence is None
+
+
 def _closed_quota_learning_details(note):
     """Accept the learning envelope while treating fenced learning text as opaque."""
     if not note.startswith(CODERABBIT_LEARNING_HEADER) or not note.endswith("\n</details>"):
         return False
-
-    fence = None
     content = note.removeprefix(CODERABBIT_LEARNING_HEADER).removesuffix("\n</details>")
-    for line in content.splitlines():
-        marker = re.fullmatch(r"[ \t]*(`{3,}|~{3,})(.*)", line)
-        if marker is not None:
-            if fence is None:
-                fence = marker[1]
-            elif marker[1].startswith(fence) and not marker[2].strip():
-                fence = None
-        elif fence is None and re.search(r"</?details(?:\s|>)", line, re.IGNORECASE):
-            return False
-    return fence is None
+    return _closed_learning_content(content)
 
 
 def _quota_plan_prefix(prefix):
@@ -426,6 +445,30 @@ def _quota_plan_prefix(prefix):
     )
 
 
+def _unmarked_quota_reply(body, message, created):
+    """Reject unmarked modern quota messages while preserving legacy formats."""
+    if CODERABBIT_LEARNING_HEADER in message or "<!-- coderabbit-ai-generated:v1 -->" in message:
+        return "unknown", None
+    return _legacy_quota_reply(body, created)
+
+
+def _observed_quota_reply(observed, created):
+    """Classify a matched final quota status line and bounded retry interval."""
+    if observed[1] is None:
+        return "available", None
+    return "limited", _quota_retry_time(observed, created)
+
+
+def _malformed_quota_message(message):
+    """Recognize modern quota text so it cannot fall back to legacy matching."""
+    return (
+        "Your [plan]" in message
+        or "<summary>Learnings added</summary>" in message
+        or bool(re.search(CODERABBIT_QUOTA_SUBJECT, message))
+        or bool(re.search(CODERABBIT_MODERN_STATUS_PHRASE, message, re.IGNORECASE))
+    )
+
+
 def quota_reply(body, created):
     """Read the provider's final quota line outside the optional learning content."""
     body = body.replace("\r\n", "\n")
@@ -433,25 +476,13 @@ def quota_reply(body, created):
         return _rate_limit_reply(body, created)
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
     if message == body:
-        if (
-            CODERABBIT_LEARNING_HEADER in message
-            or "<!-- coderabbit-ai-generated:v1 -->" in message
-        ):
-            return "unknown", None
-        return _legacy_quota_reply(body, created)
+        return _unmarked_quota_reply(body, message, created)
     prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
     observed = re.fullmatch(CODERABBIT_QUOTA_STATUS, conclusion.removeprefix(CODERABBIT_PLAN_INTRO))
     if observed is not None and _quota_plan_prefix(prefix.strip("\n")):
-        if observed[1] is None:
-            return "available", None
-        return "limited", _quota_retry_time(observed, created)
+        return _observed_quota_reply(observed, created)
     # A malformed plan reply must not acquire authority through legacy substring matching.
-    if (
-        "Your [plan]" in message
-        or "<summary>Learnings added</summary>" in message
-        or re.search(CODERABBIT_QUOTA_SUBJECT, message)
-        or re.search(CODERABBIT_MODERN_STATUS_PHRASE, message, re.IGNORECASE)
-    ):
+    if _malformed_quota_message(message):
         return "unknown", None
     return _legacy_quota_reply(body, created)
 
@@ -629,24 +660,34 @@ def _record_review_row(row, seen):
     seen.add(row["id"])
 
 
-def require_no_unclassified_feedback(repository, number, state, comments, client):
+@dataclass(frozen=True)
+class FeedbackCheck:
+    """Repository, PR and client context for provider feedback validation."""
+
+    repository: str
+    number: int
+    state: dict
+    client: object
+
+
+def require_no_unclassified_feedback(check, comments):
     """Stop technical fallback when new provider feedback needs operator evaluation.
 
     A terminal check is not proof that no partial review or outside-diff finding
     was published. Do not infer disposition from comment text or resolved flags.
     """
-    if state.get("feedback_digest") != feedback_digest(comments):
+    if check.state.get("feedback_digest") != feedback_digest(comments):
         raise VerificationError("Provider feedback needs evaluation before any fallback")
     seen = set()
     for page in range(1, MAX_PAGES + 1):
-        rows = client.get_list(
-            f"repos/{repository}/pulls/{number}/reviews?per_page=100&page={page}"
+        rows = check.client.get_list(
+            f"repos/{check.repository}/pulls/{check.number}/reviews?per_page=100&page={page}"
         )
         if not isinstance(rows, list) or len(rows) > 100:
             raise VerificationError("Invalid provider review history")
         for row in rows:
             _record_review_row(row, seen)
-            _require_no_provider_review(row, state)
+            _require_no_provider_review(row, check.state)
         if len(rows) < 100:
             return
     raise VerificationError("Provider review history exceeds the page limit")
@@ -855,10 +896,10 @@ def _credit_fallback_evidence(step, evidence, request):
     require_credit_evidence(credit_evidence, evidence.comments)
     prior_comments = [row for row in evidence.comments if row != request.credit_reply]
     require_no_unclassified_feedback(
-        step.repository, step.number, state, prior_comments, step.client
+        FeedbackCheck(step.repository, step.number, state, step.client), prior_comments
     )
     require_clear_formal_reviews(
-        step.repository, step.number, state["head"], state["base"], step.client
+        FormalReviewRequest(step.repository, step.number, state["head"], state["base"], step.client)
     )
     if greptile_completed_check(evidence.checks):
         raise VerificationError("Greptile review publication is still possible")
@@ -874,15 +915,17 @@ def _require_command_feedback(step, evidence, request):
     if request.fallback:
         prior_comments = [row for row in evidence.comments if row != request.availability_reply]
         require_no_unclassified_feedback(
-            step.repository, step.number, state, prior_comments, step.client
+            FeedbackCheck(step.repository, step.number, state, step.client), prior_comments
         )
         require_clear_formal_reviews(
-            step.repository,
-            step.number,
-            state["head"],
-            state["base"],
-            step.client,
-            reassessment_before=request.reassessment_before,
+            FormalReviewRequest(
+                step.repository,
+                step.number,
+                state["head"],
+                state["base"],
+                step.client,
+                reassessment_before=request.reassessment_before,
+            )
         )
     return None
 
@@ -919,19 +962,23 @@ def _require_fallback_publication(step, evidence, request, credit_evidence):
     ):
         raise VerificationError("Another provider command makes this request ambiguous")
     require_no_unclassified_feedback(
-        step.repository,
-        step.number,
-        {**state, "sent": request.previous_sent},
+        FeedbackCheck(
+            step.repository,
+            step.number,
+            {**state, "sent": request.previous_sent},
+            step.client,
+        ),
         evidence.comments,
-        step.client,
     )
     require_clear_formal_reviews(
-        step.repository,
-        step.number,
-        state["head"],
-        state["base"],
-        step.client,
-        reassessment_before=request.reassessment_before,
+        FormalReviewRequest(
+            step.repository,
+            step.number,
+            state["head"],
+            state["base"],
+            step.client,
+            reassessment_before=request.reassessment_before,
+        )
     )
 
 
@@ -1329,13 +1376,17 @@ def _complete_substantive_review(step, checks):
     """Publish completion separately from formal clearance for the current revision."""
     state = step.state
     try:
-        require_automated_review(checks, step.repository, step.number, state["head"], step.client)
+        require_automated_review(
+            checks, ReviewTarget(step.repository, step.number, state["head"], client=step.client)
+        )
     except VerificationError:
         return False
     message = "A substantive current-head review completed. Evaluate all findings before Ready for review."
     try:
         require_clear_formal_reviews(
-            step.repository, step.number, state["head"], state["base"], step.client
+            FormalReviewRequest(
+                step.repository, step.number, state["head"], state["base"], step.client
+            )
         )
     except VerificationError:
         message = (
@@ -1408,9 +1459,11 @@ def _waiting_for_provider_publication(step, checks):
 def _advance_documented_fallback(step, target, comments):
     """Require clean review evidence before a technically eligible fallback."""
     state = step.state
-    require_no_unclassified_feedback(step.repository, step.number, state, comments, step.client)
+    require_no_unclassified_feedback(
+        FeedbackCheck(step.repository, step.number, state, step.client), comments
+    )
     require_clear_formal_reviews(
-        step.repository, step.number, state["head"], state["base"], step.client
+        FormalReviewRequest(step.repository, step.number, state["head"], state["base"], step.client)
     )
     step.request(target)
 
@@ -1528,7 +1581,9 @@ class _ReviewRuntime:
     def process(self, number, command_id=None):
         """Send an event or sweep row through the same review inbox."""
         return process_pr(
-            self.repository, number, self.client, self.now, command_id, self.publisher
+            ProcessRequest(
+                self.repository, number, self.client, self.now, command_id, self.publisher
+            )
         )
 
 
@@ -1616,13 +1671,27 @@ def _handle_explicit_command(runtime, number, state, command):
     return True
 
 
-def process_pr(repository, number, client, now, command_id=None, publisher=None):
+@dataclass(frozen=True)
+class ProcessRequest:
+    """Repository, PR and runtime context for one review request pass."""
+
+    repository: str
+    number: int
+    client: object
+    now: object
+    command_id: object = None
+    publisher: object = None
+
+
+def process_pr(request):
     """Serialize explicit requests and advance the current durable request."""
+    repository, number, client = request.repository, request.number, request.client
     if not _valid_pr_number(number):
         raise VerificationError("Invalid review PR number")
-    runtime = _ReviewRuntime(repository, client, now, publisher)
+    runtime = _ReviewRuntime(repository, client, request.now, request.publisher)
     comments = comments_for(repository, number, client)
     state = read_state(comments)
+    command_id = request.command_id
     if command_id is None:
         # A queued Actions event can be replaced without losing the comment.
         command_id = _pending_command(runtime, number, state, comments)
