@@ -139,6 +139,20 @@ def seed_sqlite_expiry_page(engine, solar, old, young, protected):
         )
 
 
+def _assert_protected_forecasts_exist(engine, protected):
+    """Verify every protected solar forecast document remains archived."""
+    with engine.connect() as connection:
+        existing = set(
+            connection.scalars(
+                select(DOCUMENTS.c.name).where(
+                    DOCUMENTS.c.namespace == "solar",
+                    DOCUMENTS.c.name.in_([f"forecast-{item}.json" for item in protected]),
+                )
+            )
+        )
+    assert existing == {f"forecast-{item}.json" for item in protected}
+
+
 @pytest.mark.parametrize(
     "settlement", [backend for backend in BACKENDS if backend[0] == "sqlite"], indirect=True
 )
@@ -223,9 +237,38 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
     assert max(first_steps, second_steps) < 100000, sorted(costs.items(), key=lambda row: -row[1])[
         :3
     ]
-    assert all(solar.exists(f"forecast-{identity}.json") for identity in protected)
+    _assert_protected_forecasts_exist(engine, protected)
     record_testsuite_property("document_retention_first_page_vm_steps", first_steps)
     record_testsuite_property("document_retention_resumed_page_vm_steps", second_steps)
+
+
+def _mysql_expiry_metadata_rows(offset, count, old, identity):
+    """Build matching solar metadata rows for MySQL expiry resume coverage."""
+    return [
+        {
+            "namespace": "solar",
+            "name": f"forecast-{index + offset:064x}.json",
+            "created_at": old,
+            "identity": f"{index + offset:064x}" if identity else None,
+            "kind": "forecast" if identity else None,
+        }
+        for index in range(count)
+    ]
+
+
+def _mysql_metadata_plan(plans):
+    """Find the metadata table access plan in parsed MySQL EXPLAIN JSON."""
+    pending = [plans[0]]
+    tables = []
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if "used_key_parts" in value:
+                tables.append(value)
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return next(item for item in tables if item["table_name"] == "oep_document_metadata")
 
 
 @pytest.mark.parametrize(
@@ -244,33 +287,9 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
             .where(DOCUMENT_METADATA.c.kind == "forecast")
             .values(created_at=old)
         )
-        seed_metadata(
-            connection,
-            [
-                {
-                    "namespace": "solar",
-                    "name": f"forecast-{index:064x}.json",
-                    "created_at": old,
-                    "identity": f"{index:064x}",
-                    "kind": "forecast",
-                }
-                for index in range(20000)
-            ],
-        )
+        seed_metadata(connection, _mysql_expiry_metadata_rows(0, 20000, old, True))
     with engine.begin() as connection:
-        seed_metadata(
-            connection,
-            [
-                {
-                    "namespace": "solar",
-                    "name": f"forecast-{index + 26000:064x}.json",
-                    "created_at": old,
-                    "identity": None,
-                    "kind": None,
-                }
-                for index in range(20000)
-            ],
-        )
+        seed_metadata(connection, _mysql_expiry_metadata_rows(26000, 20000, old, False))
     with engine.connect() as connection:
         last_old = connection.scalar(
             select(DOCUMENTS.c.id).where(DOCUMENTS.c.name == f"forecast-{19999:064x}.json")
@@ -308,17 +327,7 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
     finally:
         event.remove(engine, "before_cursor_execute", explain)
     assert plans
-    pending = [plans[0]]
-    tables = []
-    while pending:
-        value = pending.pop()
-        if isinstance(value, dict):
-            if "used_key_parts" in value:
-                tables.append(value)
-            pending.extend(value.values())
-        elif isinstance(value, list):
-            pending.extend(value)
-    table = next(item for item in tables if item["table_name"] == "oep_document_metadata")
+    table = _mysql_metadata_plan(plans)
     assert table["key"] == "oep_document_expiry"
     assert table["access_type"] == "range"
     assert table["used_key_parts"] == ["kind", "created_at", "document_id"]
