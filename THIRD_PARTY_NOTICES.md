@@ -31,11 +31,47 @@ THE SOFTWARE.
 
 ```
 
-## SQLAlchemy 2.1.6
+## SQLAlchemy 2.1.10
 
 Metadata: MIT
 
-### sqlalchemy-2.1.6.dist-info/licenses/LICENSE
+### sqlalchemy-2.1.10.dist-info/licenses/AUTHORS
+
+```text
+SQLAlchemy was created by Michael Bayer.
+
+Major contributing authors include:
+
+- Mike Bayer
+- Jason Kirtland
+- Michael Trier
+- Diana Clarke
+- Gaetan de Menten
+- Lele Gaifax
+- Jonathan Ellis
+- Gord Thompson
+- Federico Caselli
+- Philip Jenvey
+- Rick Morrison
+- Chris Withers
+- Ants Aasma
+- Sheila Allen
+- Paul Johnston
+- Tony Locke
+- Hajime Nakagami
+- Vraj Mohan
+- Robert Leftwich
+- Taavi Burns
+- Jonathan Vanasco
+- Jeff Widman
+- Scott Dugas
+- Dobes Vandermeer
+- Ville Skytta
+- Rodrigo Menezes
+
+```
+
+### sqlalchemy-2.1.10.dist-info/licenses/LICENSE
 
 ```text
 Copyright 2005-2026 SQLAlchemy authors and contributors <see AUTHORS file>.
@@ -1041,11 +1077,11 @@ SOFTWARE.
 
 ```
 
-## certifi 2026.10.19
+## certifi 2026.11.20
 
 Metadata: MPL-2.0
 
-### certifi-2026.10.19.dist-info/licenses/LICENSE
+### certifi-2026.11.20.dist-info/licenses/LICENSE
 
 ```text
 This package contains a modified version of ca-bundle.crt:
@@ -2201,11 +2237,11 @@ THE SOFTWARE.
 
 ```
 
-## multidict 7.1.0
+## multidict 7.2.1
 
 Metadata: Apache-2.0
 
-### multidict-7.1.0.dist-info/licenses/LICENSE
+### multidict-7.2.1.dist-info/licenses/LICENSE
 
 ```text
 Apache License
@@ -8671,11 +8707,11 @@ Metadata: Apache-2.0
 
 ```
 
-## psycopg 3.3.6
+## psycopg 3.3.10
 
 Metadata: LGPL-3.0-only
 
-### psycopg-3.3.6.dist-info/licenses/LICENSE.txt
+### psycopg-3.3.10.dist-info/licenses/LICENSE.txt
 
 ```text
                    GNU LESSER GENERAL PUBLIC LICENSE
@@ -8846,11 +8882,11 @@ Library.
 
 ```
 
-## psycopg-binary 3.3.6
+## psycopg-binary 3.3.10
 
 Metadata: LGPL-3.0-only
 
-### psycopg_binary-3.3.6.dist-info/licenses/LICENSE.txt
+### psycopg_binary-3.3.10.dist-info/licenses/LICENSE.txt
 
 ```text
                    GNU LESSER GENERAL PUBLIC LICENSE
@@ -9311,11 +9347,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 The above BSD License Applies to all code, even that also covered by Apache 2.0.
 ```
 
-## pytz 2026.5
+## pytz 2026.6
 
 Metadata: MIT
 
-### pytz-2026.5.dist-info/LICENSE.txt
+### pytz-2026.6.dist-info/LICENSE.txt
 
 ```text
 Copyright (c) 2003-2019 Stuart Bishop <stuart@stuartbishop.net>
@@ -11927,11 +11963,11 @@ PERFORMANCE OF THIS SOFTWARE.
 
 ```
 
-## tzdata 2026.5
+## tzdata 2026.6
 
 Metadata: Apache-2.0
 
-### tzdata-2026.5.dist-info/licenses/LICENSE
+### tzdata-2026.6.dist-info/licenses/LICENSE
 
 ```text
 Apache Software License 2.0
@@ -11953,7 +11989,7 @@ limitations under the License.
 
 ```
 
-### tzdata-2026.5.dist-info/licenses/licenses/LICENSE_APACHE
+### tzdata-2026.6.dist-info/licenses/licenses/LICENSE_APACHE
 
 ```text
                                  Apache License
@@ -13430,11 +13466,11 @@ Metadata: Apache-2.0
 
 ```
 
-## zeroconf 0.151.5
+## zeroconf 0.154.1
 
 Metadata: LGPL-2.1-or-later
 
-### zeroconf-0.151.5.dist-info/licenses/COPYING
+### zeroconf-0.154.1.dist-info/licenses/COPYING
 
 ```text
 python-zeroconf is distributed under the GNU Lesser General Public
