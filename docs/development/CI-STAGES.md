@@ -322,8 +322,12 @@ base and progress in an **OEP review** PR comment. It applies this order:
    operator inspection before fallback. No provider switch
    disposes of a finding or clears an objection.
 
-Only observed provider output formats are parsed. A CodeRabbit quota reply can
-open with one plain-text acknowledgement that it will check the account.
+Only observed provider output formats are parsed. A rate-limited review
+publication is recognized only as the authenticated CodeRabbit
+`Review limit reached` comment with its exact warning envelope, usage link and
+`Next included review available in` status line. Missing, duplicated or
+malformed parts of that envelope never authorize a fallback. A CodeRabbit quota
+reply can open with one plain-text acknowledgement that it will check the account.
 Its wording can vary, including `check your current CodeRabbit review rate limit`.
 The optional learning section may contain a no-learning notice or a closed
 **Learnings added** panel. Only a final unquoted status sentence determines

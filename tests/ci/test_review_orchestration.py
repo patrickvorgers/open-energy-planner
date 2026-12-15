@@ -37,6 +37,42 @@ NEW_PLAN_QUOTA = (
     "More reviews will be available in {minutes} minutes."
 )
 
+RATE_LIMITED_REVIEW = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n"
+    "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n"
+    "> [!WARNING]\n"
+    "> ## Review limit reached\n"
+    "> \n"
+    "> You've used all free OSS reviews for now. Wait for the free limit to reset "
+    "to keep reviewing this public repository.\n"
+    "> \n"
+    "> **Next included review available in 59 minutes.**\n"
+    "> \n"
+    "> [Check out review usage here]"
+    "(https://app.coderabbit.ai/dashboard/review-capacity?"
+    "orgId=00000000-0000-4000-8000-000000000001).\n"
+    "> \n"
+    "> <details>\n"
+    "> <summary><strong>View limit details</strong></summary>\n"
+    "> <dl>\n"
+    "> <dd>\n"
+    "> <br>\n"
+    "> \n"
+    "> **Limit details:** You’ve used the included review currently available.\n"
+    "> \n"
+    "> </dd>\n"
+    "> </dl>\n"
+    "> </details>\n\n"
+    "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n\n"
+    "<!-- autopilot:start -->\n"
+    "- [ ] <strong>Autofix</strong>\n"
+    "<!-- autopilot:end -->\n"
+    "<!-- tips_start -->\n"
+    "Thanks for using [CodeRabbit](https://coderabbit.ai)!\n"
+    "<!-- tips_end -->"
+)
+
 QUOTA_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review quota."
 RATE_LIMIT_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review rate limit."
 CURRENT_QUOTA_ACKNOWLEDGEMENT = (
@@ -742,6 +778,88 @@ def test_quota_can_disappear_between_query_and_actual_review():
         "@coderabbitai review",
         "@greptileai review this draft",
     ]
+
+
+def test_rate_limited_comment_reports_exact_retry_deadline():
+    """The observed rate-limited review warning supplies its stated retry interval."""
+    assert review.quota_reply(RATE_LIMITED_REVIEW, NOW) == (
+        "limited",
+        NOW + timedelta(minutes=59),
+    )
+
+
+@pytest.mark.parametrize("greptile_paused", [False, True])
+def test_rate_limited_review_comment_selects_documented_fallback(monkeypatch, greptile_paused):
+    """The observed rate-limited review comment advances to the documented fallback."""
+    if greptile_paused:
+        monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(AVAILABLE)
+    client.run()
+    client.reply(RATE_LIMITED_REVIEW)
+    client.run()
+    fallback = "@kody start-review" if greptile_paused else "@greptileai review this draft"
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@coderabbitai review",
+        fallback,
+    ]
+    assert client.state()["phase"] == ("kody" if greptile_paused else "greptile")
+    assert client.state()["resume"] == (NOW + timedelta(minutes=59)).isoformat()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "missing-header",
+        "missing-warning",
+        "missing-end",
+        "missing-link",
+        "duplicate-status",
+        "zero-minutes",
+        "extra-quoted",
+    ],
+)
+def test_malformed_rate_limited_comment_cannot_authorize_fallback(mutation):
+    """Only the exact observed rate-limit envelope can select another provider."""
+    answer = RATE_LIMITED_REVIEW
+    if mutation == "missing-header":
+        answer = answer.replace(
+            "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n",
+            "",
+            1,
+        )
+    elif mutation == "missing-warning":
+        answer = answer.replace("## Review limit reached", "## Review pending")
+    elif mutation == "missing-end":
+        answer = answer.replace(
+            "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n", ""
+        )
+    elif mutation == "missing-link":
+        answer = answer.replace("[Check out review usage here]", "[Review usage]")
+    elif mutation == "duplicate-status":
+        answer = answer.replace(
+            "> **Next included review available in 59 minutes.**",
+            "> **Next included review available in 59 minutes.**\n"
+            "> **Next included review available in 5 minutes.**",
+        )
+    elif mutation == "zero-minutes":
+        answer = answer.replace("available in 59 minutes", "available in 0 minutes")
+    else:
+        answer = answer.replace(
+            "> [!WARNING]",
+            "> [!WARNING]\n> **Next included review available in 5 minutes.**",
+        )
+    assert review.quota_reply(answer, NOW)[0] == "unknown"
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(AVAILABLE)
+    client.run()
+    client.reply(answer)
+    client.run()
+    assert client.state()["phase"] == "blocked"
+    assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
 
 
 def test_stale_availability_does_not_authorize_another_provider():

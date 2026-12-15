@@ -69,9 +69,29 @@ PROVIDER_BOT_LOGINS = (
     "kody-ai[bot]",
     "chatgpt-codex-connector[bot]",
 )
-CODERABBIT_QUOTA_HEADER = (
+CODERABBIT_REPLY_MARKER = "<!-- This is an auto-generated reply by CodeRabbit -->"
+CODERABBIT_RATE_LIMIT_MARKER = (
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->"
+)
+CODERABBIT_QUOTA_HEADER = f"<!-- coderabbit-ai-generated:v1 -->\n\n{CODERABBIT_REPLY_MARKER}\n"
+CODERABBIT_RATE_LIMIT_HEADER = (
     "<!-- coderabbit-ai-generated:v1 -->\n\n"
-    "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+    "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+    f"{CODERABBIT_RATE_LIMIT_MARKER}\n\n"
+    "> [!WARNING]\n"
+    "> ## Review limit reached\n"
+    "> \n"
+    "> You've used all free OSS reviews for now. Wait for the free limit to reset "
+    "to keep reviewing this public repository.\n"
+    "> \n"
+    "> **Next included review available in "
+)
+CODERABBIT_RATE_LIMIT_PATTERN = r"([1-9][0-9]{0,4}) (seconds?|minutes?|hours?)\.\*\*\n"
+CODERABBIT_RATE_LIMIT_LINK = (
+    "> \n> [Check out review usage here](https://app.coderabbit.ai/dashboard/review-capacity?orgId="
+)
+CODERABBIT_RATE_LIMIT_END = (
+    "\n<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n"
 )
 CODERABBIT_QUOTA_SUBJECT = r"CodeRabbit review (?:quota|(?:rate )?limit)"
 CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
@@ -423,6 +443,8 @@ def _quota_plan_prefix(prefix):
 def quota_reply(body, created):
     """Read the provider's final quota line outside the optional learning content."""
     body = body.replace("\r\n", "\n")
+    if body.startswith(CODERABBIT_RATE_LIMIT_HEADER) or CODERABBIT_RATE_LIMIT_MARKER in body:
+        return _rate_limit_reply(body, created)
     message = body.removeprefix(CODERABBIT_QUOTA_HEADER)
     if message == body:
         if (
@@ -446,6 +468,25 @@ def quota_reply(body, created):
     ):
         return "unknown", None
     return _legacy_quota_reply(body, created)
+
+
+def _rate_limit_reply(body, created):
+    """Read only the exact observed rate-limited review publication envelope."""
+    if not body.startswith(CODERABBIT_RATE_LIMIT_HEADER):
+        return "unknown", None
+    rest = body.removeprefix(CODERABBIT_RATE_LIMIT_HEADER)
+    observed = re.match(CODERABBIT_RATE_LIMIT_PATTERN, rest)
+    if observed is None:
+        return "unknown", None
+    remainder = rest[observed.end() :]
+    if (
+        not remainder.startswith(CODERABBIT_RATE_LIMIT_LINK)
+        or body.count(CODERABBIT_RATE_LIMIT_MARKER) != 1
+        or body.count(CODERABBIT_RATE_LIMIT_END) != 1
+        or body.count("**Next included review available in ") != 1
+    ):
+        return "unknown", None
+    return "limited", _quota_retry_time(observed, created)
 
 
 def _legacy_quota_reply(body, created):
@@ -709,6 +750,11 @@ def command_marker(state):
     return f"<!-- oep-review-command:{state['request']}:{state['sequence']} -->"
 
 
+def _is_coderabbit_availability_comment(body):
+    """Recognize only the authenticated reply and rate-limited comment envelopes."""
+    return CODERABBIT_REPLY_MARKER in body or CODERABBIT_RATE_LIMIT_MARKER in body
+
+
 def _recognized_availability_reply(state, comments, reply):
     """Match one attributable reply to the immediately preceding CodeRabbit command."""
     if state["phase"] not in {"quota", "coderabbit"} or not is_bot(reply, "coderabbitai[bot]"):
@@ -718,7 +764,7 @@ def _recognized_availability_reply(state, comments, reply):
     created = instant(reply["created_at"])
     if created < instant(state["sent"]):
         raise VerificationError("Validated CodeRabbit availability reply changed")
-    if "<!-- This is an auto-generated reply by CodeRabbit -->" not in reply["body"]:
+    if not _is_coderabbit_availability_comment(reply["body"]):
         raise VerificationError("Validated CodeRabbit availability reply changed")
     return quota_reply(reply["body"], created)[0]
 
@@ -1169,10 +1215,7 @@ def _coderabbit_availability_reply(fresh):
     """Select at most one recognized availability reply from the current request."""
     replies = []
     for row in fresh:
-        if (
-            is_bot(row, "coderabbitai[bot]")
-            and "<!-- This is an auto-generated reply by CodeRabbit -->" in row["body"]
-        ):
+        if is_bot(row, "coderabbitai[bot]") and _is_coderabbit_availability_comment(row["body"]):
             availability, resume = quota_reply(row["body"], instant(row["created_at"]))
             if availability != "unrelated":
                 replies.append((row, availability, resume))
