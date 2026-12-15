@@ -13,7 +13,7 @@ jobs:
   checks:
     name: Start and follow the tagged Checks run
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 360
     permissions:
       actions: write
       checks: read
@@ -24,14 +24,24 @@ jobs:
       - name: Dispatch Checks directly and wait for its result
         shell: bash
         run: |
-          test "$GITHUB_REF_TYPE" = tag
-          run_id="$(
-            jq -n --arg tag "$GITHUB_REF_NAME" \
-              '{ref: $tag, inputs: {release_tag: $tag}, return_run_details: true}' |
-              gh api --method POST "repos/$GH_REPO/actions/workflows/checks.yaml/dispatches" \
-                --input - --jq '.workflow_run_id'
-          )"
-          [[ "$run_id" =~ ^[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            echo 'Select a release tag in the workflow ref menu.' >&2
+            exit 1
+          fi
+          if ! run_id="$(
+            {
+              jq -n --arg tag "$GITHUB_REF_NAME" --arg revision "$GITHUB_SHA" \
+                '{ref: $tag, inputs: {release_tag: $tag, release_revision: $revision}, return_run_details: true}' |
+                gh api --method POST "repos/$GH_REPO/actions/workflows/checks.yaml/dispatches" \
+                  --input - --jq '.workflow_run_id'
+            } 2>/dev/null)" || [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+            echo 'Unable to confirm the release Checks run. Check the Actions list before retrying.' >&2
+            exit 1
+          fi
           printf '[Release checks](%s/%s/actions/runs/%s)\n' \
             "$GITHUB_SERVER_URL" "$GH_REPO" "$run_id" >> "$GITHUB_STEP_SUMMARY"
-          gh run watch "$run_id" --repo "$GH_REPO" --interval 30 --exit-status
+          printf '%s\n' 'Cancel the linked Checks run to stop publication before it completes.' >> "$GITHUB_STEP_SUMMARY"
+          if ! gh run watch "$run_id" --repo "$GH_REPO" --interval 30 --exit-status >/dev/null 2>&1; then
+            echo 'Unable to confirm successful publication. Open the linked Checks run for status or recovery.' >&2
+            exit 1
+          fi

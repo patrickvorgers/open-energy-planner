@@ -15,6 +15,11 @@ on:
         required: false
         default: ''
         type: string
+      release_revision:
+        description: 'Exact Git commit from the Release request. Leave blank for validation only.'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -79,10 +84,16 @@ jobs:
         if: inputs.release_tag != ''
         env:
           OEP_RELEASE_TAG: ${{ inputs.release_tag }}
+          OEP_RELEASE_REVISION: ${{ inputs.release_revision }}
         run: |
           python -c 'import os; from script.release.package_release import version_from_tag; version_from_tag(os.environ["OEP_RELEASE_TAG"])'
           test "$GITHUB_REF" = "refs/tags/$OEP_RELEASE_TAG"
-          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "refs/tags/$OEP_RELEASE_TAG^{commit}")"
+          if [[ ! "$OEP_RELEASE_REVISION" =~ ^[0-9a-f]{40}$ || "$GITHUB_SHA" != "$OEP_RELEASE_REVISION" ]]; then
+            echo 'Release source differs from the requested commit. Check the tag and release request.' >&2
+            exit 1
+          fi
+          test "$(git rev-parse HEAD)" = "$OEP_RELEASE_REVISION"
+          test "$(git rev-parse --verify "refs/tags/$OEP_RELEASE_TAG^{commit}")" = "$OEP_RELEASE_REVISION"
       - name: Capture the checked-out source tree
         id: source
         run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
