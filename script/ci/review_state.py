@@ -15,6 +15,9 @@ from script.ci.check_ci_candidate import (
     OWNER_REVIEW_REPOSITORY,
     OWNER_REVIEW_REPOSITORY_ID,
     OWNER_REVIEW_WORKFLOW,
+    DispositionRequest,
+    ReviewTarget,
+    ScanUnchangedRequest,
     changed_files,
     current_checks,
     require_included_base,
@@ -25,7 +28,11 @@ from script.ci.check_ci_candidate import (
     review_comments,
 )
 from script.ci.check_commit_signatures import GitHub, VerificationError, sha
-from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
+from script.ci.pr_readiness import (
+    FormalReviewRequest,
+    require_clear_formal_reviews,
+    require_resolved_threads,
+)
 
 
 def check(repository, number, head, base, client, *, granting_exception=False):
@@ -39,7 +46,8 @@ def check(repository, number, head, base, client, *, granting_exception=False):
     if type(number) is not int or number <= 0:
         raise VerificationError("Invalid PR number")
     head, base = sha(head), sha(base)
-    require_clear_formal_reviews(repository, number, head, base, client)
+    formal_reviews = FormalReviewRequest(repository, number, head, base, client)
+    require_clear_formal_reviews(formal_reviews)
     current = client.get(f"repos/{repository}/pulls/{number}")
     _require_open_main_revision(current, repository, head, base)
     comparison = require_included_base(repository, head, base, client)
@@ -50,18 +58,22 @@ def check(repository, number, head, base, client, *, granting_exception=False):
         if granting_exception:
             changed_files(repository, number, current, client)
         else:
-            require_review_evidence(checks, repository, number, head, base, client)
+            require_review_evidence(checks, ReviewTarget(repository, number, head, base, client))
         accepted_scan = require_repowise_disposition(
-            checks,
-            review_comments(repository, number, client),
-            current,
-            comparison,
-            repository,
-            client,
+            DispositionRequest(
+                checks,
+                review_comments(repository, number, client),
+                current,
+                comparison,
+                repository,
+                client,
+            )
         )
     require_resolved_threads(repository, number, client)
-    require_clear_formal_reviews(repository, number, head, base, client)
-    require_unchanged_repowise_scan(repository, head, base, client, accepted_scan)
+    require_clear_formal_reviews(formal_reviews)
+    require_unchanged_repowise_scan(
+        ScanUnchangedRequest(repository, head, base, client, accepted_scan)
+    )
 
 
 def _require_open_main_revision(current, repository, head, base):

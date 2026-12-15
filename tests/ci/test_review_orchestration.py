@@ -276,12 +276,14 @@ class GitHubEvidence:
         """Execute the real controller against persisted metadata after an optional elapsed interval."""
         self.now = NOW + timedelta(minutes=minutes)
         return review.process_pr(
-            REPOSITORY,
-            12,
-            self,
-            self.now,
-            self.command["id"] if explicit else None,
-            self.publisher,
+            review.ProcessRequest(
+                REPOSITORY,
+                12,
+                self,
+                self.now,
+                self.command["id"] if explicit else None,
+                self.publisher,
+            )
         )
 
     def state(self):
@@ -1717,7 +1719,9 @@ def test_one_pr_metadata_failure_or_recovery_does_not_starve_the_next_pr(
     if mutation == "null-author-recovery":
         bad.lose_response = True
         with pytest.raises(VerificationError):
-            review.process_pr(REPOSITORY, 11, bad, NOW, bad.command["id"], bad.publisher)
+            review.process_pr(
+                review.ProcessRequest(REPOSITORY, 11, bad, NOW, bad.command["id"], bad.publisher)
+            )
         bad.lose_response = False
         bad.comment("A deleted account's ordinary comment")["user"] = None
 
@@ -2024,7 +2028,12 @@ def test_outbox_recovery_blocks_two_receipts_from_the_same_publisher():
     before = client.provider_commands()
 
     client.lose_response = False
-    assert review.process_pr(REPOSITORY, 12, client, NOW, publisher=client.publisher) is False
+    assert (
+        review.process_pr(
+            review.ProcessRequest(REPOSITORY, 12, client, NOW, publisher=client.publisher)
+        )
+        is False
+    )
     assert client.state()["phase"] == "blocked"
     assert before == ["@coderabbitai rate limit", "@coderabbitai rate limit"]
     assert client.provider_commands() == before
@@ -3176,9 +3185,9 @@ def test_fallback_read_cannot_absorb_feedback_after_advance_guard(monkeypatch, p
     original_guard = review.require_no_unclassified_feedback
     passed_guard = []
 
-    def publish_between_guard_and_fresh_read(repository, number, state, comments, metadata_client):
+    def publish_between_guard_and_fresh_read(check, comments):
         """Inject feedback only after the real advance snapshot guard has successfully returned."""
-        original_guard(repository, number, state, comments, metadata_client)
+        original_guard(check, comments)
         passed_guard.append(True)
         if change == "new-comment":
             client.comment(
