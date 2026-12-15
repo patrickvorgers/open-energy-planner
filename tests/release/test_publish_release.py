@@ -397,20 +397,14 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     # The producer and publisher use the same direct Checks run and counter.
     launcher = (workflows / "release.yaml").read_text(encoding="utf-8")
     assert "\n  workflow_dispatch:" in launcher
-    assert '[[ "$GITHUB_REF_TYPE" != tag ]]' in launcher
-    assert "actions/workflows/checks.yaml/dispatches" in launcher
-    assert '--arg revision "$GITHUB_SHA"' in launcher
-    assert "inputs: {release_tag: $tag, release_revision: $revision}" in launcher
+    assert "permissions: {}" in launcher
+    assert "actions: write" in launcher
+    assert "contents: write" not in launcher
     assert "release_revision:" in dispatch
     assert "OEP_RELEASE_REVISION: ${{ inputs.release_revision }}" in workflow
-    assert '"$GITHUB_SHA" != "$OEP_RELEASE_REVISION"' in workflow
-    assert "return_run_details: true" in launcher
-    assert "'.workflow_run_id'" in launcher
-    assert '[[ "$GITHUB_RUN_ATTEMPT" != 1 ]]' in launcher
-    assert "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yaml/dispatches" in launcher
-    assert "GH_REPO:" not in launcher
-    assert "GITHUB_SERVER_URL" not in launcher
-    assert "gh run watch" not in launcher
+    assert (
+        "python -m unittest discover -s tests/release -p test_release_workflow_steps.py" in workflow
+    )
     assert "uses: ./.github/workflows/checks.yaml" not in launcher
     assert "format('Release {0}', github.ref_name)" in workflow
     assert "\n  workflow_call:" not in triggers
@@ -425,8 +419,3 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
         in publication
     )
     assert "OEP_RELEASE_TAG: ${{ inputs.release_tag }}" in publication
-    assert '"$GITHUB_REF" != "refs/tags/$OEP_RELEASE_TAG"' in workflow
-    assert 'checked_out="$(git rev-parse HEAD 2>/dev/null)"' in workflow
-    assert '"$checked_out" != "$OEP_RELEASE_REVISION"' in workflow
-    assert 'refs/tags/$OEP_RELEASE_TAG^{commit}" 2>/dev/null)' in workflow
-    assert '"$tagged" != "$OEP_RELEASE_REVISION"' in workflow
