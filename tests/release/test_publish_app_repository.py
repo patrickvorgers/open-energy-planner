@@ -169,6 +169,8 @@ def test_real_packaged_context_is_the_only_installable_app(tmp_path, monkeypatch
     }
     assert manifests == {"open-energy-planner/config.yaml"}
     app = json.loads(files["open-energy-planner/config.yaml"])
+    assert app["name"] == "Open Energy Planner App"
+    assert app["slug"] == "open_energy_planner"
     assert app["version"] == "1.2.3"
     assert app["homeassistant"] == "2026.11.0"
     assert app["arch"] == ["amd64"]
@@ -257,8 +259,6 @@ def test_marketplace_and_app_release_contract():
         (root / "custom_components/open_energy_planner/manifest.json").read_bytes()
     )
     assert marketplace["name"] == "Open Energy Planner Integration"
-    assert app["name"] == "Open Energy Planner App"
-    assert app["slug"] == "open_energy_planner"
     assert integration["name"] == "Open Energy Planner"
     assert marketplace["homeassistant"] == app["homeassistant"] == "2026.11.0"
     assert marketplace["zip_release"] is True

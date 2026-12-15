@@ -135,6 +135,8 @@ Python installation, Dev Container or synthetic demonstration.
 Marketplace checks for updates to the OEP integration. Supervisor checks for
 updates to the OEP planner app from its own repository. Once Home Assistant offers
 the same release for both components, update them together.
+The Apps update can still show **Open Energy Planner** until the version that
+introduces the **Open Energy Planner App** name is installed.
 
 1. Back up Home Assistant and the planner data, including the active database.
    Back up an external database separately.
