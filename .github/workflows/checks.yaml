@@ -1,4 +1,8 @@
 name: Checks
+run-name: >-
+  ${{ inputs.release_tag != '' && format('Release {0}', inputs.release_tag)
+      || github.event.pull_request.title || github.event.head_commit.message
+      || format('Checks on {0}', github.ref_name) }}
 on:
   push:
     branches: [main]

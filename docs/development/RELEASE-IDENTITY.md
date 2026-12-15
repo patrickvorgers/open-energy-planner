@@ -18,13 +18,14 @@ retain the notes from that build. A tagged-release job reads the draft with the
 repository permission GitHub requires for draft access and passes the metadata
 from that attempt to the read-only build job. Development builds skip the lookup.
 
-Checks runs the full suite for an explicitly selected release tag. It stamps the
+The Release workflow launches and follows a separate Checks run for the selected tag.
+Checks runs the full suite and stamps the
 tag's version into both HA manifests and both packaged identity files without
 editing repository sources. Packaging verifies that the tag identifies the
 actual checked-out commit. A release-only job attaches the tested app repository,
 integration ZIP, manifest and hashes to that existing GitHub release. It cannot
 run for pull requests and does not replace existing release assets on retries.
-The release tag must include the current Checks workflow. For an older release,
+The release tag must include both current workflow files. For an older release,
 resume the original workflow run on its existing tag. Full checks run before distribution.
 Assets remain in the draft until checks and app-channel publication succeed.
 No deployment to HA is automatic.
@@ -35,17 +36,19 @@ No deployment to HA is automatic.
    Push that tag without moving an existing tag. Prepare a GitHub **draft release**
    for that existing tag, including its release notes and intended prerelease flag.
    Start the draft notes with the [standard update section](#standard-release-notes).
-2. Open **Actions > Checks > Run workflow**, select that tag and enter the same
-   tag in the draft release tag field. With an authenticated GitHub CLI, run:
+2. Open **Actions > Release > Run workflow** and select that tag. With an
+   authenticated GitHub CLI, run:
 
    ```console
-   gh workflow run checks.yaml --ref v0.3.2 -f release_tag=v0.3.2
+   gh workflow run release.yaml --ref v0.3.2
    ```
 
-3. Open the **Checks** run and wait for full validation, the matched installation
-   bundle and publication. Checks verifies that the explicit release tag matches
-   the selected Git ref and checked-out commit. A branch or a different tag fails
-   that check. Leaving the release tag field empty runs validation only.
+3. Open the **Release request** run and follow its **Release checks** link to the
+   Checks run named **Release vX.Y.Z**. Checks verifies that the requested release
+   tag matches the selected Git ref and checked-out commit. A direct Checks
+   dispatch with the draft release tag field empty runs validation only. For
+   recovery, rerun the failed job in the linked Checks run. It owns validation,
+   the matched installation bundle and publication.
 4. The publisher attaches or verifies every original asset while the release is
    still a draft. For stable releases, it then publishes and verifies the app
    channel. Only afterward does it make the GitHub release public, allowing
@@ -53,7 +56,7 @@ No deployment to HA is automatic.
    publication job succeeds and both channels show the matching release.
 
 Do not publish the GitHub release manually before running this procedure.
-Publishing a release in the GitHub UI does not start Checks. An app publication
+Publishing a release in the GitHub UI does not start the Release workflow. An app publication
 failure leaves the integration asset in its draft rather than exposing a newer
 integration with an old app. GitHub prereleases retain their flag and do not
 advance the stable app channel, including when their tag is numeric.

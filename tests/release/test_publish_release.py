@@ -395,7 +395,17 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     dispatch = triggers.split("\n  workflow_dispatch:\n", 1)[1]
     publication = workflow.split("\n  publish-release:\n", 1)[1]
     # The producer and publisher use the same direct Checks run and counter.
-    assert not (workflows / "release.yaml").exists()
+    launcher = (workflows / "release.yaml").read_text(encoding="utf-8")
+    assert "\n  workflow_dispatch:" in launcher
+    assert 'test "$GITHUB_REF_TYPE" = tag' in launcher
+    assert "actions/workflows/checks.yaml/dispatches" in launcher
+    assert "inputs: {release_tag: $tag}" in launcher
+    assert "return_run_details: true" in launcher
+    assert "'.workflow_run_id'" in launcher
+    assert 'gh run watch "$run_id"' in launcher
+    assert "--exit-status" in launcher
+    assert "uses: ./.github/workflows/checks.yaml" not in launcher
+    assert "format('Release {0}', inputs.release_tag)" in workflow
     assert "\n  workflow_call:" not in triggers
     assert "\n  release:" not in triggers
     assert "release_tag:" in dispatch and "required: false" in dispatch
