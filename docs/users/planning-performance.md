@@ -56,7 +56,7 @@ Open OEP through Home Assistant as an administrator. Below the calculation detai
 
 **Scheduled** confirms that OEP is waiting for the selected attempt. Scheduling does not start a calculation. You can leave the page or cancel the pending recording. OEP keeps one file on the installation and replaces it only after saving a new recording. Cancelling leaves the last saved file available. If OEP cannot read the recording status, use **Refresh** to try again.
 
-When the file is ready, the chart marks its matching visible calculation. **View calculation** opens its details when it belongs to the displayed day. Select **Review download** to see what the file contains, then **Download solver capture**. If the file changed while the dialog was open, review the current capture again. The JSON file can include household forecasts, prices and equipment settings. Share it privately with the developer if you choose. Include the OEP build with the problem report so the developer can replay the file with the matching build.
+When the file is ready, the chart marks its matching visible calculation. **View calculation** opens its details when it belongs to the displayed day. Select **Review download** to see what the file contains, then **Download solver capture**. The filename includes when OEP saved the recording in UTC, for example `solver-capture-2026-12-15_08-23-21Z.json`. If the file changed while the dialog was open, review the current capture again. The JSON file can include household forecasts, prices and equipment settings. Share it privately with the developer if you choose. Include the OEP build with the problem report so the developer can replay the file with the matching build.
 
 ## Distinguish a candidate from a usable plan
 

@@ -6,6 +6,7 @@ import os
 import re
 from base64 import b64encode
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
 
@@ -16,6 +17,20 @@ CHUNK_BYTES = 12 * 1024
 _BUILD_FIELDS = ("version", "build", "revision", "release_tag")
 _BUILD_VALUE = re.compile(r"[A-Za-z0-9._+\-]{1,64}")
 _CAPTURE_ID = re.compile(r"(?:[a-f0-9]{32}|[a-f0-9]{64})")
+
+
+@dataclass(frozen=True)
+class ReviewedDownload:
+    """Verified capture bytes and the UTC save time from their open file."""
+
+    data: bytes
+    recorded_at: datetime
+
+
+def _recorded_at(metadata):
+    """Keep the original UTC second even when the file is saved just before its boundary."""
+    seconds, nanoseconds = divmod(metadata.st_mtime_ns, 1_000_000_000)
+    return datetime.fromtimestamp(seconds, UTC).replace(microsecond=nanoseconds // 1000)
 
 
 def _signature(metadata):
@@ -148,7 +163,7 @@ class SharedCapture:
                     "status": "available",
                     "capture_id": manifest["capture_id"],
                     "sha256": manifest["sha256"],
-                    "recorded_at": datetime.fromtimestamp(metadata.st_mtime, UTC).isoformat(),
+                    "recorded_at": _recorded_at(metadata).isoformat(),
                 }
         except FileNotFoundError:
             return {"status": "not_captured"}
@@ -171,20 +186,29 @@ class SharedCapture:
             ):
                 return {"status": "unavailable"}
             if download:
-                return (
-                    _reviewed_bytes(stream, metadata.st_size, sha256)
-                    if local_ready
-                    else {"status": "unavailable"}
+                if not local_ready:
+                    return {"status": "unavailable"}
+                return ReviewedDownload(
+                    _reviewed_bytes(stream, metadata.st_size, sha256),
+                    _recorded_at(metadata),
                 )
             return dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
 
-    def download(self, capture_id, sha256):
-        """Return only the exact bytes reviewed by the administrator."""
+    def download(self, capture_id, sha256) -> ReviewedDownload | None:
+        """Return the reviewed bytes and their save time, or None if they changed."""
         try:
             if _CAPTURE_ID.fullmatch(capture_id) and re.fullmatch(r"[a-f0-9]{64}", sha256):
                 result = self._read(capture_id, sha256, None, download=True)
-                return result if isinstance(result, bytes) else None
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                return result if isinstance(result, ReviewedDownload) else None
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+        ):
             return None
         return None
 

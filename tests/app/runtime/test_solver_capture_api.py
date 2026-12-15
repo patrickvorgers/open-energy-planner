@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from datetime import UTC, datetime
 
 from aiohttp import web
@@ -81,10 +82,15 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path, m
 
             identity = store.store(inputs, failed)
             assert identity
+            path = tmp_path / CAPTURE_FILE
+            last_second = int(datetime(2026, 12, 14, 23, 59, 59, tzinfo=UTC).timestamp())
+            saved_at_ns = last_second * 1_000_000_000 + 999_999_900
+            os.utime(path, ns=(saved_at_ns, saved_at_ns))
             response = await client.get(_PATH)
             state = await response.json()
             assert state["pending"] is None and state["capture_id"] == identity
             assert set(state) == {"pending", "status", "capture_id", "sha256", "recorded_at"}
+            assert state["recorded_at"] == "2026-12-14T23:59:59.999999+00:00"
             download = {"capture_id": identity, "sha256": state["sha256"]}
             assert (
                 state["sha256"]
@@ -102,36 +108,38 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path, m
             assert response.status == 200
             assert (
                 response.headers["Content-Disposition"]
-                == 'attachment; filename="solver-failure.json"'
+                == 'attachment; filename="solver-capture-2026-12-14_23-59-59Z.json"'
             )
             assert response.headers["Cache-Control"] == "no-store"
-            path = tmp_path / CAPTURE_FILE
             original = path.read_bytes()
             assert await response.read() == original
             assert len(decoded) == 1
-            record = json.loads(original)
-            record["primary_reason"] = "worker_timeout"
-            path.write_text(json.dumps(record), encoding="utf-8")
-            assert (await client.post(f"{_PATH}/download", json=download)).status == 404
-            changed = await (await client.get(_PATH)).json()
-            assert changed["capture_id"] == identity and changed["sha256"] != download["sha256"]
-            assert len(decoded) == 2
-
-            del record["primary"]
-            invalid = json.dumps(record).encode()
-            path.write_bytes(invalid)
-            unavailable = await (await client.get(_PATH)).json()
-            assert unavailable["status"] == "unavailable"
-            assert unavailable["capture_id"] is None and unavailable["sha256"] is None
-            invalid_download = {
-                "capture_id": identity,
-                "sha256": hashlib.sha256(invalid).hexdigest(),
-            }
-            assert (await client.post(f"{_PATH}/download", json=invalid_download)).status == 404
-            assert len(decoded) == 3
+            await _assert_changed_capture_requires_review(client, path, download, decoded)
 
             assert (await client.put(_PATH, json={"mode": "next"})).status == 200
             assert store.store(inputs, failed) != identity
             assert (await client.post(f"{_PATH}/download", json=download)).status == 404
 
     asyncio.run(verify())
+
+
+async def _assert_changed_capture_requires_review(client, path, download, decoded):
+    """Reject mutated bytes with a stale checksum, even if the capture ID still matches."""
+    identity = download["capture_id"]
+    record = json.loads(path.read_bytes())
+    record["primary_reason"] = "worker_timeout"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert (await client.post(f"{_PATH}/download", json=download)).status == 404
+    changed = await (await client.get(_PATH)).json()
+    assert changed["capture_id"] == identity and changed["sha256"] != download["sha256"]
+    assert len(decoded) == 2
+
+    del record["primary"]
+    invalid = json.dumps(record).encode()
+    path.write_bytes(invalid)
+    unavailable = await (await client.get(_PATH)).json()
+    assert unavailable["status"] == "unavailable"
+    assert unavailable["capture_id"] is None and unavailable["sha256"] is None
+    invalid_download = {"capture_id": identity, "sha256": hashlib.sha256(invalid).hexdigest()}
+    assert (await client.post(f"{_PATH}/download", json=invalid_download)).status == 404
+    assert len(decoded) == 3
