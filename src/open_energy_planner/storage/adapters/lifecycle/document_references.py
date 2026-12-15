@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
 
@@ -184,14 +185,26 @@ def _write_links(connection, reference, references, owners):
     return targets.values()
 
 
-def _document_metadata(document_id, namespace, name, value, now):
+@dataclass(frozen=True)
+class DocumentIndexRequest:
+    """Logical document content and optional existing identity state for indexing."""
+
+    namespace: str
+    name: str
+    value: object
+    now: object = None
+    document_id: int | None = None
+    metadata_exists: bool | None = None
+
+
+def _document_metadata(document_id, request):
     """Describe the age and family assigned to a document on its first index write."""
-    kind, identity = archive_family(namespace, name)
-    if namespace == "demand" and inline_native_weights(value):
+    kind, identity = archive_family(request.namespace, request.name)
+    if request.namespace == "demand" and inline_native_weights(request.value):
         kind, identity = None, None
     return {
         "document_id": document_id,
-        "created_at": utc_stamp(datetime.now(UTC) if now is None else now),
+        "created_at": utc_stamp(datetime.now(UTC) if request.now is None else request.now),
         "identity": identity,
         "kind": kind,
     }
@@ -208,12 +221,12 @@ def document_ids(connection, namespace, names):
     )
 
 
-def index_document(
-    connection, namespace, name, value, now=None, *, document_id=None, metadata_exists=None
-):
+def index_document(connection, request):
     """Keep first-storage age and current outgoing links atomic with a document write."""
+    document_id = request.document_id
     if document_id is None:
-        document_id = document_ids(connection, namespace, (name,))[name]
+        document_id = document_ids(connection, request.namespace, (request.name,))[request.name]
+    metadata_exists = request.metadata_exists
     if metadata_exists is None:
         key = DOCUMENT_METADATA.c.document_id == document_id
         metadata_exists = (
@@ -222,10 +235,12 @@ def index_document(
     if not metadata_exists:
         connection.execute(
             DOCUMENT_METADATA.insert(),
-            _document_metadata(document_id, namespace, name, value, now),
+            _document_metadata(document_id, request),
         )
     _replace_links(
-        connection, DOCUMENT_LINK_OWNERS.c.document_id, {document_id: reference_hashes(value)}
+        connection,
+        DOCUMENT_LINK_OWNERS.c.document_id,
+        {document_id: reference_hashes(request.value)},
     )
 
 

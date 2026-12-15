@@ -3,6 +3,7 @@
 import hashlib
 import json
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -171,6 +172,48 @@ def _recorded_archive_binding(recorded):
             "database": Path(previous_binding["database"]).name,
         }
     return previous_binding
+
+
+def _record_query(ref, fields):
+    """Build the selected archive record query, restricting parts to requested fields."""
+    requested = PARTS.c.owner == RECORDS.c.id
+    if fields is not None:
+        requested &= PARTS.c.field.in_(fields)
+    return (
+        select(
+            PARTS,
+            RECORDS.c.digest.label("record_digest"),
+            VALUES.c.payload,
+            VALUES.c.digest.label("value_digest"),
+        )
+        .select_from(
+            RECORDS.outerjoin(PARTS, requested).outerjoin(VALUES, VALUES.c.id == PARTS.c.value_ref)
+        )
+        .where(RECORDS.c.id == ref)
+    )
+
+
+@dataclass(frozen=True)
+class _RecordReader:
+    """Connection and memoization state shared while decoding one archive record."""
+
+    repository: object
+    connection: object
+    cache: dict
+    depth: int
+    snapshot_fields: object
+
+    def part(self, row):
+        """Verify a leaf or decode its nested record under the parent read's projection."""
+        if row["record_ref"]:
+            return self.repository._read_record(
+                self.connection,
+                row["record_ref"],
+                self.cache,
+                self.depth + 1,
+                fields=self.snapshot_fields if row["field"] == "input_snapshot" else None,
+            )
+        return self.repository._read_input_block(row["payload"], row["value_digest"])
 
 
 class SqlPlanRepository:
@@ -520,40 +563,11 @@ class SqlPlanRepository:
             raise ValueError("Archive record nesting invalid")
         if ref in cache:
             return deepcopy(cache[ref])
-        requested = PARTS.c.owner == RECORDS.c.id
-        if fields is not None:
-            requested &= PARTS.c.field.in_(fields)
-        query = (
-            select(
-                PARTS,
-                RECORDS.c.digest.label("record_digest"),
-                VALUES.c.payload,
-                VALUES.c.digest.label("value_digest"),
-            )
-            .select_from(
-                RECORDS.outerjoin(PARTS, requested).outerjoin(
-                    VALUES, VALUES.c.id == PARTS.c.value_ref
-                )
-            )
-            .where(RECORDS.c.id == ref)
-        )
-
-        def read_part(row):
-            """Verify a leaf or decode its nested record under this read's projection."""
-            if row["record_ref"]:
-                return cls._read_record(
-                    connection,
-                    row["record_ref"],
-                    cache,
-                    depth + 1,
-                    fields=snapshot_fields if row["field"] == "input_snapshot" else None,
-                )
-            return cls._read_input_block(row["payload"], row["value_digest"])
-
-        rows = connection.execute(query).mappings().all()
+        rows = connection.execute(_record_query(ref, fields)).mappings().all()
         if not rows:
             raise ValueError("Archive record missing")
-        value = {row["field"]: read_part(row) for row in rows if row["field"] is not None}
+        reader = _RecordReader(cls, connection, cache, depth, snapshot_fields)
+        value = {row["field"]: reader.part(row) for row in rows if row["field"] is not None}
         if fields is None and snapshot_fields is None and digest(value) != rows[0]["record_digest"]:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value

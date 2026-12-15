@@ -198,6 +198,15 @@ class _DemandAppInputs:
         )
 
 
+def _forecast_first_plan_pending(inputs, demand, current):
+    """Keep an already usable forecast while the first plan is prioritized."""
+    if not inputs.live or not inputs.live.prioritizing_first_plan or demand.store.issue:
+        return False
+    from .demand.basis import forecast_usable
+
+    return forecast_usable(demand.configuration, demand.forecast, current)
+
+
 def _register_demand_worker(app, inputs, build):
     """Register background demand work with the app's model preferences and shared lock."""
     demand, lock, events = inputs.demand, inputs.lock, inputs.events
@@ -259,12 +268,7 @@ def _register_demand_worker(app, inputs, build):
                         raise cancellation
                 inputs.refresh_preferences()
                 current = datetime.now(UTC)
-                if (
-                    inputs.live
-                    and inputs.live.prioritizing_first_plan
-                    and not demand.store.issue
-                    and forecast_usable(demand.configuration, demand.forecast, current)
-                ):
+                if _forecast_first_plan_pending(inputs, demand, current):
                     return None
                 return demand.job(current)
 
@@ -574,15 +578,28 @@ def _register_price_worker(
     app.cleanup_ctx.append(price_lifecycle)
 
 
-def _register_planning_activity(app, engine, planner, notification_center, timezone):
+@dataclass(frozen=True)
+class _ActivityWiring:
+    """Installation components needed to attach activity and planning performance."""
+
+    app: object
+    engine: object
+    planner: object
+    notification_center: object
+    timezone: object
+
+
+def _register_planning_activity(wiring):
     """Attach activity and planning performance to the same installation calendar."""
     from .activities.api import register as register_activities
     from .optimization.performance import register as register_performance
 
-    events = register_activities(app, engine, notification_center, timezone)
-    planner.events = events
-    planner.record_calculation = register_performance(
-        app, SqlDocuments(engine, "planning"), timezone
+    events = register_activities(
+        wiring.app, wiring.engine, wiring.notification_center, wiring.timezone
+    )
+    wiring.planner.events = events
+    wiring.planner.record_calculation = register_performance(
+        wiring.app, SqlDocuments(wiring.engine, "planning"), wiring.timezone
     )
     return events
 
@@ -1089,19 +1106,48 @@ def _restore_app_live_inputs(
     live.estimate_round_duration = planner.estimate_round_duration
     live.command_authority_changed = publish_plan_status
     live.prepare_snapshot = lambda snapshot, now: _prepare_live_appliances(
-        snapshot, now, thermal, ev, demand, get_appliance_context()
+        _LiveAppliancePreparation(
+            snapshot=snapshot,
+            now=now,
+            thermal=thermal,
+            ev=ev,
+            demand=demand,
+            context=get_appliance_context(),
+        )
     )
     _restore_live_configuration(live, installation, repository)
     return live
 
 
-def _prepare_live_appliances(snapshot, now, thermal, ev, demand, context):
+@dataclass(frozen=True, kw_only=True)
+class _LiveAppliancePreparation:
+    """Inputs frozen while preparing EV and household evidence for a live round."""
+
+    snapshot: object
+    now: object
+    thermal: object
+    ev: object
+    demand: object
+    context: object
+
+
+def _prepare_live_appliances(preparation):
     """Freeze paired ERE evidence with the same prepared EV and household forecast."""
-    catalogue, contract = context
-    prepared = thermal.prepare(snapshot, demand, now, (catalogue or {}).get("timezone", "UTC"))
+    catalogue, contract = preparation.context
+    prepared = preparation.thermal.prepare(
+        preparation.snapshot,
+        preparation.demand,
+        preparation.now,
+        (catalogue or {}).get("timezone", "UTC"),
+    )
     if not prepared.problem.ev_work or not contract or contract.currency != "EUR":
         return prepared
-    evidence = meter_evidence(ev.state["points"], catalogue, demand, ev.consumers)
+    evidence = meter_evidence(
+        preparation.ev.state["points"],
+        catalogue,
+        preparation.demand,
+        preparation.ev.consumers,
+    )
     if evidence is None or not any(
         work.point_id in evidence.point_ids for work in prepared.problem.ev_work
     ):
@@ -1475,7 +1521,7 @@ def create_app(
         )
 
     events = _register_planning_activity(
-        app, repository.engine, planner, notification_center, installation_timezone
+        _ActivityWiring(app, repository.engine, planner, notification_center, installation_timezone)
     )
 
     _register_local_pairing(
