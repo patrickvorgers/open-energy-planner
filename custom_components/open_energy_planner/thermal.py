@@ -162,20 +162,11 @@ def read_climate(hass, application, now):
         observed = state.last_reported
         if not _current_report_time(observed, now):
             return None
-        values = {}
-        for field, attribute in (
-            ("temperature_c", "current_temperature"),
-            ("target_c", "temperature"),
-        ):
-            value = _climate_temperature(hass, state, attribute)
-            if value is None:
-                return None
-            values[field] = value
+        values = _climate_values(hass, state)
+        if values is None:
+            return None
         if buffer := application.get("buffer"):
-            observed_buffer = buffer_temperature(hass, buffer, now)
-            if observed_buffer is not None:
-                values["buffer_temperature_c"] = observed_buffer
-            values.update(_buffer_cop_observation(hass, buffer, now))
+            values.update(_buffer_climate_values(hass, buffer, now))
         return {
             "id": application["id"],
             "entity_id": entity_id,
@@ -185,6 +176,27 @@ def read_climate(hass, application, now):
         }
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return None
+
+
+def _climate_values(hass, state):
+    """Read the current and target temperatures, or reject an incomplete thermostat report."""
+    values = {}
+    for field, attribute in (("temperature_c", "current_temperature"), ("target_c", "temperature")):
+        value = _climate_temperature(hass, state, attribute)
+        if value is None:
+            return None
+        values[field] = value
+    return values
+
+
+def _buffer_climate_values(hass, buffer, now):
+    """Add a fresh buffer temperature and separately fresh mode COP observations."""
+    values = {}
+    observed_buffer = buffer_temperature(hass, buffer, now)
+    if observed_buffer is not None:
+        values["buffer_temperature_c"] = observed_buffer
+    values.update(_buffer_cop_observation(hass, buffer, now))
+    return values
 
 
 def _buffer_cop_observation(hass, buffer, now):
@@ -511,19 +523,26 @@ def receive_climate_bindings(applications):
     for application in applications:
         if not isinstance(application, dict):
             raise TypeError("Invalid thermal application")
-        if application.get("kind") != "space_heating" or application.get("climate_entity") is None:
-            continue
-        identity = identifier(application.get("id"))
-        climate = identifier(application["climate_entity"])
-        if not re.fullmatch(r"climate\.[a-z0-9_]+", climate):
-            raise ValueError("Invalid climate entity")
-        binding = {"id": identity, "climate_entity": climate}
-        binding.update(_receive_room_scheduling(application))
-        if (buffer := application.get("buffer")) and buffer.get("enabled") is True:
-            validate_space_heating_buffer(buffer)
-            binding["buffer"] = deepcopy(buffer)
-        climate_bindings.append(binding)
+        binding = _receive_climate_binding(application)
+        if binding is not None:
+            climate_bindings.append(binding)
     return climate_bindings
+
+
+def _receive_climate_binding(application):
+    """Validate one space-heating climate binding and its optional buffer."""
+    if application.get("kind") != "space_heating" or application.get("climate_entity") is None:
+        return None
+    identity = identifier(application.get("id"))
+    climate = identifier(application["climate_entity"])
+    if not re.fullmatch(r"climate\.[a-z0-9_]+", climate):
+        raise ValueError("Invalid climate entity")
+    binding = {"id": identity, "climate_entity": climate}
+    binding.update(_receive_room_scheduling(application))
+    if (buffer := application.get("buffer")) and buffer.get("enabled") is True:
+        validate_space_heating_buffer(buffer)
+        binding["buffer"] = deepcopy(buffer)
+    return binding
 
 
 def _receive_room_scheduling(application):
@@ -552,33 +571,44 @@ def _valid_room_name(name):
 def command(coordinator, device_id):
     """Return current heating permission only while plan, ownership and local evidence agree."""
     try:
-        binding = next(
-            (
-                row
-                for row in coordinator.thermal.get("climate_bindings", [])
-                if row["id"] == device_id
-            ),
-            None,
-        )
-        if binding and "buffer" in binding:
-            request = buffer_command(coordinator, device_id)
-            return request[1] > 0 if request else None
-        if binding:
-            room = room_command(coordinator, device_id)
-            return room[0] if room else None
-        now = dt_util.utcnow()
-        device = _current_boiler_binding(coordinator, device_id)
-        if device is None:
-            return None
-        measured = reading(coordinator.hass, device, now)
-        if measured is None or measured["temperature_c"] >= device["maximum_c"]:
-            return None
-        power = _requested_thermal_power(
-            coordinator.schedule.project(now), device_id, device["heater_w"]
-        )
-        return power > 0 if power is not None else None
+        binding = _thermal_binding(coordinator, device_id)
+        if binding is not None:
+            return _binding_heating_permission(coordinator, binding)
+        return _boiler_heating_permission(coordinator, device_id)
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
+
+
+def _thermal_binding(coordinator, identity):
+    """Find a published climate binding by identity without failing when none exists."""
+    return next(
+        (row for row in coordinator.thermal.get("climate_bindings", []) if row["id"] == identity),
+        None,
+    )
+
+
+def _binding_heating_permission(coordinator, binding):
+    """Resolve the permission for a published buffer or room binding."""
+    if "buffer" in binding:
+        request = buffer_command(coordinator, binding["id"])
+        return request[1] > 0 if request else None
+    room = room_command(coordinator, binding["id"])
+    return room[0] if room else None
+
+
+def _boiler_heating_permission(coordinator, device_id):
+    """Resolve boiler permission from current readings and the published heater target."""
+    now = dt_util.utcnow()
+    device = _current_boiler_binding(coordinator, device_id)
+    if device is None:
+        return None
+    measured = reading(coordinator.hass, device, now)
+    if measured is None or measured["temperature_c"] >= device["maximum_c"]:
+        return None
+    power = _requested_thermal_power(
+        coordinator.schedule.project(now), device_id, device["heater_w"]
+    )
+    return power > 0 if power is not None else None
 
 
 def room_command(coordinator, identity):
@@ -600,29 +630,45 @@ def buffer_command(coordinator, identity, now=None):
     """Publish one current room/buffer mode with local comfort and temperature guards."""
     try:
         now = now or dt_util.utcnow()
-        document = coordinator.thermal
-        binding = next(row for row in document.get("climate_bindings", []) if row["id"] == identity)
-        buffer = binding["buffer"]
-        frozen = _frozen_room_binding(coordinator, document, binding)
+        binding, buffer, frozen = _current_buffer_binding(coordinator, identity)
         if frozen is None or now < timestamp(frozen["ready_at"]):
             return None
         reading = read_climate(coordinator.hass, binding, now)
         limit = frozen["target_c"] + frozen["maximum_preheat_c"]
         if not _room_reading_allows_request(reading, frozen["target_c"], limit):
             return None
-        projected = coordinator.schedule.project(now)
-        target = next(row for row in projected.command.devices if row.device_id == identity)
+        target = _planned_thermal_target(coordinator, identity, now)
         mode = target.buffer_mode
         if not _buffer_mode_allowed(mode, buffer, reading, frozen["target_c"]):
             return None
-        boundary = coordinator.schedule.next_boundary(now)
-        if mode != "direct_heating":
-            state = coordinator.hass.states.get(buffer["temperature_entity"])
-            expires = state.last_reported + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS)
-            boundary = min(boundary, expires) if boundary else expires
+        boundary = _buffer_permission_boundary(coordinator, now, mode, buffer)
         return mode, target.power_w, target.buffer_delivery_w, buffer["maximum_c"], boundary
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
+
+
+def _current_buffer_binding(coordinator, identity):
+    """Load the current buffer binding, its buffer settings and frozen accepted context."""
+    document = coordinator.thermal
+    binding = next(row for row in document.get("climate_bindings", []) if row["id"] == identity)
+    frozen = _frozen_room_binding(coordinator, document, binding)
+    return binding, binding["buffer"], frozen
+
+
+def _planned_thermal_target(coordinator, identity, now):
+    """Find the planned thermal target for one device at this instant."""
+    projected = coordinator.schedule.project(now)
+    return next(row for row in projected.command.devices if row.device_id == identity)
+
+
+def _buffer_permission_boundary(coordinator, now, mode, buffer):
+    """Bound direct heating by the plan and water modes by the current buffer report expiry."""
+    boundary = coordinator.schedule.next_boundary(now)
+    if mode == "direct_heating":
+        return boundary
+    state = coordinator.hass.states.get(buffer["temperature_entity"])
+    expires = state.last_reported + timedelta(seconds=BUFFER_SAMPLE_MAX_AGE_SECONDS)
+    return min(boundary, expires) if boundary else expires
 
 
 def next_buffer_boundary(coordinator, now):

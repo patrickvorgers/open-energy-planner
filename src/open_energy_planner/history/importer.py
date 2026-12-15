@@ -52,6 +52,17 @@ class HistoryReport:
     excluded_starts: frozenset[datetime] = frozenset()
 
 
+@dataclass(frozen=True)
+class _ChunkScope:
+    """Inputs that select one bounded annual history request."""
+
+    entity: str
+    state: dict
+    target: datetime
+    configuration_version: str
+    floor: datetime | None
+
+
 def _finite(value):
     """Keep finite numeric source evidence without treating booleans as energy or timestamps."""
     try:
@@ -591,97 +602,138 @@ class HistoryImport:
         now = aware(now).astimezone(UTC)
         target = now.replace(hour=0, minute=0, second=0, microsecond=0) - HOUR
         state = self._state(entity)
-        discovered_today = (
+        if self._needs_discovery(state, now):
+            return self._discovery_request(entity, state, configuration_version, now, target)
+        days = self.lookback_days if lookback_days is None else lookback_days
+        floor = target - timedelta(days=days) if days is not None else None
+        return self._chunk_request(_ChunkScope(entity, state, target, configuration_version, floor))
+
+    def _needs_discovery(self, state, now):
+        """Select discovery for missing coverage or a live source without today's discovery."""
+        if state is None or state["available_start"] is None:
+            return True
+        return self.binding_documents is not None and not self._discovered_today(state, now)
+
+    @staticmethod
+    def _discovered_today(state, now):
+        """Check whether the retained discovery metadata records the current UTC day."""
+        return (
             state is not None
             and datetime.fromisoformat(state["discovered_at"]).date() == now.date()
         )
-        needs_discovery = (
-            state is None
-            or state["available_start"] is None
-            or (self.binding_documents is not None and not discovered_today)
-        )
-        if needs_discovery:
-            if discovered_today:
-                return None
-            body = {
-                "basis": self.discovery_basis,
-                "entity_id": entity,
-                "start": HISTORY_EPOCH.isoformat(),
-                "end": target.isoformat(),
-                "configuration_version": configuration_version,
-            }
-            return {**body, "version": version(body)}
-        days = self.lookback_days if lookback_days is None else lookback_days
-        floor = target - timedelta(days=days) if days is not None else None
-        return self._chunk_request(entity, state, target, configuration_version, floor)
 
-    def _chunk_request(self, entity, state, target, configuration_version, floor):
+    def _discovery_request(self, entity, state, configuration_version, now, target):
+        """Build an availability discovery request, or skip a repeat on the same UTC day."""
+        if self._discovered_today(state, now):
+            return None
+        body = {
+            "basis": self.discovery_basis,
+            "entity_id": entity,
+            "start": HISTORY_EPOCH.isoformat(),
+            "end": target.isoformat(),
+            "configuration_version": configuration_version,
+        }
+        return {**body, "version": version(body)}
+
+    def _chunk_request(self, scope):
         """Request the first incomplete yearly range using the current source boundaries."""
-        first = datetime.fromisoformat(state["available_start"])
-        first_endpoint = self._first_endpoint(entity)
-        first = max(first, first_endpoint + HOUR if self.learning_starts.get(entity) else first)
-        if floor is not None:
-            first = max(first, floor + HOUR)
+        first = datetime.fromisoformat(scope.state["available_start"])
+        first_endpoint = self._first_endpoint(scope.entity)
+        if self.learning_starts.get(scope.entity):
+            first = max(first, first_endpoint + HOUR)
+        if scope.floor is not None:
+            first = max(first, scope.floor + HOUR)
         if self.binding_documents is not None:
             first_endpoint = max(first_endpoint, first - HOUR)
-        completed = {chunk["year"]: chunk for chunk in state["chunks"]}
-        for year in range(first.year, target.year + 1):
-            start = max(first_endpoint, datetime(year, 1, 1, tzinfo=UTC) - HOUR)
-            end = min(datetime(year + 1, 1, 1, tzinfo=UTC), target)
+        completed = {chunk["year"]: chunk for chunk in scope.state["chunks"]}
+        for year in range(first.year, scope.target.year + 1):
+            start, end = self._chunk_range(scope, year, first_endpoint)
             if end <= start:
                 continue
-            if (
-                year in completed
-                and completed[year]["start"] == start.isoformat()
-                and completed[year]["end"] == end.isoformat()
-                and (self.binding_documents is None or self.refreshed.get((entity, year)) == target)
-            ):
+            if self._chunk_current(scope, completed, year, start, end):
                 continue
-            body = {
-                "basis": self.chunk_basis,
-                "entity_id": entity,
-                "start": start.isoformat(),
-                "end": end.isoformat(),
-                "import_year": year,
-                "configuration_version": configuration_version,
-            }
-            if self.binding_documents is not None:
-                body["refresh_through"] = target.isoformat()
-                body["window_start"] = first_endpoint.isoformat()
-            return {**body, "version": version(body)}
+            return self._chunk_body(scope, year, start, end, first_endpoint)
         return None
+
+    def _chunk_range(self, scope, year, first_endpoint):
+        """Return the bounded UTC range for one import year up to the target."""
+        start = max(first_endpoint, datetime(year, 1, 1, tzinfo=UTC) - HOUR)
+        end = min(datetime(year + 1, 1, 1, tzinfo=UTC), scope.target)
+        return start, end
+
+    def _chunk_current(self, scope, completed, year, start, end):
+        """Check whether an accepted chunk and live refresh already cover this range."""
+        chunk = completed.get(year)
+        if chunk is None or chunk["start"] != start.isoformat() or chunk["end"] != end.isoformat():
+            return False
+        if self.binding_documents is None:
+            return True
+        return self.refreshed.get((scope.entity, year)) == scope.target
+
+    def _chunk_body(self, scope, year, start, end, first_endpoint):
+        """Build the signed request fields for one bounded annual transfer."""
+        body = {
+            "basis": self.chunk_basis,
+            "entity_id": scope.entity,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "import_year": year,
+            "configuration_version": scope.configuration_version,
+        }
+        if self.binding_documents is not None:
+            body["refresh_through"] = scope.target.isoformat()
+            body["window_start"] = first_endpoint.isoformat()
+        return {**body, "version": version(body)}
 
     def receive(self, request, report, now):
         """Bind an incoming report to its request and activate validated replacement history."""
         entity = request["entity_id"]
-        if (
-            not isinstance(report, HistoryReport)
-            or report.entity_id != entity
-            or report.basis != request["basis"]
-        ):
-            raise ValueError("Energy history source/range mismatch")
-        report = replace(
-            report, statistics_identity=_statistics_identity(report.statistics_identity)
-        )
-        bounds = tuple(aware(datetime.fromisoformat(request[field])) for field in ("start", "end"))
+        report = self._normalize_report(request, report)
+        bounds = self._request_bounds(request)
         state = self._state(entity)
-        if request["basis"] == self.discovery_basis:
-            proposed = self._admit_discovery(state, report, bounds, now)
-        else:
-            proposed = self._admit_chunk(state, request, report, bounds)
+        proposed = self._admit_report(request, state, report, bounds, now)
         if window_start := request.get("window_start"):
             proposed = self._retain_window(proposed, window_start)
         history = self._activate(entity, proposed)
+        self._record_refresh(request)
+        self._refresh_projection_block(entity, request, now, history)
+        return history
+
+    @staticmethod
+    def _normalize_report(request, report):
+        """Require a matching report and normalize its statistics identity before admission."""
+        if (
+            not isinstance(report, HistoryReport)
+            or report.entity_id != request["entity_id"]
+            or report.basis != request["basis"]
+        ):
+            raise ValueError("Energy history source/range mismatch")
+        return replace(report, statistics_identity=_statistics_identity(report.statistics_identity))
+
+    @staticmethod
+    def _request_bounds(request):
+        """Decode the timezone-aware start and end bounds of one submitted request."""
+        return tuple(aware(datetime.fromisoformat(request[field])) for field in ("start", "end"))
+
+    def _admit_report(self, request, state, report, bounds, now):
+        """Dispatch a matching report to its discovery or annual chunk admission path."""
+        if request["basis"] == self.discovery_basis:
+            return self._admit_discovery(state, report, bounds, now)
+        return self._admit_chunk(state, request, report, bounds)
+
+    def _record_refresh(self, request):
+        """Remember which target a live annual refresh completed."""
         if "refresh_through" in request:
-            self.refreshed[entity, request["import_year"]] = datetime.fromisoformat(
+            self.refreshed[request["entity_id"], request["import_year"]] = datetime.fromisoformat(
                 request["refresh_through"]
             )
-        if (
-            self.protect_projection
-            and self.request(entity, request["configuration_version"], now) is None
-        ):
+
+    def _refresh_projection_block(self, entity, request, now, history):
+        """Block projection until a complete usable refresh replaces a rejected live source."""
+        if not self.protect_projection:
+            return
+        if self.request(entity, request["configuration_version"], now) is None:
             self.set_projection_blocked(entity, history is None)
-        return history
 
     def _retain_window(self, state, start):
         """Drop obsolete chunks and their decoded cache after the first bounded response."""
@@ -767,6 +819,7 @@ class HistoryImport:
         if report.available_start is not None and not start <= report.available_start < end:
             raise ValueError("Energy availability outside requested range")
         entity = report.entity_id
+        captured_at = aware(now).isoformat()
         discovery = {
             "entity_id": entity,
             **self._cohort_fields(entity),
@@ -774,24 +827,28 @@ class HistoryImport:
             "available_start": report.available_start.isoformat()
             if report.available_start
             else None,
-            "captured_at": aware(now).isoformat(),
+            "captured_at": captured_at,
         }
         self._archive_incoming("history-import-discovery", discovery, state)
-        available = discovery["available_start"]
-        if self.binding_documents is None and state and state["available_start"]:
-            available = min(filter(None, (state["available_start"], available)))
+        available = self._retained_available_start(state, discovery["available_start"])
         proposed = {
             "entity_id": entity,
             **self._cohort_fields(entity),
             "statistics_identity": report.statistics_identity,
             "available_start": available,
-            "discovered_at": discovery["captured_at"],
+            "discovered_at": captured_at,
             "chunks": list(state["chunks"]) if state and available else [],
             "conflicts": state.get("conflicts", []) if state else [],
         }
         if self.binding_documents is not None and available is None:
             return self._retain_window(proposed, HISTORY_EPOCH.isoformat())
         return proposed
+
+    def _retained_available_start(self, state, available):
+        """Keep the earliest recorded availability when the source is not live."""
+        if self.binding_documents is None and state and state["available_start"]:
+            available = min(filter(None, (state["available_start"], available)))
+        return available
 
     def _admit_chunk(self, state, request, report, bounds):
         """Archive one bounded annual batch and prepare its replacement manifest."""
