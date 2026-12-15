@@ -71,7 +71,8 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
-def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_page):
+@pytest.mark.parametrize("completion", ["poll", "immediate"])
+def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_page, completion):
     """Show the latest details and a separate, persistent one-shot recording control."""
     page, url = app_page
     discover(page, url)
@@ -121,25 +122,62 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
     assert payload["primary_reason"] == "native_time_limit"
     assert payload["primary"]["options"]["time_limit_s"] == 120
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    _assert_new_capture_reloads_history(page, url, panel)
+    _assert_new_capture_reloads_history(page, url, panel, completion)
 
 
-def _assert_new_capture_reloads_history(page, url, panel):
-    """Report a replacement on a status poll and stop advertising the stale calculation link."""
+def _assert_new_capture_reloads_history(page, url, panel, completion):
+    """Correlate a new download even when its history row commits one read later."""
+    state = page.request.get(url + "/v1/solver-capture").json()
+    history = page.request.get(url + "/v1/planning-performance").json()
+    capture_id = "d" * 32
+    new_state = {**state, "pending": None, "capture_id": capture_id}
+    linked_row = {**history["calculations"][-2], "capture_id": capture_id}
+    reads = []
+
+    def delayed_archive(route):
+        """Keep the saved capture downloadable before the new archive link appears."""
+        reads.append(route.request.url)
+        page.evaluate("count => window.solverCaptureArchiveReads = count", len(reads))
+        linked = [*history["calculations"][:-2], linked_row, history["calculations"][-1]]
+        route.fulfill(
+            json={**history, "calculations": linked if len(reads) > 1 else history["calculations"]}
+        )
+
+    page.route("**/v1/planning-performance?day=*", delayed_archive)
     panel.get_by_role("button", name="Record a calculation").click()
     dialog = page.get_by_role("dialog", name="Record a calculation")
     dialog.get_by_role("radio", name="Next calculation").check()
+    if completion == "immediate":
+        page.route("**/v1/solver-capture", lambda route: route.fulfill(json=new_state))
     dialog.get_by_role("button", name="Start recording").click()
-    expect(panel).to_contain_text("Scheduled: Waiting for the next calculation")
-    state = page.request.get(url + "/v1/solver-capture").json()
-    page.route(
-        "**/v1/solver-capture",
-        lambda route: route.fulfill(json={**state, "pending": None, "capture_id": "d" * 32}),
-    )
-    with page.expect_response(re.compile(r"/v1/planning-performance\?day="), timeout=10000):
-        expect(panel).to_contain_text("Capture ready to download", timeout=10000)
-    expect(panel.get_by_role("button", name="View calculation")).to_have_count(0)
-    expect(page.get_by_text("Solver capture available", exact=True)).to_be_hidden()
+    if completion == "poll":
+        expect(panel).to_contain_text("Scheduled: Waiting for the next calculation")
+        page.route("**/v1/solver-capture", lambda route: route.fulfill(json=new_state))
+    page.wait_for_function("() => window.solverCaptureArchiveReads >= 2", timeout=12000)
+    expect(panel).to_contain_text("Capture ready to download")
+    expect(panel.get_by_role("button", name="Review download")).to_be_visible()
+    view = panel.get_by_role("button", name="View calculation")
+    expect(view).to_be_visible()
+    view.click()
+    expect(page.locator("#calculation-time")).to_contain_text("23:45")
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+    _assert_capture_view_is_hidden_during_day_change(page, history, view)
+
+
+def _assert_capture_view_is_hidden_during_day_change(page, history, view):
+    """Never expose the old capture action while a different day's history is loading."""
+    previous = (datetime.fromisoformat(history["day"]) - timedelta(days=1)).date().isoformat()
+    held = []
+    pattern = f"**/v1/planning-performance?day={previous}"
+    page.route(pattern, lambda route: held.append(route))
+    with page.expect_request(pattern):
+        choose_day(page, previous)
+    expect(page.locator("#performance-status")).to_contain_text("Loading")
+    expect(view).to_have_count(0)
+    expect(page.locator("#calculation-detail")).to_be_hidden()
+    assert len(held) == 1
+    held[0].fulfill(json={**history, "day": previous, "calculations": []})
+    expect(page.locator("#performance-status")).to_be_empty()
 
 
 def _inspect_recorded_detail(page, detail):

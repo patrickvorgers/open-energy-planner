@@ -19,6 +19,8 @@ const bottomLegend = {id:"performanceBottomLegend",beforeLayout(chart){chart.opt
 const QUARTER_MILLISECONDS = 15 * MINUTE_MILLISECONDS;
 const MAX_TIME_LABELS = 8;
 const CALCULATION_READ_TIMEOUT_MILLISECONDS = 5000;
+const CAPTURE_LINK_RETRY_MS = 2000;
+const CAPTURE_LINK_READS = 4;
 const pendingReads = new Map();
 /** Identify only the app-owned authentication failure, never arbitrary exception messages. */
 class ConnectionRequiredError extends Error {}
@@ -42,7 +44,7 @@ const solverCapture = bindSolverCapture(base, {
   availableCaptureId = identity;
   refreshCaptureMarker();
  },
- onRecorded: load,
+ onRecorded: correlateCapture,
  onView: inspectCapturedCalculation,
 });
 
@@ -468,9 +470,16 @@ function solverCaptureMarker() {
 
 /** Keep the accessible legend and capture action aligned with the visible day. */
 function refreshCaptureMarker() {
- solverCapture.match(rows);
+ solverCapture.match(loading ? [] : rows);
  find("solver-capture-legend").hidden = !plottedRows.some(hasCapture);
  chart?.draw();
+}
+
+/** Retry a few times while the queued archive write catches up to the saved file. */
+function correlateCapture(identity, day = performanceDay.value.start, reads = CAPTURE_LINK_READS) {
+ if (identity !== availableCaptureId || day !== performanceDay.value.start || rows.some(hasCapture)) return;
+ if (!loading) load();
+ if (reads > 1) setTimeout(() => correlateCapture(identity, day, reads - 1), CAPTURE_LINK_RETRY_MS);
 }
 
 /** Keep explicit selection across future refreshes. */
@@ -483,6 +492,7 @@ function inspectCalculation(row, reveal = true) {
 
 /** Show the captured calculation even when additional rounds were filtered out. */
 function inspectCapturedCalculation(row) {
+ if (loading) return;
  if (!plottedRows.some(item => item.id === row.id)) {
   find("performance-extra").checked = true;
   render();
@@ -670,6 +680,7 @@ async function load() {
  }
  loading = true;
  renderSelection();
+ refreshCaptureMarker();
  find("performance-status").textContent = "Loading calculation history.";
  try {
   const selected = performanceDay.value.start;

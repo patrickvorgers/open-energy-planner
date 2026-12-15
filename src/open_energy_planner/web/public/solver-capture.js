@@ -104,7 +104,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
   const previous = state;
   state = next;
   onChange(next?.capture_id ?? null);
-  if (previous?.pending && next?.capture_id && previous.capture_id !== next.capture_id) onRecorded();
+  if (previous && next?.capture_id && previous.capture_id !== next.capture_id) onRecorded(next.capture_id);
  }
 
  /** Serialize operations locally so a late poll cannot replace a confirmed write. */

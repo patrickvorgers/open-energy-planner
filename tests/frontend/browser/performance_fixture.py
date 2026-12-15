@@ -80,13 +80,16 @@ def seed(directory, *, saved_capture=False):
 def _seed_recorded_capture(directory, history, today):
     """Provide one real file and full-day synthetic history for capture evidence."""
     capture_store = LocalSolveCapture(directory)
-    captured_at = today + timedelta(hours=9)
+    local = today.astimezone(ZoneInfo("Europe/Amsterdam"))
+    captured_at = local.replace(hour=17).astimezone(UTC)
     failure = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0.3, 119.7, None)
     capture_store.schedule("failure")
     identity = capture_store.store((capture(captured_at).problem, SolveOptions(120), 125), failure)
-    first = today.astimezone(ZoneInfo("Europe/Amsterdam")).replace(hour=0).astimezone(UTC)
-    starts = [first + timedelta(minutes=15 * index) for index in range(96)]
-    starts.append(first + timedelta(hours=23, minutes=55))
+    midnight = local.replace(hour=0)
+    first, end = midnight.astimezone(UTC), (midnight + timedelta(days=1)).astimezone(UTC)
+    quarter = timedelta(minutes=15)
+    starts = [first + quarter * index for index in range((end - first) // quarter)]
+    starts.append(local.replace(hour=23, minute=55).astimezone(UTC))
     for index, started in enumerate(starts):
         if started in (today, today + timedelta(minutes=15), today + timedelta(minutes=30)):
             continue
