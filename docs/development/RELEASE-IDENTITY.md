@@ -18,14 +18,15 @@ retain the notes from that build. A tagged-release job reads the draft with the
 repository permission GitHub requires for draft access and passes the metadata
 from that attempt to the read-only build job. Development builds skip the lookup.
 
-The Release workflow calls Checks to run the full suite for the selected tag. Checks stamps the
+The Release workflow dispatches a separate Checks run for the selected tag.
+Checks runs the full suite and stamps the
 tag's version into both HA manifests and both packaged identity files without
 editing repository sources. Packaging verifies that the tag identifies the
 actual checked-out commit. A release-only job attaches the tested app repository,
 integration ZIP, manifest and hashes to that existing GitHub release. It cannot
 run for pull requests and does not replace existing release assets on retries.
-The release tag must include both workflow files. Tags on older code keep the
-workflow available at their own commit. Full checks run before distribution.
+The release tag must include both current workflow files. For an older release,
+resume the original workflow run on its existing tag. Full checks run before distribution.
 Assets remain in the draft until checks and app-channel publication succeed.
 No deployment to HA is automatic.
 
@@ -35,17 +36,29 @@ No deployment to HA is automatic.
    Push that tag without moving an existing tag. Prepare a GitHub **draft release**
    for that existing tag, including its release notes and intended prerelease flag.
    Start the draft notes with the [standard update section](#standard-release-notes).
-2. Open **Actions > Release > Run workflow** and select that tag. With an
-   authenticated GitHub CLI, run:
+2. Dispatch **Release** explicitly on that tag using an authenticated GitHub CLI:
 
    ```console
-   gh workflow run release.yaml --ref v0.3.0
+   gh workflow run release.yaml --ref v0.3.2
    ```
 
-3. Open the **Release** run and wait for full validation, the matched installation
-   bundle and publication. Release passes the selected tag to Checks, which
-   verifies the ref and checked-out commit. Selecting a branch fails that check.
-   Starting **Checks** directly on a commit containing both workflows runs validation.
+3. Open the **Release request** job summary and use its numeric Checks run ID
+   with `gh run view <run-id> --web` to open the exact **Release Checks** run.
+   A successful Release request records that GitHub accepted the dispatch.
+   Checks owns validation, the matched installation bundle and publication.
+   It verifies the tag and commit, then checks the original Release request
+   against GitHub's run metadata for the same repository, workflow, tag and
+   commit. A direct Checks dispatch with the draft release tag field empty
+   runs validation only.
+
+   - To resume a failed build or publication, open the original Checks run and
+     rerun its failed jobs. Its original artifacts remain tied to that run.
+   - To stop publication before it completes, cancel the original Checks run.
+     Cancelling the Release request does not cancel the independently scheduled run.
+   - A Release request dispatches only on its first attempt. If that attempt
+     was canceled before dispatch, start a new Release request. If dispatch ran
+     or its outcome is uncertain, check **Actions > Checks** for the original
+     run before retrying.
 4. The publisher attaches or verifies every original asset while the release is
    still a draft. For stable releases, it then publishes and verifies the app
    channel. Only afterward does it make the GitHub release public, allowing
@@ -58,8 +71,11 @@ failure leaves the integration asset in its draft rather than exposing a newer
 integration with an old app. GitHub prereleases retain their flag and do not
 advance the stable app channel, including when their tag is numeric.
 
-Publication jobs share a repository-wide concurrency group with cancellation
-disabled. Different release tags cannot interleave their asset, app-channel and
+Release requests and release Checks runs have independent concurrency groups
+keyed by their GitHub run IDs. Two release tags on the same commit get separate
+runs. The immutable tag binds the requested source commit, and ordinary validation
+retains its own group. Publication jobs share a repository-wide concurrency
+group with cancellation disabled. Different release tags cannot interleave their asset, app-channel and
 final GitHub publication steps. The app channel's downgrade guard still rejects
 an older version when a newer version has already been published.
 
@@ -185,8 +201,9 @@ or overwritten automatically.
 GitHub Actions builds both installation artifacts in one workflow. The bundle
 builder stamps the same version, build number and full Git commit into each
 artifact's `build-info.json`. The build number is
-`github.run_number.github.run_attempt`, for example `142.2`. It is scoped to the
-Checks workflow. A retry has a distinct attempt. The commit identifies source,
+`github.run_number.github.run_attempt`, for example `142.2`. Development builds
+and official releases use the same Checks workflow counter. A retry has a
+distinct attempt. The commit identifies source,
 while the bundle manifest's SHA256 hashes identify the exact delivered artifacts.
 The version/build identity alone is not a binary reproducibility guarantee.
 
