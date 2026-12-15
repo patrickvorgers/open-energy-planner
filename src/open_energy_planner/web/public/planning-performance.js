@@ -4,6 +4,7 @@ import "./chart_theme.js";
 import {when, dateLabel, optionLabel, money, percentage, localDate, nextDate, useHomeAssistantTimezone} from "./display.js";
 import {calendarDayStart} from "./chart_days.js";
 import {bindSettingsActions} from "./settings-actions.js";
+import {bindSolverCapture} from "./solver-capture.js";
 bindSettingsActions();
 const find = id => document.getElementById(id);
 const performanceDay = createPeriodSelector(find("performance-period"), {dayOnly: true, label: "Calculation day", describedBy: "performance-retention", onChange: load});
@@ -18,6 +19,8 @@ const bottomLegend = {id:"performanceBottomLegend",beforeLayout(chart){chart.opt
 const QUARTER_MILLISECONDS = 15 * MINUTE_MILLISECONDS;
 const MAX_TIME_LABELS = 8;
 const CALCULATION_READ_TIMEOUT_MILLISECONDS = 5000;
+const CAPTURE_LINK_RETRY_MS = 2000;
+const CAPTURE_LINK_READS = 4;
 const pendingReads = new Map();
 /** Identify only the app-owned authentication failure, never arbitrary exception messages. */
 class ConnectionRequiredError extends Error {}
@@ -35,6 +38,16 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
  }
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
+let manualDetailId = null, availableCaptureId = null, activeRefresh = null;
+const solverCapture = bindSolverCapture(base, {
+ onChange(identity) {
+  availableCaptureId = identity;
+  refreshCaptureMarker();
+ },
+ onRecorded: correlateCapture,
+ onView: inspectCapturedCalculation,
+});
+
 /** Map an unsuccessful status to the page-owned failure categories. */
 function rejectRead(status, context) {
  if (status === 401) throw new ConnectionRequiredError();
@@ -368,7 +381,7 @@ function showSelection() {
 /** Open exactly the selected recorded calculation, including when all plotted series are hidden. */
 function openSelection() {
  const row = plottedRows[selectedIndex];
- if (!loading && row) detail(row);
+ if (!loading && row) inspectCalculation(row);
 }
 
 /** Number repeated wall-clock minutes in chronological order across a DST fallback. */
@@ -425,6 +438,72 @@ function inspectedCalculationMarker() {
  };
 }
 
+/** Mark only the calculation whose capture is still stored locally. */
+function hasCapture(row) {
+ if (loading || activeRefresh) return false;
+ return Boolean(availableCaptureId && row.capture_id === availableCaptureId);
+}
+
+/** Draw a small marker at the top of the matching visible bar. */
+function solverCaptureMarker() {
+ return {
+  id: "solverCaptureMarker",
+  afterDatasetsDraw(source) {
+   const index = plottedRows.findIndex(hasCapture);
+   if (index < 0) return;
+   const points = source.getSortedVisibleDatasetMetas()
+    .filter(meta => meta.type === "bar" && Number.isFinite(source.data.datasets[meta.index].data[index]?.y))
+    .map(meta => meta.data[index]);
+   if (!points.length) return;
+   const {ctx, chartArea} = source;
+   const top = Math.min(...points.map(point => point.y));
+   ctx.save();
+   ctx.fillStyle = "#21836d";
+   ctx.strokeStyle = "#fff";
+   ctx.beginPath();
+   ctx.arc(points[0].x, Math.max(chartArea.top + 6, top - 7), 5, 0, 2 * Math.PI);
+   ctx.fill();
+   ctx.stroke();
+   ctx.restore();
+  },
+ };
+}
+
+/** Keep the accessible legend and capture action aligned with the visible day. */
+function refreshCaptureMarker() {
+ solverCapture.match(loading || activeRefresh ? [] : rows);
+ find("solver-capture-legend").hidden = !plottedRows.some(hasCapture);
+ chart?.draw();
+}
+
+/** Retry a few times while the queued archive write catches up to the saved file. */
+function correlateCapture(identity, day = performanceDay.value.start, reads = CAPTURE_LINK_READS) {
+ if (identity !== availableCaptureId || day !== performanceDay.value.start) return;
+ if (day === loadedDay && rows.some(row => row.capture_id === identity)) return;
+ if (!loading) load();
+ if (reads > 1) setTimeout(() => correlateCapture(identity, day, reads - 1), CAPTURE_LINK_RETRY_MS);
+}
+
+/** Keep explicit selection across future refreshes. */
+function inspectCalculation(row, reveal = true) {
+ manualDetailId = row.id;
+ selectedId = row.id;
+ renderSelection();
+ return detail(row, reveal);
+}
+
+/** Show the captured calculation even when additional rounds were filtered out. */
+function inspectCapturedCalculation(row) {
+ if (loading) return;
+ if (!plottedRows.some(item => item.id === row.id)) {
+  find("performance-extra").checked = true;
+  render();
+ }
+ inspectCalculation(row, false);
+ find("calculation-heading").focus();
+ find("calculation-detail").scrollIntoView({block: "start"});
+}
+
 /** Build whole-quarter ticks over the actual installation-local day length. */
 function historyTimeAxis(minimum, maximum) {
  return {
@@ -453,7 +532,8 @@ function historyTooltip() {
     if (!items.length) return [];
     const row = plottedRows[items[0].dataIndex];
     const missingTime = row.first_candidate_seconds == null ? ["First candidate time not recorded."] : [];
-    return [`Total calculation: ${seconds(row.duration_seconds)}`, ...missingTime, outcome(row)];
+    const capture = hasCapture(row) ? ["Solver capture available"] : [];
+   return [`Total calculation: ${seconds(row.duration_seconds)}`, ...missingTime, outcome(row), ...capture];
    },
   },
  };
@@ -480,7 +560,7 @@ function openClickedCalculation(_event, [element]) {
  const row = plottedRows[element.index];
  selectedId = row.id;
  renderSelection();
- detail(row);
+ inspectCalculation(row);
 }
 
 /** A single guide represents the recorded budget only when it was uniform that day. */
@@ -543,10 +623,10 @@ function render() {
  // Recorded starts identify quarter-minute runs, not their unrecorded trigger cause.
  const showAdditional = find("performance-extra").checked;
  plottedRows = rows.filter(row => showAdditional || new Date(row.started_at).getUTCMinutes() % 15 === 0);
- if (detailId && !plottedRows.some(row => row.id === detailId)) clearDetail();
+ if (detailId && !rows.some(row => row.id === detailId)) clearDetail();
  renderDaySummary();
  chart = new Chart(find("performance-chart"), {
-  plugins: [quarterWidths(minimum), inspectedCalculationMarker()], type: "bar", data: {datasets: historyBands()},
+  plugins: [quarterWidths(minimum), inspectedCalculationMarker(), solverCaptureMarker()], type: "bar", data: {datasets: historyBands()},
   options: {
    responsive: true, maintainAspectRatio: false, animation: false, onClick: openClickedCalculation,
    scales: {x: historyTimeAxis(minimum, maximum), y: {stacked: true, min: 0, title: {display: true, text: "Seconds"}}},
@@ -556,6 +636,7 @@ function render() {
  renderBudgetGuide(minimum, maximum);
  renderHistoryLegend();
  renderSelection();
+ refreshCaptureMarker();
 }
 
 /** Use the archive response's day and installation timezone to bound the selector. */
@@ -569,15 +650,24 @@ function applyRetention(data) {
 /** Consume a detail deep link after loading its retained day, leaving the rest of the address intact. */
 function openLinkedCalculation() {
  const address = new URL(location.href), linkedId = address.searchParams.get("calculation");
- if (!linkedId) return;
+ if (!linkedId) return false;
  address.searchParams.delete("calculation");
  history.replaceState(null, "", address);
  const row = rows.find(candidate => candidate.id === linkedId);
- if (!row) return;
+ if (!row) return false;
  if (!plottedRows.some(candidate => candidate.id === row.id)) {
   find("performance-extra").checked = true;
   render();
  }
+ inspectCalculation(row, false);
+ return true;
+}
+
+/** Use a linked or explicitly selected calculation before defaulting to the newest one. */
+function openDayDetail() {
+ if (openLinkedCalculation()) return;
+ const row = rows.find(candidate => candidate.id === manualDetailId) || rows.at(-1);
+ if (!row) return;
  selectedId = row.id;
  renderSelection();
  detail(row, false);
@@ -586,9 +676,13 @@ function openLinkedCalculation() {
 /** Ignore late responses after a day change. Failed reads clear stale data rather than misdate it. */
 async function load() {
  const version = ++requestVersion;
- if (performanceDay.value.start !== loadedDay) clearDetail();
+ if (performanceDay.value.start !== loadedDay) {
+  manualDetailId = null;
+  clearDetail();
+ }
  loading = true;
  renderSelection();
+ refreshCaptureMarker();
  find("performance-status").textContent = "Loading calculation history.";
  try {
   const selected = performanceDay.value.start;
@@ -605,8 +699,7 @@ async function load() {
   loading = false;
   render();
   find("performance-status").textContent = "";
-  if (detailId) detail(plottedRows.find(row => row.id === detailId), false);
-  openLinkedCalculation();
+  openDayDetail();
  } catch (error) {
   if (version !== requestVersion) return;
   rows = [];
@@ -614,6 +707,29 @@ async function load() {
   render();
   find("performance-summary").textContent = "Calculation history is unavailable for the selected day.";
   reportReadFailure("performance-status", error);
+ }
+}
+
+/** Keep capture matching paused until the parallel capture and history reads have settled. */
+async function refreshView() {
+ if (activeRefresh) {
+  if (!activeRefresh.retry && solverCapture.statusReadFailed()) {
+   const retry = activeRefresh.status.then(solverCapture.refresh, solverCapture.refresh);
+   activeRefresh.retry = Promise.allSettled([retry]);
+  }
+  return;
+ }
+ const refresh = {status: null, retry: null};
+ activeRefresh = refresh;
+ refreshCaptureMarker();
+ try {
+  const history = loading ? undefined : load();
+  refresh.status = solverCapture.refresh();
+  await Promise.allSettled([history, refresh.status]);
+  await refresh.retry;
+ } finally {
+  activeRefresh = null;
+  refreshCaptureMarker();
  }
 }
 
@@ -627,7 +743,7 @@ async function initializeSession() {
   useHomeAssistantTimezone(session.timezone);
   performanceDay.set({start:initialDay || localDate(), enabled:false});
   find("connect").hidden = Boolean(session.ingress);
-  if (session.ingress) load();
+  if (session.ingress) await refreshView();
   else find("performance-status").textContent = "Connect to read calculation history.";
  } catch (error) {
   if (version === requestVersion) reportReadFailure("performance-status", error);
@@ -665,10 +781,10 @@ find("calculation-detail").addEventListener("keydown", event => {
  if (event.key === "Escape") find("performance-chart").focus();
 });
 find("calculation-retry").addEventListener("click", () => {
- const row = plottedRows.find(item => item.id === detailId);
+ const row = rows.find(item => item.id === detailId);
  if (row) detail(row, false);
 });
 find("performance-extra").addEventListener("change",render);
-find("performance-refresh").addEventListener("click",load);
+find("performance-refresh").addEventListener("click", refreshView);
 find("connect").addEventListener("submit",event=>{event.preventDefault();token=find("token").value;find("token").value="";find("connect").hidden=true;load();});
 initializeSession();

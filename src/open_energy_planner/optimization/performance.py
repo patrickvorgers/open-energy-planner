@@ -83,7 +83,6 @@ class CalculationHistory:
         timeout_progress = row.pop("timeout_progress", None)
         reserve_proof = row.pop("reserve_proof", None)
         solver_status = row.pop("solver_status", None)
-        capture_id = row.pop("capture_id", None)
         started = datetime.fromisoformat(row["started_at"])
         key = "calculations-" + started.astimezone(UTC).date().isoformat() + ".json"
         with self.documents.transaction():
@@ -95,8 +94,6 @@ class CalculationHistory:
                 detail["reserve_proof"] = reserve_proof
             if solver_status is not None:
                 detail["solver_status"] = solver_status
-            if capture_id is not None:
-                detail["capture_id"] = capture_id
             if attempt is not None:
                 detail["ev_fallback_attempt"] = attempt
                 row["time_limit_seconds"] = attempt["primary_budget_seconds"]

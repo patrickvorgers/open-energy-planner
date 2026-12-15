@@ -5,9 +5,11 @@ import json
 import os
 import re
 from base64 import b64encode
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from threading import Lock
 
-from .capture_summary import capture_identity, open_regular, read_bounded
+from .capture_summary import capture_identity, capture_lanes, open_regular, read_bounded
 from .solver_replay import CAPTURE_FILE, MAX_CAPTURE_BYTES
 
 CHUNK_BYTES = 12 * 1024
@@ -32,9 +34,11 @@ def _private_file(metadata):
     return os.name != "posix" or (not metadata.st_mode & 0o077 and metadata.st_uid == os.geteuid())
 
 
-def _matches_capture(manifest, capture_id, sha256, index):
-    """Require the manifest checksum for every requested chunk."""
-    return manifest["capture_id"] == capture_id and (index is None or manifest["sha256"] == sha256)
+def _matches_capture(manifest, capture_id, sha256, *, require_checksum):
+    """Require the reviewed checksum for chunks and complete downloads."""
+    return manifest["capture_id"] == capture_id and (
+        not require_checksum or manifest["sha256"] == sha256
+    )
 
 
 def _safe_build(value):
@@ -59,11 +63,29 @@ def _chunk(stream, size, index):
     return {"status": "chunk", "index": index, "base64": b64encode(content).decode("ascii")}
 
 
+def _reviewed_bytes(stream, size, sha256):
+    """Check that the complete response is the reviewed file."""
+    stream.seek(0)
+    data = read_bounded(stream, size, MAX_CAPTURE_BYTES)
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError
+    return data
+
+
+def _valid_lanes(record):
+    """Use the same lane checks as the local capture diagnostics."""
+    try:
+        capture_lanes(record)
+    except (ValueError, TypeError, KeyError):
+        return False
+    return True
+
+
 def _file_manifest(stream, size):
-    """Hash the exact bytes once and keep only the resulting manifest in memory."""
+    """Cache the manifest and local replay readiness without retaining solver inputs."""
     raw = read_bounded(stream, size, MAX_CAPTURE_BYTES)
     record = json.loads(raw)
-    return {
+    manifest = {
         "status": "available",
         "capture_id": capture_identity(record, raw),
         "size_bytes": len(raw),
@@ -72,10 +94,11 @@ def _file_manifest(stream, size):
         "sha256": hashlib.sha256(raw).hexdigest(),
         "build": _safe_build(record["build"]),
     }
+    return manifest, _valid_lanes(record)
 
 
 class SharedCapture:
-    """Recheck the live OAuth export permission around every bounded read."""
+    """Serve cached metadata and verify the identity of bounded capture reads."""
 
     def __init__(self, directory):
         """Cache the manifest, never the solver input."""
@@ -94,21 +117,76 @@ class SharedCapture:
                 self.manifest, self.signature = manifest, signature
             return self.manifest
 
-    def _read(self, capture_id, sha256, index):
-        """Match exact capture data and reject edits or replacement during a read."""
+    def _same_path(self, signature):
+        """Check that the fixed path still identifies the file that was opened."""
+        path_signature = _signature(self.path.lstat())
+        # Windows reports creation time on the path and change time on the descriptor.
+        if os.name == "nt":
+            path_signature, signature = path_signature[:-1], signature[:-1]
+        return path_signature == signature
+
+    @contextmanager
+    def _open(self):
+        """Keep permission, cache and file replacement checks together for each reader."""
         with open_regular(self.path) as (stream, metadata):
             if not _private_file(metadata):
                 raise PermissionError
             signature = _signature(metadata)
-            manifest = self._current(stream, metadata, signature)
-            if not _matches_capture(manifest, capture_id, sha256, index):
-                return {"status": "unavailable"}
-            output = dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
+            yield stream, metadata, self._current(stream, metadata, signature)
             if _signature(os.fstat(stream.fileno())) != signature:
-                return {"status": "unavailable"}
-        if _signature(self.path.lstat()) != signature:
+                raise ValueError
+        if not self._same_path(signature):
+            raise ValueError
+
+    def status(self):
+        """Return the local download identity without decoding unchanged captures."""
+        try:
+            with self._open() as (_, metadata, (manifest, local_ready)):
+                if not local_ready:
+                    return {"status": "unavailable"}
+                return {
+                    "status": "available",
+                    "capture_id": manifest["capture_id"],
+                    "sha256": manifest["sha256"],
+                    "recorded_at": datetime.fromtimestamp(metadata.st_mtime, UTC).isoformat(),
+                }
+        except FileNotFoundError:
+            return {"status": "not_captured"}
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+        ):
             return {"status": "unavailable"}
-        return output
+
+    def _read(self, capture_id, sha256, index, *, download=False):
+        """Match reviewed evidence and return metadata, a chunk, or the complete file."""
+        with self._open() as (stream, metadata, (manifest, local_ready)):
+            if not _matches_capture(
+                manifest, capture_id, sha256, require_checksum=download or index is not None
+            ):
+                return {"status": "unavailable"}
+            if download:
+                return (
+                    _reviewed_bytes(stream, metadata.st_size, sha256)
+                    if local_ready
+                    else {"status": "unavailable"}
+                )
+            return dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
+
+    def download(self, capture_id, sha256):
+        """Return only the exact bytes reviewed by the administrator."""
+        try:
+            if _CAPTURE_ID.fullmatch(capture_id) and re.fullmatch(r"[a-f0-9]{64}", sha256):
+                result = self._read(capture_id, sha256, None, download=True)
+                return result if isinstance(result, bytes) else None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return None
+        return None
 
     def read(self, authorize_export, capture_id, *, sha256=None, index=None):
         """Require affirmative current permission before opening and before returning evidence."""

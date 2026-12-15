@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import get_ident
@@ -315,15 +316,17 @@ def test_replaced_capture_is_never_returned(tmp_path, monkeypatch):
             owner = await _oauth_token(client, admin=True)
             await _sharing(client, True)
             manifest = await _export_call(client, owner, _MANIFEST, capture_id=capture_id)
-            read_chunk = capture_sharing._chunk
+            open_capture = capture_sharing.open_regular
 
-            def replace_during_read(*arguments):
-                """Replace the case after bytes are read but before the chunk response."""
-                data = read_chunk(*arguments)
-                assert store_capture() != capture_id
-                return data
+            @contextmanager
+            def replace_before_return(path):
+                """Replace the case after the file closes but before the chunk response."""
+                with open_capture(path) as evidence:
+                    yield evidence
+                replacement = store_capture()
+                assert replacement and replacement != capture_id
 
-            monkeypatch.setattr(capture_sharing, "_chunk", replace_during_read)
+            monkeypatch.setattr(capture_sharing, "open_regular", replace_before_return)
             arguments = {"capture_id": capture_id, "sha256": manifest["sha256"], "index": "0"}
             racing = await _export_call(client, owner, _CHUNK, **arguments)
             assert racing == {"status": "unavailable"}

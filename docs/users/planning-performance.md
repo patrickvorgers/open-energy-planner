@@ -32,7 +32,7 @@ universal device count that guarantees timely plans on every host.
 
 With a keyboard, focus the chart and use Left or Right to select a bar, Home or End to jump, and Enter or Space to show its details. The selection announces the time, result and duration. On a phone, use **Back to chart** to jump back from the details.
 
-Refresh keeps the inspected calculation when it is still visible. Changing to a day or filter that excludes it closes its details. Use **Refresh** to retry history and **Retry details** to retry a calculation. Reading or retrying never changes your plans or recorded history.
+The details open on the newest calculation of the selected day, including one that did not publish a plan or ran between quarter hours. Selecting a different calculation keeps those details open across refreshes while that calculation is still available. Changing the day selects that day's newest calculation. The additional-calculations checkbox controls which bars appear. Use **Refresh** to retry history and **Retry details** to retry a calculation.
 
 The stacked bars separate the first observed financial candidate from further calculation time when both were recorded. An unknown first-candidate time produces a total-only bar. Missing historical progress cannot be reconstructed from the total duration.
 
@@ -46,6 +46,17 @@ first-candidate times remain explicitly unrecorded. Clicking the bar shows the c
 [View the same calculation on mobile](../assets/planning-performance-mobile.png).
 
 *Blue and amber separate the observed first candidate from further calculation. Purple marks runs without a recorded first time. These are synthetic history records, not a solver benchmark.*
+
+## Record a calculation for support
+
+Open OEP through Home Assistant as an administrator. Below the calculation details, select **Solver capture > Record a calculation**.
+
+- Choose **Next failed calculation** to wait for a solver attempt without a solution. If a separate fallback produces a plan, the recording can still contain the failed primary attempt and the fallback evidence.
+- Choose **Next calculation** to capture the next solver attempt regardless of its result.
+
+**Scheduled** confirms that OEP is waiting for the selected attempt. Scheduling does not start a calculation. You can leave the page or cancel the pending recording. OEP keeps one file on the installation and replaces it only after saving a new recording. Cancelling leaves the last saved file available. If OEP cannot read the recording status, use **Refresh** to try again.
+
+When the file is ready, the chart marks its matching visible calculation. **View calculation** opens its details when it belongs to the displayed day. Select **Review download** to see what the file contains, then **Download solver capture**. If the file changed while the dialog was open, review the current capture again. The JSON file can include household forecasts, prices and equipment settings. Share it privately with the developer if you choose. Include the OEP build with the problem report so the developer can replay the file with the matching build.
 
 ## Distinguish a candidate from a usable plan
 

@@ -195,10 +195,10 @@ def _seed_browser_appliance_quality(directory, scenario):
 
 def _register_browser_startup_evidence(application, directory, scenario):
     """Register runtime Planning and Activity evidence before app startup."""
-    if scenario == "planning_performance":
+    if scenario in ("planning_performance", "solver_capture_ingress"):
         from tests.frontend.browser.performance_fixture import seed
 
-        seed(Path(directory))
+        seed(Path(directory), saved_capture=scenario == "solver_capture_ingress")
     if scenario in (
         "activity",
         "activity_plans",
@@ -250,7 +250,7 @@ async def _start_browser_fixture_http(application, scenario):
     return runner, f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
 
 
-async def _start_browser_ingress_proxy(session, upstream):
+async def _start_browser_ingress_proxy(session, upstream, *, administrator=False):
     """Mount the ordinary app below a real HTTP ingress path."""
     prefix = "/api/hassio_ingress/browser_test"
 
@@ -262,6 +262,11 @@ async def _start_browser_ingress_proxy(session, upstream):
             data=await request.read(),
             headers={
                 "X-Ingress-Path": prefix,
+                **(
+                    {"X-Remote-User-Id": "c" * 32, "X-Remote-User-Groups": "system-admin"}
+                    if administrator
+                    else {}
+                ),
                 "Content-Type": request.headers.get("Content-Type", "application/json"),
                 **{
                     name: request.headers[name]
@@ -407,7 +412,12 @@ def app_site(request, savings_now):
         async def serve():
             """Own one real app, optional ingress proxy and ordered shutdown."""
             scenario = getattr(request, "param", None)
-            ingress = scenario in ("ingress", "activity_ingress", "measurement_ingress")
+            ingress = scenario in (
+                "ingress",
+                "activity_ingress",
+                "measurement_ingress",
+                "solver_capture_ingress",
+            )
             _seed_browser_savings_store(directory, scenario, savings_now)
             application_factory = _browser_application_factory(directory, scenario)
             _seed_browser_appliance_quality(directory, scenario)
@@ -429,7 +439,9 @@ def app_site(request, savings_now):
             proxy_runner = None
             session = ClientSession()
             if ingress:
-                proxy_runner, url = await _start_browser_ingress_proxy(session, url)
+                proxy_runner, url = await _start_browser_ingress_proxy(
+                    session, url, administrator=scenario == "solver_capture_ingress"
+                )
             result["url"] = url
             ready.set()
             try:

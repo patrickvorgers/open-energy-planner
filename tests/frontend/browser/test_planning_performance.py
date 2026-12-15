@@ -1,5 +1,6 @@
 """Users compare actual stored attempts by HA day and inspect progress without activating plans."""
 
+import json
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,6 +32,8 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     expect(page.locator("#performance-summary")).to_be_hidden()
     detail = page.locator("#calculation-detail")
+    expect(detail.get_by_role("heading", name="Fallback plan published")).to_be_visible()
+    expect(page.get_by_role("heading", name="Solver capture", exact=True)).to_have_count(0)
     _inspect_recorded_detail(page, detail)
     page.locator("#performance-chart").focus()
     page.locator("#performance-chart").press("End")
@@ -55,10 +58,11 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
 
     choose_day(page, (today - timedelta(days=1)).isoformat())
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "0")
-    expect(detail).to_be_hidden()
-    expect(page.locator("#calculation-selection")).to_be_hidden()
+    expect(detail.get_by_role("heading", name="No plan published")).to_be_visible()
     choose_day(page, (today - timedelta(days=13)).isoformat())
     expect(page.locator("#performance-summary")).to_contain_text("No completed calculations")
+    expect(detail).to_be_hidden()
+    expect(page.locator("#calculation-selection")).to_be_hidden()
     choose_today(page)
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -66,10 +70,317 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
     _assert_deep_link_and_read_failure(page, url, today, detail)
 
 
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+@pytest.mark.parametrize("completion", ["poll", "immediate"])
+def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_page, completion):
+    """Show the latest details and a separate, persistent one-shot recording control."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    detail = page.locator("#calculation-detail")
+    expect(detail.get_by_role("heading", name="No plan published", exact=True)).to_be_visible()
+    expect(detail.locator("#calculation-time")).to_contain_text("23:55")
+    expect(
+        page.get_by_role("checkbox", name="Show additional calculations between quarter hours")
+    ).not_to_be_checked()
+    panel = page.get_by_role("region", name="Solver capture")
+    expect(panel).to_be_visible()
+    assert detail.evaluate(
+        "element => Boolean(element.compareDocumentPosition("
+        "document.getElementById('solver-capture')) & Node.DOCUMENT_POSITION_FOLLOWING)"
+    )
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+    panel.get_by_role("button", name="View calculation").click()
+    expect(detail.locator("#calculation-time")).to_contain_text("17:00")
+    expect(detail.locator("#calculation-summary")).to_contain_text("120 s")
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#performance-status")).to_have_text("")
+    expect(detail.locator("#calculation-time")).to_contain_text("17:00")
+    directory = Path("results/ci/planning-performance")
+    directory.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    page.screenshot(path=str(directory / f"solver-capture-ready-{width}.png"), full_page=True)
+    panel.get_by_role("button", name="Record a calculation").click()
+    dialog = page.get_by_role("dialog", name="Record a calculation")
+    expect(dialog.get_by_role("radio", name=re.compile("Next failed calculation"))).to_be_checked()
+    dialog.get_by_role("button", name="Start recording").click()
+    expect(panel).to_contain_text("Scheduled: Waiting for the next failed calculation")
+    expect(panel.get_by_role("button", name="Review download")).to_have_count(0)
+    page.reload()
+    expect(panel).to_contain_text("Scheduled: Waiting for the next failed calculation")
+    panel.scroll_into_view_if_needed()
+    page.screenshot(path=str(directory / f"solver-capture-scheduled-{width}.png"), full_page=True)
+    panel.get_by_role("button", name="Cancel recording").click()
+    expect(panel).to_contain_text("Capture ready to download")
+    panel.get_by_role("button", name="Review download").click()
+    dialog = page.get_by_role("dialog", name="Review solver capture")
+    expect(dialog).to_contain_text("Energy forecasts and prices")
+    with page.expect_download() as downloaded:
+        dialog.get_by_role("button", name="Download solver capture").click()
+    assert downloaded.value.suggested_filename == "solver-failure.json"
+    payload = json.loads(downloaded.value.path().read_bytes())
+    assert payload["primary_reason"] == "native_time_limit"
+    assert payload["primary"]["options"]["time_limit_s"] == 120
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _assert_new_capture_reloads_history(page, url, panel, completion)
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "status", [401, 403, 503, "incomplete", "capture_id", "sha256", "recorded_at"]
+)
+def test_initial_solver_capture_status_can_recover(app_page, status):
+    """Show temporary errors and keep authorization denials free of capture controls."""
+    page, url = app_page
+    discover(page, url)
+    pattern = "**/v1/solver-capture"
+    available = page.request.get(url + "/v1/solver-capture").json()
+
+    def unreadable_status(route):
+        if status == "incomplete":
+            route.fulfill(json={})
+        elif isinstance(status, str):
+            route.fulfill(json={**available, status: [available[status]]})
+        else:
+            route.fulfill(status=status)
+
+    page.route(pattern, unreadable_status)
+    with page.expect_response(lambda response: response.url.endswith("/v1/solver-capture")):
+        page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    feedback = page.locator("#solver-capture-feedback")
+    expect(panel).to_be_hidden()
+    if status not in (401, 403):
+        expect(feedback).to_have_text("Solver capture status could not be refreshed. Try Refresh.")
+        expect(feedback).to_be_visible()
+    else:
+        expect(feedback).to_be_hidden()
+    page.unroute(pattern)
+    expect(page.locator("#performance-status")).to_be_empty()
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(panel).to_contain_text("Capture ready to download")
+    expect(feedback).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_first_ready_capture_waits_for_archive_correlation(app_page):
+    """Find a capture that finished just before reload without requiring manual refresh."""
+    page, url = app_page
+    discover(page, url)
+    history = page.request.get(url + "/v1/planning-performance").json()
+    missing_capture = {
+        **history,
+        "calculations": [{**row, "capture_id": None} for row in history["calculations"]],
+    }
+    page.route(
+        "**/v1/planning-performance?day=*",
+        lambda route: route.fulfill(json=missing_capture),
+        times=1,
+    )
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_failed_solver_status_refresh_clears_previously_available_capture(app_page):
+    """Hide the old marker and lock previously offered actions until status is confirmed again."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+    pattern = "**/v1/solver-capture"
+    held = []
+    page.route(pattern, lambda route: held.append(route))
+    with page.expect_request(pattern):
+        page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_hidden()
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    assert len(held) == 1
+    held[0].fulfill(status=503)
+    expect(panel).to_be_hidden()
+    expect(page.locator("#solver-capture-feedback")).to_be_visible()
+    page.unroute(pattern)
+    previous = (datetime.now(ZoneInfo("Europe/Amsterdam")).date() - timedelta(days=1)).isoformat()
+    query = f"**/v1/planning-performance?day={previous}"
+    prior_day = page.request.get(f"{url}/v1/planning-performance?day={previous}").json()
+    day_reads = []
+    page.route(query, lambda route: day_reads.append(route))
+    with page.expect_request(query):
+        choose_day(page, previous)
+    expect(page.locator("#performance-status")).to_contain_text("Loading")
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(panel).to_contain_text("Capture ready to download")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_hidden()
+    assert len(day_reads) == 1
+    day_reads[0].fulfill(json=prior_day)
+    expect(page.locator("#performance-status")).to_be_empty()
+    page.unroute(query)
+    choose_today(page)
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_solver_capture_retry_while_joint_refresh_history_is_pending(app_page):
+    """Retry a failed capture read without duplicating its still-running history refresh."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    view = panel.get_by_role("button", name="View calculation")
+    expect(view).to_be_visible()
+    history = page.request.get(url + "/v1/planning-performance").json()
+    saved = page.request.get(url + "/v1/solver-capture").json()
+    history_pattern = f"**/v1/planning-performance?day={history['day']}"
+    status_pattern = "**/v1/solver-capture"
+    day_reads = []
+    status_reads = []
+    page.route(history_pattern, lambda route: day_reads.append(route))
+    page.route(status_pattern, lambda route: route.fulfill(status=503), times=1)
+    refresh = page.get_by_role("button", name="Refresh", exact=True)
+    with page.expect_request(history_pattern):
+        refresh.click()
+    expect(page.locator("#solver-capture-feedback")).to_be_visible()
+    page.route(status_pattern, lambda route: status_reads.append(route))
+    with page.expect_request(status_pattern):
+        refresh.click()
+    refresh.click()
+    assert len(day_reads) == len(status_reads) == 1
+    day_reads[0].fulfill(json=history)
+    history_status = page.locator("#performance-status")
+    expect(history_status).to_be_empty()
+    expect(view).to_be_hidden()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_hidden()
+    refresh.click()
+    expect(history_status).to_be_empty()
+    assert len(day_reads) == len(status_reads) == 1
+    status_reads[0].fulfill(json=saved)
+    expect(view).to_be_visible()
+    assert len(day_reads) == len(status_reads) == 1
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_stale_solver_download_and_tab_focus_revalidate_status(app_page):
+    """Revalidate a rejected reviewed file and replace stale status when returning to the tab."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    panel.get_by_role("button", name="Review download").click()
+    previous = page.request.get(url + "/v1/solver-capture").json()
+    pattern = "**/v1/solver-capture"
+    current = {
+        "pending": None,
+        "status": "not_captured",
+        "capture_id": None,
+        "sha256": None,
+        "recorded_at": None,
+    }
+    page.route(pattern, lambda route: route.fulfill(json=current))
+    page.route("**/v1/solver-capture/download", lambda route: route.fulfill(status=404))
+    dialog = page.get_by_role("dialog", name="Review solver capture")
+    with page.expect_request("**/v1/solver-capture/download") as request:
+        dialog.get_by_role("button", name="Download solver capture").click()
+    assert request.value.post_data_json == {
+        "capture_id": previous["capture_id"],
+        "sha256": previous["sha256"],
+    }
+    expect(panel).to_contain_text("No solver capture recorded")
+    expect(page.locator("#solver-capture-feedback")).to_contain_text("no longer available")
+    page.unroute(pattern)
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_download_has_a_separate_deadline_from_solver_status(app_page):
+    """Allow a capture to complete even when the response takes longer than a status read."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    page.get_by_role("button", name="Review download").click()
+    page.evaluate("""() => {
+        const original = window.fetch;
+        window.fetch = (...args) => {
+            if (args[0].endsWith("/v1/solver-capture/download")) {
+                const signal = args[1].signal;
+                return new Promise((resolve, reject) => {
+                    signal.addEventListener("abort", reject, {once: true});
+                    setTimeout(() => resolve(new Response('{"capture":"synthetic"}')), 5200);
+                });
+            }
+            return original.apply(window, args);
+        };
+    }""")
+    dialog = page.get_by_role("dialog", name="Review solver capture")
+    with page.expect_download(timeout=9000) as downloaded:
+        dialog.get_by_role("button", name="Download solver capture").click()
+    assert json.loads(downloaded.value.path().read_bytes()) == {"capture": "synthetic"}
+
+
+def _assert_new_capture_reloads_history(page, url, panel, completion):
+    """Correlate a new download even when its history row commits one read later."""
+    state = page.request.get(url + "/v1/solver-capture").json()
+    history = page.request.get(url + "/v1/planning-performance").json()
+    capture_id = "d" * 32
+    new_state = {**state, "pending": None, "capture_id": capture_id}
+    linked_row = {**history["calculations"][-2], "capture_id": capture_id}
+    reads = []
+
+    def delayed_archive(route):
+        """Keep the saved capture downloadable before the new archive link appears."""
+        reads.append(route.request.url)
+        page.evaluate("count => window.solverCaptureArchiveReads = count", len(reads))
+        linked = [*history["calculations"][:-2], linked_row, history["calculations"][-1]]
+        route.fulfill(
+            json={**history, "calculations": linked if len(reads) > 1 else history["calculations"]}
+        )
+
+    page.route("**/v1/planning-performance?day=*", delayed_archive)
+    panel.get_by_role("button", name="Record a calculation").click()
+    dialog = page.get_by_role("dialog", name="Record a calculation")
+    dialog.get_by_role("radio", name="Next calculation").check()
+    if completion == "immediate":
+        page.route("**/v1/solver-capture", lambda route: route.fulfill(json=new_state))
+    dialog.get_by_role("button", name="Start recording").click()
+    if completion == "poll":
+        expect(panel).to_contain_text("Scheduled: Waiting for the next calculation")
+        page.route("**/v1/solver-capture", lambda route: route.fulfill(json=new_state))
+    page.wait_for_function("() => window.solverCaptureArchiveReads >= 2", timeout=12000)
+    expect(panel).to_contain_text("Capture ready to download")
+    expect(panel.get_by_role("button", name="Review download")).to_be_visible()
+    view = panel.get_by_role("button", name="View calculation")
+    expect(view).to_be_visible()
+    view.click()
+    expect(page.locator("#calculation-time")).to_contain_text("23:45")
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+    _assert_capture_view_is_hidden_during_day_change(page, history, view)
+
+
+def _assert_capture_view_is_hidden_during_day_change(page, history, view):
+    """Never expose the old capture action while a different day's history is loading."""
+    previous = (datetime.fromisoformat(history["day"]) - timedelta(days=1)).date().isoformat()
+    held = []
+    pattern = f"**/v1/planning-performance?day={previous}"
+    page.route(pattern, lambda route: held.append(route))
+    with page.expect_request(pattern):
+        choose_day(page, previous)
+    expect(page.locator("#performance-status")).to_contain_text("Loading")
+    expect(view).to_have_count(0)
+    expect(page.locator("#calculation-detail")).to_be_hidden()
+    assert len(held) == 1
+    held[0].fulfill(json={**history, "day": previous, "calculations": []})
+    expect(page.locator("#performance-status")).to_be_empty()
+
+
 def _inspect_recorded_detail(page, detail):
     """Check inline placement, selected time, and disclosure of measured progress."""
     action = page.locator("#performance-chart")
     action.focus()
+    page.keyboard.press("Home")
     page.keyboard.press("Enter")
     expect(detail).to_be_visible()
     expect(detail.locator("#calculation-summary")).to_contain_text("22 s")
