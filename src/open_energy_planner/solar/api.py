@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 
@@ -121,8 +122,33 @@ async def _restore_solar_evidence(runtime, lock):
 SOLAR_RUNTIME = web.AppKey("solar_runtime", SolarRuntime)
 
 
-def register(app, runtime, live, lock, persist, snapshot, membership):
+def _solar_update_deferred(runtime, live, current):
+    """Return True when first-plan priority defers the due Solar update."""
+    return bool(live and live.prioritizing_first_plan and _forecast_flags(runtime, current)[0])
+
+
+@dataclass(frozen=True)
+class SolarApi:
+    """Application services wired into the Solar HTTP routes and background worker."""
+
+    app: web.Application
+    runtime: SolarRuntime
+    live: object
+    lock: object
+    persist: object
+    snapshot: object
+    membership: object
+
+
+def register(dependencies):
     """Wire authenticated solar routes and its background model worker into the app."""
+    app = dependencies.app
+    runtime = dependencies.runtime
+    live = dependencies.live
+    lock = dependencies.lock
+    persist = dependencies.persist
+    snapshot = dependencies.snapshot
+    membership = dependencies.membership
     app[SOLAR_RUNTIME] = runtime
 
     def activity_context(configuration):
@@ -387,11 +413,7 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
                 await _restore_solar_evidence(runtime, lock)
                 async with lock:
                     current = datetime.now(UTC)
-                    if (
-                        live
-                        and live.prioritizing_first_plan
-                        and _forecast_flags(runtime, current)[0]
-                    ):
+                    if _solar_update_deferred(runtime, live, current):
                         return
                     job = runtime.job(current)
                     context = activity_context(job[1]) if job else None

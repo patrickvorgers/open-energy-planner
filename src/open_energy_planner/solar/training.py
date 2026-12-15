@@ -52,6 +52,17 @@ class TrainingEvidence:
     revisions: EvidenceRevisions = EvidenceRevisions()
 
 
+@dataclass(frozen=True)
+class SolarTrainingContext:
+    """Configuration and evidence revisions that bind one Solar training fit."""
+
+    source: SolarSource
+    inverter: SolarInverter
+    location: SiteLocation
+    revisions: EvidenceRevisions
+    now: datetime
+
+
 def restore_result(store, reference, binding):
     """Verify immutable report identity and restore checked weights and typed admission evidence."""
     record = store.documents.read("ml-training-" + reference + ".json")
@@ -247,7 +258,7 @@ class DailySolarTraining:
         Configuration, measurement boundary and model policy changes bind a new fit.
         """
         previous, token, boundary = self._training_checkpoint(
-            source, inverter, location, evidence.revisions, now
+            SolarTrainingContext(source, inverter, location, evidence.revisions, now)
         )
         pointer, day = token["previous"], token["day"]
         if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
@@ -259,16 +270,18 @@ class DailySolarTraining:
             return self.usable(pointer, previous), token
         return None, token
 
-    def recover(self, source, inverter, location, revisions, now):
+    def recover(self, context):
         """Reuse the last same-binding fit while full Recorder inputs are unavailable."""
-        previous, token, _ = self._training_checkpoint(source, inverter, location, revisions, now)
+        previous, token, _ = self._training_checkpoint(context)
         return self.usable(token["previous"], previous) if previous is not None else None
 
-    def _training_checkpoint(self, source, inverter, location, revisions, now):
+    def _training_checkpoint(self, context):
         """Read and validate the admitted model independently of current meter rows."""
-        local = now.astimezone(ZoneInfo(location.timezone))
-        boundary = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        binding = self._training_binding(source, inverter, location, revisions)
+        local = context.now.astimezone(ZoneInfo(context.location.timezone))
+        boundary = context.now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        binding = self._training_binding(
+            context.source, context.inverter, context.location, context.revisions
+        )
         name = "training-current-" + binding + ".json"
         pointer = self.store.documents.read(name) if self.store.documents.exists(name) else None
         day = local.date().isoformat()
