@@ -379,16 +379,19 @@ class BusInverter:
             for battery in self.batteries
         ]
         for interval_index, step in enumerate(context.intervals):
-            cap = self.inverter.ac_limit_w * step.duration_h / WATTS_PER_KW
+            hours_per_kw = step.duration_h / WATTS_PER_KW
+            ac_input = self.inverter.conversion_limit(charging=True) * hours_per_kw
+            ac_output = self.inverter.conversion_limit(charging=False) * hours_per_kw
             add_constraint(
-                variables["import"][interval_index] <= cap * variables["direction"][interval_index]
+                variables["import"][interval_index]
+                <= ac_input * variables["direction"][interval_index]
             )
             add_constraint(
                 variables["export"][interval_index]
-                <= cap * (1 - variables["direction"][interval_index])
+                <= ac_output * (1 - variables["direction"][interval_index])
             )
             add_constraint(
-                variables["export"][interval_index] >= cap * variables["clip"][interval_index]
+                variables["export"][interval_index] >= ac_output * variables["clip"][interval_index]
             )
             add_constraint(
                 sum(source_item["used"][interval_index] for source_item in pv)

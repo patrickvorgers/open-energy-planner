@@ -22,8 +22,8 @@ def require_number(value, minimum, maximum):
         raise ValueError("Invalid inverter stage value")
 
 
-def normalize_stages(values, rating_w, minimum_efficiency):
-    """Validate monotone AC samples covering the entire declared inverter rating."""
+def normalize_stages(values, rating_w, minimum_efficiency, *, require_full_rating):
+    """Validate monotone AC samples within the inverter rating."""
     if not isinstance(values, (tuple, list)) or len(values) > MAX_EFFICIENCY_STAGES:
         raise ValueError("Invalid inverter efficiency stages")
     previous = 0
@@ -32,13 +32,13 @@ def normalize_stages(values, rating_w, minimum_efficiency):
         stage = InverterStage(**value) if isinstance(value, dict) else value
         if not isinstance(stage, InverterStage):
             raise TypeError("Invalid inverter efficiency stage")
-        require_number(stage.power_w, 1, rating_w)
+        require_number(stage.power_w, 0, rating_w)
         require_number(stage.efficiency, minimum_efficiency, 1)
         if stage.power_w <= previous:
             raise ValueError("Inverter stage power must increase")
         stages.append(InverterStage(float(stage.power_w), float(stage.efficiency)))
         previous = stage.power_w
-    if stages and previous != rating_w:
+    if require_full_rating and stages and previous != rating_w:
         raise ValueError("The final inverter stage must match the AC rating")
     return tuple(stages)
 
@@ -52,9 +52,10 @@ def power_points(stages, charging):
         )
         for stage in stages
     )
-    if any(right[1] <= left[1] for left, right in pairwise(points)):
+    curve = ((0.0, 0.0), *points)
+    if any(right[1] <= left[1] for left, right in pairwise(curve)):
         raise ValueError("Inverter DC stage power must increase")
-    return ((0.0, 0.0), *points)
+    return curve
 
 
 def interpolate_power(points, power, *, reverse=False, clip=False):
