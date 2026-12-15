@@ -43,15 +43,22 @@ No deployment to HA is automatic.
    gh workflow run release.yaml --ref v0.3.2
    ```
 
-3. Open the **Release request** run and follow its **Release checks** link to the
-   Checks run named **Release vX.Y.Z**. Checks verifies that the requested release
+3. Open the **Release request** run and read the numeric Checks run ID in the
+   dispatch job summary. Under **Actions > Checks**, find the run named
+   **Release vX.Y.Z** with that ID. Checks verifies that the requested release
    tag and commit match the original Release request. A direct Checks dispatch
-   with the draft release tag field empty runs validation only. For recovery,
-   rerun the failed job in the linked Checks run. It owns validation, the matched
-   installation bundle and publication. To stop publication before it completes,
-   cancel that linked run. Cancelling or timing out the Release request only stops
-   its observer. The observer waits up to six hours. If it times out or cannot
-   confirm the dispatch, check the Actions list before starting another request.
+   with the draft release tag field empty runs validation only. The Checks run
+   owns validation, the matched installation bundle and publication.
+
+   - To resume a failed build or publication, open the original Checks run and
+     rerun its failed jobs. Its original artifacts remain tied to that run.
+   - If only the Release watcher fails, choose **Re-run failed jobs** on the
+     Release request. The watcher follows the same Checks run ID. **Re-run all
+     jobs** cannot dispatch another Checks run from that Release request.
+   - To stop publication before it completes, cancel the original Checks run.
+     Cancelling the Release request or reaching its six-hour watcher timeout
+     only stops observation. If a dispatch could not be confirmed, check
+     **Actions > Checks** before starting a new Release request.
 4. The publisher attaches or verifies every original asset while the release is
    still a draft. For stable releases, it then publishes and verifies the app
    channel. Only afterward does it make the GitHub release public, allowing

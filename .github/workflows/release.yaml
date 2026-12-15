@@ -1,5 +1,5 @@
 name: Release
-run-name: Release request ${{ github.ref_name }}
+run-name: Release request ${{ github.ref_type == 'tag' && github.ref_name || 'requires a tag' }}
 on:
   workflow_dispatch:
 
@@ -10,20 +10,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  checks:
-    name: Start and follow the tagged Checks run
+  dispatch:
+    name: Start the tagged Checks run
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    timeout-minutes: 5
     permissions:
       actions: write
-      checks: read
+    outputs:
+      run_id: ${{ steps.start.outputs.run_id }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Dispatch Checks directly and wait for its result
+      - name: Dispatch Checks directly
+        id: start
         shell: bash
         run: |
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo 'This Release request can dispatch only on its first attempt. Find the original Checks run before requesting a new release run.' >&2
+            exit 1
+          fi
           if [[ "$GITHUB_REF_TYPE" != tag ]]; then
             echo 'Select a release tag in the workflow ref menu.' >&2
             exit 1
@@ -34,14 +40,35 @@ jobs:
                 '{ref: $tag, inputs: {release_tag: $tag, release_revision: $revision}, return_run_details: true}' |
                 gh api --method POST "repos/$GH_REPO/actions/workflows/checks.yaml/dispatches" \
                   --input - --jq '.workflow_run_id'
-            } 2>/dev/null)" || [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+            } 2>/dev/null)" || [[ ! "$run_id" =~ ^[1-9][0-9]*$ ]]; then
             echo 'Unable to confirm the release Checks run. Check the Actions list before retrying.' >&2
             exit 1
           fi
-          printf '[Release checks](%s/%s/actions/runs/%s)\n' \
-            "$GITHUB_SERVER_URL" "$GH_REPO" "$run_id" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' 'Cancel the linked Checks run to stop publication before it completes.' >> "$GITHUB_STEP_SUMMARY"
-          if ! gh run watch "$run_id" --repo "$GH_REPO" --interval 30 --exit-status >/dev/null 2>&1; then
-            echo 'Unable to confirm successful publication. Open the linked Checks run for status or recovery.' >&2
+          printf 'run_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+          printf 'Checks run ID: %s\n\n' "$run_id" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Open Actions, select Checks, and find the release run with this ID. Cancel that run to stop publication before it completes.' >> "$GITHUB_STEP_SUMMARY"
+
+  watch:
+    name: Follow the original Checks run
+    needs: dispatch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      actions: read
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      OEP_RELEASE_RUN_ID: ${{ needs.dispatch.outputs.run_id }}
+    steps:
+      - name: Wait for the original Checks result
+        shell: bash
+        run: |
+          if [[ ! "$OEP_RELEASE_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Missing the original Checks run ID. Inspect the dispatch job summary.' >&2
+            exit 1
+          fi
+          if ! gh run watch "$OEP_RELEASE_RUN_ID" --repo "$GH_REPO" --interval 30 --exit-status >/dev/null 2>&1; then
+            echo 'Unable to confirm successful publication. Find the original run under Actions > Checks using the dispatch job summary.' >&2
             exit 1
           fi
