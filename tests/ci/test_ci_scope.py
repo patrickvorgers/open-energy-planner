@@ -111,6 +111,15 @@ def test_shared_ci_tools_match_native_pins(tool_requirements):
         assert toolchain[name] == native[name]
 
 
+def test_ha_image_allows_pinned_tool_fallback_outside_ha_wheel_index():
+    """Keep shared CI tool pins installable when the Home Assistant wheel index lags."""
+    recipe = (ROOT / "Dockerfile.chain-test").read_text(encoding="utf-8")
+    assert (
+        "RUN uv pip install --system --index-strategy unsafe-first-match "
+        "-r requirements-ci-ha.txt"
+    ) in recipe
+
+
 def test_development_tools_match_native_pins():
     """Keep the developer extra compatible with the versions installed by native CI."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
