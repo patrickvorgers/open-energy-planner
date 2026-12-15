@@ -764,6 +764,46 @@ def test_soc_limits_cover_the_whole_battery_range(
     assert flow.end_kwh == pytest.approx(expected_end)
 
 
+@pytest.mark.parametrize(
+    ("direction", "limits", "message"),
+    [
+        (
+            "charge",
+            ({"soc_percent": 80, "power_w": 500}, {"soc_percent": 80, "power_w": 400}),
+            "Battery SoC thresholds must increase in the permitted direction range",
+        ),
+        (
+            "discharge",
+            ({"soc_percent": 50, "power_w": 500}, {"soc_percent": 40, "power_w": 600}),
+            "Battery SoC thresholds must increase in the permitted direction range",
+        ),
+        (
+            "charge",
+            ({"soc_percent": 60, "power_w": 500}, {"soc_percent": 80, "power_w": 600}),
+            "Battery SoC power limits must tighten near the battery extreme",
+        ),
+        (
+            "discharge",
+            ({"soc_percent": 40, "power_w": 500}, {"soc_percent": 60, "power_w": 400}),
+            "Battery SoC power limits must tighten near the battery extreme",
+        ),
+    ],
+)
+def test_battery_construction_rejects_invalid_soc_limit_sequences(direction, limits, message):
+    """Battery construction rejects unordered thresholds and non-tightening power limits."""
+    with pytest.raises(ValueError, match=message):
+        InstalledBattery(
+            "battery",
+            "inverter",
+            "sensor.soc",
+            "sensor.power",
+            2,
+            1000,
+            1000,
+            **{f"{direction}_soc_limits": limits},
+        )
+
+
 @pytest.mark.planner_scenario
 def test_natural_clipping_accepts_fractional_soc_setting_in_whole_watts():
     """A 150.5 W setting permits 150 W while the fully loaded inverter exports 1 kWh."""
