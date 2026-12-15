@@ -2,6 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import timedelta
 from itertools import accumulate
 from math import isfinite
@@ -20,13 +21,26 @@ MIN_HOLD_ENERGY_COEFFICIENT_KWH = 1e-9
 HOLD_REACHABILITY_MARGIN_KWH = 1e-6
 
 
-def _hold_options(context, unit, variables, group_starts, elapsed, charge_kw):
+@dataclass(frozen=True)
+class _HoldSchedule:
+    """Shared context and battery parameters for scheduled full-charge holds."""
+
+    context: object
+    unit: object
+    variables: dict
+    elapsed: tuple
+    charge_kw: float
+
+
+def _hold_options(schedule, group_starts):
     """Build feasible full-charge choices keyed by original interval positions.
 
     Each option holds the start and release interval positions and a HiGHS binary.
     Omit starts that cannot reach full charge even at continuous maximum power.
     Round release up to the next control boundary, including the horizon end.
     """
+    context, unit, variables = schedule.context, schedule.unit, schedule.variables
+    elapsed, charge_kw = schedule.elapsed, schedule.charge_kw
     hold = timedelta(hours=unit.calibration_hold_hours)
     last = context.intervals[-1]
     boundaries = (*group_starts, len(context.intervals))
@@ -53,8 +67,10 @@ def _hold_options(context, unit, variables, group_starts, elapsed, charge_kw):
     return options
 
 
-def _hold_energy_bounds(context, battery, energy, options, elapsed, charge_kw):
+def _hold_energy_bounds(schedule, options):
     """Tighten the relaxation with the reachable stored energy for every hold choice."""
+    context, battery, elapsed = schedule.context, schedule.unit.battery, schedule.elapsed
+    energy, charge_kw = schedule.variables["energy"], schedule.charge_kw
     discharge_kw = battery.discharge_limit_w / WATTS_PER_KW / battery.discharge_efficiency
     stored_floor = min(battery.minimum_kwh, battery.initial_kwh)
     windows = [(elapsed[start], elapsed[end], choice) for start, end, choice in options]
@@ -71,8 +87,9 @@ def _hold_energy_bounds(context, battery, energy, options, elapsed, charge_kw):
             context.native.addConstr(stored >= stored_floor + sum(terms))
 
 
-def _hold_discharge_limits(context, unit, discharge, options, scheduled):
+def _hold_discharge_limits(schedule, discharge, options, scheduled):
     """Block discharge during the hold and return the per-segment release expressions."""
+    context, unit = schedule.context, schedule.unit
     starts = defaultdict(list)
     ends = defaultdict(list)
     for start, end, choice in options:
@@ -116,12 +133,13 @@ def add_calibration_constraints(context, binding, unit, groups):
         elapsed = tuple(accumulate((step.duration_h for step in context.intervals), initial=0.0))
         battery = unit.battery
         charge_kw = battery.charge_limit_w / WATTS_PER_KW * battery.charge_efficiency
-        options = _hold_options(context, unit, variables, group_starts, elapsed, charge_kw)
+        schedule = _HoldSchedule(context, unit, variables, elapsed, charge_kw)
+        options = _hold_options(schedule, group_starts)
         scheduled = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(scheduled == sum(flag for _, _, flag in options))
         binding.ports["calibration_starts"] = tuple((start, choice) for start, _, choice in options)
-        _hold_energy_bounds(context, battery, variables["energy"], options, elapsed, charge_kw)
-        releases = _hold_discharge_limits(context, unit, discharge, options, scheduled)
+        _hold_energy_bounds(schedule, options)
+        releases = _hold_discharge_limits(schedule, discharge, options, scheduled)
         ends = tuple(step.start + timedelta(hours=step.duration_h) for step in context.intervals)
         boundary = bisect_right(ends, unit.calibration_due_at)
         stored = variables["energy"][boundary - 1] if boundary else unit.battery.initial_kwh
