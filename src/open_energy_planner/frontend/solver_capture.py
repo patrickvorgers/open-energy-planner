@@ -5,7 +5,6 @@ import asyncio
 from aiohttp import web
 
 from ..runtime.diagnostics.capture_sharing import SharedCapture
-from ..runtime.diagnostics.capture_summary import capture_summary
 from ..runtime.diagnostics.solver_replay import CAPTURE_FILE
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -25,15 +24,16 @@ async def _json(request):
     return body
 
 
-def _state(capture):
-    """Project only scheduling status and the identity and timestamp of the local file."""
+def _state(capture, sharing):
+    """Project only scheduling status and the reviewed identity of the local file."""
     pending = capture.pending()
-    saved = capture_summary(capture.directory)
+    saved = sharing.status()
     return {
         "pending": pending,
         "status": saved["status"],
         "capture_id": saved.get("capture_id"),
-        "recorded_at": saved.get("file_modified_at"),
+        "sha256": saved.get("sha256"),
+        "recorded_at": saved.get("recorded_at"),
     }
 
 
@@ -64,7 +64,7 @@ def register(app, capture, *, administrator, mark_command_free):
         try:
             if request.method == "PUT":
                 await asyncio.to_thread(_update, capture, await _json(request))
-            state = await asyncio.to_thread(_state, capture)
+            state = await asyncio.to_thread(_state, capture, sharing)
         except OSError:
             raise web.HTTPServiceUnavailable(headers=_NO_STORE) from None
         return web.json_response(state, headers=_NO_STORE)
@@ -74,9 +74,12 @@ def register(app, capture, *, administrator, mark_command_free):
         authorize(request)
         body = await _json(request)
         identity = body.get("capture_id")
-        if set(body) != {"capture_id"} or not isinstance(identity, str):
+        digest = body.get("sha256")
+        if set(body) != {"capture_id", "sha256"} or not all(
+            isinstance(value, str) for value in (identity, digest)
+        ):
             raise web.HTTPBadRequest(headers=_NO_STORE)
-        data = await asyncio.to_thread(sharing.download, identity)
+        data = await asyncio.to_thread(sharing.download, identity, digest)
         if data is None:
             raise web.HTTPNotFound(headers=_NO_STORE)
         return web.Response(

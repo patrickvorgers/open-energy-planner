@@ -5,6 +5,7 @@ import json
 import os
 import re
 from base64 import b64encode
+from datetime import UTC, datetime
 from threading import Lock
 
 from .capture_summary import capture_identity, open_regular, read_bounded
@@ -32,9 +33,11 @@ def _private_file(metadata):
     return os.name != "posix" or (not metadata.st_mode & 0o077 and metadata.st_uid == os.geteuid())
 
 
-def _matches_capture(manifest, capture_id, sha256, index):
-    """Require the manifest checksum for every requested chunk."""
-    return manifest["capture_id"] == capture_id and (index is None or manifest["sha256"] == sha256)
+def _matches_capture(manifest, capture_id, sha256, *, require_checksum):
+    """Require the reviewed checksum for chunks and complete downloads."""
+    return manifest["capture_id"] == capture_id and (
+        not require_checksum or manifest["sha256"] == sha256
+    )
 
 
 def _safe_build(value):
@@ -75,7 +78,7 @@ def _file_manifest(stream, size):
 
 
 class SharedCapture:
-    """Recheck the live OAuth export permission around every bounded read."""
+    """Serve cached metadata and verify the identity of bounded capture reads."""
 
     def __init__(self, directory):
         """Cache the manifest, never the solver input."""
@@ -94,6 +97,45 @@ class SharedCapture:
                 self.manifest, self.signature = manifest, signature
             return self.manifest
 
+    def _same_path(self, signature):
+        """Check that the fixed path still identifies the file that was opened."""
+        path_signature = _signature(self.path.lstat())
+        # Windows reports creation time on the path and change time on the descriptor.
+        if os.name == "nt":
+            path_signature, signature = path_signature[:-1], signature[:-1]
+        return path_signature == signature
+
+    def status(self):
+        """Return the local download identity without decoding unchanged captures."""
+        try:
+            with open_regular(self.path) as (stream, metadata):
+                if not _private_file(metadata):
+                    raise PermissionError
+                signature = _signature(metadata)
+                manifest = self._current(stream, metadata, signature)
+                if _signature(os.fstat(stream.fileno())) != signature or not self._same_path(
+                    signature
+                ):
+                    return {"status": "unavailable"}
+                return {
+                    "status": "available",
+                    "capture_id": manifest["capture_id"],
+                    "sha256": manifest["sha256"],
+                    "recorded_at": datetime.fromtimestamp(metadata.st_mtime, UTC).isoformat(),
+                }
+        except FileNotFoundError:
+            return {"status": "not_captured"}
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+        ):
+            return {"status": "unavailable"}
+
     def _read(self, capture_id, sha256, index, *, download=False):
         """Match exact capture data and reject edits or replacement during a read."""
         with open_regular(self.path) as (stream, metadata):
@@ -101,30 +143,28 @@ class SharedCapture:
                 raise PermissionError
             signature = _signature(metadata)
             manifest = self._current(stream, metadata, signature)
-            if not _matches_capture(manifest, capture_id, sha256, index):
+            if not _matches_capture(
+                manifest, capture_id, sha256, require_checksum=download or index is not None
+            ):
                 return {"status": "unavailable"}
             if download:
                 stream.seek(0)
                 output = read_bounded(stream, metadata.st_size, MAX_CAPTURE_BYTES)
+                if hashlib.sha256(output).hexdigest() != sha256:
+                    return {"status": "unavailable"}
             else:
                 output = (
                     dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
                 )
             if _signature(os.fstat(stream.fileno())) != signature:
                 return {"status": "unavailable"}
-        path_signature = _signature(self.path.lstat())
-        # Windows reports creation time on the path and change time on the descriptor.
-        if os.name == "nt":
-            path_signature, signature = path_signature[:-1], signature[:-1]
-        if path_signature != signature:
-            return {"status": "unavailable"}
-        return output
+        return output if self._same_path(signature) else {"status": "unavailable"}
 
-    def download(self, capture_id):
-        """Read the reviewed exact file for the authenticated local download route."""
+    def download(self, capture_id, sha256):
+        """Return only the exact bytes reviewed by the administrator."""
         try:
-            if _CAPTURE_ID.fullmatch(capture_id):
-                result = self._read(capture_id, None, None, download=True)
+            if _CAPTURE_ID.fullmatch(capture_id) and re.fullmatch(r"[a-f0-9]{64}", sha256):
+                result = self._read(capture_id, sha256, None, download=True)
                 return result if isinstance(result, bytes) else None
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return None

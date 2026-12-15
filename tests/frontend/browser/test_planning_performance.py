@@ -126,24 +126,32 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
 
 
 @pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
-@pytest.mark.parametrize("status", [401, 403, 503])
+@pytest.mark.parametrize("status", [401, 403, 503, "incomplete"])
 def test_initial_solver_capture_status_can_recover(app_page, status):
     """Show temporary errors and keep authorization denials free of capture controls."""
     page, url = app_page
     discover(page, url)
     pattern = "**/v1/solver-capture"
-    page.route(pattern, lambda route: route.fulfill(status=status))
+
+    def unreadable_status(route):
+        if status == "incomplete":
+            route.fulfill(json={})
+        else:
+            route.fulfill(status=status)
+
+    page.route(pattern, unreadable_status)
     with page.expect_response(lambda response: response.url.endswith("/v1/solver-capture")):
         page.goto(url + "/planning-performance")
     panel = page.get_by_role("region", name="Solver capture")
     feedback = page.locator("#solver-capture-feedback")
     expect(panel).to_be_hidden()
-    if status == 503:
+    if status in (503, "incomplete"):
         expect(feedback).to_have_text("Solver capture status could not be refreshed. Try Refresh.")
         expect(feedback).to_be_visible()
     else:
         expect(feedback).to_be_hidden()
     page.unroute(pattern)
+    expect(page.locator("#performance-status")).to_be_empty()
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(panel).to_contain_text("Capture ready to download")
     expect(feedback).to_be_hidden()
@@ -168,6 +176,90 @@ def test_first_ready_capture_waits_for_archive_correlation(app_page):
     panel = page.get_by_role("region", name="Solver capture")
     expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
     expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_failed_solver_status_refresh_clears_previously_available_capture(app_page):
+    """Hide the old marker and lock previously offered actions until status is confirmed again."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+    pattern = "**/v1/solver-capture"
+    held = []
+    page.route(pattern, lambda route: held.append(route))
+    with page.expect_request(pattern):
+        page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_hidden()
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    assert len(held) == 1
+    held[0].fulfill(status=503)
+    expect(panel).to_be_hidden()
+    expect(page.locator("#solver-capture-feedback")).to_be_visible()
+    page.unroute(pattern)
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_stale_solver_download_and_tab_focus_revalidate_status(app_page):
+    """Revalidate a rejected reviewed file and replace stale status when returning to the tab."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    panel.get_by_role("button", name="Review download").click()
+    previous = page.request.get(url + "/v1/solver-capture").json()
+    pattern = "**/v1/solver-capture"
+    current = {
+        "pending": None,
+        "status": "not_captured",
+        "capture_id": None,
+        "sha256": None,
+        "recorded_at": None,
+    }
+    page.route(pattern, lambda route: route.fulfill(json=current))
+    page.route("**/v1/solver-capture/download", lambda route: route.fulfill(status=404))
+    dialog = page.get_by_role("dialog", name="Review solver capture")
+    with page.expect_request("**/v1/solver-capture/download") as request:
+        dialog.get_by_role("button", name="Download solver capture").click()
+    assert request.value.post_data_json == {
+        "capture_id": previous["capture_id"],
+        "sha256": previous["sha256"],
+    }
+    expect(panel).to_contain_text("No solver capture recorded")
+    expect(page.locator("#solver-capture-feedback")).to_contain_text("no longer available")
+    page.unroute(pattern)
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_download_has_a_separate_deadline_from_solver_status(app_page):
+    """Allow a capture to complete even when the response takes longer than a status read."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    page.get_by_role("button", name="Review download").click()
+    page.evaluate("""() => {
+        const original = window.fetch;
+        window.fetch = (...args) => {
+            if (args[0].endsWith("/v1/solver-capture/download")) {
+                const signal = args[1].signal;
+                return new Promise((resolve, reject) => {
+                    signal.addEventListener("abort", reject, {once: true});
+                    setTimeout(() => resolve(new Response('{"capture":"synthetic"}')), 5200);
+                });
+            }
+            return original.apply(window, args);
+        };
+    }""")
+    dialog = page.get_by_role("dialog", name="Review solver capture")
+    with page.expect_download(timeout=9000) as downloaded:
+        dialog.get_by_role("button", name="Download solver capture").click()
+    assert json.loads(downloaded.value.path().read_bytes()) == {"capture": "synthetic"}
 
 
 def _assert_new_capture_reloads_history(page, url, panel, completion):

@@ -38,7 +38,7 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
  }
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
-let manualDetailId = null, availableCaptureId = null;
+let manualDetailId = null, availableCaptureId = null, refreshing = false;
 const solverCapture = bindSolverCapture(base, {
  onChange(identity) {
   availableCaptureId = identity;
@@ -440,7 +440,7 @@ function inspectedCalculationMarker() {
 
 /** Mark only the calculation whose capture is still stored locally. */
 function hasCapture(row) {
- return Boolean(availableCaptureId && row.capture_id === availableCaptureId);
+ return !refreshing && Boolean(availableCaptureId && row.capture_id === availableCaptureId);
 }
 
 /** Draw a small marker at the top of the matching visible bar. */
@@ -470,15 +470,16 @@ function solverCaptureMarker() {
 
 /** Keep the accessible legend and capture action aligned with the visible day. */
 function refreshCaptureMarker() {
- solverCapture.match(loading ? [] : rows);
+ solverCapture.match(loading || refreshing ? [] : rows);
  find("solver-capture-legend").hidden = !plottedRows.some(hasCapture);
  chart?.draw();
 }
 
 /** Retry a few times while the queued archive write catches up to the saved file. */
 function correlateCapture(identity, day = performanceDay.value.start, reads = CAPTURE_LINK_READS) {
- if (identity !== availableCaptureId || day !== performanceDay.value.start || rows.some(hasCapture)) return;
- if (!loading) load();
+ if (identity !== availableCaptureId || day !== performanceDay.value.start
+  || (day === loadedDay && rows.some(row => row.capture_id === identity))) return;
+ if (!loading && !refreshing) load();
  if (reads > 1) setTimeout(() => correlateCapture(identity, day, reads - 1), CAPTURE_LINK_RETRY_MS);
 }
 
@@ -708,6 +709,19 @@ async function load() {
  }
 }
 
+/** Keep capture matching paused until the parallel capture and history reads have settled. */
+async function refreshView() {
+ if (refreshing || loading) return;
+ refreshing = true;
+ refreshCaptureMarker();
+ try {
+  await Promise.all([load(), solverCapture.refresh()]);
+ } finally {
+  refreshing = false;
+  refreshCaptureMarker();
+ }
+}
+
 /** Stop startup discovery from replacing a day or status after a history request takes over. */
 async function initializeSession() {
  const initialDay = new URLSearchParams(location.search).get("day"), version = requestVersion;
@@ -718,10 +732,7 @@ async function initializeSession() {
   useHomeAssistantTimezone(session.timezone);
   performanceDay.set({start:initialDay || localDate(), enabled:false});
   find("connect").hidden = Boolean(session.ingress);
-  if (session.ingress) {
-   load();
-   solverCapture.refresh();
-  }
+  if (session.ingress) await refreshView();
   else find("performance-status").textContent = "Connect to read calculation history.";
  } catch (error) {
   if (version === requestVersion) reportReadFailure("performance-status", error);
@@ -763,6 +774,6 @@ find("calculation-retry").addEventListener("click", () => {
  if (row) detail(row, false);
 });
 find("performance-extra").addEventListener("change",render);
-find("performance-refresh").addEventListener("click", () => {load(); solverCapture.refresh();});
+find("performance-refresh").addEventListener("click", refreshView);
 find("connect").addEventListener("submit",event=>{event.preventDefault();token=find("token").value;find("token").value="";find("connect").hidden=true;load();});
 initializeSession();

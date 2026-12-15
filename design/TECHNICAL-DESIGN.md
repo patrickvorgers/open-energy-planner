@@ -72,8 +72,12 @@ MCP can read a retained calculation's outcome, timings and budgets. An
 explicitly armed local solver capture links to its calculation through an
 opaque ID and can record successful or failed solves. The one private file
 stays on the host with the raw problems, forecasts and device data. Metadata
-reports build compatibility and local replay commands. The administrator-only
-Supervisor ingress can enable a default-off policy for exact input downloads
+reports build compatibility and local replay commands. Planning performance
+lets an ingress administrator schedule, cancel, review and download a local
+capture. Status polls cache the metadata by the file's fingerprint. The
+download verifies the capture ID and SHA-256 from the review dialog against
+the returned bytes. The administrator-only Supervisor ingress can also
+enable a default-off policy for exact input downloads
 by administrator-authorized HTTPS OAuth grants. New grants preserve the
 original consent time and administrator evidence across refresh. Legacy
 grants from the shipped admin-only panel have an unknown consent time.

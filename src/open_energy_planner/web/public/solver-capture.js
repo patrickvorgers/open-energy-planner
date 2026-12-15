@@ -4,6 +4,7 @@ import {when} from "./display.js";
 const get = id => document.getElementById(id);
 const STATUS_POLL_MS = 5000;
 const REQUEST_TIMEOUT_MS = 5000;
+const DOWNLOAD_TIMEOUT_MS = 60000;
 const DOWNLOAD_URL_LIFETIME_MS = 5000;
 const SCHEDULED_LABELS = {
  failure: "Scheduled: Waiting for the next failed calculation",
@@ -11,14 +12,25 @@ const SCHEDULED_LABELS = {
 };
 
 /** Request the app-owned same-origin capture API under the current ingress session. */
-async function requestCapture(base, suffix = "", options = {}) {
- const response = await fetch(base + "v1/solver-capture" + suffix, {
+function requestCapture(base, suffix, options, timeout = REQUEST_TIMEOUT_MS) {
+ return fetch(base + "v1/solver-capture" + suffix, {
   ...options, redirect: "error", cache: "no-store", mode: "same-origin",
-  signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  signal: AbortSignal.timeout(timeout),
  });
- if ([401, 403].includes(response.status)) return null;
- if (!response.ok) throw new Error();
- return response;
+}
+
+/** Lock controls if the server does not supply a complete capture state. */
+function validatedStatus(state) {
+ if (![null, "next", "failure"].includes(state?.pending)) throw new Error();
+ if (state.status === "available") {
+  if (!/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(state.capture_id)
+   || !/^[a-f0-9]{64}$/.test(state.sha256)
+   || !Number.isFinite(Date.parse(state.recorded_at))) throw new Error();
+ } else if (!["not_captured", "unavailable"].includes(state.status)
+   || state.capture_id !== null || state.sha256 !== null || state.recorded_at !== null) {
+  throw new Error();
+ }
+ return state;
 }
 
 /** Require a JSON request for an explicit recording or download operation. */
@@ -64,7 +76,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  const status = get("solver-capture-status"), description = get("solver-capture-description");
  const feedback = get("solver-capture-feedback");
  const controls = [record, cancel, review, view, download, form.querySelector('button[type="submit"]')];
- let state = null, calculation = null, reviewedId = null, busy = false, poll;
+ let state = null, calculation = null, reviewed = null, active = null, poll;
 
  /** Prefer the actual start time once history has linked the local file. */
  function captureTime() {
@@ -82,7 +94,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
   cancel.hidden = !pending;
   review.hidden = pending || !state.capture_id;
   view.hidden = review.hidden || !calculation;
-  controls.forEach(control => {control.disabled = busy;});
+  controls.forEach(control => {control.disabled = Boolean(active);});
  }
 
  /** Expose fixed recovery text without forwarding any server response body. */
@@ -97,31 +109,46 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
   if (state?.pending) poll = setTimeout(refresh, STATUS_POLL_MS);
  }
 
- /** Read authorized state and correlate a newly observed recording with history. */
- async function readState(options) {
-  const response = await requestCapture(base, "", options);
-  const next = response ? await response.json() : null;
+ /** Refresh the chart identity and close privileged dialogs when status is lost. */
+ function setState(next) {
   const previous = state;
   state = next;
+  if (!next) {
+   recordDialog.close();
+   downloadDialog.close();
+   reviewed = null;
+  }
   onChange(next?.capture_id ?? null);
   if (next?.capture_id && previous?.capture_id !== next.capture_id) onRecorded(next.capture_id);
  }
 
- /** Serialize operations locally so a late poll cannot replace a confirmed write. */
- async function run(action, failure) {
-  if (busy) return;
-  busy = true;
-  render();
-  message("");
+ /** Read one complete status under current authorization and clear stale evidence on failure. */
+ async function readState(options) {
   try {
-   await action();
-  } catch {
-   message(failure);
-  } finally {
-   busy = false;
+   const response = await requestCapture(base, "", options);
+   if ([401, 403].includes(response.status)) {
+    setState(null);
+    return;
+   }
+   if (!response.ok) throw new Error();
+   setState(validatedStatus(await response.json()));
+  } catch (error) {
+   setState(null);
+   throw error;
+  }
+ }
+
+ /** Serialize operations locally so a late poll cannot replace a confirmed write. */
+ function run(action, failure) {
+  if (active) return active;
+  active = Promise.resolve().then(action).catch(() => message(failure)).finally(() => {
+   active = null;
    schedulePoll();
    render();
-  }
+  });
+  render();
+  message("");
+  return active;
  }
 
  /** Refresh status without automatically opening dialogs or moving focus. */
@@ -143,8 +170,14 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  async function downloadReviewedFile() {
   downloadDialog.close();
   await run(async () => {
-   const response = await requestCapture(base, "/download", jsonRequest("POST", {capture_id: reviewedId}));
-   if (!response) throw new Error();
+   const response = await requestCapture(base, "/download", jsonRequest("POST", reviewed), DOWNLOAD_TIMEOUT_MS);
+   if ([401, 403].includes(response.status)) setState(null);
+   if (response.status === 404) {
+    await readState();
+    message("The reviewed capture is no longer available. Review the current capture.");
+    return;
+   }
+   if (!response.ok) throw new Error();
    saveFile(await response.blob());
   }, "The reviewed capture could not be downloaded. Refresh and review the current capture.");
   review.focus();
@@ -160,11 +193,12 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  bindDismiss(downloadDialog);
  view.addEventListener("click", () => onView(calculation));
  review.addEventListener("click", () => {
-  reviewedId = state.capture_id;
+  reviewed = {capture_id: state.capture_id, sha256: state.sha256};
   get("solver-download-time").textContent = when(captureTime());
   downloadDialog.showModal();
  });
  download.addEventListener("click", downloadReviewedFile);
+ window.addEventListener("focus", () => {if (state) refresh();});
  window.addEventListener("pagehide", () => clearTimeout(poll));
  return {
   refresh,
