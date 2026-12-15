@@ -3,12 +3,17 @@
 import json
 import re
 import sys
+from dataclasses import dataclass
 from datetime import datetime
 from os import environ
 from pathlib import Path
 
 from script.ci.check_commit_signatures import GitHub, VerificationError, identity, sha
-from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
+from script.ci.pr_readiness import (
+    FormalReviewRequest,
+    require_clear_formal_reviews,
+    require_resolved_threads,
+)
 
 REQUEST_CI_LABEL = "ci: run"
 OWNER_REVIEW_REPOSITORY = "patrickvorgers/open-energy-planner"
@@ -45,6 +50,53 @@ PREREQUISITE_CHECKS = (
 )
 
 
+@dataclass(frozen=True)
+class ReadyTransitionRequest:
+    """Webhook and repository identity for one Ready transition check."""
+
+    webhook_at: object
+    repository: str
+    number: int
+    revision: tuple
+    client: object
+
+
+@dataclass(frozen=True)
+class ReviewTarget:
+    """Repository, PR and revision identity for review evidence checks."""
+
+    repository: str | None = None
+    number: int | None = None
+    head: str | None = None
+    base: str | None = None
+    client: object = None
+
+
+@dataclass(frozen=True)
+class DispositionRequest:
+    """Current PR evidence used to validate the RepoWise disposition."""
+
+    checks: list
+    comments: list
+    current: dict
+    comparison: dict
+    repository: str
+    client: object
+    ready_at: object = None
+
+
+@dataclass(frozen=True)
+class ScanUnchangedRequest:
+    """Accepted scan and target used to detect changed RepoWise evidence."""
+
+    repository: str
+    head: str
+    base: str
+    client: object
+    accepted_scan: object
+    ready_at: object = None
+
+
 class ReadyCandidateParked(Exception):
     """The ordinary Ready event is awaiting new RepoWise evidence or has a manual request."""
 
@@ -56,11 +108,11 @@ def _ready_timestamp(value):
     return datetime.fromisoformat(value)
 
 
-def _ready_transition(webhook_at, repository, number, revision, client):
+def _ready_transition(request):
     """Bind the webhook to the latest distinct readiness transition for this revision."""
-    head, base = revision
-    owner, name = repository.split("/")
-    result = client.post(
+    head, base = request.revision
+    owner, name = request.repository.split("/")
+    result = request.client.post(
         "graphql",
         {
             "query": """
@@ -83,7 +135,7 @@ def _ready_transition(webhook_at, repository, number, revision, client):
           }
         }
         """,
-            "variables": {"owner": owner, "name": name, "number": number},
+            "variables": {"owner": owner, "name": name, "number": request.number},
         },
     )
     if result.get("errors"):
@@ -96,12 +148,12 @@ def _ready_transition(webhook_at, repository, number, revision, client):
     if not nodes or nodes[-1]["__typename"] != "ReadyForReviewEvent":
         raise VerificationError("Ready event is stale or its exact transition is ambiguous")
     observed_at = _ready_timestamp(nodes[-1]["createdAt"])
-    if observed_at != webhook_at or (
+    if observed_at != request.webhook_at or (
         len(nodes) == 2 and _ready_timestamp(nodes[0]["createdAt"]) >= observed_at
     ):
         raise VerificationError("Ready event is stale or its exact transition is ambiguous")
-    _require_no_later_candidate_label(pr["labelsApplied"], webhook_at)
-    return webhook_at
+    _require_no_later_candidate_label(pr["labelsApplied"], request.webhook_at)
+    return request.webhook_at
 
 
 def _require_no_later_candidate_label(timeline, ready_at):
@@ -534,23 +586,24 @@ def repowise_disposition_author_ids(current):
     ]
 
 
-def require_repowise_disposition(
-    checks, comments, current, comparison, repository, client, *, ready_at=None
-):
+def require_repowise_disposition(request):
     """Return the exact scan identity and scope after checking the author or owner disposition."""
+    current = request.current
     head, base = current["head"]["sha"], current["base"]["sha"]
-    accepted_scan = _repowise_scan(checks, head, base, ready_at=ready_at)
+    accepted_scan = _repowise_scan(request.checks, head, base, ready_at=request.ready_at)
     check_id, needs_scope, _, completed_at = accepted_scan
     if needs_scope:
-        _require_documentation_scope(current, comparison, repository, client)
+        _require_documentation_scope(
+            current, request.comparison, request.repository, request.client
+        )
     author_ids = repowise_disposition_author_ids(current)
     marker = f"<!-- oep-repowise-disposition:{head}:{base}:{check_id} -->"
     if not any(
         recorded_repowise_disposition(comment, marker, author_ids)
         and (completed_at is None or _ready_timestamp(comment.get("created_at")) >= completed_at)
-        for comment in comments
+        for comment in request.comments
     ):
-        if ready_at is not None:
+        if request.ready_at is not None:
             raise ReadyCandidateParked
         raise VerificationError(
             "Record the RepoWise disposition for the current head, base and scan"
@@ -558,18 +611,19 @@ def require_repowise_disposition(
     return accepted_scan
 
 
-def require_unchanged_repowise_scan(
-    repository, head, base, client, accepted_scan, *, ready_at=None
-):
+def require_unchanged_repowise_scan(request):
     """Reject new or changed report evidence published during the other gate checks."""
-    if accepted_scan is None:
+    if request.accepted_scan is None:
         return
     latest_scan = _repowise_scan(
-        current_checks(repository, head, client), head, base, ready_at=ready_at
+        current_checks(request.repository, request.head, request.client),
+        request.head,
+        request.base,
+        ready_at=request.ready_at,
     )
-    if ready_at is not None and latest_scan[0] != accepted_scan[0]:
+    if request.ready_at is not None and latest_scan[0] != request.accepted_scan[0]:
         raise ReadyCandidateParked
-    if latest_scan != accepted_scan:
+    if latest_scan != request.accepted_scan:
         raise VerificationError("RepoWise report changed. Review the current scan output")
 
 
@@ -715,7 +769,7 @@ def _review_from_publication(checks, comments, repository, head):
     return codex is not None and codex.get("status") == "completed"
 
 
-def require_automated_review(checks, repository=None, number=None, head=None, client=None):
+def require_automated_review(checks, target):
     """Accept published current-head review evidence from an authenticated provider.
 
     Provider completion does not dispose of findings. The caller still checks all
@@ -729,9 +783,9 @@ def require_automated_review(checks, repository=None, number=None, head=None, cl
     kody = kody_completed_check(checks)
     if kody is not None and _legacy_kody_completion(kody):
         return
-    if client is not None:
-        comments = review_comments(repository, number, client)
-        if _review_from_publication(checks, comments, repository, head):
+    if target.client is not None:
+        comments = review_comments(target.repository, target.number, target.client)
+        if _review_from_publication(checks, comments, target.repository, target.head):
             return
     raise VerificationError(
         f"No completed current-head CodeRabbit or Kody-ai review, nor Greptile or Codex. CodeRabbit: {coderabbit_error}"
@@ -765,29 +819,31 @@ def _owner_review_run(run, title, base):
     )
 
 
-def _owner_review_exception(repository, number, head, base, client):
+def _owner_review_exception(target):
     """Read the authorization from GitHub Actions. PR comments and labels cannot grant it."""
-    if repository != OWNER_REVIEW_REPOSITORY:
+    if target.repository != OWNER_REVIEW_REPOSITORY:
         return None
-    title = f"Owner review exception for PR {number} at {sha(head)} on {sha(base)}"
-    runs = client.get(
-        f"repos/{repository}/actions/workflows/review-state.yaml/runs"
-        f"?event=workflow_dispatch&branch=main&head_sha={base}&status=success&per_page=50"
+    title = (
+        f"Owner review exception for PR {target.number} at {sha(target.head)} on {sha(target.base)}"
+    )
+    runs = target.client.get(
+        f"repos/{target.repository}/actions/workflows/review-state.yaml/runs"
+        f"?event=workflow_dispatch&branch=main&head_sha={target.base}&status=success&per_page=50"
     ).get("workflow_runs")
     if not isinstance(runs, list):
         raise VerificationError("Owner review exception evidence is unavailable")
     for run in runs:
-        if _owner_review_run(run, title, base) and _has_evidence_id(run):
+        if _owner_review_run(run, title, target.base) and _has_evidence_id(run):
             return run["id"]
     return None
 
 
-def require_review_evidence(checks, repository, number, head, base, client):
+def require_review_evidence(checks, target):
     """Use a provider review or the repository owner's audited exact-revision exception."""
     try:
-        require_automated_review(checks, repository, number, head, client)
+        require_automated_review(checks, target)
     except VerificationError:
-        run_id = _owner_review_exception(repository, number, head, base, client)
+        run_id = _owner_review_exception(target)
         if run_id is None:
             raise
         print(f"Verified owner review exception from Actions run {run_id}.")
@@ -837,31 +893,38 @@ def check(event, repository, client):
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
     reviewed = current.get("user", {}).get("login") != "dependabot[bot]"
+    target = ReviewTarget(repository, number, head, base, client)
     if reviewed:
-        require_review_evidence(checks, repository, number, head, base, client)
+        require_review_evidence(checks, target)
     require_resolved_threads(repository, number, client)
-    require_clear_formal_reviews(repository, number, head, base, client)
+    require_clear_formal_reviews(FormalReviewRequest(repository, number, head, base, client))
     ready_at = accepted = None
     try:
         if reviewed:
             if event["action"] == "ready_for_review":
                 webhook_at = _ready_timestamp(event["pull_request"].get("updated_at"))
-                ready_at = _ready_transition(webhook_at, repository, number, (head, base), client)
+                ready_at = _ready_transition(
+                    ReadyTransitionRequest(webhook_at, repository, number, (head, base), client)
+                )
             accepted = require_repowise_disposition(
-                checks,
-                review_comments(repository, number, client),
-                current,
-                comparison,
-                repository,
-                client,
-                ready_at=ready_at,
+                DispositionRequest(
+                    checks,
+                    review_comments(repository, number, client),
+                    current,
+                    comparison,
+                    repository,
+                    client,
+                    ready_at=ready_at,
+                )
             )
     except ReadyCandidateParked:
         _require_same_file_count(current_pr(), file_count)
         return None
     _require_same_file_count(current_pr(), file_count)
     try:
-        require_unchanged_repowise_scan(repository, head, base, client, accepted, ready_at=ready_at)
+        require_unchanged_repowise_scan(
+            ScanUnchangedRequest(repository, head, base, client, accepted, ready_at=ready_at)
+        )
     except ReadyCandidateParked:
         return None
     return head
