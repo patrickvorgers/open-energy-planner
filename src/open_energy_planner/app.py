@@ -973,6 +973,11 @@ def _bind_live_strategy(live, strategy):
         live.strategy_issue = lambda: strategy.issue
 
 
+def _configured_source_states(live, ev, thermal):
+    """Return configured source identifiers for the setup API request."""
+    return configured_sources(live.configuration if live else None, ev.state, thermal.state)
+
+
 def _register_configuration_endpoints(
     app,
     *,
@@ -1009,9 +1014,7 @@ def _register_configuration_endpoints(
             catalogue=setup_catalogue,
             contracts=contracts,
             appliances=appliances,
-            source_entities=lambda: configured_sources(
-                live.configuration if live else None, ev.state, thermal.state
-            ),
+            source_entities=lambda: _configured_source_states(live, ev, thermal),
         )
     )
     register_session(app, setup_catalogue)
