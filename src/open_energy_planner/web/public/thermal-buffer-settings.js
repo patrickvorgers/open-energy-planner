@@ -16,15 +16,25 @@ const fields = [
     ["charge_cop", "Buffer charging COP", 1, 8],
 ];
 
+/** Require the inherited heat source permission when buffer scheduling is enabled. */
+function bufferSourceAllowed(application, row) {
+    if (!row.enabled) return true;
+    const source = application.sources[0];
+    return Boolean(source.allow_scheduling && source.full_load_power_w);
+}
+
+/** Check every editable numeric buffer field against its shared physical bounds. */
+function bufferFieldsValid(row) {
+    return fields.every(([key, , min, max]) => Number.isFinite(row[key]) && row[key] >= min && row[key] <= max);
+}
+
 /** Match the backend's physical limits and require the inherited source permission. */
 export function validBuffer(application) {
     const row = application.buffer;
     if (!row) return true;
     if (application.sources.length !== 1 || !row.temperature_entity) return false;
-    const source = application.sources[0];
-    if (row.enabled && !(source.allow_scheduling && source.full_load_power_w)) return false;
-    return Math.max(row.minimum_c, row.ambient_c) < row.maximum_c
-        && fields.every(([key, , min, max]) => Number.isFinite(row[key]) && row[key] >= min && row[key] <= max);
+    if (!bufferSourceAllowed(application, row)) return false;
+    return Math.max(row.minimum_c, row.ambient_c) < row.maximum_c && bufferFieldsValid(row);
 }
 
 function node(tag, value) {
@@ -73,15 +83,8 @@ function numberField(row, [key, title, min, max], changed) {
     return labeled(title, input);
 }
 
-/** Show inherited heat source and allow a Home Assistant sensor or simple entered limits. */
-export function renderBuffer(editor, application, catalogue, changed, rerender) {
-    const row = application.buffer;
-    const section = node("section");
-    section.className = "thermal-heat-source-editor";
-    section.append(node("h3", SPACE_HEATING_BUFFER_LABEL));
-    section.append(node("p", "Uses this application's heat pump and thermostat. A heat meter is optional."));
-    const inputs = node("div");
-    inputs.className = "settings-fields";
+/** Build the temperature sensor selector while keeping an unavailable saved value visible. */
+function bufferTemperatureField(row, catalogue, changed) {
     const temperature = node("select");
     temperature.dataset.field = "buffer-temperature";
     temperature.add(new Option("Select a Home Assistant temperature sensor", ""));
@@ -94,8 +97,11 @@ export function renderBuffer(editor, application, catalogue, changed, rerender) 
     }
     temperature.value = row.temperature_entity;
     temperature.onchange = () => { row.temperature_entity = temperature.value; changed(); };
-    inputs.append(labeled("Buffer water temperature", temperature));
-    for (const field of fields.slice(0, -2)) inputs.append(numberField(row, field, changed));
+    return labeled("Buffer water temperature", temperature);
+}
+
+/** Build the COP value and optional sensor fields for each COP mode. */
+function bufferCopFields(row, catalogue, changed) {
     const copInputs = node("div");
     copInputs.className = "settings-fields";
     for (const field of fields.slice(-2)) {
@@ -105,16 +111,34 @@ export function renderBuffer(editor, application, catalogue, changed, rerender) 
             copSensorField(row, key + "_entity", title + " sensor", catalogue, changed),
         );
     }
-    section.append(inputs, copInputs, node("small", "Use the coil rating at the usable minimum temperature. Enter representative COP values for when a selected sensor has no recent valid reading."));
+    return copInputs;
+}
+
+/** Build the scheduling permission checkbox and the buffer removal button. */
+function bufferActions(application, row, changed, rerender) {
     const enabled = node("input");
     enabled.type = "checkbox";
     enabled.checked = row.enabled;
     enabled.onchange = () => { row.enabled = enabled.checked; changed(); };
-    section.append(labeled("Allow buffer scheduling", enabled));
     const remove = node("button", "Remove buffer from this application");
     remove.type = "button";
     remove.className = "secondary";
     remove.onclick = () => { delete application.buffer; rerender(); };
-    section.append(remove);
+    return [labeled("Allow buffer scheduling", enabled), remove];
+}
+
+/** Show inherited heat source and allow a Home Assistant sensor or simple entered limits. */
+export function renderBuffer(editor, application, catalogue, changed, rerender) {
+    const row = application.buffer;
+    const section = node("section");
+    section.className = "thermal-heat-source-editor";
+    section.append(node("h3", SPACE_HEATING_BUFFER_LABEL));
+    section.append(node("p", "Uses this application's heat pump and thermostat. A heat meter is optional."));
+    const inputs = node("div");
+    inputs.className = "settings-fields";
+    inputs.append(bufferTemperatureField(row, catalogue, changed));
+    for (const field of fields.slice(0, -2)) inputs.append(numberField(row, field, changed));
+    section.append(inputs, bufferCopFields(row, catalogue, changed), node("small", "Use the coil rating at the usable minimum temperature. Enter representative COP values for when a selected sensor has no recent valid reading."));
+    section.append(...bufferActions(application, row, changed, rerender));
     editor.append(section);
 }

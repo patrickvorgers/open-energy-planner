@@ -82,19 +82,26 @@ function routePowerLimit(source, target) {
     return limit === null ? null : Math.floor(limit * 10) / 10;
 }
 
+/** Allow only finite nonnegative source power in a route inspection. */
+function validRoutePower(powerWatts) {
+    return Number.isFinite(powerWatts) && powerWatts >= 0;
+}
+
+/** Finish a route at a non-battery target while keeping the last conversion step. */
+function finishEnergyDestination(steps, target) {
+    const last = steps.at(-1);
+    if (steps.length === 1) steps.push({...last, label:target.name, efficiency:1});
+    else last.label = target.name;
+}
+
 /** Trace the configured ports and apply each conversion once at the actual operating point. */
 export function evaluateEnergyRoute(source, target, powerWatts) {
-    if (!Number.isFinite(powerWatts) || powerWatts < 0) return [];
+    if (!validRoutePower(powerWatts)) return [];
     const steps = [{label:source.name, watts:powerWatts, efficiency:null}];
     const sameBus = sharesDcBus(source, target);
     addSourceTransfers(steps, source, sameBus);
-    if (target.kind === "battery") {
-        addBatteryDestination(steps, target, sameBus);
-    } else {
-        const last = steps.at(-1);
-        if (steps.length === 1) steps.push({...last, label:target.name, efficiency:1});
-        else last.label = target.name;
-    }
+    if (target.kind === "battery") addBatteryDestination(steps, target, sameBus);
+    else finishEnergyDestination(steps, target);
     return steps;
 }
 
