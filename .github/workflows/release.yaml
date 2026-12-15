@@ -1,12 +1,12 @@
 name: Release
-run-name: Release request ${{ github.ref_type == 'tag' && github.ref_name || 'requires a tag' }}
+run-name: Release request
 on:
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: oep-release-request-${{ github.sha }}
+  group: oep-release-request-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -33,8 +33,8 @@ jobs:
           fi
           if ! run_id="$(
             {
-              jq -n --arg tag "$GITHUB_REF_NAME" --arg revision "$GITHUB_SHA" \
-                '{ref: $tag, inputs: {release_tag: $tag, release_revision: $revision}, return_run_details: true}' |
+              jq -n --arg tag "$GITHUB_REF_NAME" --arg revision "$GITHUB_SHA" --arg request_id "$GITHUB_RUN_ID" \
+                '{ref: $tag, inputs: {release_tag: $tag, release_revision: $revision, release_request_id: $request_id}, return_run_details: true}' |
                 gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yaml/dispatches" \
                   --input - --jq '.workflow_run_id'
             } 2>/dev/null)" || [[ ! "$run_id" =~ ^[1-9][0-9]*$ ]]; then
@@ -42,4 +42,4 @@ jobs:
             exit 1
           fi
           printf 'Checks run ID: %s\n\n' "$run_id" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' 'Checks accepted the release request. Open Actions, select Checks, and find this run ID to verify publication, cancel before publishing, or retry failed jobs.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Checks accepted the release request. Use gh run view <run-id> --web to open the exact run for publication status, cancellation or recovery.' >> "$GITHUB_STEP_SUMMARY"

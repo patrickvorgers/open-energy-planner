@@ -42,14 +42,14 @@ No deployment to HA is automatic.
    gh workflow run release.yaml --ref v0.3.2
    ```
 
-3. Open the **Release request** run and read the numeric Checks run ID in the
-   dispatch job summary. Under **Actions > Checks**, find the run named
-   **Release vX.Y.Z** with that ID. A successful Release request records that
-   GitHub accepted the dispatch. The Checks run owns and reports validation,
-   the matched installation bundle and publication. It verifies that the
-   requested release tag and commit match the original Release request.
-   A direct Checks dispatch with the draft release tag field empty runs
-   validation only.
+3. Open the **Release request** job summary and use its numeric Checks run ID
+   with `gh run view <run-id> --web` to open the exact **Release Checks** run.
+   A successful Release request records that GitHub accepted the dispatch.
+   Checks owns validation, the matched installation bundle and publication.
+   It verifies the tag and commit, then checks the original Release request
+   against GitHub's run metadata for the same repository, workflow, tag and
+   commit. A direct Checks dispatch with the draft release tag field empty
+   runs validation only.
 
    - To resume a failed build or publication, open the original Checks run and
      rerun its failed jobs. Its original artifacts remain tied to that run.
@@ -71,10 +71,11 @@ failure leaves the integration asset in its draft rather than exposing a newer
 integration with an old app. GitHub prereleases retain their flag and do not
 advance the stable app channel, including when their tag is numeric.
 
-The Release request and its release Checks run use the commit SHA in separate
-concurrency groups. The immutable release tag binds both runs to that commit
-while ordinary validation retains its own group. Publication jobs share a
-repository-wide concurrency group with cancellation disabled. Different release tags cannot interleave their asset, app-channel and
+Release requests and release Checks runs have independent concurrency groups
+keyed by their GitHub run IDs. Two release tags on the same commit get separate
+runs. The immutable tag binds the requested source commit, and ordinary validation
+retains its own group. Publication jobs share a repository-wide concurrency
+group with cancellation disabled. Different release tags cannot interleave their asset, app-channel and
 final GitHub publication steps. The app channel's downgrade guard still rejects
 an older version when a newer version has already been published.
 

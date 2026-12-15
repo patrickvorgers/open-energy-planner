@@ -1,6 +1,6 @@
 name: Checks
 run-name: >-
-  ${{ inputs.release_tag != '' && github.ref_type == 'tag' && format('Release {0}', github.ref_name)
+  ${{ inputs.release_tag != '' && 'Release Checks'
       || github.event.pull_request.title || github.event.head_commit.message
       || format('Checks on {0}', github.ref_name) }}
 on:
@@ -20,6 +20,11 @@ on:
         required: false
         default: ''
         type: string
+      release_request_id:
+        description: 'GitHub run ID from the Release request. Leave blank for validation only.'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -28,7 +33,7 @@ concurrency:
   # Validation-only runs on a tag must not cancel an active release.
   # Other label edits must not cancel a deliberately requested candidate run.
   group: >-
-    ${{ inputs.release_tag != '' && format('oep-release-checks-{0}', github.sha)
+    ${{ inputs.release_tag != '' && format('oep-release-checks-{0}', github.run_id)
         || github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci: run'
         && format('ignored-label-{0}', github.run_id)
         || format('pr-ci-{0}', github.event.pull_request.number || github.ref) }}
@@ -56,6 +61,9 @@ jobs:
     if: needs.candidate.outputs.reuse != 'true' && needs.candidate.outputs.parked != 'true'
     name: Prepare selected test images and inventories
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 90
     defaults:
       run:
@@ -96,6 +104,26 @@ jobs:
             ! tagged="$(git rev-parse --verify "refs/tags/$OEP_RELEASE_TAG^{commit}" 2>/dev/null)" ||
             [[ "$checked_out" != "$OEP_RELEASE_REVISION" || "$tagged" != "$OEP_RELEASE_REVISION" ]]; then
             echo 'Release source differs from the requested commit. Check the tag and release request.' >&2
+            exit 1
+          fi
+      - name: Verify the originating Release request
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OEP_RELEASE_REQUEST_ID: ${{ inputs.release_request_id }}
+        run: |
+          if [[ ! "$OEP_RELEASE_REQUEST_ID" =~ ^[1-9][0-9]*$ ]] ||
+            ! request="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$OEP_RELEASE_REQUEST_ID/attempts/1" 2>/dev/null)" ||
+            ! jq -e --arg run "$OEP_RELEASE_REQUEST_ID" --arg repo "$GITHUB_REPOSITORY_ID" \
+              --arg tag "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" '
+                (.id | tostring) == $run and
+                (.repository.id | tostring) == $repo and
+                (.head_repository.id | tostring) == $repo and
+                .path == ".github/workflows/release.yaml" and
+                .event == "workflow_dispatch" and .run_attempt == 1 and
+                .head_branch == $tag and .head_sha == $commit
+              ' >/dev/null 2>&1 <<<"$request"; then
+            echo 'Unable to verify the original Release request for this tag and commit.' >&2
             exit 1
           fi
       - name: Exercise release workflow dispatch and source guards
