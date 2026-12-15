@@ -40,7 +40,10 @@ def _quarter(native, work, controls, start):
 
 @dataclass(frozen=True)
 class HeatStep:
-    """Physical coefficients for one constant-input temperature step."""
+    """Physical coefficients for one constant-input temperature step.
+
+    ambient is in °C, capacity in kWh/°C, loss in W/°C, and hours is elapsed hours.
+    """
 
     ambient: float
     capacity: float

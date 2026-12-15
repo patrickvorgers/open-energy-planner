@@ -544,6 +544,7 @@ class SqlPlanRepository:
             raise ValueError("Archive record missing")
 
         def read_part(row):
+            """Verify a leaf or decode its nested record under this read's projection."""
             if row["record_ref"]:
                 return cls._read_record(
                     connection,
