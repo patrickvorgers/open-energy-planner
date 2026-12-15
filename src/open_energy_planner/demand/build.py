@@ -222,22 +222,22 @@ class DemandBuild:
             **self.projection,
         )
 
+    def _household_daily_selection_ready(self, samples, baseline):
+        """Check whether daily comparison may replace the accepted household model."""
+        from open_energy_planner.appliances.forecasting import component_history_ready
+
+        if self.scorer is not None or not baseline.residual_profile:
+            return False
+        return self.restore_household or component_history_ready(self.work.configuration, samples)
+
     def _household_forecast(self, samples, baseline, ridge, controlled_days):
         """Select an unseparated forecast using independently retained daily performance."""
-        from open_energy_planner.appliances.forecasting import (
-            ComponentPolicy,
-            component,
-            component_history_ready,
-        )
+        from open_energy_planner.appliances.forecasting import ComponentPolicy, component
 
         work = self.work
         daily_selection = None
         selected, status = ridge.selected, ridge.status
-        if (
-            self.scorer is None
-            and baseline.residual_profile
-            and (self.restore_household or component_history_ready(work.configuration, samples))
-        ):
+        if self._household_daily_selection_ready(samples, baseline):
             excluded_dates = sorted({day for days in controlled_days.values() for day in days})
             selected, _forecast, daily_selection, _ = component(
                 work.configuration,

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from math import exp, isfinite
 
 from open_energy_planner.appliances.thermal.buffer_validation import (
+    BufferIntervalCheck,
     validate_buffer_interval,
     validate_idle_buffer,
 )
@@ -57,7 +58,9 @@ def validate(problem, plan, tolerance):
                 _validate_command(work, row, active, controls)
                 if work.buffer is not None:
                     expected_temperature = validate_buffer_interval(
-                        work, row, active, previous[identity], buffers[identity], tolerance
+                        BufferIntervalCheck(
+                            work, row, active, previous[identity], buffers[identity], tolerance
+                        )
                     )
                     buffers[identity] = row.buffer.end_c
                 else:

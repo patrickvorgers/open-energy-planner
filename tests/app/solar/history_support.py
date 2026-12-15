@@ -22,9 +22,9 @@ def capture_original_weather(monkeypatch):
     owners = {}
     register = app_module.register_solar
 
-    def observe(app, runtime, live, lock, *callbacks):
-        owners.update(runtime=runtime, lock=lock)
-        return register(app, runtime, live, lock, *callbacks)
+    def observe(dependencies):
+        owners.update(runtime=dependencies.runtime, lock=dependencies.lock)
+        return register(dependencies)
 
     monkeypatch.setattr(app_module, "register_solar", observe)
 
