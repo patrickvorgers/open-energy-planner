@@ -80,6 +80,9 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
     detail = page.locator("#calculation-detail")
     expect(detail.get_by_role("heading", name="No plan published", exact=True)).to_be_visible()
     expect(detail.locator("#calculation-time")).to_contain_text("23:55")
+    expect(page.locator("#performance-chart")).to_have_attribute(
+        "aria-valuetext", re.compile(r"23:55")
+    )
     expect(
         page.get_by_role("checkbox", name="Show additional calculations between quarter hours")
     ).not_to_be_checked()
@@ -103,6 +106,10 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
     panel.get_by_role("button", name="Record a calculation").click()
     dialog = page.get_by_role("dialog", name="Record a calculation")
     expect(dialog.get_by_role("radio", name=re.compile("Next failed calculation"))).to_be_checked()
+    for option in dialog.locator("fieldset label").all():
+        expect(option).to_have_css("font-size", "16px")
+        expect(option.locator("small")).to_have_css("font-size", "14px")
+    dialog.screenshot(path=str(directory / f"solver-capture-options-{width}.png"))
     dialog.get_by_role("button", name="Start recording").click()
     expect(panel).to_contain_text("Scheduled: Waiting for the next failed calculation")
     expect(panel.get_by_role("button", name="Review download")).to_have_count(0)
@@ -559,6 +566,14 @@ def test_chart_click_selects_inline_timeout_from_a_full_synthetic_day(app_page):
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "95")
+    expect(page.locator("#performance-chart")).to_have_attribute(
+        "aria-valuetext", re.compile(r"23:50")
+    )
+    expect(page.locator("#calculation-selection")).to_have_text("Selected calculation 23:50")
+    width = page.viewport_size["width"]
+    capture = Path("results/ci/planning-performance")
+    capture.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(capture / f"default-calculation-{width}.png"), full_page=True)
 
     canvas = page.locator("#performance-chart")
     coordinates = canvas.evaluate(
@@ -591,9 +606,6 @@ def test_chart_click_selects_inline_timeout_from_a_full_synthetic_day(app_page):
     expect(detail.locator("#calculation-checks")).to_contain_text("battery charge")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-    width = page.viewport_size["width"]
-    capture = Path("results/ci/planning-performance")
-    capture.mkdir(parents=True, exist_ok=True)
     page.evaluate("window.scrollTo(0,0)")
     page.screenshot(path=str(capture / f"full-day-inline-{width}.png"), full_page=True)
 
@@ -618,6 +630,8 @@ def _route_full_day(page, url, target_index):
                 "first_candidate_seconds": None if index % 9 == 0 else duration * 0.6,
             }
         )
+    newest = rows[-1]
+    newest["started_at"] = (start + timedelta(hours=23, minutes=50)).isoformat()
     target = rows[target_index]
     target.update(
         reason="time_limit",
@@ -647,6 +661,9 @@ def _route_full_day(page, url, target_index):
     def respond(route):
         """Keep archive detail and day records aligned."""
         identity = route.request.url.rsplit("/", 1)[-1].split("?", 1)[0]
+        if identity == newest["id"]:
+            route.fulfill(json={**newest, "progress": []})
+            return
         route.fulfill(json=detail if identity == target["id"] else evidence)
 
     page.route("**/v1/planning-performance**", respond)

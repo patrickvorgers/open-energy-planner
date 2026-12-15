@@ -310,10 +310,13 @@ def test_chart_access_preserves_zero_long_and_intermediate_calculations(daily_hi
         lambda route: route.fulfill(json={**evidence, "calculations": [zero]}),
     )
     page.get_by_role("button", name="Refresh", exact=True).click()
-    expect(page.locator("#performance-summary")).to_contain_text("Enable additional calculations")
-    expect(page.locator("#performance-chart")).to_have_attribute("aria-disabled", "true")
-    extra.check()
-    expect(page.locator("#performance-chart")).to_have_attribute("aria-disabled", "false")
+    expect(page.locator("#performance-selected")).to_contain_text("Total 0 s")
+    expect(page.locator("#performance-summary")).to_be_hidden()
+    expect(extra).not_to_be_checked()
+    expect(canvas).to_have_attribute("aria-disabled", "false")
+    expect(canvas).to_have_attribute("aria-valuemax", "0")
+    expect(page.locator("#calculation-summary")).to_contain_text("Total calculation 0 s")
+    assert detail_reads[-1] == zero["id"]
     assert not failures
 
 
