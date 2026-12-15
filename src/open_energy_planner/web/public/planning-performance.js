@@ -477,8 +477,8 @@ function refreshCaptureMarker() {
 
 /** Retry a few times while the queued archive write catches up to the saved file. */
 function correlateCapture(identity, day = performanceDay.value.start, reads = CAPTURE_LINK_READS) {
- if (identity !== availableCaptureId || day !== performanceDay.value.start
-  || (day === loadedDay && rows.some(row => row.capture_id === identity))) return;
+ if (identity !== availableCaptureId || day !== performanceDay.value.start) return;
+ if (day === loadedDay && rows.some(row => row.capture_id === identity)) return;
  if (!loading && !refreshing) load();
  if (reads > 1) setTimeout(() => correlateCapture(identity, day, reads - 1), CAPTURE_LINK_RETRY_MS);
 }

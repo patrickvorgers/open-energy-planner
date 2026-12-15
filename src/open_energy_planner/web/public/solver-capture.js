@@ -19,18 +19,24 @@ function requestCapture(base, suffix, options, timeout = REQUEST_TIMEOUT_MS) {
  });
 }
 
+/** Require complete file evidence before enabling review or download. */
+function validFileIdentity({capture_id, sha256, recorded_at}) {
+ return /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(capture_id)
+  && /^[a-f0-9]{64}$/.test(sha256)
+  && Number.isFinite(Date.parse(recorded_at));
+}
+
 /** Lock controls if the server does not supply a complete capture state. */
 function validatedStatus(state) {
  if (![null, "next", "failure"].includes(state?.pending)) throw new Error();
- if (state.status === "available") {
-  if (!/^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(state.capture_id)
-   || !/^[a-f0-9]{64}$/.test(state.sha256)
-   || !Number.isFinite(Date.parse(state.recorded_at))) throw new Error();
- } else if (!["not_captured", "unavailable"].includes(state.status)
-   || state.capture_id !== null || state.sha256 !== null || state.recorded_at !== null) {
-  throw new Error();
+ const {status, capture_id, sha256, recorded_at} = state;
+ if (status === "available") {
+  if (validFileIdentity(state)) return state;
+ } else if (["not_captured", "unavailable"].includes(status)
+   && [capture_id, sha256, recorded_at].every(value => value === null)) {
+  return state;
  }
- return state;
+ throw new Error();
 }
 
 /** Require a JSON request for an explicit recording or download operation. */

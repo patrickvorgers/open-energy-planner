@@ -5,6 +5,7 @@ import json
 import os
 import re
 from base64 import b64encode
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from threading import Lock
 
@@ -62,6 +63,15 @@ def _chunk(stream, size, index):
     return {"status": "chunk", "index": index, "base64": b64encode(content).decode("ascii")}
 
 
+def _reviewed_bytes(stream, size, sha256):
+    """Check that the complete response is the reviewed file."""
+    stream.seek(0)
+    data = read_bounded(stream, size, MAX_CAPTURE_BYTES)
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError
+    return data
+
+
 def _file_manifest(stream, size):
     """Hash the exact bytes once and keep only the resulting manifest in memory."""
     raw = read_bounded(stream, size, MAX_CAPTURE_BYTES)
@@ -105,18 +115,23 @@ class SharedCapture:
             path_signature, signature = path_signature[:-1], signature[:-1]
         return path_signature == signature
 
+    @contextmanager
+    def _open(self):
+        """Keep permission, cache and file replacement checks together for each reader."""
+        with open_regular(self.path) as (stream, metadata):
+            if not _private_file(metadata):
+                raise PermissionError
+            signature = _signature(metadata)
+            yield stream, metadata, self._current(stream, metadata, signature)
+            if _signature(os.fstat(stream.fileno())) != signature:
+                raise ValueError
+        if not self._same_path(signature):
+            raise ValueError
+
     def status(self):
         """Return the local download identity without decoding unchanged captures."""
         try:
-            with open_regular(self.path) as (stream, metadata):
-                if not _private_file(metadata):
-                    raise PermissionError
-                signature = _signature(metadata)
-                manifest = self._current(stream, metadata, signature)
-                if _signature(os.fstat(stream.fileno())) != signature or not self._same_path(
-                    signature
-                ):
-                    return {"status": "unavailable"}
+            with self._open() as (_, metadata, manifest):
                 return {
                     "status": "available",
                     "capture_id": manifest["capture_id"],
@@ -137,28 +152,15 @@ class SharedCapture:
             return {"status": "unavailable"}
 
     def _read(self, capture_id, sha256, index, *, download=False):
-        """Match exact capture data and reject edits or replacement during a read."""
-        with open_regular(self.path) as (stream, metadata):
-            if not _private_file(metadata):
-                raise PermissionError
-            signature = _signature(metadata)
-            manifest = self._current(stream, metadata, signature)
+        """Match reviewed evidence and return metadata, a chunk, or the complete file."""
+        with self._open() as (stream, metadata, manifest):
             if not _matches_capture(
                 manifest, capture_id, sha256, require_checksum=download or index is not None
             ):
                 return {"status": "unavailable"}
             if download:
-                stream.seek(0)
-                output = read_bounded(stream, metadata.st_size, MAX_CAPTURE_BYTES)
-                if hashlib.sha256(output).hexdigest() != sha256:
-                    return {"status": "unavailable"}
-            else:
-                output = (
-                    dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
-                )
-            if _signature(os.fstat(stream.fileno())) != signature:
-                return {"status": "unavailable"}
-        return output if self._same_path(signature) else {"status": "unavailable"}
+                return _reviewed_bytes(stream, metadata.st_size, sha256)
+            return dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
 
     def download(self, capture_id, sha256):
         """Return only the exact bytes reviewed by the administrator."""
