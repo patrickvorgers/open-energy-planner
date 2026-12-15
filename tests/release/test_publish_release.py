@@ -406,15 +406,11 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     assert '"$GITHUB_SHA" != "$OEP_RELEASE_REVISION"' in workflow
     assert "return_run_details: true" in launcher
     assert "'.workflow_run_id'" in launcher
-    dispatch_job, watch_job = launcher.split("\n  watch:\n", 1)
-    assert '[[ "$GITHUB_RUN_ATTEMPT" != 1 ]]' in dispatch_job
-    assert "run_id: ${{ steps.start.outputs.run_id }}" in dispatch_job
-    assert "needs: dispatch" in watch_job
-    assert "OEP_RELEASE_RUN_ID: ${{ needs.dispatch.outputs.run_id }}" in watch_job
-    assert 'gh run watch "$OEP_RELEASE_RUN_ID"' in watch_job
-    assert "/dispatches" not in watch_job
+    assert '[[ "$GITHUB_RUN_ATTEMPT" != 1 ]]' in launcher
+    assert "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yaml/dispatches" in launcher
+    assert "GH_REPO:" not in launcher
     assert "GITHUB_SERVER_URL" not in launcher
-    assert "--exit-status" in launcher
+    assert "gh run watch" not in launcher
     assert "uses: ./.github/workflows/checks.yaml" not in launcher
     assert "format('Release {0}', github.ref_name)" in workflow
     assert "\n  workflow_call:" not in triggers

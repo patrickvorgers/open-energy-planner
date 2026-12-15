@@ -18,7 +18,7 @@ retain the notes from that build. A tagged-release job reads the draft with the
 repository permission GitHub requires for draft access and passes the metadata
 from that attempt to the read-only build job. Development builds skip the lookup.
 
-The Release workflow launches and follows a separate Checks run for the selected tag.
+The Release workflow dispatches a separate Checks run for the selected tag.
 Checks runs the full suite and stamps the
 tag's version into both HA manifests and both packaged identity files without
 editing repository sources. Packaging verifies that the tag identifies the
@@ -45,20 +45,20 @@ No deployment to HA is automatic.
 
 3. Open the **Release request** run and read the numeric Checks run ID in the
    dispatch job summary. Under **Actions > Checks**, find the run named
-   **Release vX.Y.Z** with that ID. Checks verifies that the requested release
-   tag and commit match the original Release request. A direct Checks dispatch
-   with the draft release tag field empty runs validation only. The Checks run
-   owns validation, the matched installation bundle and publication.
+   **Release vX.Y.Z** with that ID. A successful Release request records that
+   GitHub accepted the dispatch. The Checks run owns and reports validation,
+   the matched installation bundle and publication. It verifies that the
+   requested release tag and commit match the original Release request.
+   A direct Checks dispatch with the draft release tag field empty runs
+   validation only.
 
    - To resume a failed build or publication, open the original Checks run and
      rerun its failed jobs. Its original artifacts remain tied to that run.
-   - If only the Release watcher fails, choose **Re-run failed jobs** on the
-     Release request. The watcher follows the same Checks run ID. **Re-run all
-     jobs** cannot dispatch another Checks run from that Release request.
    - To stop publication before it completes, cancel the original Checks run.
-     Cancelling the Release request or reaching its six-hour watcher timeout
-     only stops observation. If a dispatch could not be confirmed, check
-     **Actions > Checks** before starting a new Release request.
+     Cancelling the Release request does not cancel the independently scheduled run.
+   - A Release request dispatches only on its first attempt. If GitHub could
+     not confirm the dispatch, check **Actions > Checks** for an existing run
+     before starting a new Release request.
 4. The publisher attaches or verifies every original asset while the release is
    still a draft. For stable releases, it then publishes and verifies the app
    channel. Only afterward does it make the GitHub release public, allowing
