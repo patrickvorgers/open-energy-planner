@@ -133,21 +133,7 @@ def _validate_setup_converters(physical, pv):
     )
 
 
-def register(
-    app,
-    installation,
-    demand,
-    solar,
-    lock,
-    live,
-    persist,
-    *,
-    required=False,
-    contracts=None,
-    catalogue=None,
-    appliances=None,
-    source_entities,
-):
+def register(*args, **kwargs):
     """Register public setup pages/metadata and authenticated configuration routes.
 
     Ready Energy discovery reconciles source membership, demand balance/timezone
@@ -156,7 +142,14 @@ def register(
     source_entities supplies current persisted bindings for serialized metadata
     confirmation, using the same composition projection as command snapshots.
     """
-    catalogue = catalogue or HACatalogue()
+    app, installation, demand, solar, lock, live, persist = args
+    required = kwargs.pop("required", False)
+    contracts = kwargs.pop("contracts", None)
+    catalogue = kwargs.pop("catalogue", None) or HACatalogue()
+    appliances = kwargs.pop("appliances", None)
+    source_entities = kwargs.pop("source_entities")
+    if kwargs:
+        raise TypeError("Unexpected setup registration arguments")
     if live:
         if required:
             catalogue.request_refresh()

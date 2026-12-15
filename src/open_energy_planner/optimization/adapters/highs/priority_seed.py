@@ -99,8 +99,9 @@ def _relaxed_model(native, deadline):
     return model
 
 
-def _candidate_without_holds(native, shortfall, hold_choices, bound, deadline):
+def _candidate_without_holds(*args):
     """Try a feasible solution at the relaxed objective with optional holds fixed off."""
+    native, shortfall, hold_choices, bound, deadline = args
     if not isfinite(bound) or deadline <= perf_counter():
         return None
     model = _copy_model(native)

@@ -1076,20 +1076,7 @@ def _training_cutoffs(before, known_at):
     return before, known_at
 
 
-def fit_boosted_model(
-    source,
-    inverter,
-    location,
-    history,
-    physical_hours,
-    weather,
-    before,
-    *,
-    forecast_runs=None,
-    forecast_physical=None,
-    known_at=None,
-    feedback=None,
-):
+def fit_boosted_model(*args, **kwargs):
     """Train direct measured production on clean older daylight and score a later week.
 
     PVWatts enters only the held-out comparison. Neither its estimates nor model
@@ -1097,6 +1084,13 @@ def fit_boosted_model(
     Raw cumulative history remains unchanged. Control declarations are bounded
     to their explicit historical UTC period and cannot authorize future outcomes.
     """
+    source, inverter, location, history, physical_hours, weather, before = args
+    forecast_runs = kwargs.pop("forecast_runs", None)
+    forecast_physical = kwargs.pop("forecast_physical", None)
+    known_at = kwargs.pop("known_at", None)
+    feedback = kwargs.pop("feedback", None)
+    if kwargs:
+        raise TypeError("Unexpected boosted model arguments")
     before, known_at = _training_cutoffs(before, known_at)
     samples = (
         _controlled_weather_samples(source.source_id, weather, physical_hours)

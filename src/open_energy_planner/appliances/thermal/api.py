@@ -110,8 +110,9 @@ def _intent_write(service, catalogue, body):
     return service.configure, (configuration, catalogue.value)
 
 
-def register(app, service, catalogue, repository, live, lock):
+def register(*args):
     """Reuse app authorization, publication locking and cancellation-safe durable writes."""
+    app, service, catalogue, repository, live, lock = args
 
     def document():
         """Expose original planned temperatures alongside current physical reports."""

@@ -115,8 +115,9 @@ def catalogue(store, solar, snapshot=None):
     return devices
 
 
-def register(app, store, solar, live, lock, persist, snapshot, membership):
+def register(*args):
     """Register bounded compare-and-set settings without provider access or physical control."""
+    app, store, solar, live, lock, persist, snapshot, membership = args
 
     async def read_settings():
         """Return cached editable settings and explicit read faults."""

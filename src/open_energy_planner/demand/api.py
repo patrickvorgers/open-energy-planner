@@ -23,8 +23,9 @@ PUBLIC_VALIDATION_MESSAGES = (
 _LOGGER = logging.getLogger(__name__)
 
 
-def register(app, demand, live, setup_catalogue, lock, persist_then_install, snapshot):
+def register(*args):
     """Register demand configuration and normalized history admission under the shared app lock."""
+    app, demand, live, setup_catalogue, lock, persist_then_install, snapshot = args
 
     def read_forecasts(now):
         """Read current demand and consumer forecasts without asking for history."""
@@ -37,8 +38,7 @@ def register(app, demand, live, setup_catalogue, lock, persist_then_install, sna
         async with lock:
             return web.json_response(demand.document(datetime.now(UTC)))
 
-    ready = asyncio.Event()
-    stop = Event()
+    ready, stop = asyncio.Event(), Event()
     pending = None
 
     async def off_loop(operation, *args):

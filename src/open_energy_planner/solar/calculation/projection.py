@@ -198,9 +198,7 @@ def _inverter_quarters(configuration, quarters, values):
             )
 
 
-def learned_forecast(
-    configuration, location, weather, now, models, *, planning_origin=None, grid=None
-):
+def learned_forecast(*args, **kwargs):
     """Predict boundary production without PVWatts, then apply declared converter limits.
 
     AC predictions imply standalone-equivalent DC through declared efficiency.
@@ -210,6 +208,11 @@ def learned_forecast(
     Historical replay may supply a separate simulated planning origin. The
     forecast creation and provider knowledge times remain the actual ``now``.
     """
+    configuration, location, weather, now, models = args
+    planning_origin = kwargs.pop("planning_origin", None)
+    grid = kwargs.pop("grid", None)
+    if kwargs:
+        raise TypeError("Unexpected learned forecast arguments")
     if not models:
         return None
     origin = planning_origin if planning_origin is not None else now

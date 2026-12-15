@@ -50,8 +50,10 @@ def _heater(document):
     )
 
 
-def _heat(work, step, interval_index, temperature, available_w):
+def _heat(*args):
     """Maintain the requested temperature without price lookahead, using mean thermostat duty.
+
+    Arguments: work, step, interval_index, temperature, available_w.
 
     Conventional thermostat cycling can stop inside a billing segment. The mean
     intake follows the same exponential heat balance as the original model,
@@ -59,6 +61,7 @@ def _heat(work, step, interval_index, temperature, available_w):
     Reserve the full on-power for concurrent loads whenever the thermostat runs.
     These mean flows do not authorize an OEP heater command.
     """
+    work, step, interval_index, temperature, available_w = args
     hours = active_hours(work, step)
     energy = unmet = 0.0
     if hours:
