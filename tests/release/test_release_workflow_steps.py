@@ -127,6 +127,7 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
         """Branch selections and retry attempts never send a dispatch."""
         result = self.run_step("release.yaml", "Dispatch Checks directly", GITHUB_REF_TYPE="branch")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gh workflow run release.yaml --ref <tag>", result.stderr)
         self.assertFalse(self.request.exists())
         result = self.run_step("release.yaml", "Dispatch Checks directly", GITHUB_RUN_ATTEMPT="2")
         self.assertNotEqual(result.returncode, 0)

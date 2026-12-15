@@ -6,7 +6,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: oep-release-request-${{ github.ref }}
+  group: oep-release-request-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -28,7 +28,7 @@ jobs:
             exit 1
           fi
           if [[ "$GITHUB_REF_TYPE" != tag ]]; then
-            echo 'Select a release tag in the workflow ref menu.' >&2
+            echo 'A release tag is required. Run gh workflow run release.yaml --ref <tag>, replacing <tag> with the release tag.' >&2
             exit 1
           fi
           if ! run_id="$(
