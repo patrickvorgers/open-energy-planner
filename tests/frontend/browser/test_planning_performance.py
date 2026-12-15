@@ -243,17 +243,22 @@ def test_solver_capture_retry_while_joint_refresh_history_is_pending(app_page):
     with page.expect_request(history_pattern):
         refresh.click()
     expect(page.locator("#solver-capture-feedback")).to_be_visible()
-    page.route(status_pattern, lambda route: status_reads.append(route), times=1)
+    page.route(status_pattern, lambda route: status_reads.append(route))
     with page.expect_request(status_pattern):
         refresh.click()
     refresh.click()
     assert len(day_reads) == len(status_reads) == 1
     day_reads[0].fulfill(json=history)
-    expect(page.locator("#performance-status")).to_be_empty()
+    history_status = page.locator("#performance-status")
+    expect(history_status).to_be_empty()
     expect(view).to_be_hidden()
     expect(page.get_by_text("Solver capture available", exact=True)).to_be_hidden()
+    refresh.click()
+    expect(history_status).to_be_empty()
+    assert len(day_reads) == len(status_reads) == 1
     status_reads[0].fulfill(json=saved)
     expect(view).to_be_visible()
+    assert len(day_reads) == len(status_reads) == 1
 
 
 @pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
