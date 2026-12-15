@@ -718,10 +718,9 @@ def test_ensure_unchanged_reads_shared_forecast_blocks_once_per_page(archive):
         EDGE: forecast(4, 24),
         CHANGED: forecast(8, 24),
     }
-    first, second, third = expected.items()
-    documents.write(*first)
-    documents.write(*second)
-    documents.write(*third)
+    documents.write(FULL, expected[FULL])
+    documents.write(EDGE, expected[EDGE])
+    documents.write(CHANGED, expected[CHANGED])
 
     statements = []
 

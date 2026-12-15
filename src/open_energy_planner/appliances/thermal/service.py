@@ -508,7 +508,7 @@ class ThermalService:
         meter = source["energy_entity"]
         if not source["allow_scheduling"] or meter not in exclusive_meters:
             return None
-        return source, meter
+        return source
 
     def _room_reading(self, application, now):
         """Require fresh climate evidence compatible with an enabled room buffer."""
@@ -526,10 +526,10 @@ class ThermalService:
 
     def _room_candidate(self, application, exclusive_meters, demand, now):
         """Require exclusive scheduled heating and fresh climate evidence before learning a room."""
-        selected = self._exclusive_heating_source(application, exclusive_meters)
-        if selected is None:
+        source = self._exclusive_heating_source(application, exclusive_meters)
+        if source is None:
             return None
-        source, meter = selected
+        meter = source["energy_entity"]
         reading = self._room_reading(application, now)
         if reading is None:
             return None
@@ -543,10 +543,8 @@ class ThermalService:
         buffer = application.get("buffer")
         freeze = bool(buffer and buffer["enabled"])
         power = source.get("full_load_power_w")
-        if freeze:
-            cached, present = self._frozen_room_model(key, room_identity, now, power)
-            if present:
-                return cached
+        if freeze and self.documents.exists(key):
+            return self._cached_room_model(key, room_identity, now, power)
         model = fit_room(
             self.room_history.get(room_identity, {}),
             demand.temperatures,
@@ -558,13 +556,11 @@ class ThermalService:
             self._store_room_model(key, room_identity, now, model)
         return model
 
-    def _frozen_room_model(self, key, room_identity, now, power):
-        """Return the cached frozen calibration and whether an archive entry exists."""
-        if not self.documents.exists(key):
-            return None, False
+    def _cached_room_model(self, key, room_identity, now, power):
+        """Return the cached frozen calibration, updated for a corrected input rating."""
         cached = self._read_buffer_calibration(key, room_identity, now)
         # A corrected input rating changes the dispatch limit for the same heat source.
-        return (replace(cached, heater_w=power) if cached and power else None), True
+        return replace(cached, heater_w=power) if cached and power else None
 
     def _store_room_model(self, key, room_identity, now, model):
         """Persist a validated direct-heating calibration in its own archive transaction."""

@@ -54,34 +54,31 @@ class _ThermalValidator:
             "Thermal identities",
         )
         end = step.start + timedelta(hours=step.duration_h)
-        interval = (interval_index, step, end)
         for identity, row in rows.items():
-            self._row(identity, row, interval)
+            self._row(identity, row, interval_index, step, end)
 
-    def _row(self, identity, row, interval):
-        interval_index, step, end = interval
+    def _row(self, identity, row, interval_index, step, end):
         work = self.works[identity]
-        tolerance = self.tolerance
-        _validate_evidence(work, row, interval_index, tolerance)
+        _validate_evidence(work, row, interval_index, self.tolerance)
         active_start = max(step.start, work.state_at or step.start)
         duration_hours = max(0, (end - active_start).total_seconds()) / SECONDS_PER_HOUR
         active = AdmittedInterval(interval_index, active_start, end, duration_hours)
-        expected_temperature = self._row_temperature(identity, work, row, active, tolerance)
-        self._require_balance(work, row, duration_hours, expected_temperature, tolerance)
+        expected_temperature = self._row_temperature(identity, work, row, active)
+        self._require_balance(work, row, duration_hours, expected_temperature)
         self.previous[identity] = row.end_c
 
-    def _row_temperature(self, identity, work, row, active, tolerance):
+    def _row_temperature(self, identity, work, row, active):
         if not active.duration_hours:
             _require(
                 abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
                 "Thermal heating before state admission",
             )
             _require(
-                abs(row.unmet_draw_kwh) <= tolerance,
+                abs(row.unmet_draw_kwh) <= self.tolerance,
                 "Thermal unmet draw before state admission",
             )
             if work.buffer is not None:
-                validate_idle_buffer(row.buffer, self.buffers[identity], tolerance)
+                validate_idle_buffer(row.buffer, self.buffers[identity], self.tolerance)
             return self.previous[identity]
         _validate_command(work, row, active, self.controls)
         if work.buffer is not None:
@@ -91,14 +88,14 @@ class _ThermalValidator:
                 active,
                 self.previous[identity],
                 self.buffers[identity],
-                tolerance,
+                self.tolerance,
             )
             self.buffers[identity] = row.buffer.end_c
             return expected
         return _expected_temperature(work, row, active, self.previous[identity])
 
-    @staticmethod
-    def _require_balance(work, row, duration_hours, expected_temperature, tolerance):
+    def _require_balance(self, work, row, duration_hours, expected_temperature):
+        tolerance = self.tolerance
         _require(
             abs(row.ac_kwh - row.power_w * duration_hours / WATTS_PER_KW) <= tolerance,
             "Thermal AC energy",
