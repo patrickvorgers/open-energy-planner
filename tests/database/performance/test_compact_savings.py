@@ -179,9 +179,8 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
     assert elapsed < 30  # Detect an unbounded read regression, not a hardware benchmark.
 
 
-def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement):
-    """A 50,000-leaf graph keeps every referenced value and removes only 128 orphan leaves without quadratic scans."""
-    _runtime, _store, _docs, engine, _plans = settlement
+def _large_referenced_graph():
+    """Build a 50,000-leaf plan document and its 128 orphan values."""
     document = {f"synthetic_field_{index}": index for index in range(50000)}
     document.update(
         plan_id="large-retained-graph",
@@ -195,6 +194,32 @@ def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement)
         digest(f"expired synthetic value {index}"): canonical(f"expired synthetic value {index}")
         for index in range(128)
     }
+    return document, root, values, orphans
+
+
+def _assert_graph_collection(connection, root_id, orphans):
+    """Check collected graph counts and the retained value boundary."""
+    assert collect_blocks(connection) == 128
+    assert (
+        connection.scalar(select(func.count()).select_from(PARTS).where(PARTS.c.owner == root_id))
+        == 50004
+    )
+    assert (
+        connection.scalar(
+            select(func.count()).select_from(VALUES).where(VALUES.c.digest.in_(orphans))
+        )
+        == 0
+    )
+    assert (
+        connection.scalar(select(VALUES.c.digest).where(VALUES.c.digest == digest(49999)))
+        is not None
+    )
+
+
+def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement):
+    """A 50,000-leaf graph keeps every referenced value and removes only 128 orphan leaves without quadratic scans."""
+    _runtime, _store, _docs, engine, _plans = settlement
+    document, root, values, orphans = _large_referenced_graph()
     with engine.begin() as connection:
         ids, _ = intern_archive_ids(
             connection,
@@ -224,21 +249,5 @@ def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement)
         )
     began = perf_counter()
     with engine.begin() as connection:
-        assert collect_blocks(connection) == 128
-        assert (
-            connection.scalar(
-                select(func.count()).select_from(PARTS).where(PARTS.c.owner == root_id)
-            )
-            == 50004
-        )
-        assert (
-            connection.scalar(
-                select(func.count()).select_from(VALUES).where(VALUES.c.digest.in_(orphans))
-            )
-            == 0
-        )
-        assert (
-            connection.scalar(select(VALUES.c.digest).where(VALUES.c.digest == digest(49999)))
-            is not None
-        )
+        _assert_graph_collection(connection, root_id, orphans)
     assert perf_counter() - began < 30

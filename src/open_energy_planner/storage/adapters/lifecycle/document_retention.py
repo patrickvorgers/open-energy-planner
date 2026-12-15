@@ -40,12 +40,9 @@ def _valid_cursor(cursor):
     if not isinstance(cursor, list) or len(cursor) != 3:
         return False
     kind, created_at, document_id = cursor
-    if (
-        kind not in EXPIRING_KINDS
-        or not isinstance(created_at, str)
-        or type(document_id) is not int
-        or document_id <= 0
-    ):
+    if kind not in EXPIRING_KINDS or not isinstance(created_at, str):
+        return False
+    if type(document_id) is not int or document_id <= 0:
         return False
     try:
         return utc_stamp(datetime.fromisoformat(created_at)) == created_at
