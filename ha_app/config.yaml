@@ -18,6 +18,7 @@
   "ports_description": {"8100/tcp": "Read-only MCP for your local network"},
   "panel_admin": true,
   "panel_icon": "mdi:solar-power",
+  "panel_title": "Open Energy Planner",
   "homeassistant_api": true,
   "hassio_api": true,
   "hassio_role": "default",

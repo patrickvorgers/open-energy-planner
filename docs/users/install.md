@@ -112,6 +112,7 @@ URL, including the branch, as part of the app's identity. See Home Assistant's
    to finish, then use [connection troubleshooting](troubleshooting.md).
    Do not enter a made-up address or copy another installation's credentials.
 3. Open the app's **Open Web UI** action or its sidebar entry.
+   The sidebar entry is **Open Energy Planner**.
 4. Compare the app version and build shown in its sidebar with the release's
    `release-manifest.json`. In Home Assistant, open the **Open Energy Planner**
    device under its integration entry and check that its software version
