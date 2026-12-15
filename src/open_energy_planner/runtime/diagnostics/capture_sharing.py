@@ -27,6 +27,12 @@ class ReviewedDownload:
     recorded_at: datetime
 
 
+def _recorded_at(metadata):
+    """Keep the original UTC second even when the file is saved just before its boundary."""
+    seconds, nanoseconds = divmod(metadata.st_mtime_ns, 1_000_000_000)
+    return datetime.fromtimestamp(seconds, UTC).replace(microsecond=nanoseconds // 1000)
+
+
 def _signature(metadata):
     """Identify the exact opened file, including edits and atomic replacement."""
     return (
@@ -157,7 +163,7 @@ class SharedCapture:
                     "status": "available",
                     "capture_id": manifest["capture_id"],
                     "sha256": manifest["sha256"],
-                    "recorded_at": datetime.fromtimestamp(metadata.st_mtime, UTC).isoformat(),
+                    "recorded_at": _recorded_at(metadata).isoformat(),
                 }
         except FileNotFoundError:
             return {"status": "not_captured"}
@@ -184,7 +190,7 @@ class SharedCapture:
                     return {"status": "unavailable"}
                 return ReviewedDownload(
                     _reviewed_bytes(stream, metadata.st_size, sha256),
-                    datetime.fromtimestamp(metadata.st_mtime, UTC),
+                    _recorded_at(metadata),
                 )
             return dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
 

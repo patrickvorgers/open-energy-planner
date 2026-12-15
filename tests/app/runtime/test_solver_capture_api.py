@@ -83,12 +83,14 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path, m
             identity = store.store(inputs, failed)
             assert identity
             path = tmp_path / CAPTURE_FILE
-            saved_at = datetime(2026, 12, 14, 8, 39, 27, tzinfo=UTC).timestamp()
-            os.utime(path, (saved_at, saved_at))
+            last_second = int(datetime(2026, 12, 14, 23, 59, 59, tzinfo=UTC).timestamp())
+            saved_at_ns = last_second * 1_000_000_000 + 999_999_900
+            os.utime(path, ns=(saved_at_ns, saved_at_ns))
             response = await client.get(_PATH)
             state = await response.json()
             assert state["pending"] is None and state["capture_id"] == identity
             assert set(state) == {"pending", "status", "capture_id", "sha256", "recorded_at"}
+            assert state["recorded_at"] == "2026-12-14T23:59:59.999999+00:00"
             download = {"capture_id": identity, "sha256": state["sha256"]}
             assert (
                 state["sha256"]
@@ -106,7 +108,7 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path, m
             assert response.status == 200
             assert (
                 response.headers["Content-Disposition"]
-                == 'attachment; filename="solver-capture-2026-12-14_08-39-27Z.json"'
+                == 'attachment; filename="solver-capture-2026-12-14_23-59-59Z.json"'
             )
             assert response.headers["Cache-Control"] == "no-store"
             original = path.read_bytes()
