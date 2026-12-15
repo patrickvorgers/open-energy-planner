@@ -6,6 +6,7 @@ findings. A successful snapshot does not replace the expected-head merge guard.
 """
 
 import json
+from dataclasses import dataclass
 from html import escape
 from os import environ
 from pathlib import Path
@@ -28,7 +29,17 @@ from script.ci.check_commit_signatures import GitHub, VerificationError, sha
 from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
 
 
-def check(repository, number, head, base, client, *, granting_exception=False):
+@dataclass(frozen=True)
+class ReviewRequest:
+    """Frozen upstream PR revisions for one read-only review-state snapshot."""
+
+    repository: str
+    number: int
+    head: str
+    base: str
+
+
+def check(request, client, *, granting_exception=False):
     """Recheck a frozen open PR without changing readiness, reviews, comments or CI.
 
     The formal-review reader checks live head/base on every page. Repeat it after
@@ -36,9 +47,10 @@ def check(repository, number, head, base, client, *, granting_exception=False):
     Merge callers must still verify candidate proof and recheck immediately
     before the guarded merge. No GitHub API offers an atomic review/base lock.
     """
+    repository, number = request.repository, request.number
     if type(number) is not int or number <= 0:
         raise VerificationError("Invalid PR number")
-    head, base = sha(head), sha(base)
+    head, base = sha(request.head), sha(request.base)
     require_clear_formal_reviews(repository, number, head, base, client)
     current = client.get(f"repos/{repository}/pulls/{number}")
     _require_open_main_revision(current, repository, head, base)
@@ -76,12 +88,8 @@ def _require_open_main_revision(current, repository, head, base):
         raise VerificationError("Review-state check requires the frozen open PR against main")
 
 
-def _owner_exception_reason(event, number, base):
-    """Authorize only the configured owner, on the original trusted-main dispatch attempt."""
-    inputs = event["inputs"]
-    reason = inputs.get("owner_review_exception_reason", "")
-    if not reason:
-        return ""
+def _require_owner_exception_dispatch(event):
+    """Require the repository owner and original trusted-main workflow attempt."""
     expected_environment = {
         "GITHUB_ACTOR_ID": str(OWNER_REVIEW_ACCOUNT_ID),
         "GITHUB_RUN_ATTEMPT": "1",
@@ -93,16 +101,35 @@ def _owner_exception_reason(event, number, base):
         or event["repository"]["id"] != OWNER_REVIEW_REPOSITORY_ID
     ):
         raise VerificationError("Only the repository owner can dispatch a review exception")
+
+
+def _require_exception_reason(reason):
+    """Require a single-line exception reason of at most 500 characters."""
     if (
         not isinstance(reason, str)
         or not 1 <= len(reason.strip()) <= 500
         or reason.splitlines() != [reason]
     ):
         raise VerificationError("Provide a one-line reason of at most 500 characters")
+
+
+def _require_exception_target(inputs, number, base):
+    """Require the exception dispatch to name the PR on the exact current main revision."""
     if inputs["pull_request"] != str(number) or environ["GITHUB_SHA"] != base:
         raise VerificationError(
             "Dispatch the exception on the exact current main revision and PR number"
         )
+
+
+def _owner_exception_reason(event, number, base):
+    """Authorize only the configured owner, on the original trusted-main dispatch attempt."""
+    inputs = event["inputs"]
+    reason = inputs.get("owner_review_exception_reason", "")
+    if not reason:
+        return ""
+    _require_owner_exception_dispatch(event)
+    _require_exception_reason(reason)
+    _require_exception_target(inputs, number, base)
     return reason.strip()
 
 
@@ -132,29 +159,41 @@ def _write_summary(number, head, base, reason):
     Path(environ["GITHUB_STEP_SUMMARY"]).write_text(contents, encoding="utf-8")
 
 
+def _read_dispatch():
+    """Read and require an upstream trusted-main workflow dispatch event."""
+    event = json.loads(Path(environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    repository = environ["GITHUB_REPOSITORY"]
+    if (
+        environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+        or environ.get("GITHUB_REF") != "refs/heads/main"
+        or repository != OWNER_REVIEW_REPOSITORY
+        or event["repository"]["full_name"] != repository
+        or event["repository"]["default_branch"] != "main"
+    ):
+        raise VerificationError("Review-state checks require an upstream trusted-main dispatch")
+    return event, repository
+
+
+def _dispatch_request(inputs):
+    """Validate the dispatched PR number and expected head and base revisions."""
+    number = int(inputs["pull_request"])
+    return number, sha(inputs["expected_head"]), sha(inputs["expected_base"])
+
+
 def main():
     """Accept only an explicit trusted-main dispatch, using a read-only workflow token."""
     try:
-        event = json.loads(Path(environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-        repository = environ["GITHUB_REPOSITORY"]
-        if (
-            environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-            or environ.get("GITHUB_REF") != "refs/heads/main"
-            or repository != OWNER_REVIEW_REPOSITORY
-            or event["repository"]["full_name"] != repository
-            or event["repository"]["default_branch"] != "main"
-        ):
-            raise VerificationError("Review-state checks require an upstream trusted-main dispatch")
+        event, repository = _read_dispatch()
         sha(environ["GITHUB_SHA"])
         inputs = event["inputs"]
-        number = int(inputs["pull_request"])
-        head, base = sha(inputs["expected_head"]), sha(inputs["expected_base"])
+        number, head, base = _dispatch_request(inputs)
         reason = _owner_exception_reason(event, number, base)
         client = GitHub(environ["GITHUB_TOKEN"])
+        request = ReviewRequest(repository, number, head, base)
         if reason:
-            check(repository, number, head, base, client, granting_exception=True)
+            check(request, client, granting_exception=True)
         else:
-            check(repository, number, head, base, client)
+            check(request, client)
         _write_summary(number, head, base, reason)
     except VerificationError as error:
         print(f"Review-state check failed: {error}. No review or PR state was changed.")

@@ -22,6 +22,7 @@ from open_energy_planner.storage.adapters.forecast_blocks import (
 )
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
+    DocumentIndexRequest,
     forget_documents,
     index_document,
     reference_hashes,
@@ -207,11 +208,13 @@ class SqlDocuments:
                 replace_forecast_links(connection, document_id, block_ids)
             index_document(
                 connection,
-                self.namespace,
-                name,
-                document,
-                document_id=document_id,
-                metadata_exists=metadata_exists,
+                DocumentIndexRequest(
+                    self.namespace,
+                    name,
+                    document,
+                    document_id=document_id,
+                    metadata_exists=metadata_exists,
+                ),
             )
 
     def ensure_unchanged(self, values):

@@ -11,7 +11,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from open_energy_planner.app import _prepare_live_appliances
+from open_energy_planner.app import _LiveAppliancePreparation, _prepare_live_appliances
 from open_energy_planner.appliances.ev.ere import (
     CONFIGURATION_ERROR,
     BookingCredit,
@@ -159,7 +159,14 @@ def test_live_preparation_only_adds_ere_for_dutch_eur_installations(country, cur
         "source", "configuration", START, "meter", "forecast", "tariff", inputs
     )
     prepared = _prepare_live_appliances(
-        snapshot, START, thermal, ev, demand, (catalogue, SimpleNamespace(currency=currency))
+        _LiveAppliancePreparation(
+            snapshot=snapshot,
+            now=START,
+            thermal=thermal,
+            ev=ev,
+            demand=demand,
+            context=(catalogue, SimpleNamespace(currency=currency)),
+        )
     )
     assert bool(prepared.problem.ere_credits) is expected
     assert prepared.problem.ev_work == inputs.ev_work

@@ -1,6 +1,7 @@
 """Preserve original observation times, capture ordering and durable history boundaries."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from open_energy_planner.appliances.thermal.applications import (
@@ -147,28 +148,57 @@ def updated_room_exclusions(previous, before, after, now):
     return {**retained, **dict.fromkeys(changed, hour)}
 
 
-def room_history_after(previous, applications, readings, captured, exclusions):
+@dataclass(frozen=True)
+class RoomHistoryCapture:
+    """Inputs for adding trustworthy UTC-hour room samples from one capture."""
+
+    previous: dict
+    applications: list
+    readings: dict
+    captured: datetime
+    exclusions: dict
+
+
+def room_history_after(capture):
     """Return a new room history only when the capture adds a trustworthy UTC-hour sample."""
-    hour = captured.replace(minute=0, second=0, microsecond=0)
-    if not readings or (captured - hour).total_seconds() > ROOM_HOURLY_CAPTURE_SECONDS:
+    hour = capture.captured.replace(minute=0, second=0, microsecond=0)
+    if (
+        not capture.readings
+        or (capture.captured - hour).total_seconds() > ROOM_HOURLY_CAPTURE_SECONDS
+    ):
         return None
-    history = _recent_room_history(previous, hour - INDOOR_HISTORY_HOURS * HOUR)
+    history = _recent_room_history(capture.previous, hour - INDOOR_HISTORY_HOURS * HOUR)
+    updated = _add_room_hour_samples(capture, hour, history)
+    return history if updated else None
+
+
+def _add_room_hour_samples(capture, hour, history):
+    """Add each eligible room's hour sample once and report whether history changed."""
     updated = False
-    for application in applications:
-        if application.get("buffer", {}).get("enabled") is True:
+    for application in capture.applications:
+        eligible = _hour_room_reading(application, capture, hour)
+        if eligible is None:
             continue
-        reading = readings.get(application["id"])
-        if not reading or not _near_hour(reading, hour):
-            continue
-        identity = room_history_id(application)
-        boundary = exclusions.get(identity)
-        if boundary is not None and hour <= boundary:
-            continue
+        identity, reading = eligible
         samples = history.setdefault(identity, {})
         if hour not in samples:
             samples[hour] = reading["temperature_c"]
             updated = True
-    return history if updated else None
+    return updated
+
+
+def _hour_room_reading(application, capture, hour):
+    """Return an eligible room identity and reading for this hour, excluding buffered rooms."""
+    if application.get("buffer", {}).get("enabled") is True:
+        return None
+    reading = capture.readings.get(application["id"])
+    if not reading or not _near_hour(reading, hour):
+        return None
+    identity = room_history_id(application)
+    boundary = capture.exclusions.get(identity)
+    if boundary is not None and hour <= boundary:
+        return None
+    return identity, reading
 
 
 def _recent_room_history(previous, cutoff):

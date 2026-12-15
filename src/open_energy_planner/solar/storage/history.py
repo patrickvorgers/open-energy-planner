@@ -1,6 +1,7 @@
 """Preserve Solar's existing wire names and durable history cohorts using the shared importer."""
 
-from datetime import time, timedelta
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
 
 from open_energy_planner.history.importer import (
     ALIGNMENT_POLICY,
@@ -26,6 +27,19 @@ from open_energy_planner.history.storage import history_version
 
 DISCOVERY_BASIS = "solar_history_range"
 CHUNK_BASIS = "solar_history_chunk"
+
+
+@dataclass(frozen=True)
+class HourSignatureCapture:
+    """Inputs for fingerprinting completed UTC days of one meter history."""
+
+    documents: object
+    entity: str
+    learning_start: str | None
+    history: object
+    cutoff: datetime | None
+    end: datetime
+
 
 __all__ = [
     "ALIGNMENT_POLICY",
@@ -53,13 +67,16 @@ def parse_report(body):
     return parse_history_report(body, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS)
 
 
-def remember_hour_signatures(documents, entity, learning_start, history, cutoff, end):
+def remember_hour_signatures(capture):
     """Fingerprint completed UTC days without retaining their Recorder hours."""
-    name = "meter-fit-evidence-" + history_version([entity, learning_start]) + ".json"
+    documents = capture.documents
+    name = (
+        "meter-fit-evidence-" + history_version([capture.entity, capture.learning_start]) + ".json"
+    )
     previous = documents.read(name) if documents.exists(name) else {}
-    first = _first_complete_day(cutoff)
-    last = end.date().isoformat()
-    observed = _day_signatures(history, first, last)
+    first = _first_complete_day(capture.cutoff)
+    last = capture.end.date().isoformat()
+    observed = _day_signatures(capture.history, first, last)
     changed = any(
         observed.get(day) != signature for day, signature in previous.items() if first <= day < last
     )

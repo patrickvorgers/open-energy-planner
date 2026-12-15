@@ -157,7 +157,7 @@ def test_notification_requires_twenty_percent_and_a_complete_day(
 
 
 def test_training_summary_is_logged_only_after_current_result_acceptance(tmp_path, caplog):
-    """Two excluded hours out of ten log 20.0 percent without an early notification or repeated INFO."""
+    """Accepted results log one fixed assessment message without training counts or repeated INFO."""
     definition = replace(
         config(), terms=(EnergyTerm("sensor.house", 1), EnergyTerm("sensor.export", -1))
     )
@@ -184,7 +184,10 @@ def test_training_summary_is_logged_only_after_current_result_acceptance(tmp_pat
     ]
     assert len(summaries) == 1
     assert summaries[0].levelno == logging.INFO
-    assert "8 usable hours, 2 excluded hours (20.0%)" in summaries[0].message
+    assert (
+        "Household energy training history assessed. Recorder data is unchanged."
+        == summaries[0].message
+    )
     assert "training accepted" not in summaries[0].message
     caplog.clear()
     later = now + timedelta(minutes=15)
@@ -200,7 +203,7 @@ def test_training_summary_is_logged_only_after_current_result_acceptance(tmp_pat
     runtime.histories["sensor.export"] = channel("sensor.export", [0.2] * 10)
     runtime.data_versions["sensor.export"] = "recovered"
     assert runtime.install(runtime.build(runtime.job(later)), later)
-    assert "10 usable hours, 0 excluded hours (0.0%)" in caplog.text
+    assert "Household energy training history assessed. Recorder data is unchanged." in caplog.text
     assert any(record.levelno == logging.INFO for record in caplog.records)
 
 
