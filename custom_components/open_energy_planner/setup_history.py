@@ -102,7 +102,7 @@ async def setup_history(hass, terms):
         return await asyncio.wait_for(read, HISTORY_TIMEOUT_SECONDS)
     except TimeoutError:
         _LOGGER.debug("Setup history timed out. %s", _MANUAL_ESTIMATE_GUIDANCE)
-    except (RuntimeError, KeyError, ValueError, OSError, TypeError) as error:
+    except Exception as error:
         # The rest of the setup catalogue remains usable even if Recorder fails.
         if not scheduled and isinstance(error, (KeyError, RuntimeError)):
             _LOGGER.debug(
