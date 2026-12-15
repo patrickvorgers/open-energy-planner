@@ -8,7 +8,7 @@ from open_energy_planner.runtime.diagnostics.logging import failure_trace
 from .boosting import TrainingResult, TrainingStatus, TrainingSummary
 from .calculation.model import version
 from .curtailment import archive_feedback
-from .training import EvidenceRevisions, TrainingEvidence
+from .training import EvidenceRevisions, SolarTrainingContext, TrainingEvidence
 from .wire import document
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,7 +80,7 @@ class SolarCandidateLearning:
             )
             if source.entity_id in inputs.awaiting_history:
                 return self.training.recover(
-                    source, inverter, inputs.location, revisions, inputs.now
+                    SolarTrainingContext(source, inverter, inputs.location, revisions, inputs.now)
                 ), False
             evidence = TrainingEvidence(
                 history, inputs.weather, inputs.forecast_runs, feedback, revisions

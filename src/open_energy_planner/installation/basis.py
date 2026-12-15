@@ -162,6 +162,18 @@ def _basis_version(settings, load, solar_version, states):
     )
 
 
+def _future_demand_notice(demand, load, now, expiry):
+    """Explain an expired forecast when its configured inputs are already current."""
+    deadline, source = expiry
+    if (
+        load.configuration_version != demand.configuration.version
+        or load.freshness_at > now
+        or deadline > now
+    ):
+        return None
+    return future_input_notice(source, deadline)
+
+
 class InstallationBasisSource:
     """Own no network/model work: compose explicit settings, measured state and immutable cached forecasts."""
 
@@ -203,22 +215,23 @@ class InstallationBasisSource:
 
     def _demand_forecast(self, now):
         """Require cached demand to match the configured residual household and freshness policy."""
+        load = self._usable_demand_forecast(now)
+        if load.scope != "residual_household" or load.excluded_devices:
+            raise InputsUnavailable("separate_load_planning_not_configured")
+        return load
+
+    def _usable_demand_forecast(self, now):
+        """Return the cached forecast or raise when it is missing or expired."""
         demand = self.demand
         if demand.store.issue or demand.configuration is None or demand.forecast is None:
             raise InputsUnavailable("demand_forecast_pending")
         load = demand.forecast
         if not demand_forecast_usable(demand.configuration, load, now):
-            deadline, source = _forecast_deadline(load, None, ())
-            evidence = None
-            if (
-                load.configuration_version == demand.configuration.version
-                and load.freshness_at <= now
-                and deadline <= now
-            ):
-                evidence = future_input_notice(source, deadline)
-            raise InputsUnavailable("demand_forecast_expired", block_text=evidence)
-        if load.scope != "residual_household" or load.excluded_devices:
-            raise InputsUnavailable("separate_load_planning_not_configured")
+            expiry = _forecast_deadline(load, None, ())
+            raise InputsUnavailable(
+                "demand_forecast_expired",
+                block_text=_future_demand_notice(demand, load, now, expiry),
+            )
         return load
 
     def _solar_forecast(self, report, now):

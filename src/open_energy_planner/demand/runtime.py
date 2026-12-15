@@ -497,9 +497,7 @@ class DemandRuntime:
             daily_selection,
             *fit_report,
         ) = result
-        current = self.key(now)
-        # New replay evidence schedules the next build without rejecting the current forecast.
-        if current is None or key[:-2] != current[:-2]:
+        if self._install_superseded(key, now):
             return False
         self.last_key, self.forecast, self.candidate = key, forecast, candidate
         self.failed_key, self.retry_after = None, None
@@ -507,13 +505,29 @@ class DemandRuntime:
         self.comparison = comparison
         self.daily_selection = daily_selection
         self.baseline = baseline_forecast
+        self._apply_candidate_features(features)
+        self.consumers.result = consumer_result
+        self.consumers.mark_checked(now, self.live_weather_ref(now), self.live_weather_until)
+        self._log_history_quality(history_quality)
+        self._release_after_install(now, fit_report)
+        return True
+
+    def _install_superseded(self, key, now):
+        """Reject a result from changed inputs or an earlier quarter while allowing replay work."""
+        # New replay evidence schedules the next build without rejecting the current forecast.
+        current = self.key(now)
+        return current is None or key[:-2] != current[:-2]
+
+    def _apply_candidate_features(self, features):
+        """Reset the learned preference only when weather feature availability changes."""
         if features != self.candidate_features and (
             ":weather:" in features or ":weather:" in self.candidate_features
         ):
             self.learned_preferred = False
         self.candidate_features = features
-        self.consumers.result = consumer_result
-        self.consumers.mark_checked(now, self.live_weather_ref(now), self.live_weather_until)
+
+    def _log_history_quality(self, history_quality):
+        """Record usable training history without logging empty quality evidence."""
         quality_changed = self.history_quality != history_quality
         self.history_quality = history_quality
         if history_quality["usable_hours"] > 0:
@@ -525,38 +539,51 @@ class DemandRuntime:
                 history_quality["rejected_hours"],
                 history_quality["rejected_percentage"],
             )
+
+    def _release_after_install(self, now, fit_report):
+        """Release fitted raw history only when imports are active and a fit completed."""
         if self.history_import.binding_documents is not None and fit_report:
             self._release_fitted_history(now, fit_report[0])
-        return True
 
     def _release_fitted_history(self, now, completed):
         """Keep replay inputs and release the older raw rows used by the accepted fit."""
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        if (
+        if self._residual_retry_pending(completed, day):
+            return
+        floor = day - timedelta(days=REPLAY_METER_HISTORY_DAYS, hours=1)
+        if self._household_history_release_ready(completed, now):
+            self._release_household_history(floor, day)
+        self.consumers.release_fitted_history(self.configuration.version, now, floor, completed)
+
+    def _residual_retry_pending(self, completed, day):
+        """Keep raw rows while a selected residual component still awaits its own retry."""
+        return (
             self.consumers.selected
             and "residual" not in completed
             and self.released_history_day != day.date()
-        ):
-            # A residual retry needs the same household and consumer measurements.
-            return
-        floor = day - timedelta(days=REPLAY_METER_HISTORY_DAYS, hours=1)
-        if (
+        )
+
+    def _household_history_release_ready(self, completed, now):
+        """Check whether the accepted household fit can release its raw rows once."""
+        return (
             "household" in completed
             and self.released_history_day is None
             and _all_checkpoints_current(self.history_import, self.configuration, now)
-        ):
-            pointer = "household-history-cohort-" + self.configuration.version + ".json"
-            trimmed = {
-                entity: self.history_import.release_before(history, floor, pointer)
-                for entity, history in self.histories.items()
+        )
+
+    def _release_household_history(self, floor, day):
+        """Trim household history before the replay floor and update the pending cohort."""
+        pointer = "household-history-cohort-" + self.configuration.version + ".json"
+        trimmed = {
+            entity: self.history_import.release_before(history, floor, pointer)
+            for entity, history in self.histories.items()
+        }
+        if trimmed != self.histories:
+            self.released_history_day = day.date()
+            self.histories = {
+                entity: history for entity, history in trimmed.items() if history.hours
             }
-            if trimmed != self.histories:
-                self.released_history_day = day.date()
-                self.histories = {
-                    entity: history for entity, history in trimmed.items() if history.hours
-                }
-                self.pending_histories = self.histories.copy()
-        self.consumers.release_fitted_history(self.configuration.version, now, floor, completed)
+            self.pending_histories = self.histories.copy()
 
     def select_learned(self, enabled):
         """Apply a validated family preference on the next archived forecast worker result."""
