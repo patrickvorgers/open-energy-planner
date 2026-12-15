@@ -5,7 +5,6 @@ import asyncio
 from aiohttp import web
 
 from ..runtime.diagnostics.capture_sharing import SharedCapture
-from ..runtime.diagnostics.solver_replay import CAPTURE_FILE
 
 _NO_STORE = {"Cache-Control": "no-store"}
 _CAPTURE_PATH = "/v1/solver-capture"
@@ -79,15 +78,16 @@ def register(app, capture, *, administrator, mark_command_free):
             isinstance(value, str) for value in (identity, digest)
         ):
             raise web.HTTPBadRequest(headers=_NO_STORE)
-        data = await asyncio.to_thread(sharing.download, identity, digest)
-        if data is None:
+        reviewed = await asyncio.to_thread(sharing.download, identity, digest)
+        if reviewed is None:
             raise web.HTTPNotFound(headers=_NO_STORE)
+        filename = f"solver-capture-{reviewed.recorded_at:%Y-%m-%d_%H-%M-%SZ}.json"
         return web.Response(
-            body=data,
+            body=reviewed.data,
             content_type="application/json",
             headers={
                 **_NO_STORE,
-                "Content-Disposition": f'attachment; filename="{CAPTURE_FILE}"',
+                "Content-Disposition": f'attachment; filename="{filename}"',
                 "X-Content-Type-Options": "nosniff",
             },
         )

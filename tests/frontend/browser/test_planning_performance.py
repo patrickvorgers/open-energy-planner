@@ -122,9 +122,14 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
     panel.get_by_role("button", name="Review download").click()
     dialog = page.get_by_role("dialog", name="Review solver capture")
     expect(dialog).to_contain_text("Energy forecasts and prices")
+    capture_status = page.request.get(url + "/v1/solver-capture").json()
+    recorded_at = datetime.fromisoformat(capture_status["recorded_at"])
     with page.expect_download() as downloaded:
         dialog.get_by_role("button", name="Download solver capture").click()
-    assert downloaded.value.suggested_filename == "solver-failure.json"
+    assert (
+        downloaded.value.suggested_filename
+        == f"solver-capture-{recorded_at:%Y-%m-%d_%H-%M-%SZ}.json"
+    )
     payload = json.loads(downloaded.value.path().read_bytes())
     assert payload["primary_reason"] == "native_time_limit"
     assert payload["primary"]["options"]["time_limit_s"] == 120

@@ -45,12 +45,13 @@ function jsonRequest(method, payload) {
  return {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)};
 }
 
-/** Download only the bytes explicitly requested in the review dialog. */
-function saveFile(file) {
+/** Name the reviewed bytes using their recorded UTC time through HA ingress. */
+function saveFile(file, recordedAt) {
+ const [date, time] = new Date(recordedAt).toISOString().slice(0, 19).split("T");
  const url = URL.createObjectURL(file);
  const link = document.createElement("a");
  link.href = url;
- link.download = "solver-failure.json";
+ link.download = `solver-capture-${date}_${time.replaceAll(":", "-")}Z.json`;
  link.click();
  setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
 }
@@ -179,7 +180,8 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  async function downloadReviewedFile() {
   downloadDialog.close();
   await run(async () => {
-   const response = await requestCapture(base, "/download", jsonRequest("POST", reviewed), DOWNLOAD_TIMEOUT_MS);
+   const {recorded_at, ...identity} = reviewed;
+   const response = await requestCapture(base, "/download", jsonRequest("POST", identity), DOWNLOAD_TIMEOUT_MS);
    if ([401, 403].includes(response.status)) setState(null);
    if (response.status === 404) {
     await readState();
@@ -187,7 +189,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
     return;
    }
    if (!response.ok) throw new Error();
-   saveFile(await response.blob());
+   saveFile(await response.blob(), recorded_at);
   }, "The reviewed capture could not be downloaded. Refresh and review the current capture.");
   review.focus();
  }
@@ -202,7 +204,8 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  bindDismiss(downloadDialog);
  view.addEventListener("click", () => onView(calculation));
  review.addEventListener("click", () => {
-  reviewed = {capture_id: state.capture_id, sha256: state.sha256};
+  const {capture_id, sha256, recorded_at} = state;
+  reviewed = {capture_id, sha256, recorded_at};
   get("solver-download-time").textContent = when(captureTime());
   downloadDialog.showModal();
  });

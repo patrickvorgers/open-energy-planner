@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 from datetime import UTC, datetime
 
 from aiohttp import web
@@ -81,6 +82,9 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path, m
 
             identity = store.store(inputs, failed)
             assert identity
+            path = tmp_path / CAPTURE_FILE
+            saved_at = datetime(2026, 12, 14, 8, 39, 27, tzinfo=UTC).timestamp()
+            os.utime(path, (saved_at, saved_at))
             response = await client.get(_PATH)
             state = await response.json()
             assert state["pending"] is None and state["capture_id"] == identity
@@ -102,10 +106,9 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path, m
             assert response.status == 200
             assert (
                 response.headers["Content-Disposition"]
-                == 'attachment; filename="solver-failure.json"'
+                == 'attachment; filename="solver-capture-2026-12-14_08-39-27Z.json"'
             )
             assert response.headers["Cache-Control"] == "no-store"
-            path = tmp_path / CAPTURE_FILE
             original = path.read_bytes()
             assert await response.read() == original
             assert len(decoded) == 1
