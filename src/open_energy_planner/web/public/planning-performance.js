@@ -440,7 +440,8 @@ function inspectedCalculationMarker() {
 
 /** Mark only the calculation whose capture is still stored locally. */
 function hasCapture(row) {
- return !refreshing && Boolean(availableCaptureId && row.capture_id === availableCaptureId);
+ if (loading || refreshing) return false;
+ return Boolean(availableCaptureId && row.capture_id === availableCaptureId);
 }
 
 /** Draw a small marker at the top of the matching visible bar. */
@@ -711,11 +712,12 @@ async function load() {
 
 /** Keep capture matching paused until the parallel capture and history reads have settled. */
 async function refreshView() {
- if (refreshing || loading) return;
+ if (refreshing) return solverCapture.retryFailedStatus();
  refreshing = true;
  refreshCaptureMarker();
  try {
-  await Promise.all([load(), solverCapture.refresh()]);
+  const history = loading ? undefined : load();
+  await Promise.all([history, solverCapture.refresh()]);
  } finally {
   refreshing = false;
   refreshCaptureMarker();

@@ -198,8 +198,49 @@ def test_failed_solver_status_refresh_clears_previously_available_capture(app_pa
     expect(panel).to_be_hidden()
     expect(page.locator("#solver-capture-feedback")).to_be_visible()
     page.unroute(pattern)
+    previous = (datetime.now(ZoneInfo("Europe/Amsterdam")).date() - timedelta(days=1)).isoformat()
+    query = f"**/v1/planning-performance?day={previous}"
+    prior_day = page.request.get(f"{url}/v1/planning-performance?day={previous}").json()
+    day_reads = []
+    page.route(query, lambda route: day_reads.append(route))
+    with page.expect_request(query):
+        choose_day(page, previous)
+    expect(page.locator("#performance-status")).to_contain_text("Loading")
     page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(panel).to_contain_text("Capture ready to download")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_hidden()
+    assert len(day_reads) == 1
+    day_reads[0].fulfill(json=prior_day)
+    expect(page.locator("#performance-status")).to_be_empty()
+    page.unroute(query)
+    choose_today(page)
     expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_solver_capture_retry_while_joint_refresh_history_is_pending(app_page):
+    """Retry a failed capture read without duplicating its still-running history refresh."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    view = panel.get_by_role("button", name="View calculation")
+    expect(view).to_be_visible()
+    history = page.request.get(url + "/v1/planning-performance").json()
+    pattern = f"**/v1/planning-performance?day={history['day']}"
+    day_reads = []
+    page.route(pattern, lambda route: day_reads.append(route))
+    page.route("**/v1/solver-capture", lambda route: route.fulfill(status=503), times=1)
+    refresh = page.get_by_role("button", name="Refresh", exact=True)
+    with page.expect_request(pattern):
+        refresh.click()
+    expect(page.locator("#solver-capture-feedback")).to_be_visible()
+    refresh.click()
+    expect(panel).to_contain_text("Capture ready to download")
+    expect(view).to_be_hidden()
+    assert len(day_reads) == 1
+    day_reads[0].fulfill(json=history)
+    expect(view).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)

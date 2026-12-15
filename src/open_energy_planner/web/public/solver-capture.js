@@ -82,7 +82,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  const status = get("solver-capture-status"), description = get("solver-capture-description");
  const feedback = get("solver-capture-feedback");
  const controls = [record, cancel, review, view, download, form.querySelector('button[type="submit"]')];
- let state = null, calculation = null, reviewed = null, active = null, poll;
+ let state = null, calculation = null, reviewed = null, active = null, statusFailed = false, poll;
 
  /** Prefer the actual start time once history has linked the local file. */
  function captureTime() {
@@ -131,6 +131,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  /** Read one complete status under current authorization and clear stale evidence on failure. */
  async function readState(options) {
   try {
+   statusFailed = false;
    const response = await requestCapture(base, "", options);
    if ([401, 403].includes(response.status)) {
     setState(null);
@@ -139,6 +140,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
    if (!response.ok) throw new Error();
    setState(validatedStatus(await response.json()));
   } catch (error) {
+   statusFailed = true;
    setState(null);
    throw error;
   }
@@ -208,6 +210,9 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  window.addEventListener("pagehide", () => clearTimeout(poll));
  return {
   refresh,
+  retryFailedStatus() {
+   if (statusFailed) return refresh();
+  },
   match(rows) {
    const identity = state?.capture_id;
    calculation = identity ? rows.find(row => row.capture_id === identity) : null;
