@@ -169,6 +169,8 @@ def test_real_packaged_context_is_the_only_installable_app(tmp_path, monkeypatch
     }
     assert manifests == {"open-energy-planner/config.yaml"}
     app = json.loads(files["open-energy-planner/config.yaml"])
+    assert app["name"] == "Open Energy Planner App"
+    assert app["slug"] == "open_energy_planner"
     assert app["version"] == "1.2.3"
     assert app["homeassistant"] == "2026.11.0"
     assert app["arch"] == ["amd64"]
@@ -248,14 +250,16 @@ def test_prerelease_does_not_advance_stable_channel(bundle, github):
     assert not github["commits"]
 
 
-def test_marketplace_and_app_minimum_version_and_release_asset_contract():
-    """Both installers target HA 2026.11 and Marketplace uses the matched integration ZIP."""
+def test_marketplace_and_app_release_contract():
+    """The installers expose distinct names and retain their existing installation identities."""
     root = Path(__file__).resolve().parents[2]
     marketplace = json.loads((root / "hacs.json").read_bytes())
     app = json.loads((root / "ha_app/config.yaml").read_bytes())
     integration = json.loads(
         (root / "custom_components/open_energy_planner/manifest.json").read_bytes()
     )
+    assert marketplace["name"] == "Open Energy Planner Integration"
+    assert integration["name"] == "Open Energy Planner"
     assert marketplace["homeassistant"] == app["homeassistant"] == "2026.11.0"
     assert marketplace["zip_release"] is True
     assert marketplace["hide_default_branch"] is True
