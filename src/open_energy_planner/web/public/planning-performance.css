@@ -11,6 +11,8 @@
 .solver-capture-dialog label {display:flex;align-items:start;gap:9px;padding:8px 0;margin:0}
 .solver-capture-dialog label input {width:auto;flex:none;margin-top:3px}
 .solver-capture-dialog label small {display:block;color:var(--oep-muted)}
+#solver-record-dialog fieldset label {font-size:1rem}
+#solver-record-dialog fieldset label small {font-size:.875rem}
 #solver-capture-legend {display:flex;align-items:center;gap:6px;margin:4px 0;font-size:.875rem}
 #solver-capture-legend span {width:9px;height:9px;border-radius:50%;background:var(--oep-teal,#21836d)}
 @media(max-width:640px) {

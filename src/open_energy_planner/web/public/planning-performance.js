@@ -599,9 +599,7 @@ function renderHistoryLegend() {
 function renderDaySummary() {
  const summary = find("performance-summary");
  summary.hidden = Boolean(plottedRows.length);
- summary.textContent = rows.length
-  ? "Enable additional calculations to view this day's recorded runs."
-  : "No completed calculations were recorded for this day. History begins after this feature is installed.";
+ summary.textContent = "No completed calculations were recorded for this day. History begins after this feature is installed.";
 }
 
 /** Render the complete selected day and retain its original archived calculation identities. */
@@ -620,9 +618,10 @@ function render() {
   find("performance-summary").textContent = "The selected calendar day does not exist in the Home Assistant installation timezone.";
   return;
  }
- // Recorded starts identify quarter-minute runs, not their unrecorded trigger cause.
+ // Keep the newest calculation visible so its default details always have a matching bar.
  const showAdditional = find("performance-extra").checked;
- plottedRows = rows.filter(row => showAdditional || new Date(row.started_at).getUTCMinutes() % 15 === 0);
+ const newest = rows.at(-1);
+ plottedRows = rows.filter(row => showAdditional || row === newest || new Date(row.started_at).getUTCMinutes() % 15 === 0);
  if (detailId && !rows.some(row => row.id === detailId)) clearDetail();
  renderDaySummary();
  chart = new Chart(find("performance-chart"), {

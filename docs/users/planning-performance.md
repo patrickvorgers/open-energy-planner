@@ -32,7 +32,7 @@ universal device count that guarantees timely plans on every host.
 
 With a keyboard, focus the chart and use Left or Right to select a bar, Home or End to jump, and Enter or Space to show its details. The selection announces the time, result and duration. On a phone, use **Back to chart** to jump back from the details.
 
-The details open on the newest calculation of the selected day, including one that did not publish a plan or ran between quarter hours. Selecting a different calculation keeps those details open across refreshes while that calculation is still available. Changing the day selects that day's newest calculation. The additional-calculations checkbox controls which bars appear. Use **Refresh** to retry history and **Retry details** to retry a calculation.
+The chart highlights the newest calculation of the selected day and opens its details, including when it did not publish a plan or ran between quarter hours. Its bar stays visible when the additional-calculations checkbox is off. Selecting a different calculation keeps those details open across refreshes while that calculation is still available. Changing the day selects that day's newest calculation. Use **Refresh** to retry history and **Retry details** to retry a calculation.
 
 The stacked bars separate the first observed financial candidate from further calculation time when both were recorded. An unknown first-candidate time produces a total-only bar. Missing historical progress cannot be reconstructed from the total duration.
 
