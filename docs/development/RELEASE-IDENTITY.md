@@ -36,8 +36,7 @@ No deployment to HA is automatic.
    Push that tag without moving an existing tag. Prepare a GitHub **draft release**
    for that existing tag, including its release notes and intended prerelease flag.
    Start the draft notes with the [standard update section](#standard-release-notes).
-2. Open **Actions > Release > Run workflow** and select that tag. With an
-   authenticated GitHub CLI, run:
+2. Dispatch **Release** explicitly on that tag using an authenticated GitHub CLI:
 
    ```console
    gh workflow run release.yaml --ref v0.3.2
@@ -72,8 +71,10 @@ failure leaves the integration asset in its draft rather than exposing a newer
 integration with an old app. GitHub prereleases retain their flag and do not
 advance the stable app channel, including when their tag is numeric.
 
-Publication jobs share a repository-wide concurrency group with cancellation
-disabled. Different release tags cannot interleave their asset, app-channel and
+The Release request and its release Checks run use the commit SHA in separate
+concurrency groups. The immutable release tag binds both runs to that commit
+while ordinary validation retains its own group. Publication jobs share a
+repository-wide concurrency group with cancellation disabled. Different release tags cannot interleave their asset, app-channel and
 final GitHub publication steps. The app channel's downgrade guard still rejects
 an older version when a newer version has already been published.
 

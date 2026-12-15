@@ -28,7 +28,7 @@ concurrency:
   # Validation-only runs on a tag must not cancel an active release.
   # Other label edits must not cancel a deliberately requested candidate run.
   group: >-
-    ${{ inputs.release_tag != '' && format('oep-release-checks-{0}', github.ref)
+    ${{ inputs.release_tag != '' && format('oep-release-checks-{0}', github.sha)
         || github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci: run'
         && format('ignored-label-{0}', github.run_id)
         || format('pr-ci-{0}', github.event.pull_request.number || github.ref) }}

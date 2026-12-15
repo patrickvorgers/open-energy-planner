@@ -400,6 +400,9 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     assert "permissions: {}" in launcher
     assert "actions: write" in launcher
     assert "contents: write" not in launcher
+    assert "group: oep-release-request-${{ github.sha }}" in launcher
+    assert "format('oep-release-checks-{0}', github.sha)" in workflow
+    assert "format('pr-ci-{0}', github.event.pull_request.number || github.ref)" in workflow
     assert "release_revision:" in dispatch
     assert "OEP_RELEASE_REVISION: ${{ inputs.release_revision }}" in workflow
     assert (
