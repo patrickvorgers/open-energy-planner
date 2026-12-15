@@ -273,14 +273,14 @@ function showCurveValidation(points, limit, {error, table, status, add}) {
     add.disabled = points.length >= MAX_POINTS;
 }
 
-/** A scalar can represent a single rated sample, including the direction's power limit. */
-function canUseScalarFallback(points, efficiency, limit, rating) {
-    return points.length === 1 && points[0].b === stagePercent(efficiency) && limit === rating;
+/** Identify a single default coefficient independently of the derived power limit. */
+function matchesScalarFallback(points, efficiency) {
+    return points.length === 1 && points[0].b === stagePercent(efficiency);
 }
 
 /** A changing rated endpoint is derived from the form and does not count as a curve edit. */
-function curveEditSignature(useLegacy, points, rendered) {
-    return JSON.stringify([useLegacy, rendered.map(({pair}, index) =>
+function curveEditSignature(fixedCoefficient, points, rendered) {
+    return JSON.stringify([fixedCoefficient, rendered.map(({pair}, index) =>
         points[index].rated ? [pair[1]] : pair)]);
 }
 
@@ -325,9 +325,10 @@ function stageDirection(section, records, options) {
         const rendered = [];
         points.forEach((row, index) => rendered.push(renderRow(row, labels, index, state, rendered.at(-1))));
         showCurveValidation(rendered, state.limit, {error, table, status, add});
-        const useLegacy = preferFixed && canUseScalarFallback(rendered, fallback, limitWatts, rating());
+        const fixedCoefficient = preferFixed && matchesScalarFallback(rendered, fallback);
+        const useLegacy = fixedCoefficient && Object.is(limitWatts, rating());
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
-        const curve = curveEditSignature(useLegacy, points, rendered);
+        const curve = curveEditSignature(fixedCoefficient, points, rendered);
         savedCurve ??= curve;
         storage.toggleAttribute("data-curve-edited", curve !== savedCurve);
     }
