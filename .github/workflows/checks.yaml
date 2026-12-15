@@ -98,6 +98,10 @@ jobs:
             echo 'Release source differs from the requested commit. Check the tag and release request.' >&2
             exit 1
           fi
+      - name: Exercise release workflow dispatch and source guards
+        run: |
+          command -v bash git jq >/dev/null
+          python -m unittest discover -s tests/release -p test_release_workflow_steps.py -v
       - name: Capture the checked-out source tree
         id: source
         run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
