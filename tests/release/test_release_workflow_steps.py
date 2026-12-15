@@ -20,6 +20,11 @@ import os
 import sys
 from pathlib import Path
 
+if sys.argv[1:] == ["api", "repos/example/private-repository/actions/runs/456/attempts/1"]:
+    print(os.environ["OEP_STUB_RELEASE_REQUEST"])
+    print("raw-private-diagnostic", file=sys.stderr)
+    raise SystemExit(int(os.environ["OEP_STUB_EXIT"]))
+
 expected = [
     "api", "--method", "POST",
     "repos/example/private-repository/actions/workflows/checks.yaml/dispatches",
@@ -64,6 +69,8 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GITHUB_REPOSITORY": REPOSITORY,
+            "GITHUB_REPOSITORY_ID": "789",
+            "GITHUB_RUN_ID": "456",
             "GITHUB_REF_TYPE": "tag",
             "GITHUB_REF_NAME": TAG,
             "GITHUB_RUN_ATTEMPT": "1",
@@ -114,12 +121,17 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
             json.loads(self.request.read_text(encoding="utf-8")),
             {
                 "ref": TAG,
-                "inputs": {"release_tag": TAG, "release_revision": "a" * 40},
+                "inputs": {
+                    "release_tag": TAG,
+                    "release_revision": "a" * 40,
+                    "release_request_id": "456",
+                },
                 "return_run_details": True,
             },
         )
         summary = self.summary.read_text(encoding="utf-8")
         self.assertIn("Checks run ID: 123", summary)
+        self.assertIn("gh run view <run-id> --web", summary)
         self.assertNotIn(REPOSITORY, summary)
         self.assertNotIn(RAW_FAILURE, result.stdout + result.stderr)
 
@@ -168,6 +180,55 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
                 self.assertIn("Unable to confirm the release Checks run.", result.stderr)
                 self.assertNotIn(RAW_FAILURE, result.stdout + result.stderr)
                 self.assertFalse(self.summary.exists())
+
+    def test_checks_verifies_github_metadata_for_the_first_release_attempt(self):
+        """Check authenticated response fields for the specified Release request."""
+        request = {
+            "id": 456,
+            "repository": {"id": 789},
+            "head_repository": {"id": 789},
+            "path": ".github/workflows/release.yaml",
+            "event": "workflow_dispatch",
+            "run_attempt": 1,
+            "head_branch": TAG,
+            "head_sha": "a" * 40,
+        }
+        valid = self.run_step(
+            "checks.yaml",
+            "Verify the originating Release request",
+            OEP_RELEASE_REQUEST_ID="456",
+            OEP_STUB_RELEASE_REQUEST=json.dumps(request),
+        )
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        mismatches = {
+            "id": 457,
+            "repository": {"id": 790},
+            "head_repository": {"id": 790},
+            "path": ".github/workflows/checks.yaml",
+            "event": "push",
+            "run_attempt": 2,
+            "head_branch": "v0.3.3",
+            "head_sha": "b" * 40,
+        }
+        for field, value in mismatches.items():
+            with self.subTest(field=field):
+                self.check_request_is_rejected("456", json.dumps(request | {field: value}))
+        self.check_request_is_rejected("456", "malformed")
+        self.check_request_is_rejected("", json.dumps(request))
+        self.check_request_is_rejected("456", json.dumps(request), status="1")
+
+    def check_request_is_rejected(self, run_id, response, *, status="0"):
+        """Fail closed with a fixed message on invalid or failed metadata."""
+        result = self.run_step(
+            "checks.yaml",
+            "Verify the originating Release request",
+            OEP_RELEASE_REQUEST_ID=run_id,
+            OEP_STUB_RELEASE_REQUEST=response,
+            OEP_STUB_EXIT=status,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unable to verify the original Release request", result.stderr)
+        self.assertNotIn(RAW_FAILURE, result.stdout + result.stderr)
 
     def test_checks_accepts_only_the_requested_commit_and_tag(self):
         """Require one commit across the launcher, checkout and either form of tag."""

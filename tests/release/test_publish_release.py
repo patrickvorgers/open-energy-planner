@@ -400,16 +400,17 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     assert "permissions: {}" in launcher
     assert "actions: write" in launcher
     assert "contents: write" not in launcher
-    assert "group: oep-release-request-${{ github.sha }}" in launcher
-    assert "format('oep-release-checks-{0}', github.sha)" in workflow
+    assert "run-name: Release request" in launcher
+    assert "inputs.release_tag != '' && 'Release Checks'" in workflow
+    assert "group: oep-release-request-${{ github.run_id }}" in launcher
+    assert "format('oep-release-checks-{0}', github.run_id)" in workflow
     assert "format('pr-ci-{0}', github.event.pull_request.number || github.ref)" in workflow
-    assert "release_revision:" in dispatch
+    assert "release_revision:" in dispatch and "release_request_id:" in dispatch
     assert "OEP_RELEASE_REVISION: ${{ inputs.release_revision }}" in workflow
     assert (
         "python -m unittest discover -s tests/release -p test_release_workflow_steps.py" in workflow
     )
     assert "uses: ./.github/workflows/checks.yaml" not in launcher
-    assert "format('Release {0}', github.ref_name)" in workflow
     assert "\n  workflow_call:" not in triggers
     assert "\n  release:" not in triggers
     assert "release_tag:" in dispatch and "required: false" in dispatch
