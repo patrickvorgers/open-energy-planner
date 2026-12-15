@@ -108,6 +108,13 @@ def _lane(lane, reason):
     }
 
 
+def capture_lanes(record):
+    """Validate metadata for the primary and optional fallback solver lanes."""
+    primary = _lane(record["primary"], record["primary_reason"])
+    base = None if record["base"] is None else _lane(record["base"], record["base_reason"])
+    return primary, base
+
+
 def capture_identity(record, raw):
     """Use a stored history link or a stable fingerprint for pre-link captures."""
     identity = record.get("capture_id")
@@ -124,12 +131,12 @@ def _summary(raw, modified_at):
     if not isinstance(record["build"], dict):
         raise TypeError
     same_build = record["build"] == BUILD_INFO
-    base = None if record["base"] is None else _lane(record["base"], record["base_reason"])
+    primary, base = capture_lanes(record)
     return {
         "status": "available" if same_build else "different_build",
         "capture_id": capture_identity(record, raw),
         "file_modified_at": modified_at,
-        "primary": _lane(record["primary"], record["primary_reason"]),
+        "primary": primary,
         "base": base,
         "local_replay": {
             "run_in": "Configured OEP data directory inside the app container",

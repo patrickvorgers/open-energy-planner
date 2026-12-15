@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from threading import Lock
 
-from .capture_summary import capture_identity, open_regular, read_bounded
+from .capture_summary import capture_identity, capture_lanes, open_regular, read_bounded
 from .solver_replay import CAPTURE_FILE, MAX_CAPTURE_BYTES
 
 CHUNK_BYTES = 12 * 1024
@@ -72,11 +72,20 @@ def _reviewed_bytes(stream, size, sha256):
     return data
 
 
+def _valid_lanes(record):
+    """Use the same lane checks as the local capture diagnostics."""
+    try:
+        capture_lanes(record)
+    except (ValueError, TypeError, KeyError):
+        return False
+    return True
+
+
 def _file_manifest(stream, size):
-    """Hash the exact bytes once and keep only the resulting manifest in memory."""
+    """Cache the manifest and local replay readiness without retaining solver inputs."""
     raw = read_bounded(stream, size, MAX_CAPTURE_BYTES)
     record = json.loads(raw)
-    return {
+    manifest = {
         "status": "available",
         "capture_id": capture_identity(record, raw),
         "size_bytes": len(raw),
@@ -85,6 +94,7 @@ def _file_manifest(stream, size):
         "sha256": hashlib.sha256(raw).hexdigest(),
         "build": _safe_build(record["build"]),
     }
+    return manifest, _valid_lanes(record)
 
 
 class SharedCapture:
@@ -131,7 +141,9 @@ class SharedCapture:
     def status(self):
         """Return the local download identity without decoding unchanged captures."""
         try:
-            with self._open() as (_, metadata, manifest):
+            with self._open() as (_, metadata, (manifest, local_ready)):
+                if not local_ready:
+                    return {"status": "unavailable"}
                 return {
                     "status": "available",
                     "capture_id": manifest["capture_id"],
@@ -153,13 +165,17 @@ class SharedCapture:
 
     def _read(self, capture_id, sha256, index, *, download=False):
         """Match reviewed evidence and return metadata, a chunk, or the complete file."""
-        with self._open() as (stream, metadata, manifest):
+        with self._open() as (stream, metadata, (manifest, local_ready)):
             if not _matches_capture(
                 manifest, capture_id, sha256, require_checksum=download or index is not None
             ):
                 return {"status": "unavailable"}
             if download:
-                return _reviewed_bytes(stream, metadata.st_size, sha256)
+                return (
+                    _reviewed_bytes(stream, metadata.st_size, sha256)
+                    if local_ready
+                    else {"status": "unavailable"}
+                )
             return dict(manifest) if index is None else _chunk(stream, metadata.st_size, index)
 
     def download(self, capture_id, sha256):

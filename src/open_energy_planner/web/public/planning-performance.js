@@ -38,7 +38,7 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
  }
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
-let manualDetailId = null, availableCaptureId = null, refreshing = false;
+let manualDetailId = null, availableCaptureId = null, refreshing = false, retryStatus = false;
 const solverCapture = bindSolverCapture(base, {
  onChange(identity) {
   availableCaptureId = identity;
@@ -480,7 +480,7 @@ function refreshCaptureMarker() {
 function correlateCapture(identity, day = performanceDay.value.start, reads = CAPTURE_LINK_READS) {
  if (identity !== availableCaptureId || day !== performanceDay.value.start) return;
  if (day === loadedDay && rows.some(row => row.capture_id === identity)) return;
- if (!loading && !refreshing) load();
+ if (!loading) load();
  if (reads > 1) setTimeout(() => correlateCapture(identity, day, reads - 1), CAPTURE_LINK_RETRY_MS);
 }
 
@@ -712,13 +712,18 @@ async function load() {
 
 /** Keep capture matching paused until the parallel capture and history reads have settled. */
 async function refreshView() {
- if (refreshing) return solverCapture.retryFailedStatus();
+ if (refreshing) {
+  retryStatus ||= solverCapture.statusReadFailed();
+  return;
+ }
  refreshing = true;
  refreshCaptureMarker();
  try {
   const history = loading ? undefined : load();
   await Promise.all([history, solverCapture.refresh()]);
+  if (retryStatus) await solverCapture.refresh();
  } finally {
+  retryStatus = false;
   refreshing = false;
   refreshCaptureMarker();
  }

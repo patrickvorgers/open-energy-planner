@@ -117,6 +117,19 @@ def test_capture_schedules_once_and_downloads_only_the_reviewed_file(tmp_path, m
             assert changed["capture_id"] == identity and changed["sha256"] != download["sha256"]
             assert len(decoded) == 2
 
+            del record["primary"]
+            invalid = json.dumps(record).encode()
+            path.write_bytes(invalid)
+            unavailable = await (await client.get(_PATH)).json()
+            assert unavailable["status"] == "unavailable"
+            assert unavailable["capture_id"] is None and unavailable["sha256"] is None
+            invalid_download = {
+                "capture_id": identity,
+                "sha256": hashlib.sha256(invalid).hexdigest(),
+            }
+            assert (await client.post(f"{_PATH}/download", json=invalid_download)).status == 404
+            assert len(decoded) == 3
+
             assert (await client.put(_PATH, json={"mode": "next"})).status == 200
             assert store.store(inputs, failed) != identity
             assert (await client.post(f"{_PATH}/download", json=download)).status == 404

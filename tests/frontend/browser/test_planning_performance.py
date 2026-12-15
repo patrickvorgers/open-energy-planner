@@ -126,16 +126,21 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
 
 
 @pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
-@pytest.mark.parametrize("status", [401, 403, 503, "incomplete"])
+@pytest.mark.parametrize(
+    "status", [401, 403, 503, "incomplete", "capture_id", "sha256", "recorded_at"]
+)
 def test_initial_solver_capture_status_can_recover(app_page, status):
     """Show temporary errors and keep authorization denials free of capture controls."""
     page, url = app_page
     discover(page, url)
     pattern = "**/v1/solver-capture"
+    available = page.request.get(url + "/v1/solver-capture").json()
 
     def unreadable_status(route):
         if status == "incomplete":
             route.fulfill(json={})
+        elif isinstance(status, str):
+            route.fulfill(json={**available, status: [available[status]]})
         else:
             route.fulfill(status=status)
 
@@ -145,7 +150,7 @@ def test_initial_solver_capture_status_can_recover(app_page, status):
     panel = page.get_by_role("region", name="Solver capture")
     feedback = page.locator("#solver-capture-feedback")
     expect(panel).to_be_hidden()
-    if status in (503, "incomplete"):
+    if status not in (401, 403):
         expect(feedback).to_have_text("Solver capture status could not be refreshed. Try Refresh.")
         expect(feedback).to_be_visible()
     else:
@@ -236,10 +241,10 @@ def test_solver_capture_retry_while_joint_refresh_history_is_pending(app_page):
         refresh.click()
     expect(page.locator("#solver-capture-feedback")).to_be_visible()
     refresh.click()
-    expect(panel).to_contain_text("Capture ready to download")
-    expect(view).to_be_hidden()
+    expect(panel).to_be_hidden()
     assert len(day_reads) == 1
-    day_reads[0].fulfill(json=history)
+    with page.expect_response(lambda response: response.url.endswith("/v1/solver-capture")):
+        day_reads[0].fulfill(json=history)
     expect(view).to_be_visible()
 
 

@@ -21,6 +21,7 @@ function requestCapture(base, suffix, options, timeout = REQUEST_TIMEOUT_MS) {
 
 /** Require complete file evidence before enabling review or download. */
 function validFileIdentity({capture_id, sha256, recorded_at}) {
+ if (![capture_id, sha256, recorded_at].every(value => typeof value === "string")) return false;
  return /^(?:[a-f0-9]{32}|[a-f0-9]{64})$/.test(capture_id)
   && /^[a-f0-9]{64}$/.test(sha256)
   && Number.isFinite(Date.parse(recorded_at));
@@ -210,8 +211,8 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  window.addEventListener("pagehide", () => clearTimeout(poll));
  return {
   refresh,
-  retryFailedStatus() {
-   if (statusFailed) return refresh();
+  statusReadFailed() {
+   return statusFailed;
   },
   match(rows) {
    const identity = state?.capture_id;
