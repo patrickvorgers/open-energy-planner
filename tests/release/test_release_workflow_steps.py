@@ -78,7 +78,7 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
         """Execute with the same fail-fast Bash and pipe handling as Actions."""
         return subprocess.run(
             [
-                "bash",
+                shutil.which("bash"),
                 "--noprofile",
                 "--norc",
                 "-eo",
@@ -125,11 +125,33 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
 
     def test_branch_and_repeated_dispatch_stop_before_the_api(self):
         """Branch selections and retry attempts never send a dispatch."""
-        for overrides in ({"GITHUB_REF_TYPE": "branch"}, {"GITHUB_RUN_ATTEMPT": "2"}):
-            with self.subTest(overrides=overrides):
-                result = self.run_step("release.yaml", "Dispatch Checks directly", **overrides)
+        result = self.run_step("release.yaml", "Dispatch Checks directly", GITHUB_REF_TYPE="branch")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.request.exists())
+        result = self.run_step("release.yaml", "Dispatch Checks directly", GITHUB_RUN_ATTEMPT="2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("canceled before dispatch, start a new Release request", result.stderr)
+        self.assertIn("check Actions for the original Checks run before retrying", result.stderr)
+        self.assertFalse(self.request.exists())
+
+    def test_checks_preflight_rejects_each_missing_tool(self):
+        """One visible tool cannot mask another missing host test dependency."""
+        tools = ("bash", "git", "jq")
+        for missing in tools:
+            with self.subTest(missing=missing):
+                executable_path = self.directory / missing
+                executable_path.mkdir()
+                for installed in set(tools) - {missing}:
+                    (executable_path / installed).symlink_to(shutil.which(installed))
+                result = self.run_step(
+                    "checks.yaml",
+                    "Exercise release workflow dispatch and source guards",
+                    PATH=str(executable_path),
+                )
                 self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(self.request.exists())
+                self.assertIn(
+                    f"Required release test executable is unavailable: {missing}", result.stderr
+                )
 
     def test_failed_dispatch_never_reports_a_run_and_redacts_raw_errors(self):
         """Missing or invalid IDs and unsuccessful requests report a fixed failure."""
