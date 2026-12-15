@@ -390,19 +390,27 @@ def test_success_requires_public_release_readback(release_cli):
 def test_release_workflow_requires_explicit_tag_request_after_quality():
     """The publication boundary is a deliberate tagged dispatch with successful full quality."""
     workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
-    entrypoint = (workflows / "release.yaml").read_text(encoding="utf-8")
     workflow = (workflows / "checks.yaml").read_text(encoding="utf-8")
-    triggers, call = workflow.split("\n  workflow_call:\n", 1)
-    call = call.split("\npermissions:", 1)[0]
+    triggers = workflow.split("\npermissions:", 1)[0]
+    dispatch = triggers.split("\n  workflow_dispatch:\n", 1)[1]
     publication = workflow.split("\n  publish-release:\n", 1)[1]
-    # These Actions expressions are the structural authorization contract.
-    assert "on:\n  workflow_dispatch:\n\njobs:" in entrypoint
-    assert "uses: ./.github/workflows/checks.yaml" in entrypoint
-    assert "release_tag: ${{ github.ref_name }}" in entrypoint
+    # The producer and publisher use the same direct Checks run and counter.
+    launcher = (workflows / "release.yaml").read_text(encoding="utf-8")
+    assert "\n  workflow_dispatch:" in launcher
+    assert 'test "$GITHUB_REF_TYPE" = tag' in launcher
+    assert "actions/workflows/checks.yaml/dispatches" in launcher
+    assert "inputs: {release_tag: $tag}" in launcher
+    assert "return_run_details: true" in launcher
+    assert "'.workflow_run_id'" in launcher
+    assert 'gh run watch "$run_id"' in launcher
+    assert "--exit-status" in launcher
+    assert "uses: ./.github/workflows/checks.yaml" not in launcher
+    assert "format('Release {0}', inputs.release_tag)" in workflow
+    assert "\n  workflow_call:" not in triggers
     assert "\n  release:" not in triggers
-    assert triggers.splitlines()[-1] == "  workflow_dispatch:"
-    assert "release_tag:" not in triggers
-    assert "release_tag:" in call and "required: true" in call
+    assert "release_tag:" in dispatch and "required: false" in dispatch
+    assert "default: ''" in dispatch
+    assert "OEP_BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}" in workflow
     assert "if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''" in publication
     assert "needs: quality" in publication
     assert (

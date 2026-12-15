@@ -18,14 +18,15 @@ retain the notes from that build. A tagged-release job reads the draft with the
 repository permission GitHub requires for draft access and passes the metadata
 from that attempt to the read-only build job. Development builds skip the lookup.
 
-The Release workflow calls Checks to run the full suite for the selected tag. Checks stamps the
+The Release workflow launches and follows a separate Checks run for the selected tag.
+Checks runs the full suite and stamps the
 tag's version into both HA manifests and both packaged identity files without
 editing repository sources. Packaging verifies that the tag identifies the
 actual checked-out commit. A release-only job attaches the tested app repository,
 integration ZIP, manifest and hashes to that existing GitHub release. It cannot
 run for pull requests and does not replace existing release assets on retries.
-The release tag must include both workflow files. Tags on older code keep the
-workflow available at their own commit. Full checks run before distribution.
+The release tag must include both current workflow files. For an older release,
+resume the original workflow run on its existing tag. Full checks run before distribution.
 Assets remain in the draft until checks and app-channel publication succeed.
 No deployment to HA is automatic.
 
@@ -39,13 +40,15 @@ No deployment to HA is automatic.
    authenticated GitHub CLI, run:
 
    ```console
-   gh workflow run release.yaml --ref v0.3.0
+   gh workflow run release.yaml --ref v0.3.2
    ```
 
-3. Open the **Release** run and wait for full validation, the matched installation
-   bundle and publication. Release passes the selected tag to Checks, which
-   verifies the ref and checked-out commit. Selecting a branch fails that check.
-   Starting **Checks** directly on a commit containing both workflows runs validation.
+3. Open the **Release request** run and follow its **Release checks** link to the
+   Checks run named **Release vX.Y.Z**. Checks verifies that the requested release
+   tag matches the selected Git ref and checked-out commit. A direct Checks
+   dispatch with the draft release tag field empty runs validation only. For
+   recovery, rerun the failed job in the linked Checks run. It owns validation,
+   the matched installation bundle and publication.
 4. The publisher attaches or verifies every original asset while the release is
    still a draft. For stable releases, it then publishes and verifies the app
    channel. Only afterward does it make the GitHub release public, allowing
@@ -185,8 +188,9 @@ or overwritten automatically.
 GitHub Actions builds both installation artifacts in one workflow. The bundle
 builder stamps the same version, build number and full Git commit into each
 artifact's `build-info.json`. The build number is
-`github.run_number.github.run_attempt`, for example `142.2`. It is scoped to the
-Checks workflow. A retry has a distinct attempt. The commit identifies source,
+`github.run_number.github.run_attempt`, for example `142.2`. Development builds
+and official releases use the same Checks workflow counter. A retry has a
+distinct attempt. The commit identifies source,
 while the bundle manifest's SHA256 hashes identify the exact delivered artifacts.
 The version/build identity alone is not a binary reproducibility guarantee.
 

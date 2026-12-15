@@ -1,15 +1,19 @@
 name: Checks
+run-name: >-
+  ${{ inputs.release_tag != '' && format('Release {0}', inputs.release_tag)
+      || github.event.pull_request.title || github.event.head_commit.message
+      || format('Checks on {0}', github.ref_name) }}
 on:
   push:
     branches: [main]
   pull_request:
     types: [ready_for_review, converted_to_draft, labeled]
   workflow_dispatch:
-  workflow_call:
     inputs:
       release_tag:
-        description: 'Existing tag of the draft release selected by the Release workflow.'
-        required: true
+        description: 'Existing draft release tag to publish. Leave blank for validation only.'
+        required: false
+        default: ''
         type: string
 
 permissions:
