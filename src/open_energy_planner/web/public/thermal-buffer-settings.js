@@ -20,7 +20,8 @@ const fields = [
 function bufferSourceAllowed(application, row) {
     if (!row.enabled) return true;
     const source = application.sources[0];
-    return Boolean(source.allow_scheduling && source.full_load_power_w);
+    return source?.allow_scheduling === true
+        && Number.isFinite(source.full_load_power_w) && source.full_load_power_w > 0;
 }
 
 /** Check every editable numeric buffer field against its shared physical bounds. */

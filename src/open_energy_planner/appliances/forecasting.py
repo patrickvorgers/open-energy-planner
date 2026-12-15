@@ -200,21 +200,25 @@ class ConsumerForecasts:
         if configuration is None or self.issue or not self.catalogue_known:
             return None
         available = {item["entity_id"] for item in self.options}
-        configuration_version = digest([configuration.version, self.version])
+        configuration_version = None
         for item in self.selected:
-            pending = self._selected_request(item, available, configuration_version, now)
+            entity = item["entity_id"]
+            if not self._meter_eligible(entity, available, now):
+                continue
+            if configuration_version is None:
+                configuration_version = digest([configuration.version, self.version])
+            pending = self.history_import.request(entity, configuration_version, now)
             if pending is not None:
                 return pending
         return None
 
-    def _selected_request(self, item, available, configuration_version, now):
-        """Request the next unfinished transfer for one selected meter, if it is eligible."""
-        entity = item["entity_id"]
-        if entity not in available or now < self.retry_after.get(entity, now):
-            return None
-        if self.released_history.get(entity) == now.astimezone(UTC).date():
-            return None
-        return self.history_import.request(entity, configuration_version, now)
+    def _meter_eligible(self, entity, available, now):
+        """Check whether one selected meter may request its next history transfer now."""
+        return (
+            entity in available
+            and now >= self.retry_after.get(entity, now)
+            and self.released_history.get(entity) != now.astimezone(UTC).date()
+        )
 
     def receive(self, pending, report=None, error=None, *, now):
         """Install complete meter cohorts and retain accepted history during temporary failures."""
