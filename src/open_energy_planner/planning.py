@@ -127,8 +127,35 @@ def encode(value):
     raise TypeError(f"Unsupported snapshot value: {type(value).__name__}")
 
 
+class _SnapshotRecordMixin:
+    """Serialize an input snapshot and project its optional solver time budget."""
+
+    @property
+    def additional_solver_time_s(self):
+        """Extend dispatch preparation by the same amount as this round's primary deadline."""
+        return (
+            self.solver_budget_s or DEFAULT_SOLVER_TIME_LIMIT_SECONDS
+        ) - DEFAULT_SOLVER_TIME_LIMIT_SECONDS
+
+    def record(self):
+        """Return a detached JSON-compatible representation without mutating the original snapshot."""
+        record = asdict(self)
+        record.pop("future_expiry_source")
+        if self.solver_budget_s is None:
+            record.pop("solver_budget_s")
+        if self.financial_tolerance is None:
+            record.pop("financial_tolerance")
+        return json.loads(json.dumps(record, default=encode, allow_nan=False))
+
+    @property
+    def digest(self):
+        """Hash the canonical snapshot record to identify its exact planning inputs."""
+        body = json.dumps(self.record(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(body.encode()).hexdigest()
+
+
 @dataclass(frozen=True)
-class InputSnapshot:
+class InputSnapshot(_SnapshotRecordMixin):
     """Freeze physical inputs, strategy, source versions and evidence for one round.
 
     ``maximum_input_age_s`` bounds measurement admission during calculation.
@@ -198,29 +225,6 @@ class InputSnapshot:
         ):
             if not isinstance(revision, str) or not revision:
                 raise ValueError("Snapshot version references must be explicit")
-
-    @property
-    def additional_solver_time_s(self):
-        """Extend dispatch preparation by the same amount as this round's primary deadline."""
-        return (
-            self.solver_budget_s or DEFAULT_SOLVER_TIME_LIMIT_SECONDS
-        ) - DEFAULT_SOLVER_TIME_LIMIT_SECONDS
-
-    def record(self):
-        """Return a detached JSON-compatible representation without mutating the original snapshot."""
-        record = asdict(self)
-        record.pop("future_expiry_source")
-        if self.solver_budget_s is None:
-            record.pop("solver_budget_s")
-        if self.financial_tolerance is None:
-            record.pop("financial_tolerance")
-        return json.loads(json.dumps(record, default=encode, allow_nan=False))
-
-    @property
-    def digest(self):
-        """Hash the canonical snapshot record to identify its exact planning inputs."""
-        body = json.dumps(self.record(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(body.encode()).hexdigest()
 
     @property
     def first_interval_end(self):
