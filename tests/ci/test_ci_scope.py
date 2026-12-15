@@ -111,12 +111,12 @@ def test_shared_ci_tools_match_native_pins(tool_requirements):
         assert toolchain[name] == native[name]
 
 
-def test_ha_image_allows_pinned_tool_fallback_outside_ha_wheel_index():
-    """Keep shared CI tool pins installable when the Home Assistant wheel index lags."""
+def test_ha_image_installs_ci_tools_from_pypi_only():
+    """Keep shared CI test tool pins installable without the older HA wheel index."""
     recipe = (ROOT / "Dockerfile.chain-test").read_text(encoding="utf-8")
     assert (
-        "RUN uv pip install --system --index-strategy unsafe-first-match -r requirements-ci-ha.txt"
-    ) in recipe
+        "RUN UV_EXTRA_INDEX_URL= uv pip install --system -r requirements-ci-ha.txt" in recipe
+    )
 
 
 def test_development_tools_match_native_pins():
