@@ -1,9 +1,15 @@
+/** Read the directional AC endpoint, falling back to the shared rating. */
+export function converterLimit(converter, charging) {
+    const stages = charging ? converter.chargeStages : converter.dischargeStages;
+    return stages?.at(-1)?.power_w ?? converter.ratingWatts;
+}
+
 /** Build monotone input/output pairs including the zero-power origin. */
 function conversionPoints(converter, charging, inverse) {
     const stages = charging ? converter.chargeStages : converter.dischargeStages;
     if (!stages || !(converter.ratingWatts > 0)) return null;
     const samples = stages.length ? stages : [{power_w:converter.ratingWatts, efficiency:converter.efficiency}];
-    if (samples.length > 12 || Math.abs(samples.at(-1).power_w - converter.ratingWatts) > 0.0001) return null;
+    if (samples.length > 12 || samples.at(-1).power_w > converter.ratingWatts + 0.0001) return null;
     const points = [[0, 0]];
     for (const {power_w, efficiency} of samples) {
         if (!(efficiency >= 0.5 && efficiency <= 1)) return null;

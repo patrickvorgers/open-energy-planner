@@ -84,7 +84,9 @@ function stageButton(label) {
 
 /** Format the result in kW with enough precision to read small power points. */
 function formatPower(value) {
-    return Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:3}) : "—";
+    if (!Number.isFinite(value)) return "—";
+    const precision = value > 0 && value < 0.001 ? {maximumSignificantDigits:3} : {maximumFractionDigits:3};
+    return value.toLocaleString(undefined, precision);
 }
 
 /** Use the exact saved watt value while its kW projection is still unchanged. */
@@ -135,7 +137,7 @@ function stagesTable(labels) {
 /** Create the AC-power and efficiency inputs for a conversion point. */
 function conversionInputs(point, rated) {
     return [
-        stageKilowatts(point.power_w / 1000, 0.001, undefined, rated),
+        stageKilowatts(point.power_w / 1000, 0, undefined, rated),
         stagePercentage(stagePercent(point.efficiency), 50, 100),
     ];
 }
@@ -167,7 +169,7 @@ function within(value, minimum, maximum) {
 
 /** Enforce the rated AC bound and an increasing physical curve on both sides. */
 function conversionPointError(ac, percent, previous, {charging, limit}) {
-    if (!within(ac, 0.001, limit) || !within(percent, 50, 100)) {
+    if (!(ac > 0 && ac <= limit) || !within(percent, 50, 100)) {
         return "Use the displayed power and efficiency limits.";
     }
     const dc = charging ? ac * percent / 100 : ac * 100 / percent;
@@ -205,13 +207,98 @@ function renderRow(row, labels, index, state, previous) {
     };
 }
 
-/** Bind one direction to a rating or terminal limit without changing stored legacy values on load. */
+/** Keep the portion of a saved curve that lies within the dedicated converter's directional limit. */
+function curveWithinLimit(samples, limit, charging) {
+    const ratingWatts = samples.at(-1)?.power_w;
+    if (!(limit > 0 && limit < ratingWatts)) return samples;
+    const converter = {ratingWatts, chargeStages:samples, dischargeStages:samples};
+    const dc = converterOutput(converter, limit, charging, {inverse:!charging});
+    if (!(dc > 0)) return samples;
+    const ratio = charging ? dc / limit : limit / dc;
+    const efficiency = Math.min(1, Math.max(0.5, ratio));
+    return [...samples.filter(point => point.power_w < limit), {power_w:limit, efficiency}];
+}
+
+/** Exclude unfinished samples without affecting their visible validation. */
+function isCompleteCurveSample({power_w, efficiency, validInput}) {
+    return validInput && Number.isFinite(power_w) && power_w > 0 && within(efficiency, 0.5, 1);
+}
+
+/** Keep the interpolated coefficient exact until the user edits its displayed percentage. */
+function setEndpointEfficiency(row, efficiency) {
+    const percent = stagePercent(efficiency);
+    row.second.value = String(Math.round(percent));
+    storedPercentages.set(row.second, percent);
+}
+
+/** Capture each row's editable values before moving the rated endpoint. */
+function draftCurveSample(row, previousLimit) {
+    return {
+        power_w: row.rated ? previousLimit : originalWatts(row.first, row.oldWatts),
+        efficiency: stagePercentageValue(row.second) / 100,
+        validInput: hasWholePercentage(row.second) && (row.rated || hasKilowattPrecision(row.first, row.oldWatts)),
+    };
+}
+
+/** Remove superseded complete rows while keeping incomplete rows visible for validation. */
+function discardSupersededCurveRows(points, samples, limit) {
+    return points.filter((row, index) => {
+        const sample = samples[index];
+        if (row.rated || !isCompleteCurveSample(sample) || sample.power_w < limit) return true;
+        row.tr.remove();
+        return false;
+    });
+}
+
+/** Apply a committed power reduction to the in-memory curve, retaining editable rows below it. */
+function trimDraftCurve(points, previousLimit, limit, charging) {
+    if (!(limit > 0 && limit < previousLimit) || points.length < 2) return points;
+    const samples = points.map(row => draftCurveSample(row, previousLimit));
+    const complete = samples.filter(sample => isCompleteCurveSample(sample) && sample.power_w <= previousLimit);
+    const endpoint = samples.at(-1);
+    if (complete.at(-1) === endpoint) {
+        const cutoff = curveWithinLimit(complete, limit, charging).at(-1);
+        if (cutoff !== endpoint) setEndpointEfficiency(points.at(-1), cutoff.efficiency);
+    }
+    return discardSupersededCurveRows(points, samples, limit);
+}
+
+/** Show physical curve limits and the first actionable issue alongside the inputs. */
+function showCurveValidation(points, limit, {error, table, status, add}) {
+    const problem = points.find(point => point.error);
+    error.textContent = problem?.error ?? "";
+    error.hidden = !problem;
+    table.hidden = points.length === 0;
+    status.textContent = Number.isFinite(limit) ? "Configured maximum: " + formatPower(limit) + " kW." : "";
+    add.disabled = points.length >= MAX_POINTS;
+}
+
+/** Identify a single default coefficient independently of the derived power limit. */
+function matchesScalarFallback(points, efficiency) {
+    return points.length === 1 && points[0].b === stagePercent(efficiency);
+}
+
+/** A changing rated endpoint is derived from the form and does not count as a curve edit. */
+function curveEditSignature(fixedCoefficient, points, rendered) {
+    return JSON.stringify([fixedCoefficient, rendered.map(({pair}, index) =>
+        points[index].rated ? [pair[1]] : pair)]);
+}
+
+/** Bind one direction to its configured AC power limit. */
 function stageDirection(section, records, options) {
-    const {owner, direction, limitControls, readLimit, signal} = options;
+    const {owner, direction, limitControls, readLimit, readRating, signal} = options;
     const charging = direction === "charge";
     const fallback = records.efficiency ?? DEFAULT_INVERTER_EFFICIENCY;
     const key = direction + "_stages";
-    const saved = records[key] || [];
+    const samples = records[key] || [];
+    const rating = () => readRating(direction);
+    const operatingLimit = () => readLimit(direction);
+    let lastValidLimit = operatingLimit() || samples.at(-1)?.power_w || rating();
+    const curveLimit = () => {
+        const limit = operatingLimit();
+        return limit === 0 ? Math.min(lastValidLimit, rating()) : limit;
+    };
+    const saved = curveWithinLimit(samples, curveLimit(), charging);
     const panel = element("div");
     panel.className = "installation-stage-panel";
     const labels = conversionColumns(charging);
@@ -233,22 +320,15 @@ function stageDirection(section, records, options) {
 
     /** Update validation, calculated cells and the canonical draft before the form sees the event. */
     function sync() {
-        const limitWatts = readLimit(direction);
+        const limitWatts = curveLimit();
         const state = {charging, limit:limitWatts / 1000, limitWatts};
         const rendered = [];
         points.forEach((row, index) => rendered.push(renderRow(row, labels, index, state, rendered.at(-1))));
-        const problem = rendered.find(point => point.error);
-        error.textContent = problem?.error || "";
-        error.hidden = !problem;
-        table.hidden = points.length === 0;
-        status.textContent = Number.isFinite(state.limit) ? "Configured maximum: " + formatPower(state.limit) + " kW." : "";
-        const useLegacy = preferFixed && points.length === 1
-            && rendered[0].b === stagePercent(fallback);
+        showCurveValidation(rendered, state.limit, {error, table, status, add});
+        const fixedCoefficient = preferFixed && matchesScalarFallback(rendered, fallback);
+        const useLegacy = fixedCoefficient && Object.is(limitWatts, rating());
         storage.value = useLegacy ? "" : rendered.map(({pair}) => pair.join(":")).join("\n");
-        add.disabled = points.length >= MAX_POINTS;
-        // The rated endpoint follows the rating field and is compared by efficiency alone.
-        const curve = JSON.stringify([useLegacy, rendered.map(({pair}, index) =>
-            points[index].rated ? [pair[1]] : pair)]);
+        const curve = curveEditSignature(fixedCoefficient, points, rendered);
         savedCurve ??= curve;
         storage.toggleAttribute("data-curve-edited", curve !== savedCurve);
     }
@@ -273,7 +353,7 @@ function stageDirection(section, records, options) {
         rows.insertBefore(row.tr, endpoint?.tr || null);
         points.splice(endpoint ? points.length - 1 : points.length, 0, row);
         row.first.addEventListener("change", () => {
-            applyInsertedSuggestion(points, row, charging, readLimit(direction));
+            applyInsertedSuggestion(points, row, charging, curveLimit());
             points.sort((left, right) => conversionSortPower(left) - conversionSortPower(right));
             points.forEach((item, index) => {
                 if (rows.children[index] !== item.tr) rows.insertBefore(item.tr, rows.children[index]);
@@ -292,7 +372,15 @@ function stageDirection(section, records, options) {
 
     if (saved.length) saved.forEach((point, index) => append(point, index === saved.length - 1));
     else restore(fallback);
-    for (const control of limitControls) control.addEventListener("input", sync, {signal});
+    for (const control of limitControls) {
+        control.addEventListener("input", sync, {signal});
+        control.addEventListener("change", () => {
+            const limit = curveLimit();
+            points = trimDraftCurve(points, lastValidLimit, limit, charging);
+            if (limit > 0) lastValidLimit = limit;
+            notify();
+        }, {signal});
+    }
     add.onclick = () => {
         const row = append({efficiency:fallback});
         row.interpolate = true;
@@ -676,7 +764,7 @@ function appendSocEditor(dialog, owner, records, {limitControls, readLimit, sign
 }
 
 /** Hold staged inputs inside the form while presenting them in an accessible modal. */
-export function addPowerStages(parent, records, kind, {limitControls, readLimit, signal}) {
+export function addPowerStages(parent, records, kind, {limitControls, readLimit, readRating = readLimit, signal}) {
     const section = element("section");
     const inverter = kind === "inverter";
     const title = inverter ? "AC/DC conversion stages" : "Power limits by state of charge";
@@ -696,7 +784,7 @@ export function addPowerStages(parent, records, kind, {limitControls, readLimit,
     if (inverter) {
         const entries = [["charge", "AC → DC"], ["discharge", "DC → AC"]]
             .map(([direction, label]) => ({
-                label, panel:stageDirection(dialog, records, {owner:section, direction, limitControls, readLimit, signal}),
+                label, panel:stageDirection(dialog, records, {owner:section, direction, limitControls, readLimit, readRating, signal}),
             }));
         chargeStageAvailability.set(section, stageTabs(dialog, entries, identity));
     } else {

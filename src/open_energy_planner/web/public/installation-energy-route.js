@@ -1,4 +1,4 @@
-import {converterOutput} from "./inverter-conversion.js";
+import {converterLimit, converterOutput} from "./inverter-conversion.js";
 
 /** List source and destination ports while retaining the configured AC and DC boundaries. */
 export function energyPorts(topology) {
@@ -40,7 +40,7 @@ function sharesDcBus(source, target) {
 
 /** Translate a downstream limit through the converter without exceeding its AC rating. */
 function converterInputLimit(converter, downstream, charging) {
-    const rating = converter.ratingWatts;
+    const rating = converterLimit(converter, charging);
     if (!(rating > 0)) return null;
     const ratedOutput = charging ? converterOutput(converter, rating, true) : rating;
     if (ratedOutput === null) return null;

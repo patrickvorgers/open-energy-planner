@@ -2819,7 +2819,7 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
 
 
 def test_installation_diagram_defaults_to_charging_without_solar(app_page):
-    """Provide a useful route for a standalone battery without a PV source."""
+    """Cap the default grid route at the dedicated inverter's configured AC input limit."""
     page, url = app_page
     _discovered_installation_devices(page, url, "battery", 1)
     connect(page)
@@ -2835,7 +2835,7 @@ def test_installation_diagram_defaults_to_charging_without_solar(app_page):
     expect(diagram.get_by_role("combobox", name="Source")).to_have_value("grid")
     expect(diagram.get_by_role("combobox", name="Destination")).to_have_value("battery-0")
     power = diagram.get_by_role("spinbutton", name="Source power (W)")
-    expect(power).to_have_value("250")
+    expect(power).to_have_value("240")
 
     installation_area(page, 2, edit=True)
     battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
