@@ -80,6 +80,7 @@ from .runtime.planning_lifecycle import PlanningLifecycle
 from .runtime.settings_reads import NO_COMMANDS, ApplicationStateLock, mark_command_free
 from .runtime.snapshot import create_snapshot_handler, device_catalogue
 from .solar import api as solar_api
+from .solar.api import SolarApi
 from .solar.api import register as register_solar
 from .solar.runtime import SolarRuntime
 from .solar.storage import SolarStore
@@ -940,6 +941,15 @@ def _register_planning_endpoints(
     app.on_shutdown.append(plan_watch.shutdown)
 
 
+def _bind_live_strategy(live, strategy):
+    """Expose the active strategy values to live planning composition."""
+    if live:
+        live.requested_strategy = lambda: strategy.current
+        live.financial_tolerance = lambda: strategy.financial_tolerance
+        live.solver_budget = lambda: strategy.solver_budget_override
+        live.strategy_issue = lambda: strategy.issue
+
+
 def _register_configuration_endpoints(
     app,
     *,
@@ -996,11 +1006,7 @@ def _register_configuration_endpoints(
     from open_energy_planner.appliances.thermal.api import register as register_thermal
 
     register_thermal(app, thermal, setup_catalogue, repository, live, lock)
-    if live:
-        live.requested_strategy = lambda: strategy.current
-        live.financial_tolerance = lambda: strategy.financial_tolerance
-        live.solver_budget = lambda: strategy.solver_budget_override
-        live.strategy_issue = lambda: strategy.issue
+    _bind_live_strategy(live, strategy)
     register_strategy(
         app,
         strategy,
@@ -1009,7 +1015,9 @@ def _register_configuration_endpoints(
         currency=lambda: contracts.current.currency if contracts.current else None,
     )
 
-    register_solar(app, solar, live, lock, persist_then_install, snapshot, setup_catalogue)
+    register_solar(
+        SolarApi(app, solar, live, lock, persist_then_install, snapshot, setup_catalogue)
+    )
     _register_weather_inputs(
         app,
         live,

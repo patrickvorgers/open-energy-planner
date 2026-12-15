@@ -69,7 +69,7 @@ def solar_app(runtime, *, live=None, weather_factory=None, membership=None):
     app = web.Application()
     app[NOTIFICATIONS] = NotificationCenter()
     lock = asyncio.Lock()
-    solar_api.register(app, runtime, live, lock, None, None, membership)
+    solar_api.register(solar_api.SolarApi(app, runtime, live, lock, None, None, membership))
 
     def configured():
         return bool(runtime.configuration and runtime.configuration.sources)
@@ -267,7 +267,7 @@ def test_notification_guard_retains_active_warning_until_coherent_recovery(tmp_p
         center = NotificationCenter()
         app[NOTIFICATIONS] = center
         live = SimpleNamespace(report=SimpleNamespace(location=SITE), prioritizing_first_plan=False)
-        solar_api.register(app, runtime, live, lock, None, None, None)
+        solar_api.register(solar_api.SolarApi(app, runtime, live, lock, None, None, None))
         initial = center.document()
         assert len(initial["notifications"]) == 1
         notice = initial["notifications"][0]

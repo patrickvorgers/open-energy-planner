@@ -493,7 +493,10 @@ def test_consumer_key_changes_when_identical_readings_are_readmitted(archive):
 
 def test_solar_signature_includes_only_contiguous_midnight_predecessor(archive):
     """A first-hour production correction is detected even if only its predecessor changes."""
-    from open_energy_planner.solar.storage.history import remember_hour_signatures
+    from open_energy_planner.solar.storage.history import (
+        HourSignatureCapture,
+        remember_hour_signatures,
+    )
 
     engine, _ = archive
     documents = SqlDocuments(engine, "solar")
@@ -513,7 +516,7 @@ def test_solar_signature_includes_only_contiguous_midnight_predecessor(archive):
             ),
         )
         return remember_hour_signatures(
-            documents, ENTITY, first.isoformat(), history, predecessor, end
+            HourSignatureCapture(documents, ENTITY, first.isoformat(), history, predecessor, end)
         )
 
     assert not store_signature(6.0, 3.0)
@@ -523,7 +526,10 @@ def test_solar_signature_includes_only_contiguous_midnight_predecessor(archive):
 
 def test_solar_signatures_detect_old_corrections_without_raw_archive(archive):
     """A later process verifies older measured days while ignoring appended recent days."""
-    from open_energy_planner.solar.storage.history import remember_hour_signatures
+    from open_energy_planner.solar.storage.history import (
+        HourSignatureCapture,
+        remember_hour_signatures,
+    )
 
     engine, _ = archive
     documents = SqlDocuments(engine, "solar")
@@ -531,17 +537,19 @@ def test_solar_signatures_detect_old_corrections_without_raw_archive(archive):
     rows = (EnergyEndpoint(first, 9.0), EnergyEndpoint(first + timedelta(hours=1), 12.0))
     history = CumulativeHistory(ENTITY, rows)
     end = first + timedelta(days=2)
-    assert not remember_hour_signatures(documents, ENTITY, None, history, first, end)
+    assert not remember_hour_signatures(
+        HourSignatureCapture(documents, ENTITY, None, history, first, end)
+    )
     extended = CumulativeHistory(ENTITY, (*rows, EnergyEndpoint(end, 30.0)))
     reopened = SqlDocuments(engine, "solar")
     assert not remember_hour_signatures(
-        reopened, ENTITY, None, extended, first, end + timedelta(days=1)
+        HourSignatureCapture(reopened, ENTITY, None, extended, first, end + timedelta(days=1))
     )
     corrected = CumulativeHistory(
         ENTITY, (rows[0], EnergyEndpoint(rows[1].start, 11.0), extended.hours[-1])
     )
     assert remember_hour_signatures(
-        reopened, ENTITY, None, corrected, first, end + timedelta(days=1)
+        HourSignatureCapture(reopened, ENTITY, None, corrected, first, end + timedelta(days=1))
     )
     assert not list(reopened.iter_prefix("history-"))
 

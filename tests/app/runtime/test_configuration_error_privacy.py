@@ -52,7 +52,7 @@ def validation_route(kind, reject_validation, tmp_path, monkeypatch):
         if kind == "solar-panels":
             catalogue.validate_membership = lambda *_arguments: None
         live = SimpleNamespace(prioritizing_first_plan=False)
-        solar_api.register(app, service, live, lock, None, None, catalogue)
+        solar_api.register(solar_api.SolarApi(app, service, live, lock, None, None, catalogue))
         return app, "PUT", "/v1/solar", {"sources": [], "inverters": []}, {}
     token = "synthetic-maintenance-token-0123456789"
     monkeypatch.setattr(maintenance, "check_destination", reject_validation)
