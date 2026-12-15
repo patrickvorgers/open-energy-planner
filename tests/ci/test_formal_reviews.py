@@ -292,9 +292,9 @@ def test_pre_ready_and_premerge_snapshot_rechecks_live_objections(candidate, fau
         client.repowise.pop()
     if fault:
         with pytest.raises(VerificationError):
-            review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+            review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
     else:
-        review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+        review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
         assert sum("reviewDecision" in query["query"] for query in client.queries) == 2
 
 
@@ -333,9 +333,11 @@ def test_trusted_dispatch_uses_read_only_snapshot_and_safe_failures(
     client = FormalEvidence(current, checks)
     calls = []
 
-    def check(selected_repository, number, head, base, selected_client):
+    def check(request, selected_client):
         """Capture the dispatch boundary while simulating a safe transport failure."""
-        calls.append((selected_repository, number, head, base, selected_client))
+        calls.append(
+            (request.repository, request.number, request.head, request.base, selected_client)
+        )
         if fault == "api":
             raise VerificationError("Formal review evidence unavailable")
 
@@ -577,7 +579,7 @@ def test_owner_run_authorizes_both_gates(candidate, capsys):
     event, _, _ = candidate
     client = OwnerEvidence(candidate, [owner_run()])
     assert admit_candidate(event, OWNER_REPOSITORY, client) == HEAD
-    review_state.check(OWNER_REPOSITORY, 12, HEAD, BASE, client)
+    review_state.check(review_state.ReviewRequest(OWNER_REPOSITORY, 12, HEAD, BASE), client)
     assert len(client.actions_reads) == 2
     assert "Actions run 725" in capsys.readouterr().out
 

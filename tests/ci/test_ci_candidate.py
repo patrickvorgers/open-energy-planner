@@ -316,7 +316,7 @@ def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
         """Enter each gate through its public flow."""
         if gate == "candidate":
             return check(event, REPOSITORY, client)
-        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+        return review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
 
     if fault:
         with pytest.raises(VerificationError, match="RepoWise"):
@@ -389,7 +389,7 @@ def test_guide_scope_skip_verifies_nested_markdown_in_both_gates(candidate, gate
         """Exercise the same entry points used by candidate and formal review checks."""
         if gate == "candidate":
             return check(event, REPOSITORY, client)
-        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+        return review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
 
     if fault:
         with pytest.raises(VerificationError):
@@ -447,7 +447,7 @@ def test_readme_scope_rechecks_the_exact_app_result(candidate, gate, replacement
         """Enter each gate through its public flow."""
         if gate == "candidate":
             return check(event, REPOSITORY, client)
-        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+        return review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
 
     if replacement == "formatting":
         assert run_gate() == (HEAD if gate == "candidate" else None)
@@ -587,7 +587,9 @@ def test_ready_requires_disposition_created_after_completed_replacement(candidat
     event["action"] = "labeled"
     assert check(event, REPOSITORY, client) == HEAD
     current["base"].update(ref="main", repo={"full_name": REPOSITORY})
-    assert review_state.check(REPOSITORY, 12, HEAD, BASE, client) is None
+    assert (
+        review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client) is None
+    )
     event["action"] = "ready_for_review"
     client.repowise.append({**client.repowise[0], "id": 303, "created_at": COMPLETED_AT})
     assert check(event, REPOSITORY, client) == HEAD
@@ -980,7 +982,10 @@ def test_kody_accepts_stable_publication_with_changed_success_text(
         )
     if gate == "review-state":
         client.current["base"].update(ref="main", repo={"full_name": REPOSITORY})
-        assert review_state.check(REPOSITORY, 12, HEAD, BASE, client) is None
+        assert (
+            review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
+            is None
+        )
     else:
         assert check(event, REPOSITORY, client) == HEAD
 

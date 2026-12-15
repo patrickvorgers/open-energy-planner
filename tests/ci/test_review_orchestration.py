@@ -37,6 +37,42 @@ NEW_PLAN_QUOTA = (
     "More reviews will be available in {minutes} minutes."
 )
 
+RATE_LIMITED_REVIEW = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n"
+    "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
+    "<!-- This is an auto-generated comment: rate limited by coderabbit.ai -->\n\n"
+    "> [!WARNING]\n"
+    "> ## Review limit reached\n"
+    "> \n"
+    "> You've used all free OSS reviews for now. Wait for the free limit to reset "
+    "to keep reviewing this public repository.\n"
+    "> \n"
+    "> **Next included review available in 59 minutes.**\n"
+    "> \n"
+    "> [Check out review usage here]"
+    "(https://app.coderabbit.ai/dashboard/review-capacity?"
+    "orgId=00000000-0000-4000-8000-000000000001).\n"
+    "> \n"
+    "> <details>\n"
+    "> <summary><strong>View limit details</strong></summary>\n"
+    "> <dl>\n"
+    "> <dd>\n"
+    "> <br>\n"
+    "> \n"
+    "> **Limit details:** You’ve used the included review currently available.\n"
+    "> \n"
+    "> </dd>\n"
+    "> </dl>\n"
+    "> </details>\n\n"
+    "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n\n"
+    "<!-- autopilot:start -->\n"
+    "- [ ] <strong>Autofix</strong>\n"
+    "<!-- autopilot:end -->\n"
+    "<!-- tips_start -->\n"
+    "Thanks for using [CodeRabbit](https://coderabbit.ai)!\n"
+    "<!-- tips_end -->"
+)
+
 QUOTA_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review quota."
 RATE_LIMIT_ACKNOWLEDGEMENT = "@review-publisher I’ll check your CodeRabbit review rate limit."
 CURRENT_QUOTA_ACKNOWLEDGEMENT = (
@@ -744,6 +780,66 @@ def test_quota_can_disappear_between_query_and_actual_review():
         "@coderabbitai review",
         "@greptileai review this draft",
     ]
+
+
+def test_rate_limited_comment_reports_exact_retry_deadline():
+    """The observed rate-limited review warning supplies its stated retry interval."""
+    assert review.quota_reply(RATE_LIMITED_REVIEW, NOW) == (
+        "limited",
+        NOW + timedelta(minutes=59),
+    )
+
+
+@pytest.mark.parametrize("greptile_paused", [False, True])
+def test_rate_limited_review_comment_selects_documented_fallback(monkeypatch, greptile_paused):
+    """The observed rate-limited review comment advances to the documented fallback."""
+    if greptile_paused:
+        monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(AVAILABLE)
+    client.run()
+    client.reply(RATE_LIMITED_REVIEW)
+    client.run()
+    fallback = "@kody start-review" if greptile_paused else "@greptileai review this draft"
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@coderabbitai review",
+        fallback,
+    ]
+    assert client.state()["phase"] == ("kody" if greptile_paused else "greptile")
+    assert client.state()["resume"] == (NOW + timedelta(minutes=59)).isoformat()
+
+
+@pytest.mark.parametrize(
+    ("phrase_comment", "retry_minutes"),
+    [
+        ("Review limit reached", None),
+        ("You've used all free OSS reviews for now", None),
+        (
+            "Layout changed: Review limit reached. Next included review available in 7 minutes.",
+            7,
+        ),
+        ("You've used all free OSS reviews for now. Please wait 5 minutes.", 5),
+    ],
+)
+def test_coderabbit_rate_limit_phrases_select_documented_fallback(phrase_comment, retry_minutes):
+    """Either observed rate-limit phrase selects the documented fallback regardless of layout."""
+    assert review.quota_reply(phrase_comment, NOW)[0] == "limited"
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    client.reply(AVAILABLE)
+    client.run()
+    client.reply(phrase_comment)
+    client.run()
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@coderabbitai review",
+        "@greptileai review this draft",
+    ]
+    assert client.state()["phase"] == "greptile"
+    expected = (NOW + timedelta(minutes=retry_minutes)).isoformat() if retry_minutes else None
+    assert client.state()["resume"] == expected
 
 
 def test_stale_availability_does_not_authorize_another_provider():

@@ -180,8 +180,21 @@ def _offer_battery_directions(model, directions):
         native.clearSolver()
 
 
-def _prove_priorities(model, problem, options, deadline, observer):
+@dataclass(frozen=True)
+class _PriorityRequest:
+    """Model and solve policy shared while proving device service priorities."""
+
+    model: object
+    problem: object
+    options: object
+    deadline: float
+    observer: object
+
+
+def _prove_priorities(request):
     """Prove device service and any requested consumption optimum before financial search."""
+    model, problem, options = request.model, request.problem, request.options
+    deadline, observer = request.deadline, request.observer
     retain_ev_incumbent = options.strategy == Strategy.COST and any(
         unit.calibration_due_at is not None for unit in problem.batteries
     )
@@ -231,37 +244,43 @@ def _financial_evidence(native):
     return disposition, candidate, bound
 
 
-def _financial_result(
-    model,
-    build_seconds,
-    solve_seconds,
-    consumption_optimum,
-    progress,
-    financial_started,
-    observer,
-):
+@dataclass(frozen=True)
+class _SolveSummary:
+    """Timings and shared evidence passed to financial result assembly."""
+
+    model: object
+    build_seconds: float
+    solve_seconds: float
+    consumption_optimum: object
+    progress: object
+    financial_started: float
+    observer: object
+
+
+def _financial_result(summary):
     """Extract a proven or feasible candidate and the native bound without assuming optimality."""
+    model = summary.model
     native = model.context.native
     disposition, candidate, bound = _financial_evidence(native)
-    _report_progress(observer, SolvePhase.RESULT_ASSEMBLY, candidate)
+    _report_progress(summary.observer, SolvePhase.RESULT_ASSEMBLY, candidate)
     plan = model.extract() if disposition.use_candidate else None
     if disposition.status == Status.OPTIMAL and bound is None:
         bound = float(native.getObjectiveValue())
     if candidate:
-        progress.finish(
+        summary.progress.finish(
             float(native.getObjectiveValue()), bound if bound is not None else float("nan")
         )
     return SolveResult(
         disposition.status,
         plan,
         disposition.reason,
-        build_seconds,
-        solve_seconds,
+        summary.build_seconds,
+        summary.solve_seconds,
         bound,
-        consumption_optimum,
-        tuple(progress.samples),
-        financial_started,
-        progress.first_candidate_seconds,
+        summary.consumption_optimum,
+        tuple(summary.progress.samples),
+        summary.financial_started,
+        summary.progress.first_candidate_seconds,
     )
 
 
@@ -326,7 +345,7 @@ class HighsSolver:
             solving = perf_counter()
             deadline = started + options.time_limit_s
             consumption_optimum, stopped = _prove_priorities(
-                model, problem, options, deadline, observer
+                _PriorityRequest(model, problem, options, deadline, observer)
             )
             if stopped is not None:
                 status, reason = stopped
@@ -351,13 +370,15 @@ class HighsSolver:
                     Status.ERROR, None, "native_run_error", build_seconds, solve_seconds, None
                 )
             result = _financial_result(
-                model,
-                build_seconds,
-                solve_seconds,
-                consumption_optimum,
-                progress,
-                financial_started,
-                observer,
+                _SolveSummary(
+                    model,
+                    build_seconds,
+                    solve_seconds,
+                    consumption_optimum,
+                    progress,
+                    financial_started,
+                    observer,
+                )
             )
             if problem.ere_credits and result.plan is not None:
                 _report_progress(observer, SolvePhase.ERE_COMPARISON)

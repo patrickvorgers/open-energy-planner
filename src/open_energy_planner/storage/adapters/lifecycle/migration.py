@@ -97,13 +97,17 @@ def _verify_copied_tables(original, destination, counts, report):
             raise ValueError("Migrated archive row count verification failed")
 
 
+def _total_rows(connection, tables):
+    """Count every table in one query for streaming progress totals."""
+    if not tables:
+        return 0
+    probes = [select(func.count()).select_from(table).scalar_subquery() for table in tables]
+    return sum(connection.execute(select(*probes)).one())
+
+
 def _copy_and_verify(original, destination, tables, progress=None):
     """Copy and verify the same table set inside the existing destination transaction."""
-    total = (
-        sum(original.scalar(select(func.count()).select_from(table)) for table in tables)
-        if progress
-        else 0
-    )
+    total = _total_rows(original, tables) if progress else 0
 
     def report(phase, done):
         """Publish the tracked row count only when a caller wants progress."""

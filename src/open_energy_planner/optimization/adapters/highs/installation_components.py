@@ -33,6 +33,36 @@ def controls(intervals):
 
 
 @dataclass(frozen=True)
+class _StorageLimits:
+    """Directional SoC power limits for one battery segment in watts."""
+
+    charge_limit: float
+    discharge_limit: float
+
+
+@dataclass(frozen=True)
+class _StorageStep:
+    """One battery segment with its duration, inverter clipping and directional limits."""
+
+    interval_index: int
+    duration_hours: float
+    clipping: object
+    limits: _StorageLimits
+
+
+@dataclass(frozen=True)
+class _CommandConstraints:
+    """Inputs for binding one segment's storage energy to a whole-watt command."""
+
+    context: object
+    variables: dict
+    interval_index: int
+    prior_group: tuple | None
+    released: object
+    limits: _StorageLimits
+
+
+@dataclass(frozen=True)
 class BusGrid:
     """Own total connection limits, import/export exclusivity and AC-bus conservation."""
 
@@ -170,28 +200,44 @@ class BusBattery:
             releases = add_calibration_constraints(context, binding, self.unit, groups)
         requested_powers = {}
         for interval_index, first in enumerate(groups):
-            charge_limit, discharge_limit = self._add_storage_constraints(
+            limits = self._add_storage_constraints(
                 context, variables, clipping[interval_index], interval_index
             )
             prior_group = None if first == interval_index else (first, requested_powers[first])
             requested_powers[interval_index] = self._add_command_constraints(
-                context,
-                variables,
-                interval_index,
-                prior_group,
-                releases[interval_index],
-                charge_limit,
-                discharge_limit,
+                _CommandConstraints(
+                    context,
+                    variables,
+                    interval_index,
+                    prior_group,
+                    releases[interval_index],
+                    limits,
+                )
             )
 
     def _add_storage_constraints(self, context, variables, clipping, interval_index):
         """Enforce power, storage energy, reserve and clipping limits for one segment."""
         duration_hours = context.intervals[interval_index].duration_h
         battery = self.unit.battery
-        add_constraint = context.native.addConstr
         previous = (
             variables["energy"][interval_index - 1] if interval_index else battery.initial_kwh
         )
+        self._add_storage_power_constraints(context, variables, interval_index, duration_hours)
+        self._add_storage_energy_constraints(context, variables, interval_index, previous)
+        limits = self._add_storage_soc_constraints(
+            context, variables, interval_index, duration_hours
+        )
+        self._add_storage_full_constraints(
+            context,
+            variables,
+            _StorageStep(interval_index, duration_hours, clipping, limits),
+        )
+        return limits
+
+    def _add_storage_power_constraints(self, context, variables, interval_index, duration_hours):
+        """Bound charge and discharge power by the configured limits and exclusive direction."""
+        battery = self.unit.battery
+        add_constraint = context.native.addConstr
         add_constraint(
             variables["charge"][interval_index]
             <= battery.charge_limit_w
@@ -206,6 +252,11 @@ class BusBattery:
             / WATTS_PER_KW
             * (1 - variables["direction"][interval_index])
         )
+
+    def _add_storage_energy_constraints(self, context, variables, interval_index, previous):
+        """Enforce the storage energy balance, minimum reserve and bounded capacity."""
+        battery = self.unit.battery
+        add_constraint = context.native.addConstr
         add_constraint(
             variables["energy"][interval_index]
             == previous
@@ -222,8 +273,13 @@ class BusBattery:
                 - battery.minimum_kwh
                 + battery.minimum_kwh * variables["direction"][interval_index]
             )
+        add_constraint(variables["energy"][interval_index] <= battery.capacity_kwh)
+
+    def _add_storage_soc_constraints(self, context, variables, interval_index, duration_hours):
+        """Apply the configured directional SoC band limits and return both limits."""
+        battery = self.unit.battery
+        add_constraint = context.native.addConstr
         endpoint = variables["energy"][interval_index]
-        add_constraint(endpoint <= battery.capacity_kwh)
         charge_limit = _power_limit_at_soc(
             context.native, endpoint, self.unit.soc_bands(charging=True)
         )
@@ -241,6 +297,13 @@ class BusBattery:
                 variables["discharge"][interval_index]
                 <= discharge_limit * duration_hours / WATTS_PER_KW
             )
+        return _StorageLimits(charge_limit, discharge_limit)
+
+    def _add_storage_full_constraints(self, context, variables, step):
+        """Link the full indicator to the energy and clipping-aware minimum charge."""
+        battery = self.unit.battery
+        add_constraint = context.native.addConstr
+        interval_index = step.interval_index
         add_constraint(
             variables["energy"][interval_index]
             >= battery.capacity_kwh * variables["full"][interval_index]
@@ -248,25 +311,17 @@ class BusBattery:
         add_constraint(
             variables["charge"][interval_index]
             >= (
-                charge_limit
-                - battery.charge_limit_w * (1 - clipping + variables["full"][interval_index])
+                step.limits.charge_limit
+                - battery.charge_limit_w * (1 - step.clipping + variables["full"][interval_index])
             )
-            * duration_hours
+            * step.duration_hours
             / WATTS_PER_KW
         )
-        return charge_limit, discharge_limit
 
-    def _add_command_constraints(
-        self,
-        context,
-        variables,
-        interval_index,
-        prior_group,
-        released,
-        charge_limit,
-        discharge_limit,
-    ):
+    def _add_command_constraints(self, command):
         """Bind segment energy to a whole-watt command and keep that command across billing splits."""
+        context, variables = command.context, command.variables
+        interval_index = command.interval_index
         battery = self.unit.battery
         add_constraint = context.native.addConstr
         duration_hours = context.intervals[interval_index].duration_h
@@ -277,9 +332,9 @@ class BusBattery:
             name=f"power:{self.unit.device_id}[{interval_index}]",
         )
         if self.unit.charge_soc_limits:
-            add_constraint(power >= -charge_limit)
+            add_constraint(power >= -command.limits.charge_limit)
         if self.unit.discharge_soc_limits:
-            add_constraint(power <= discharge_limit)
+            add_constraint(power <= command.limits.discharge_limit)
         average = (
             (variables["discharge"][interval_index] - variables["charge"][interval_index])
             * WATTS_PER_KW
@@ -292,11 +347,11 @@ class BusBattery:
                 average <= power + battery.charge_limit_w * variables["full"][interval_index]
             )
             if self.unit.calibration_due_at is not None:
-                add_constraint(average <= power + battery.charge_limit_w * (1 - released))
+                add_constraint(average <= power + battery.charge_limit_w * (1 - command.released))
         else:
             add_constraint(power == average)
-        if prior_group is not None:
-            first, first_power = prior_group
+        if command.prior_group is not None:
+            first, first_power = command.prior_group
             if self.unit.calibration_charge:
                 add_constraint(power == first_power)
             else:
