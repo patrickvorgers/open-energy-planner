@@ -110,6 +110,12 @@ def test_icon_family_and_home_assistant_brand_keep_the_approved_identity():
     assert (width, height, color_type) == (512, 512, 6)
 
 
+def _write_routed_page(page):
+    """Create one nested page with its parent directories."""
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("<title>New page</title>", encoding="utf-8")
+
+
 def test_packaged_pages_include_every_routed_directory_depth(tmp_path):
     """New nested HTML pages remain packaged at the same depths that the router discovers."""
     import glob
@@ -120,9 +126,10 @@ def test_packaged_pages_include_every_routed_directory_depth(tmp_path):
     configuration = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     patterns = configuration["tool"]["setuptools"]["package-data"]["open_energy_planner"]
     pages = [tmp_path / "web/pages" / ("nested/" * depth) / "new.html" for depth in range(4)]
-    for page in pages:
-        page.parent.mkdir(parents=True, exist_ok=True)
-        page.write_text("<title>New page</title>", encoding="utf-8")
+    _write_routed_page(pages[0])
+    _write_routed_page(pages[1])
+    _write_routed_page(pages[2])
+    _write_routed_page(pages[3])
     included = {
         Path(item)
         for pattern in patterns

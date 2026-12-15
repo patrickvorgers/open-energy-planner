@@ -203,7 +203,7 @@ def test_cross_family_cycles_are_retained_and_old_assessment_chains_can_be_colle
     finish_collection(maintenance)
     assert solar.read(first_name) == {"other": second}
     assert solar.read(second_name) == {"other": first}
-    assert all(not solar.exists(name) for name in obsolete)
+    assert solar.read_many(tuple(obsolete)) == {}
 
 
 def test_removed_family_releases_the_next_family_in_the_same_batch(settlement):

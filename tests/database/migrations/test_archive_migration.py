@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import create_engine, event, literal, select, union_all
+from sqlalchemy import create_engine, event, func, literal, select, union_all
 
 from open_energy_planner.forecast_selection.storage import SelectionStore
 from open_energy_planner.prices.selection import ForecastSelection
@@ -906,7 +906,9 @@ def test_migration_rebuilds_target_and_preserves_exact_source(route, monkeypatch
 def _assert_rebuilt_archive_empty(engine):
     """Report every copied table left populated after the transaction should have rolled back."""
     checks = [
-        select(literal(table.name)).where(select(1).select_from(table).exists())
+        select(literal(table.name)).where(
+            select(func.count()).select_from(table).scalar_subquery() > 0
+        )
         for table in SCHEMA.sorted_tables
     ]
     with engine.connect() as connection:
