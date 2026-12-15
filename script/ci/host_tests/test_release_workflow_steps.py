@@ -77,8 +77,10 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
             "OEP_STUB_EXIT": "0",
         }
 
-    def run_step(self, workflow, name, **overrides):
-        """Execute with the same fail-fast Bash and pipe handling as Actions."""
+    def run_step(self, workflow, name, *, inputs=None, **overrides):
+        """Execute with the same fail-fast Bash and event JSON as Actions."""
+        event = self.directory / "event.json"
+        event.write_text(json.dumps({"inputs": inputs or {}}), encoding="utf-8")
         return subprocess.run(
             [
                 shutil.which("bash"),
@@ -90,7 +92,7 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
                 workflow_step(workflow, name),
             ],
             cwd=self.directory,
-            env=self.env | overrides,
+            env=self.env | {"GITHUB_EVENT_PATH": str(event)} | overrides,
             capture_output=True,
             text=True,
             check=False,
@@ -127,7 +129,7 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
         )
         summary = self.summary.read_text(encoding="utf-8")
         self.assertIn("Checks run ID: 123", summary)
-        self.assertIn("gh run view <run-id> --web", summary)
+        self.assertIn("`gh run view 123 --web`", summary)
         self.assertNotIn(REPOSITORY, summary)
         self.assertNotIn(RAW_FAILURE, result.stdout + result.stderr)
 
@@ -192,7 +194,7 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
         valid = self.run_step(
             "checks.yaml",
             "Verify the originating Release request",
-            OEP_RELEASE_REQUEST_ID="456",
+            inputs={"release_request_id": "456"},
             OEP_STUB_RELEASE_REQUEST=json.dumps(request),
         )
         self.assertEqual(valid.returncode, 0, valid.stderr)
@@ -211,6 +213,8 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
                 self.check_request_is_rejected("456", json.dumps(request | {field: value}))
         self.check_request_is_rejected("456", "malformed")
         self.check_request_is_rejected("", json.dumps(request))
+        self.check_request_is_rejected("456\n", json.dumps(request))
+        self.check_request_is_rejected(f"456\n{RAW_FAILURE}", json.dumps(request))
         self.check_request_is_rejected("456", json.dumps(request), status="1")
 
     def check_request_is_rejected(self, run_id, response, *, status="0"):
@@ -218,7 +222,7 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
         result = self.run_step(
             "checks.yaml",
             "Verify the originating Release request",
-            OEP_RELEASE_REQUEST_ID=run_id,
+            inputs={"release_request_id": run_id},
             OEP_STUB_RELEASE_REQUEST=response,
             OEP_STUB_EXIT=status,
         )
@@ -236,7 +240,13 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
         self.git("checkout", "--detach", original)
         for tag_arguments in ((), ("-a", "-m", "Annotated")):
             self.git("tag", "-f", *tag_arguments, TAG, original)
-            for requested in (original, different, ""):
+            for requested in (
+                original,
+                different,
+                "",
+                f"{original}\n",
+                f"{original}\n{RAW_FAILURE}",
+            ):
                 with self.subTest(tag_arguments=tag_arguments, requested=requested):
                     self.check_release_source(requested, original, succeeds=requested == original)
             self.git("tag", "-f", *tag_arguments, TAG, different)
@@ -251,10 +261,10 @@ class ReleaseWorkflowStepsTest(unittest.TestCase):
             "Validate the requested draft release source",
             GITHUB_REF=f"refs/tags/{TAG}",
             GITHUB_SHA=checkout,
-            OEP_RELEASE_TAG=TAG,
-            OEP_RELEASE_REVISION=requested,
+            inputs={"release_tag": TAG, "release_revision": requested},
         )
         self.assertEqual(result.returncode == 0, succeeds, result.stderr)
         self.assertNotIn("fatal:", result.stderr)
+        self.assertNotIn(RAW_FAILURE, result.stdout + result.stderr)
         if not succeeds:
             self.assertIn("Release source differs from the requested commit.", result.stderr)
