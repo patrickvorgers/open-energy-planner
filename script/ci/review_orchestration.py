@@ -392,7 +392,7 @@ def _quota_retry_time(wait, created):
     return created + timedelta(seconds=seconds)
 
 
-LEARNING_CLOSURE = re.compile(r"</?details(?:\s|>)", re.IGNORECASE)
+LEARNING_CLOSURE = r"</?details(?:\s|>)"
 
 
 def _next_learning_fence(marker, fence):
@@ -411,7 +411,7 @@ def _closed_learning_content(content):
         marker = re.fullmatch(r"[ \t]*(`{3,}|~{3,})(.*)", line)
         if marker is not None:
             fence = _next_learning_fence(marker, fence)
-        elif fence is None and LEARNING_CLOSURE.search(line):
+        elif fence is None and re.search(LEARNING_CLOSURE, line, re.IGNORECASE):
             return False
     return fence is None
 

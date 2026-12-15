@@ -123,6 +123,7 @@ PROOF_CAPABILITIES = {
 PROOF_STDLIB = {
     "argparse",
     "ast",
+    "dataclasses",
     "datetime",
     "http",
     "json",
