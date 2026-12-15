@@ -19,8 +19,8 @@
 <section class="chart-card" id="solver-capture" aria-labelledby="solver-capture-heading" hidden>
 <header class="solver-capture-header"><div><h2 id="solver-capture-heading">Solver capture</h2><p class="muted">Record the next calculation or wait for the next failed solver attempt.</p></div><button id="solver-capture-record" type="button" class="secondary">Record a calculation</button></header>
 <div class="solver-capture-state"><div><strong id="solver-capture-status" role="status"></strong><p id="solver-capture-description" class="muted"></p></div><div class="solver-capture-actions"><button id="solver-capture-cancel" type="button" class="secondary" hidden>Cancel recording</button><button id="solver-capture-view" type="button" class="secondary" hidden>View calculation</button><button id="solver-capture-review" type="button" hidden>Review download</button></div></div>
-<p id="solver-capture-feedback" role="status" hidden></p>
 </section>
+<p id="solver-capture-feedback" role="status" hidden></p>
 <dialog id="solver-record-dialog" class="solver-capture-dialog" aria-labelledby="solver-record-heading">
 <form id="solver-record-form"><h2 id="solver-record-heading">Record a calculation</h2><p>OEP keeps one recording on this installation. A new recording replaces the previous one when it is saved.</p>
 <fieldset><legend>Calculation to record</legend><label><input name="mode" type="radio" value="failure" checked><span>Next failed calculation<small>For a time limit without a solution or another failed solver attempt.</small></span></label><label><input name="mode" type="radio" value="next"><span>Next calculation<small>For a published plan you want to inspect.</small></span></label></fieldset>

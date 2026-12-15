@@ -125,6 +125,51 @@ def test_administrator_can_schedule_cancel_and_download_a_solver_capture(app_pag
     _assert_new_capture_reloads_history(page, url, panel, completion)
 
 
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+@pytest.mark.parametrize("status", [401, 403, 503])
+def test_initial_solver_capture_status_can_recover(app_page, status):
+    """Show temporary errors and keep authorization denials free of capture controls."""
+    page, url = app_page
+    discover(page, url)
+    pattern = "**/v1/solver-capture"
+    page.route(pattern, lambda route: route.fulfill(status=status))
+    with page.expect_response(lambda response: response.url.endswith("/v1/solver-capture")):
+        page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    feedback = page.locator("#solver-capture-feedback")
+    expect(panel).to_be_hidden()
+    if status == 503:
+        expect(feedback).to_have_text("Solver capture status could not be refreshed. Try Refresh.")
+        expect(feedback).to_be_visible()
+    else:
+        expect(feedback).to_be_hidden()
+    page.unroute(pattern)
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(panel).to_contain_text("Capture ready to download")
+    expect(feedback).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", ["solver_capture_ingress"], indirect=True)
+def test_first_ready_capture_waits_for_archive_correlation(app_page):
+    """Find a capture that finished just before reload without requiring manual refresh."""
+    page, url = app_page
+    discover(page, url)
+    history = page.request.get(url + "/v1/planning-performance").json()
+    missing_capture = {
+        **history,
+        "calculations": [{**row, "capture_id": None} for row in history["calculations"]],
+    }
+    page.route(
+        "**/v1/planning-performance?day=*",
+        lambda route: route.fulfill(json=missing_capture),
+        times=1,
+    )
+    page.goto(url + "/planning-performance")
+    panel = page.get_by_role("region", name="Solver capture")
+    expect(panel.get_by_role("button", name="View calculation")).to_be_visible()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_visible()
+
+
 def _assert_new_capture_reloads_history(page, url, panel, completion):
     """Correlate a new download even when its history row commits one read later."""
     state = page.request.get(url + "/v1/solver-capture").json()

@@ -54,7 +54,7 @@ Open OEP through Home Assistant as an administrator. Below the calculation detai
 - Choose **Next failed calculation** to wait for a solver attempt without a solution. If a separate fallback produces a plan, the recording can still contain the failed primary attempt and the fallback evidence.
 - Choose **Next calculation** to capture the next solver attempt regardless of its result.
 
-**Scheduled** confirms that OEP is waiting for the selected attempt. Scheduling does not start a calculation. You can leave the page or cancel the pending recording. OEP keeps one file on the installation and replaces it only after saving a new recording. Cancelling leaves the last saved file available.
+**Scheduled** confirms that OEP is waiting for the selected attempt. Scheduling does not start a calculation. You can leave the page or cancel the pending recording. OEP keeps one file on the installation and replaces it only after saving a new recording. Cancelling leaves the last saved file available. If OEP cannot read the recording status, use **Refresh** to try again.
 
 When the file is ready, the chart marks its matching visible calculation. **View calculation** opens its details when it belongs to the displayed day. Select **Review download** to see what the file contains, then **Download solver capture**. The JSON file can include household forecasts, prices and equipment settings. Share it privately with the developer if you choose. Include the OEP build with the problem report so the developer can replay the file with the matching build.
 

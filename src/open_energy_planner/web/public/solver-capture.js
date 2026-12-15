@@ -97,14 +97,14 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
   if (state?.pending) poll = setTimeout(refresh, STATUS_POLL_MS);
  }
 
- /** Read one authorized state and refresh history only after a new capture arrives. */
+ /** Read authorized state and correlate a newly observed recording with history. */
  async function readState(options) {
   const response = await requestCapture(base, "", options);
   const next = response ? await response.json() : null;
   const previous = state;
   state = next;
   onChange(next?.capture_id ?? null);
-  if (previous && next?.capture_id && previous.capture_id !== next.capture_id) onRecorded(next.capture_id);
+  if (next?.capture_id && previous?.capture_id !== next.capture_id) onRecorded(next.capture_id);
  }
 
  /** Serialize operations locally so a late poll cannot replace a confirmed write. */

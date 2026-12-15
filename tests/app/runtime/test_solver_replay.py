@@ -31,7 +31,37 @@ from open_energy_planner.runtime.diagnostics.solver_replay import (
     read_capture,
     replay,
 )
+from open_energy_planner.storage.adapters.lifecycle import files
 from tests.app.planning.test_ev_fallback import snapshot
+
+
+@pytest.mark.parametrize("after_replacement", [False, True])
+def test_capture_identity_follows_visible_replacement(monkeypatch, tmp_path, after_replacement):
+    """Keep the original identity on write failure and return the new ID after replacement."""
+    store = LocalSolveCapture(tmp_path)
+    primary = (snapshot().problem, SolveOptions(120), 125)
+    result = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
+    store.schedule("next")
+    original_id = store.store(primary, result)
+    assert original_id
+    atomic_json = files.atomic_json
+
+    def fail_write(target, document, **options):
+        if after_replacement:
+            atomic_json(target, document, **options)
+            raise files.BootstrapDurabilityError("synthetic directory flush failure")
+        raise OSError("synthetic replacement failure")
+
+    monkeypatch.setattr(files, "atomic_json", fail_write)
+    store.schedule("next")
+    capture_id = store.store(primary, result)
+    record = json.loads((tmp_path / CAPTURE_FILE).read_bytes())
+    if after_replacement:
+        assert capture_id and capture_id != original_id
+        assert record["capture_id"] == capture_id
+    else:
+        assert capture_id is None
+        assert record["capture_id"] == original_id
 
 
 def test_replay_dispatches_the_tolerance_restored_for_each_lane(monkeypatch, tmp_path):

@@ -132,7 +132,10 @@ class LocalSolveCapture:
 
     def _write(self, record):
         """Write owner-readable JSON with a bounded scratch name and atomic replacement."""
-        from open_energy_planner.storage.adapters.lifecycle.files import atomic_json
+        from open_energy_planner.storage.adapters.lifecycle.files import (
+            BootstrapDurabilityError,
+            atomic_json,
+        )
 
         payload = json.dumps(record, default=_encode, allow_nan=False).encode("utf-8")
         if len(payload) > MAX_CAPTURE_BYTES:
@@ -142,6 +145,8 @@ class LocalSolveCapture:
         scratch.unlink(missing_ok=True)
         try:
             atomic_json(target, json.loads(payload), mode=PRIVATE_CAPTURE_MODE)
+        except BootstrapDurabilityError:
+            _LOGGER.warning("Local solver capture was saved, but directory flush failed.")
         finally:
             scratch.unlink(missing_ok=True)
 
