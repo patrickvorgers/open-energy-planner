@@ -810,56 +810,34 @@ def test_rate_limited_review_comment_selects_documented_fallback(monkeypatch, gr
 
 
 @pytest.mark.parametrize(
-    "mutation",
+    ("phrase_comment", "retry_minutes"),
     [
-        "missing-header",
-        "missing-warning",
-        "missing-end",
-        "missing-link",
-        "duplicate-status",
-        "zero-minutes",
-        "extra-quoted",
+        ("Review limit reached", None),
+        ("You've used all free OSS reviews for now", None),
+        (
+            "Layout changed: Review limit reached. Next included review available in 7 minutes.",
+            7,
+        ),
+        ("You've used all free OSS reviews for now. Please wait 5 minutes.", 5),
     ],
 )
-def test_malformed_rate_limited_comment_cannot_authorize_fallback(mutation):
-    """Only the exact observed rate-limit envelope can select another provider."""
-    answer = RATE_LIMITED_REVIEW
-    if mutation == "missing-header":
-        answer = answer.replace(
-            "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n",
-            "",
-            1,
-        )
-    elif mutation == "missing-warning":
-        answer = answer.replace("## Review limit reached", "## Review pending")
-    elif mutation == "missing-end":
-        answer = answer.replace(
-            "<!-- end of auto-generated comment: rate limited by coderabbit.ai -->\n", ""
-        )
-    elif mutation == "missing-link":
-        answer = answer.replace("[Check out review usage here]", "[Review usage]")
-    elif mutation == "duplicate-status":
-        answer = answer.replace(
-            "> **Next included review available in 59 minutes.**",
-            "> **Next included review available in 59 minutes.**\n"
-            "> **Next included review available in 5 minutes.**",
-        )
-    elif mutation == "zero-minutes":
-        answer = answer.replace("available in 59 minutes", "available in 0 minutes")
-    else:
-        answer = answer.replace(
-            "> [!WARNING]",
-            "> [!WARNING]\n> **Next included review available in 5 minutes.**",
-        )
-    assert review.quota_reply(answer, NOW)[0] == "unknown"
+def test_coderabbit_rate_limit_phrases_select_documented_fallback(phrase_comment, retry_minutes):
+    """Either observed rate-limit phrase selects the documented fallback regardless of layout."""
+    assert review.quota_reply(phrase_comment, NOW)[0] == "limited"
     client = GitHubEvidence()
     client.run(explicit=True)
     client.reply(AVAILABLE)
     client.run()
-    client.reply(answer)
+    client.reply(phrase_comment)
     client.run()
-    assert client.state()["phase"] == "blocked"
-    assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
+    assert client.provider_commands() == [
+        "@coderabbitai rate limit",
+        "@coderabbitai review",
+        "@greptileai review this draft",
+    ]
+    assert client.state()["phase"] == "greptile"
+    expected = (NOW + timedelta(minutes=retry_minutes)).isoformat() if retry_minutes else None
+    assert client.state()["resume"] == expected
 
 
 def test_stale_availability_does_not_authorize_another_provider():

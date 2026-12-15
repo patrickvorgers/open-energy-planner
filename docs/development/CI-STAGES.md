@@ -323,11 +323,12 @@ base and progress in an **OEP review** PR comment. It applies this order:
    disposes of a finding or clears an objection.
 
 Only observed provider output formats are parsed. A rate-limited review
-publication is recognized only as the authenticated CodeRabbit
-`Review limit reached` comment with its exact warning envelope, usage link and
-`Next included review available in` status line. Missing, duplicated or
-malformed parts of that envelope never authorize a fallback. A CodeRabbit quota
-reply can open with one plain-text acknowledgement that it will check the account.
+publication is recognized when a fresh authenticated CodeRabbit comment contains
+`Review limit reached` or `You've used all free OSS reviews for now`. The
+surrounding layout is not required. When the comment supplies an interval with
+`Next included review available in`, `available in` or `Please wait`, that
+interval determines the retry time. A CodeRabbit quota reply can open with one
+plain-text acknowledgement that it will check the account.
 Its wording can vary, including `check your current CodeRabbit review rate limit`.
 The optional learning section may contain a no-learning notice or a closed
 **Learnings added** panel. Only a final unquoted status sentence determines
