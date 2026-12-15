@@ -122,14 +122,9 @@ async def _restore_solar_evidence(runtime, lock):
 SOLAR_RUNTIME = web.AppKey("solar_runtime", SolarRuntime)
 
 
-async def _start_solar_update(runtime, live, lock, activity_context):
-    """Capture one due Solar job under the lock, or None when first-plan priority defers it."""
-    async with lock:
-        current = datetime.now(UTC)
-        if live and live.prioritizing_first_plan and _forecast_flags(runtime, current)[0]:
-            return None
-        job = runtime.job(current)
-        return job, activity_context(job[1]) if job else None
+def _solar_update_deferred(runtime, live, current):
+    """Return True when first-plan priority defers the due Solar update."""
+    return bool(live and live.prioritizing_first_plan and _forecast_flags(runtime, current)[0])
 
 
 @dataclass(frozen=True)
@@ -416,10 +411,12 @@ def register(dependencies):
             activity = None
             try:
                 await _restore_solar_evidence(runtime, lock)
-                started = await _start_solar_update(runtime, live, lock, activity_context)
-                if started is None:
-                    return
-                job, context = started
+                async with lock:
+                    current = datetime.now(UTC)
+                    if _solar_update_deferred(runtime, live, current):
+                        return
+                    job = runtime.job(current)
+                    context = activity_context(job[1]) if job else None
                 if job:
                     activity = (
                         await events.start(
