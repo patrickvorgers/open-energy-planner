@@ -718,8 +718,10 @@ def test_ensure_unchanged_reads_shared_forecast_blocks_once_per_page(archive):
         EDGE: forecast(4, 24),
         CHANGED: forecast(8, 24),
     }
-    for name, value in expected.items():
-        documents.write(name, value)
+    first, second, third = expected.items()
+    documents.write(*first)
+    documents.write(*second)
+    documents.write(*third)
 
     statements = []
 
@@ -1072,18 +1074,17 @@ def test_weather_learning_resumes_from_original_forward_evidence(archive):
 
     engine, _root = archive
     documents = SqlDocuments(engine, "demand")
-    for day in (42, 43):
-        forecast_day(documents, day)
+    forecast_day(documents, 42)
+    forecast_day(documents, 43)
     original = list(documents.iter_prefix("consumer-weather-window-"))
     reopened = SqlDocuments(engine, "demand")
     assert list(reopened.iter_prefix("consumer-weather-window-")) == original
-    for day in (44, 45):
-        model, _, evidence = forecast_day(reopened, day)
+    forecast_day(reopened, 44)
+    model, _, evidence = forecast_day(reopened, 45)
     assert model.model_id == "xgboost-weather-v1"
     assert evidence["completed_windows"] == 3
-    assert all(
-        window in list(reopened.iter_prefix("consumer-weather-window-")) for window in original
-    )
+    remaining = list(reopened.iter_prefix("consumer-weather-window-"))
+    assert all(window in remaining for window in original)
 
 
 def test_appliance_work_profiles_attempts_and_rollback_share_active_backend(archive, monkeypatch):
@@ -1535,7 +1536,8 @@ def test_calculation_retention_rolls_back_details_and_index_together(archive, mo
     with pytest.raises(OSError):
         history.prune(datetime(2026, 11, 4, 23, tzinfo=UTC))
     assert documents.read("calculations-2026-11-04.json") == original
-    assert all(documents.exists("calculation-" + row["id"] + ".json") for row in original)
+    names = tuple("calculation-" + row["id"] + ".json" for row in original)
+    assert set(documents.read_many(names)) == set(names)
 
 
 def test_solar_nonlinear_weights_and_training_reports_survive_backend_restart(archive):

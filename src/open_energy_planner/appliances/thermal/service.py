@@ -250,13 +250,22 @@ class ThermalService:
         stores = configuration["stores"]
         if not isinstance(stores, list):
             raise TypeError("Expected thermal stores")
+        ThermalService._validate_store_rows(stores)
+        ThermalService._validate_device_uniqueness(stores, configuration.get("applications", []))
+
+    @staticmethod
+    def _validate_store_rows(stores):
+        """Validate boiler settings and bindings and require unique store identifiers."""
         for row in stores:
             validate_boiler_settings(row)
             validate_boiler_bindings(row)
         for field in ("id", "energy_entity", "temperature_entity", "power_entity"):
             if len({row[field] for row in stores}) != len(stores):
                 raise ValueError("Thermal devices and measurement bindings must be unique")
-        applications = configuration.get("applications", [])
+
+    @staticmethod
+    def _validate_device_uniqueness(stores, applications):
+        """Require disjoint device IDs and unique enabled temperature bindings."""
         if {row["id"] for row in stores} & {row["id"] for row in applications}:
             raise ValueError("Thermal devices and measurement bindings must be unique")
         thermometers = [row["temperature_entity"] for row in stores if row["enabled"]]
@@ -490,14 +499,19 @@ class ThermalService:
                 candidates.append(candidate)
         return tuple(candidates), outdoor
 
-    def _room_candidate(self, application, exclusive_meters, demand, now):
-        """Require exclusive scheduled heating and fresh climate evidence before learning a room."""
+    @staticmethod
+    def _exclusive_heating_source(application, exclusive_meters):
+        """Require one scheduled space-heating source on an exclusive energy meter."""
         if application["kind"] != ApplicationKind.SPACE_HEATING or len(application["sources"]) != 1:
             return None
         source = application["sources"][0]
         meter = source["energy_entity"]
         if not source["allow_scheduling"] or meter not in exclusive_meters:
             return None
+        return source, meter
+
+    def _room_reading(self, application, now):
+        """Require fresh climate evidence compatible with an enabled room buffer."""
         reading = self.fresh_climate(application["id"], now)
         if not reading or not reading.get("heat_mode"):
             return None
@@ -507,6 +521,17 @@ class ThermalService:
             and buffer["enabled"]
             and not (0 <= reading.get("buffer_temperature_c", -1) <= buffer["maximum_c"])
         ):
+            return None
+        return reading
+
+    def _room_candidate(self, application, exclusive_meters, demand, now):
+        """Require exclusive scheduled heating and fresh climate evidence before learning a room."""
+        selected = self._exclusive_heating_source(application, exclusive_meters)
+        if selected is None:
+            return None
+        source, meter = selected
+        reading = self._room_reading(application, now)
+        if reading is None:
             return None
         model = self._room_model(application, source, demand, now)
         return (application, reading, model, meter) if model else None
@@ -518,10 +543,10 @@ class ThermalService:
         buffer = application.get("buffer")
         freeze = bool(buffer and buffer["enabled"])
         power = source.get("full_load_power_w")
-        if freeze and self.documents.exists(key):
-            cached = self._read_buffer_calibration(key, room_identity, now)
-            # A corrected input rating changes the dispatch limit for the same heat source.
-            return replace(cached, heater_w=power) if cached and power else None
+        if freeze:
+            cached, present = self._frozen_room_model(key, room_identity, now, power)
+            if present:
+                return cached
         model = fit_room(
             self.room_history.get(room_identity, {}),
             demand.temperatures,
@@ -530,16 +555,28 @@ class ThermalService:
             full_load_power_w=power,
         )
         if model and (freeze or self._unusable_buffer_archive(key, room_identity, now)):
-            with self.documents.transaction():
-                self.documents.write(
-                    key,
-                    {
-                        "binding": room_identity,
-                        "calibrated_at": now.isoformat(),
-                        "direct_heating_model": asdict(model),
-                    },
-                )
+            self._store_room_model(key, room_identity, now, model)
         return model
+
+    def _frozen_room_model(self, key, room_identity, now, power):
+        """Return the cached frozen calibration and whether an archive entry exists."""
+        if not self.documents.exists(key):
+            return None, False
+        cached = self._read_buffer_calibration(key, room_identity, now)
+        # A corrected input rating changes the dispatch limit for the same heat source.
+        return (replace(cached, heater_w=power) if cached and power else None), True
+
+    def _store_room_model(self, key, room_identity, now, model):
+        """Persist a validated direct-heating calibration in its own archive transaction."""
+        with self.documents.transaction():
+            self.documents.write(
+                key,
+                {
+                    "binding": room_identity,
+                    "calibrated_at": now.isoformat(),
+                    "direct_heating_model": asdict(model),
+                },
+            )
 
     def _unusable_buffer_archive(self, key, room_identity, now):
         """Repair an existing invalid archive after a qualified direct-heating fit."""
