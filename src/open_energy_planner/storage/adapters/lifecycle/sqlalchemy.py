@@ -173,6 +173,25 @@ def _recorded_archive_binding(recorded):
     return previous_binding
 
 
+def _record_query(ref, fields):
+    """Build the selected archive record query, restricting parts to requested fields."""
+    requested = PARTS.c.owner == RECORDS.c.id
+    if fields is not None:
+        requested &= PARTS.c.field.in_(fields)
+    return (
+        select(
+            PARTS,
+            RECORDS.c.digest.label("record_digest"),
+            VALUES.c.payload,
+            VALUES.c.digest.label("value_digest"),
+        )
+        .select_from(
+            RECORDS.outerjoin(PARTS, requested).outerjoin(VALUES, VALUES.c.id == PARTS.c.value_ref)
+        )
+        .where(RECORDS.c.id == ref)
+    )
+
+
 class SqlPlanRepository:
     """Own app state and immutable plans, committing references before publication.
 
@@ -520,23 +539,9 @@ class SqlPlanRepository:
             raise ValueError("Archive record nesting invalid")
         if ref in cache:
             return deepcopy(cache[ref])
-        requested = PARTS.c.owner == RECORDS.c.id
-        if fields is not None:
-            requested &= PARTS.c.field.in_(fields)
-        query = (
-            select(
-                PARTS,
-                RECORDS.c.digest.label("record_digest"),
-                VALUES.c.payload,
-                VALUES.c.digest.label("value_digest"),
-            )
-            .select_from(
-                RECORDS.outerjoin(PARTS, requested).outerjoin(
-                    VALUES, VALUES.c.id == PARTS.c.value_ref
-                )
-            )
-            .where(RECORDS.c.id == ref)
-        )
+        rows = connection.execute(_record_query(ref, fields)).mappings().all()
+        if not rows:
+            raise ValueError("Archive record missing")
 
         def read_part(row):
             """Verify a leaf or decode its nested record under this read's projection."""
@@ -550,9 +555,6 @@ class SqlPlanRepository:
                 )
             return cls._read_input_block(row["payload"], row["value_digest"])
 
-        rows = connection.execute(query).mappings().all()
-        if not rows:
-            raise ValueError("Archive record missing")
         value = {row["field"]: read_part(row) for row in rows if row["field"] is not None}
         if fields is None and snapshot_fields is None and digest(value) != rows[0]["record_digest"]:
             raise ValueError("Archive record hash mismatch")

@@ -267,9 +267,8 @@ def _ev_target(identity, value):
     )
 
 
-def _thermal_target(identity, value):
-    """Validate a bounded whole-watt heating target."""
-    power = value["power_w"]
+def _require_thermal_power(power):
+    """Require a finite nonnegative whole-watt heater target inside bounds."""
     if (
         type(power) not in (int, float)
         or not isfinite(power)
@@ -277,6 +276,10 @@ def _thermal_target(identity, value):
         or not float(power).is_integer()
     ):
         raise ValueError("Thermal target requires bounded whole nonnegative watts")
+
+
+def _thermal_buffer_target(value):
+    """Validate the optional buffer mode and its matching delivery power."""
     mode = value.get("buffer_mode")
     if "buffer_mode" in value and mode not in ("charge_buffer", "use_buffer", "direct_heating"):
         raise ValueError("Invalid thermal buffer mode")
@@ -286,6 +289,14 @@ def _thermal_target(identity, value):
             raise ValueError("Invalid thermal buffer delivery")
     elif "buffer_delivery_w" in value:
         raise ValueError("Thermal buffer delivery requires use mode")
+    return mode, delivery
+
+
+def _thermal_target(identity, value):
+    """Validate a bounded whole-watt heating target."""
+    power = value["power_w"]
+    _require_thermal_power(power)
+    mode, delivery = _thermal_buffer_target(value)
     return DeviceCommand(
         identity, "thermal", power_w=power, buffer_mode=mode, buffer_delivery_w=delivery
     )
@@ -471,11 +482,8 @@ def _thermal_execution_rows(context):
     return rows
 
 
-def _validate_thermal_command(start, command, row):
-    """Check the heater's fixed power and room dispatch boundary for one interval."""
-    if command.power_w not in (0, row["heater_w"]):
-        raise ValueError("Thermal command differs from fixed heater power")
-    buffer_mode = getattr(command, "buffer_mode", None)
+def _validate_thermal_buffer(command, row, buffer_mode):
+    """Check buffer context, mode-specific power and coil delivery limits."""
     if ("buffer" in row) != (buffer_mode is not None):
         raise ValueError("Thermal buffer command requires matching execution context")
     required_power = {"charge_buffer": row["heater_w"], "use_buffer": 0}.get(buffer_mode)
@@ -483,12 +491,24 @@ def _validate_thermal_command(start, command, row):
         raise ValueError("Thermal buffer mode and electrical power disagree")
     if buffer_mode == "use_buffer" and command.buffer_delivery_w > row["buffer"]["delivery_w"]:
         raise ValueError("Thermal buffer delivery exceeds the coil rating")
-    if (
-        (command.power_w or buffer_mode == "use_buffer")
-        and row.get("kind") == "space_heating"
-        and start < timestamp(row["ready_at"])
-    ):
+
+
+def _validate_thermal_dispatch(start, command, row, buffer_mode):
+    """Require space heating commands to respect the room dispatch boundary."""
+    active = command.power_w or buffer_mode == "use_buffer"
+    if not active or row.get("kind") != "space_heating":
+        return
+    if start < timestamp(row["ready_at"]):
         raise ValueError("Space heating command precedes its dispatch boundary")
+
+
+def _validate_thermal_command(start, command, row):
+    """Check the heater's fixed power and room dispatch boundary for one interval."""
+    if command.power_w not in (0, row["heater_w"]):
+        raise ValueError("Thermal command differs from fixed heater power")
+    buffer_mode = getattr(command, "buffer_mode", None)
+    _validate_thermal_buffer(command, row, buffer_mode)
+    _validate_thermal_dispatch(start, command, row, buffer_mode)
 
 
 def validate_boiler_context(row, by_id, seen):

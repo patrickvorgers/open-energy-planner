@@ -26,21 +26,33 @@ def normalize_stages(values, rating_w, minimum_efficiency, *, require_full_ratin
     """Validate monotone AC samples within the inverter rating."""
     if not isinstance(values, (tuple, list)) or len(values) > MAX_EFFICIENCY_STAGES:
         raise ValueError("Invalid inverter efficiency stages")
-    previous = 0
-    stages = []
-    for value in values:
-        stage = InverterStage(**value) if isinstance(value, dict) else value
-        if not isinstance(stage, InverterStage):
-            raise TypeError("Invalid inverter efficiency stage")
-        require_number(stage.power_w, 0, rating_w)
-        require_number(stage.efficiency, minimum_efficiency, 1)
-        if stage.power_w <= previous:
-            raise ValueError("Inverter stage power must increase")
-        stages.append(InverterStage(float(stage.power_w), float(stage.efficiency)))
-        previous = stage.power_w
-    if require_full_rating and stages and previous != rating_w:
+    stages = _normalized_stage_list(values, rating_w, minimum_efficiency)
+    if require_full_rating and stages and stages[-1].power_w != rating_w:
         raise ValueError("The final inverter stage must match the AC rating")
+    return stages
+
+
+def _normalized_stage_list(values, rating_w, minimum_efficiency):
+    """Return validated stages after requiring strictly increasing AC power."""
+    stages = []
+    previous = 0
+    for value in values:
+        stage = _normalized_stage(value, previous, rating_w, minimum_efficiency)
+        stages.append(stage)
+        previous = stage.power_w
     return tuple(stages)
+
+
+def _normalized_stage(value, previous, rating_w, minimum_efficiency):
+    """Validate one stage sample and return its floating point copy."""
+    stage = InverterStage(**value) if isinstance(value, dict) else value
+    if not isinstance(stage, InverterStage):
+        raise TypeError("Invalid inverter efficiency stage")
+    require_number(stage.power_w, 0, rating_w)
+    require_number(stage.efficiency, minimum_efficiency, 1)
+    if stage.power_w <= previous:
+        raise ValueError("Inverter stage power must increase")
+    return InverterStage(float(stage.power_w), float(stage.efficiency))
 
 
 def power_points(stages, charging):

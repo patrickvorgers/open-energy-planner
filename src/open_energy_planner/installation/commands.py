@@ -44,16 +44,18 @@ def _battery_groups(problem, flows, units, hold_ends):
     return groups
 
 
+def _can_follow_grid(unit, stored_kwh):
+    """Allow only unrestricted devices with enough stored energy to follow the grid."""
+    restricted = unit.charge_soc_limits or unit.discharge_soc_limits
+    return unit.can_follow_grid and not restricted and stored_kwh >= unit.battery.minimum_kwh
+
+
 def _grid_followers(units, stored, grid_exchange_w):
     """Only unrestricted devices with enough stored energy can follow the grid."""
     if grid_exchange_w > ZERO_GRID_MAX_EXCHANGE_W + WHOLE_WATT_TOLERANCE:
         return set()
     return {
-        identity
-        for identity, unit in units.items()
-        if unit.can_follow_grid
-        and not (unit.charge_soc_limits or unit.discharge_soc_limits)
-        and stored[identity] >= unit.battery.minimum_kwh
+        identity for identity, unit in units.items() if _can_follow_grid(unit, stored[identity])
     }
 
 
@@ -110,6 +112,13 @@ def _ev_command_power(work, power_w):
 
 def _add_non_battery_commands(problem, flow, commands, duration_hours):
     """Add PV, EV and thermal controls, preserving source identity and collision checks."""
+    _add_solar_commands(problem, flow, commands)
+    _add_ev_commands(problem, flow, commands)
+    _add_thermal_commands(problem, flow, commands, duration_hours)
+
+
+def _add_solar_commands(problem, flow, commands):
+    """Publish curtailment commands for controllable PV sources with collision checks."""
     for source in problem.pv_sources:
         if not source.can_curtail:
             continue
@@ -117,6 +126,10 @@ def _add_non_battery_commands(problem, flow, commands, duration_hours):
         if source.source_id in commands:
             raise ValueError("PV and battery command identities collide")
         commands[source.source_id] = {"kind": "solar", "enabled": solar_flow.enabled}
+
+
+def _add_ev_commands(problem, flow, commands):
+    """Publish serialized EV charging power for every selected point."""
     for work, vehicle_flow in zip(problem.ev_work, flow.ev, strict=True):
         commands[work.point_id] = {
             "kind": "ev",
@@ -124,6 +137,10 @@ def _add_non_battery_commands(problem, flow, commands, duration_hours):
             "vehicle_id": work.vehicle_id,
             "session_id": work.session_id,
         }
+
+
+def _add_thermal_commands(problem, flow, commands, duration_hours):
+    """Publish thermal power and optional buffer delivery for every selected appliance."""
     for work, heating in zip(problem.thermal_work, flow.thermal, strict=True):
         if work.device_id in commands:
             raise ValueError("Thermal command identity collides with another device")

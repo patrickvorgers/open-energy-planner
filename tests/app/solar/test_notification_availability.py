@@ -21,10 +21,10 @@ def test_unrelated_application_lock_does_not_make_solar_notifications_unavailabl
     original_register = app_module.register_solar
     registered = {}
 
-    def register(app, runtime, live, lock, *arguments):
+    def register(dependencies):
         """Capture the real composition's state and lock without substituting its notification provider."""
-        registered.update(runtime=runtime, lock=lock)
-        return original_register(app, runtime, live, lock, *arguments)
+        registered.update(runtime=dependencies.runtime, lock=dependencies.lock)
+        return original_register(dependencies)
 
     monkeypatch.setattr(app_module, "register_solar", register)
 

@@ -396,7 +396,7 @@ def test_fresh_household_basis_prepares_all_three_loads_before_publication(
     service, budget, ev_lead, thermal_lead
 ):
     """Prepare EV and heat after the round budget plus their own handover, preserving load ownership."""
-    from open_energy_planner.app import _prepare_live_appliances
+    from open_energy_planner.app import _LiveAppliancePreparation, _prepare_live_appliances
     from open_energy_planner.installation.commands import _validate_controlled_components
     from tests.app.ev.support.devices import POINT, SESSION
     from tests.app.thermal.test_thermal_api import STORE
@@ -415,7 +415,16 @@ def test_fresh_household_basis_prepares_all_three_loads_before_publication(
     )
 
     snapshot = replace(snapshot, solver_budget_s=budget)
-    prepared = _prepare_live_appliances(snapshot, NOW, thermal, ev, None, (vehicles, None))
+    prepared = _prepare_live_appliances(
+        _LiveAppliancePreparation(
+            snapshot=snapshot,
+            now=NOW,
+            thermal=thermal,
+            ev=ev,
+            demand=None,
+            context=(vehicles, None),
+        )
+    )
 
     assert service.issue is ev.issue is thermal.issue is None
     [appliance] = prepared.problem.appliances

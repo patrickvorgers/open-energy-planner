@@ -1,7 +1,7 @@
 """Versioned solar orchestration. Background workers own model calculation and immutable writes."""
 
 import logging
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version as distribution_version
 from threading import Lock
@@ -41,7 +41,12 @@ from .fit_worker import SolarCandidateLearning
 from .forecast_build import ForecastAdapters, ForecastInputs, SolarForecastBuilder
 from .ha_forecasts import HA_REFRESH_MAX_AGE
 from .source_selection import MIN_ACCURACY_DAYS, SOURCE_POLICY, ha_energies
-from .storage.history import HistoryContinuityError, SolarHistoryImport, remember_hour_signatures
+from .storage.history import (
+    HistoryContinuityError,
+    HourSignatureCapture,
+    SolarHistoryImport,
+    remember_hour_signatures,
+)
 from .training import RETRYABLE_TRAINING, DailySolarTraining
 from .wire import configuration_document, document, forecast_document
 
@@ -54,6 +59,16 @@ MIN_HISTORY_MODEL_UPDATE_SECONDS = 60
 FEEDBACK_RESTORE_RETRY_SECONDS = 300
 SOLAR_COMPARISON_HISTORY_DAYS = 63
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class CommittedHistory:
+    """Accepted history response and evidence changes committed with it."""
+
+    accepted: object
+    destructive: bool
+    revisions: dict
+    extended: bool
 
 
 def _run_learning_fit(request):
@@ -631,7 +646,7 @@ class SolarRuntime:
                 error = "history_continuity_unavailable"
             else:
                 if result is not None:
-                    self._install_history_response(entity, *result)
+                    self._install_history_response(entity, result)
         if error:
             self._record_history_failure(entity, error, now)
         self.ranges[entity] = pending["start"], pending["end"]
@@ -641,35 +656,55 @@ class SolarRuntime:
         entity = pending["entity_id"]
         with self.history_import.transaction():
             accepted = self.history_import.receive(pending, report, now)
-            if (
-                self.history_import.binding_documents is not None
-                and self._history_request(entity, now) is not None
-            ):
+            if self._history_response_superseded(entity, now):
                 return None
-            previous = self.histories.get(entity)
-            fresh = {hour.start: hour.total_kwh for hour in accepted.hours} if accepted else {}
             cutoff = (
                 datetime.fromisoformat(pending["window_start"])
                 if "window_start" in pending
                 else None
             )
-            destructive = previous and any(
-                fresh.get(hour.start) != hour.total_kwh
-                for hour in previous.hours
-                if cutoff is None or hour.start >= cutoff
+            destructive = self._has_revised_history(self.histories.get(entity), accepted, cutoff)
+            destructive = (
+                self._remember_meter_evidence(pending, accepted, cutoff, now) or destructive
             )
-            signatures_changed = self._remember_meter_evidence(pending, accepted, cutoff, now)
-            destructive = signatures_changed or destructive
             if destructive:
                 self.training.invalidate((entity,))
-            revisions = self.training.revisions(
-                source.entity_id for source in self.configuration.sources
-            )
+            revisions = self._history_revisions()
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        extended = cutoff is not None and cutoff < self._comparison_history_start(day) - timedelta(
+        return CommittedHistory(
+            accepted,
+            destructive,
+            revisions,
+            self._history_extends_comparison(cutoff, day),
+        )
+
+    def _history_response_superseded(self, entity, now):
+        """Detect a configuration or request change that cancels install of a report."""
+        return (
+            self.history_import.binding_documents is not None
+            and self._history_request(entity, now) is not None
+        )
+
+    def _has_revised_history(self, previous, accepted, cutoff):
+        """Check whether accepted hours revise any retained measurement after the cutoff."""
+        if not previous:
+            return False
+        fresh = {hour.start: hour.total_kwh for hour in accepted.hours} if accepted else {}
+        return any(
+            fresh.get(hour.start) != hour.total_kwh
+            for hour in previous.hours
+            if cutoff is None or hour.start >= cutoff
+        )
+
+    def _history_revisions(self):
+        """Capture current evidence generations for every configured Recorder source."""
+        return self.training.revisions(source.entity_id for source in self.configuration.sources)
+
+    def _history_extends_comparison(self, cutoff, day):
+        """Check whether a refreshed window reaches before the retained comparison period."""
+        return cutoff is not None and cutoff < self._comparison_history_start(day) - timedelta(
             hours=1
         )
-        return accepted, destructive, revisions, extended
 
     def _remember_meter_evidence(self, pending, history, cutoff, now):
         """Check older completed measurements after their raw training rows have been released."""
@@ -682,23 +717,25 @@ class SolarRuntime:
             else now
         )
         return remember_hour_signatures(
-            self.store.documents,
-            entity,
-            self.history_import.learning_starts.get(entity),
-            history,
-            cutoff,
-            end,
+            HourSignatureCapture(
+                self.store.documents,
+                entity,
+                self.history_import.learning_starts.get(entity),
+                history,
+                cutoff,
+                end,
+            )
         )
 
-    def _install_history_response(self, entity, accepted, destructive, revisions, extended):
+    def _install_history_response(self, entity, committed):
         """Install the committed history and clear only this Recorder source's retry state."""
-        self.evidence_revisions = revisions
-        if destructive:
+        self.evidence_revisions = committed.revisions
+        if committed.destructive:
             self._withdraw_evidence_forecast()
         self.extended_history.discard(entity)
-        if accepted:
-            self.histories[entity] = accepted
-            if extended:
+        if committed.accepted:
+            self.histories[entity] = committed.accepted
+            if committed.extended:
                 self.extended_history.add(entity)
         else:
             self.histories.pop(entity, None)

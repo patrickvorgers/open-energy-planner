@@ -1,15 +1,29 @@
 name: Checks
+run-name: >-
+  ${{ inputs.release_tag != '' && 'Release Checks'
+      || github.event.pull_request.title || github.event.head_commit.message
+      || format('Checks on {0}', github.ref_name) }}
 on:
   push:
     branches: [main]
   pull_request:
     types: [ready_for_review, converted_to_draft, labeled]
   workflow_dispatch:
-  workflow_call:
     inputs:
       release_tag:
-        description: 'Existing tag of the draft release selected by the Release workflow.'
-        required: true
+        description: 'Existing draft release tag to publish. Leave blank for validation only.'
+        required: false
+        default: ''
+        type: string
+      release_revision:
+        description: 'Exact Git commit from the Release request. Leave blank for validation only.'
+        required: false
+        default: ''
+        type: string
+      release_request_id:
+        description: 'GitHub run ID from the Release request. Leave blank for validation only.'
+        required: false
+        default: ''
         type: string
 
 permissions:
@@ -19,7 +33,7 @@ concurrency:
   # Validation-only runs on a tag must not cancel an active release.
   # Other label edits must not cancel a deliberately requested candidate run.
   group: >-
-    ${{ inputs.release_tag != '' && format('oep-release-checks-{0}', github.ref)
+    ${{ inputs.release_tag != '' && format('oep-release-checks-{0}', github.run_id)
         || github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci: run'
         && format('ignored-label-{0}', github.run_id)
         || format('pr-ci-{0}', github.event.pull_request.number || github.ref) }}
@@ -47,6 +61,9 @@ jobs:
     if: needs.candidate.outputs.reuse != 'true' && needs.candidate.outputs.parked != 'true'
     name: Prepare selected test images and inventories
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 90
     defaults:
       run:
@@ -73,12 +90,50 @@ jobs:
           python-version: '3.14'
       - name: Validate the requested draft release source
         if: inputs.release_tag != ''
-        env:
-          OEP_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          python -c 'import os; from script.release.package_release import version_from_tag; version_from_tag(os.environ["OEP_RELEASE_TAG"])'
-          test "$GITHUB_REF" = "refs/tags/$OEP_RELEASE_TAG"
-          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "refs/tags/$OEP_RELEASE_TAG^{commit}")"
+          if ! tag="$(jq -er '.inputs.release_tag | strings | select(test("\\A[^\\r\\n]+\\z"))' "$GITHUB_EVENT_PATH" 2>/dev/null)" ||
+            [[ "$GITHUB_REF" != "refs/tags/$tag" ]] ||
+            ! OEP_RELEASE_TAG="$tag" python -c 'import os; from script.release.package_release import version_from_tag; version_from_tag(os.environ["OEP_RELEASE_TAG"])' 2>/dev/null; then
+            echo 'Select the same valid release tag as the requested release.' >&2
+            exit 1
+          fi
+          if ! revision="$(jq -er '.inputs.release_revision | strings | select(length == 40)' "$GITHUB_EVENT_PATH" 2>/dev/null)" ||
+            [[ ! "$revision" =~ ^[0-9a-f]{40}$ || "$GITHUB_SHA" != "$revision" ]] ||
+            ! checked_out="$(git rev-parse HEAD 2>/dev/null)" ||
+            ! tagged="$(git rev-parse --verify "refs/tags/$tag^{commit}" 2>/dev/null)" ||
+            [[ "$checked_out" != "$revision" || "$tagged" != "$revision" ]]; then
+            echo 'Release source differs from the requested commit. Check the tag and release request.' >&2
+            exit 1
+          fi
+      - name: Verify the originating Release request
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! request_id="$(jq -er '.inputs.release_request_id | strings | select(test("\\A[1-9][0-9]*\\z"))' "$GITHUB_EVENT_PATH" 2>/dev/null)" ||
+            [[ ! "$request_id" =~ ^[1-9][0-9]*$ ]] ||
+            ! request="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$request_id/attempts/1" 2>/dev/null)" ||
+            ! jq -e --arg run "$request_id" --arg repo "$GITHUB_REPOSITORY_ID" \
+              --arg tag "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" '
+                (.id | tostring) == $run and
+                (.repository.id | tostring) == $repo and
+                (.head_repository.id | tostring) == $repo and
+                .path == ".github/workflows/release.yaml" and
+                .event == "workflow_dispatch" and .run_attempt == 1 and
+                .head_branch == $tag and .head_sha == $commit
+              ' >/dev/null 2>&1 <<<"$request"; then
+            echo 'Unable to verify the original Release request for this tag and commit.' >&2
+            exit 1
+          fi
+      - name: Exercise release workflow dispatch and source guards
+        run: |
+          for tool in bash git jq; do
+            if ! command -v "$tool" >/dev/null; then
+              printf 'Required release test executable is unavailable: %s\n' "$tool" >&2
+              exit 1
+            fi
+          done
+          python -m unittest discover -s script/ci/host_tests -v
       - name: Capture the checked-out source tree
         id: source
         run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
