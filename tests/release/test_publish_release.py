@@ -406,10 +406,17 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     assert '"$GITHUB_SHA" != "$OEP_RELEASE_REVISION"' in workflow
     assert "return_run_details: true" in launcher
     assert "'.workflow_run_id'" in launcher
-    assert 'gh run watch "$run_id"' in launcher
+    dispatch_job, watch_job = launcher.split("\n  watch:\n", 1)
+    assert '[[ "$GITHUB_RUN_ATTEMPT" != 1 ]]' in dispatch_job
+    assert "run_id: ${{ steps.start.outputs.run_id }}" in dispatch_job
+    assert "needs: dispatch" in watch_job
+    assert "OEP_RELEASE_RUN_ID: ${{ needs.dispatch.outputs.run_id }}" in watch_job
+    assert 'gh run watch "$OEP_RELEASE_RUN_ID"' in watch_job
+    assert "/dispatches" not in watch_job
+    assert "GITHUB_SERVER_URL" not in launcher
     assert "--exit-status" in launcher
     assert "uses: ./.github/workflows/checks.yaml" not in launcher
-    assert "format('Release {0}', inputs.release_tag)" in workflow
+    assert "format('Release {0}', github.ref_name)" in workflow
     assert "\n  workflow_call:" not in triggers
     assert "\n  release:" not in triggers
     assert "release_tag:" in dispatch and "required: false" in dispatch
@@ -422,6 +429,8 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
         in publication
     )
     assert "OEP_RELEASE_TAG: ${{ inputs.release_tag }}" in publication
-    assert 'test "$GITHUB_REF" = "refs/tags/$OEP_RELEASE_TAG"' in workflow
-    assert 'test "$(git rev-parse HEAD)" = "$OEP_RELEASE_REVISION"' in workflow
-    assert 'refs/tags/$OEP_RELEASE_TAG^{commit}")" = "$OEP_RELEASE_REVISION"' in workflow
+    assert '"$GITHUB_REF" != "refs/tags/$OEP_RELEASE_TAG"' in workflow
+    assert 'checked_out="$(git rev-parse HEAD 2>/dev/null)"' in workflow
+    assert '"$checked_out" != "$OEP_RELEASE_REVISION"' in workflow
+    assert 'refs/tags/$OEP_RELEASE_TAG^{commit}" 2>/dev/null)' in workflow
+    assert '"$tagged" != "$OEP_RELEASE_REVISION"' in workflow
