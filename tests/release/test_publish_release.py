@@ -397,9 +397,13 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     # The producer and publisher use the same direct Checks run and counter.
     launcher = (workflows / "release.yaml").read_text(encoding="utf-8")
     assert "\n  workflow_dispatch:" in launcher
-    assert 'test "$GITHUB_REF_TYPE" = tag' in launcher
+    assert '[[ "$GITHUB_REF_TYPE" != tag ]]' in launcher
     assert "actions/workflows/checks.yaml/dispatches" in launcher
-    assert "inputs: {release_tag: $tag}" in launcher
+    assert '--arg revision "$GITHUB_SHA"' in launcher
+    assert "inputs: {release_tag: $tag, release_revision: $revision}" in launcher
+    assert "release_revision:" in dispatch
+    assert "OEP_RELEASE_REVISION: ${{ inputs.release_revision }}" in workflow
+    assert '"$GITHUB_SHA" != "$OEP_RELEASE_REVISION"' in workflow
     assert "return_run_details: true" in launcher
     assert "'.workflow_run_id'" in launcher
     assert 'gh run watch "$run_id"' in launcher
@@ -419,4 +423,5 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
     )
     assert "OEP_RELEASE_TAG: ${{ inputs.release_tag }}" in publication
     assert 'test "$GITHUB_REF" = "refs/tags/$OEP_RELEASE_TAG"' in workflow
-    assert "refs/tags/$OEP_RELEASE_TAG^{commit}" in workflow
+    assert 'test "$(git rev-parse HEAD)" = "$OEP_RELEASE_REVISION"' in workflow
+    assert 'refs/tags/$OEP_RELEASE_TAG^{commit}")" = "$OEP_RELEASE_REVISION"' in workflow
