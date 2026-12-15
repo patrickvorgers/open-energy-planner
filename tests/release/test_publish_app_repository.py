@@ -170,6 +170,7 @@ def test_real_packaged_context_is_the_only_installable_app(tmp_path, monkeypatch
     assert manifests == {"open-energy-planner/config.yaml"}
     app = json.loads(files["open-energy-planner/config.yaml"])
     assert app["name"] == "Open Energy Planner App"
+    assert app["panel_title"] == "Open Energy Planner"
     assert app["slug"] == "open_energy_planner"
     assert app["version"] == "1.2.3"
     assert app["homeassistant"] == "2026.11.0"
