@@ -10,7 +10,7 @@ import pytest
 
 
 def test_reads_each_installed_wheel_metadata_once(tmp_path, monkeypatch):
-    """Read metadata once and retain original licences, including nested wheel notices."""
+    """Read metadata once and retain original licences, including sibling and nested notices."""
     metadata_directory = tmp_path / "example_wheel-1.2.3.dist-info"
     notices_directory = metadata_directory / "licenses"
     notices_directory.mkdir(parents=True)
@@ -20,6 +20,7 @@ def test_reads_each_installed_wheel_metadata_once(tmp_path, monkeypatch):
     )
     (metadata_directory / "RECORD").write_text(
         "example_wheel-1.2.3.dist-info/licenses/LICENSE,,\n"
+        "example_wheel-1.2.3.dist-info/licenses/AUTHORS,,\n"
         "example_wheel-1.2.3.dist-info/licenses/vendor/PYUPGRADE_LICENSE,,\n",
         encoding="utf-8",
     )
@@ -27,6 +28,8 @@ def test_reads_each_installed_wheel_metadata_once(tmp_path, monkeypatch):
     vendor_directory.mkdir()
     vendor_licence = "Original bundled dependency licence.\n"
     (vendor_directory / "PYUPGRADE_LICENSE").write_text(vendor_licence, encoding="utf-8")
+    authors_text = "Original contributing authors.\n"
+    (notices_directory / "AUTHORS").write_text(authors_text, encoding="utf-8")
     licence_text = "Original installed licence.\n```text\nBundled notice.\n```\n"
     (notices_directory / "LICENSE").write_text(licence_text, encoding="utf-8")
     distribution = importlib.metadata.PathDistribution(metadata_directory)
@@ -49,6 +52,8 @@ def test_reads_each_installed_wheel_metadata_once(tmp_path, monkeypatch):
     text = output.read_text(encoding="utf-8")
     assert "## Example Wheel 1.2.3\n\nMetadata: MIT" in text
     assert f"````text\n{licence_text}\n````\n" in text
+    assert "### example_wheel-1.2.3.dist-info/licenses/AUTHORS" in text
+    assert f"```text\n{authors_text}\n```\n" in text
     assert "### example_wheel-1.2.3.dist-info/licenses/vendor/PYUPGRADE_LICENSE" in text
     assert f"```text\n{vendor_licence}\n```\n" in text
     assert metadata_reads == ["METADATA"]
