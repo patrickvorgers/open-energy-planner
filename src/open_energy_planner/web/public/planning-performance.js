@@ -38,7 +38,7 @@ function reportReadFailure(target, error, fallback = "Calculation history could 
  }
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
-let manualDetailId = null, availableCaptureId = null, refreshing = false, retryStatus = false;
+let manualDetailId = null, availableCaptureId = null, activeRefresh = null;
 const solverCapture = bindSolverCapture(base, {
  onChange(identity) {
   availableCaptureId = identity;
@@ -440,7 +440,7 @@ function inspectedCalculationMarker() {
 
 /** Mark only the calculation whose capture is still stored locally. */
 function hasCapture(row) {
- if (loading || refreshing) return false;
+ if (loading || activeRefresh) return false;
  return Boolean(availableCaptureId && row.capture_id === availableCaptureId);
 }
 
@@ -471,7 +471,7 @@ function solverCaptureMarker() {
 
 /** Keep the accessible legend and capture action aligned with the visible day. */
 function refreshCaptureMarker() {
- solverCapture.match(loading || refreshing ? [] : rows);
+ solverCapture.match(loading || activeRefresh ? [] : rows);
  find("solver-capture-legend").hidden = !plottedRows.some(hasCapture);
  chart?.draw();
 }
@@ -712,19 +712,23 @@ async function load() {
 
 /** Keep capture matching paused until the parallel capture and history reads have settled. */
 async function refreshView() {
- if (refreshing) {
-  retryStatus ||= solverCapture.statusReadFailed();
+ if (activeRefresh) {
+  if (!activeRefresh.retry && solverCapture.statusReadFailed()) {
+   const retry = activeRefresh.status.then(solverCapture.refresh, solverCapture.refresh);
+   activeRefresh.retry = Promise.allSettled([retry]);
+  }
   return;
  }
- refreshing = true;
+ const refresh = {status: null, retry: null};
+ activeRefresh = refresh;
  refreshCaptureMarker();
  try {
   const history = loading ? undefined : load();
-  await Promise.all([history, solverCapture.refresh()]);
-  if (retryStatus) await solverCapture.refresh();
+  refresh.status = solverCapture.refresh();
+  await Promise.allSettled([history, refresh.status]);
+  await refresh.retry;
  } finally {
-  retryStatus = false;
-  refreshing = false;
+  activeRefresh = null;
   refreshCaptureMarker();
  }
 }

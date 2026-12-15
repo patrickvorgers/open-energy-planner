@@ -232,19 +232,27 @@ def test_solver_capture_retry_while_joint_refresh_history_is_pending(app_page):
     view = panel.get_by_role("button", name="View calculation")
     expect(view).to_be_visible()
     history = page.request.get(url + "/v1/planning-performance").json()
-    pattern = f"**/v1/planning-performance?day={history['day']}"
+    saved = page.request.get(url + "/v1/solver-capture").json()
+    history_pattern = f"**/v1/planning-performance?day={history['day']}"
+    status_pattern = "**/v1/solver-capture"
     day_reads = []
-    page.route(pattern, lambda route: day_reads.append(route))
-    page.route("**/v1/solver-capture", lambda route: route.fulfill(status=503), times=1)
+    status_reads = []
+    page.route(history_pattern, lambda route: day_reads.append(route))
+    page.route(status_pattern, lambda route: route.fulfill(status=503), times=1)
     refresh = page.get_by_role("button", name="Refresh", exact=True)
-    with page.expect_request(pattern):
+    with page.expect_request(history_pattern):
         refresh.click()
     expect(page.locator("#solver-capture-feedback")).to_be_visible()
+    page.route(status_pattern, lambda route: status_reads.append(route), times=1)
+    with page.expect_request(status_pattern):
+        refresh.click()
     refresh.click()
-    expect(panel).to_be_hidden()
-    assert len(day_reads) == 1
-    with page.expect_response(lambda response: response.url.endswith("/v1/solver-capture")):
-        day_reads[0].fulfill(json=history)
+    assert len(day_reads) == len(status_reads) == 1
+    day_reads[0].fulfill(json=history)
+    expect(page.locator("#performance-status")).to_be_empty()
+    expect(view).to_be_hidden()
+    expect(page.get_by_text("Solver capture available", exact=True)).to_be_hidden()
+    status_reads[0].fulfill(json=saved)
     expect(view).to_be_visible()
 
 
