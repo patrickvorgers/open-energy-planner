@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Event
 
@@ -23,9 +24,28 @@ PUBLIC_VALIDATION_MESSAGES = (
 _LOGGER = logging.getLogger(__name__)
 
 
-def register(*args):
+@dataclass(frozen=True)
+class DemandApiRequest:
+    """Application components shared by demand configuration and history admission."""
+
+    app: object
+    demand: object
+    live: object
+    setup_catalogue: object
+    lock: object
+    persist_then_install: object
+    snapshot: object
+
+
+def register(request):
     """Register demand configuration and normalized history admission under the shared app lock."""
-    app, demand, live, setup_catalogue, lock, persist_then_install, snapshot = args
+    app = request.app
+    demand = request.demand
+    live = request.live
+    setup_catalogue = request.setup_catalogue
+    lock = request.lock
+    persist_then_install = request.persist_then_install
+    snapshot = request.snapshot
 
     def read_forecasts(now):
         """Read current demand and consumer forecasts without asking for history."""

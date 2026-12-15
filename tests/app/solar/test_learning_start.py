@@ -141,13 +141,15 @@ def test_training_and_final_validation_both_respect_the_learning_boundary(monkey
 
     monkeypatch.setattr(boosting, "_train", record)
     result = boosting.fit_boosted_model(
-        source,
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        conditions,
-        before,
+        boosting.BoostedModelRequest(
+            source,
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            conditions,
+            before,
+        )
     )
     assert history == original_history
     assert result.summary.training_days == 35
@@ -159,13 +161,15 @@ def test_training_and_final_validation_both_respect_the_learning_boundary(monkey
     assert result.model is not None
     late = replace(source, learning_start=(before - timedelta(days=2)).isoformat())
     result = boosting.fit_boosted_model(
-        late,
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        conditions,
-        before,
+        boosting.BoostedModelRequest(
+            late,
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            conditions,
+            before,
+        )
     )
     assert result.summary.training_hours == 0
     assert result.summary.validation_days == 2

@@ -8,7 +8,7 @@ from open_energy_planner.runtime.diagnostics.logging import failure_trace
 
 from .boosting import TrainingStatus
 from .calculation.model import ForecastSource, SolarForecast, version
-from .calculation.projection import limit_ac_production, live_forecast_grid
+from .calculation.projection import LearnedForecastRequest, limit_ac_production, live_forecast_grid
 from .fit_worker import LearningInputs
 from .ha_forecasts import HA_REFRESH_MAX_AGE
 from .model_policy import DEFAULT_GROUND_ALBEDO, DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE
@@ -197,12 +197,14 @@ class SolarForecastBuilder:
         }
         try:
             candidate = self.adapters.predict_learned(
-                inputs.configuration,
-                inputs.location,
-                inputs.weather,
-                inputs.now,
-                models,
-                grid=grid,
+                LearnedForecastRequest(
+                    inputs.configuration,
+                    inputs.location,
+                    inputs.weather,
+                    inputs.now,
+                    models,
+                    grid=grid,
+                )
             )
         except (ImportError, ValueError, RuntimeError, OSError) as error:
             self.learning_log.exception(

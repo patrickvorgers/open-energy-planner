@@ -1,5 +1,6 @@
 """Find priority seeds without restricting the primary planning model."""
 
+from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter
 
@@ -31,7 +32,9 @@ def reserve_checkpoint_seed(context, shortfall, deadline):
     if auxiliary is None:
         return None
     bound = auxiliary.getObjectiveValue()
-    solution = _candidate_without_holds(native, shortfall, hold_choices, bound, seed_deadline)
+    solution = _candidate_without_holds(
+        _HoldCandidateRequest(native, shortfall, hold_choices, bound, seed_deadline)
+    )
     if solution is None or not satisfies_locked_model(native, solution):
         return None
     value = sum(solution.col_value[int(deficit)] for deficit in shortfall)
@@ -99,9 +102,24 @@ def _relaxed_model(native, deadline):
     return model
 
 
-def _candidate_without_holds(*args):
+@dataclass(frozen=True)
+class _HoldCandidateRequest:
+    """Relaxed model and bounds used to seek a candidate without optional holds."""
+
+    native: object
+    shortfall: object
+    hold_choices: object
+    bound: float
+    deadline: float
+
+
+def _candidate_without_holds(request):
     """Try a feasible solution at the relaxed objective with optional holds fixed off."""
-    native, shortfall, hold_choices, bound, deadline = args
+    native = request.native
+    shortfall = request.shortfall
+    hold_choices = request.hold_choices
+    bound = request.bound
+    deadline = request.deadline
     if not isfinite(bound) or deadline <= perf_counter():
         return None
     model = _copy_model(native)

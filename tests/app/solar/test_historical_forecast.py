@@ -234,10 +234,10 @@ def test_all_actual_training_outcomes_end_before_each_simulated_origin(tmp_path,
     original_fit, original_train = boosting.fit_boosted_model, boosting._train
     cutoff, seen = [None], []
 
-    def capture_fit(*arguments, **keywords):
+    def capture_fit(request):
         """Track the actual outer cutoff passed to the native fitting path."""
-        cutoff[0] = arguments[6]
-        return original_fit(*arguments, **keywords)
+        cutoff[0] = request.before
+        return original_fit(request)
 
     def capture_train(rows):
         """Check every actual target endpoint rather than trusting reported training timestamps."""
@@ -415,7 +415,10 @@ def test_additional_runs_preserve_a_worker_that_captured_a_nonempty_valid_cohort
 @pytest.mark.parametrize("missing", ["all", "one", "none"])
 def test_historical_projection_requires_coverage_but_keeps_explicit_zeros(missing):
     """The real projection rejects absent weather hours while retaining a complete zero-yield horizon."""
-    from open_energy_planner.solar.calculation.projection import learned_forecast
+    from open_energy_planner.solar.calculation.projection import (
+        LearnedForecastRequest,
+        learned_forecast,
+    )
 
     class ZeroProductionModel:
         """Supply explicit accepted zero production for every provided weather interval."""
@@ -436,9 +439,13 @@ def test_historical_projection_requires_coverage_but_keeps_explicit_zeros(missin
     supplied = () if missing == "all" else hours[:17] + hours[18:] if missing == "one" else hours
     if missing != "none":
         with pytest.raises(ValueError, match="solar_weather_coverage_missing"):
-            learned_forecast(plant(), SITE, supplied, NOW, {"pv0": ZeroProductionModel()})
+            learned_forecast(
+                LearnedForecastRequest(plant(), SITE, supplied, NOW, {"pv0": ZeroProductionModel()})
+            )
     else:
-        forecast = learned_forecast(plant(), SITE, supplied, NOW, {"pv0": ZeroProductionModel()})
+        forecast = learned_forecast(
+            LearnedForecastRequest(plant(), SITE, supplied, NOW, {"pv0": ZeroProductionModel()})
+        )
         assert len(forecast.energies) == 192
         assert sum(row.duration_h for row in forecast.energies) == 48
         assert {row.start.replace(minute=0) for row in forecast.energies} == {

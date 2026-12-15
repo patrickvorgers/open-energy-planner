@@ -2,7 +2,7 @@
 
 from bisect import bisect_right
 from collections import defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from math import fsum
 
@@ -198,7 +198,20 @@ def _inverter_quarters(configuration, quarters, values):
             )
 
 
-def learned_forecast(*args, **kwargs):
+@dataclass(frozen=True)
+class LearnedForecastRequest:
+    """Model configuration, weather and grid used to project learned production."""
+
+    configuration: object
+    location: object
+    weather: object
+    now: object
+    models: object
+    planning_origin: object = None
+    grid: object = None
+
+
+def learned_forecast(request):
     """Predict boundary production without PVWatts, then apply declared converter limits.
 
     AC predictions imply standalone-equivalent DC through declared efficiency.
@@ -208,11 +221,13 @@ def learned_forecast(*args, **kwargs):
     Historical replay may supply a separate simulated planning origin. The
     forecast creation and provider knowledge times remain the actual ``now``.
     """
-    configuration, location, weather, now, models = args
-    planning_origin = kwargs.pop("planning_origin", None)
-    grid = kwargs.pop("grid", None)
-    if kwargs:
-        raise TypeError("Unexpected learned forecast arguments")
+    configuration = request.configuration
+    location = request.location
+    weather = request.weather
+    now = request.now
+    models = request.models
+    planning_origin = request.planning_origin
+    grid = request.grid
     if not models:
         return None
     origin = planning_origin if planning_origin is not None else now
