@@ -629,11 +629,20 @@ def test_persistent_staging_uses_only_the_accepted_pair(staged, monkeypatch):
     (raw / "__init__.py").write_text("unmerged source must not be copied\n")
     receipt_path = root / ".local/dev/bundle/receipt.json"
     receipt = json.loads(receipt_path.read_text())
+    configuration = root / "test_environment/configuration.yaml"
+    dashboard = root / "test_environment/dashboard.yaml"
+    fixture_init = fixture / "__init__.py"
     receipt["source_files"].update(
         {
-            path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in (root / "test_environment").rglob("*")
-            if path.is_file()
+            fixture_init.relative_to(root).as_posix(): hashlib.sha256(
+                fixture_init.read_bytes()
+            ).hexdigest(),
+            configuration.relative_to(root).as_posix(): hashlib.sha256(
+                configuration.read_bytes()
+            ).hexdigest(),
+            dashboard.relative_to(root).as_posix(): hashlib.sha256(
+                dashboard.read_bytes()
+            ).hexdigest(),
         }
     )
     receipt_path.write_text(json.dumps(receipt))

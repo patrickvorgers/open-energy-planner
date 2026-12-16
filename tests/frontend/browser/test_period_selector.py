@@ -221,3 +221,19 @@ def test_custom_day_range_keeps_its_length_across_home_assistant_dst(app_page):
     assert page.evaluate("window.dateControl.value") == {"start": "2026-10-27", "end": "2026-10-29"}
     host.get_by_role("button", name="Previous period").click()
     assert page.evaluate("window.dateControl.value") == {"start": "2026-10-24", "end": "2026-10-26"}
+
+
+def test_year_navigation_clips_complete_calendar_years_to_page_bounds(app_page):
+    """Year shortcuts and navigation keep complete calendar years clipped to retained bounds."""
+    page, url = app_page
+    host = mount(page, url)
+    page.evaluate("window.dateControl.set({min:'2025-12-15',max:'2026-11-18'})")
+    host.locator(".period-trigger").click()
+    page.get_by_role("dialog", name="Choose period").get_by_role(
+        "button", name="This year", exact=True
+    ).click()
+    assert page.evaluate("window.dateControl.value") == {"start": "2026-01-01", "end": "2026-11-18"}
+    host.get_by_role("button", name="Previous period").click()
+    assert page.evaluate("window.dateControl.value") == {"start": "2025-12-15", "end": "2025-12-31"}
+    host.get_by_role("button", name="Next period").click()
+    assert page.evaluate("window.dateControl.value") == {"start": "2026-01-01", "end": "2026-11-18"}

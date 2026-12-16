@@ -108,6 +108,25 @@ def read_document(directory, namespace, name):
         return decode_payload(payload) if payload is not None else None
 
 
+def read_payloads(directory, namespace):
+    """Read raw stored payloads for one namespace in a single archive query."""
+    from sqlalchemy import select
+
+    from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
+
+    with (
+        closing(SqlPlanRepository(directory)) as archive,
+        archive.engine.connect() as connection,
+    ):
+        return dict(
+            connection.execute(
+                select(DOCUMENTS.c.name, DOCUMENTS.c.payload).where(
+                    DOCUMENTS.c.namespace == namespace
+                )
+            ).all()
+        )
+
+
 def make_store(directory, store_type):
     """Create a typed test store on the shared SQLite archive, disposing its owner when the store is released."""
     import weakref

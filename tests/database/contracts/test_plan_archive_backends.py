@@ -542,6 +542,12 @@ def test_backend_plan_id_is_immutable_and_failed_save_restores_state(archive):
     assert SqlPlanRepository(root, engine=engine).state == repository.state
 
 
+def _table_counts(connection, tables):
+    """Count every selected table in one aggregate query."""
+    query = select(*(select(func.count()).select_from(table).scalar_subquery() for table in tables))
+    return list(connection.execute(query).one())
+
+
 def test_backend_transaction_failure_rolls_back_all_content_and_pointer(archive):
     """An error after writing new blocks but before state commit leaves no partial plan or orphaned evidence."""
     from open_energy_planner.storage.adapters.lifecycle.schema import (
@@ -556,7 +562,7 @@ def test_backend_transaction_failure_rolls_back_all_content_and_pointer(archive)
     repository.save()
     tables = (VALUES, PARTS, PLANS, DOCUMENT_LINKS, PLAN_CONTEXTS, ACTIVATIONS, ACTIVATION_CONTEXTS)
     with engine.connect() as connection:
-        counts = [connection.scalar(select(func.count()).select_from(table)) for table in tables]
+        counts = _table_counts(connection, tables)
         assert counts[-3:] == [1, 2, 1]
 
     def fail_state(_connection, _cursor, statement, _parameters, _context, _many):
@@ -575,9 +581,7 @@ def test_backend_transaction_failure_rolls_back_all_content_and_pointer(archive)
         event.remove(engine, "before_cursor_execute", fail_state)
     assert repository.state["plan"]["plan_id"] == "plan-a"
     with engine.connect() as connection:
-        assert counts == [
-            connection.scalar(select(func.count()).select_from(table)) for table in tables
-        ]
+        assert counts == _table_counts(connection, tables)
     reopened = SqlPlanRepository(root, engine=engine)
     assert reopened.get_plan("plan-b") is None
     assert reopened.get_plan("plan-a") == original

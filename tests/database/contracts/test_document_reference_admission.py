@@ -38,10 +38,22 @@ def test_reference_index_admits_only_exact_families_without_losing_evidence_link
         ("solar", f"unknown-forecast-{identity}.json", None, {}),
         ("bonus-counters", f"forecast-{identity}.json", None, {}),
     ]
-    expected = {}
-    for namespace, name, family, extra in cases:
-        SqlDocuments(engine, namespace).write(name, {**extra, "evidence": {target: True}})
-        expected[namespace, name] = (family, identity if family else None)
+    expected = {
+        (namespace, name): (family, identity if family else None)
+        for namespace, name, family, _extra in cases
+    }
+
+    def case_values(namespace):
+        """Build the stored values for one namespace without per-document archive calls."""
+        return {
+            name: {**extra, "evidence": {target: True}}
+            for case_namespace, name, _family, extra in cases
+            if case_namespace == namespace
+        }
+
+    SqlDocuments(engine, "solar").ensure_unchanged(case_values("solar"))
+    SqlDocuments(engine, "demand").ensure_unchanged(case_values("demand"))
+    SqlDocuments(engine, "bonus-counters").ensure_unchanged(case_values("bonus-counters"))
 
     with engine.connect() as connection:
         metadata = {
