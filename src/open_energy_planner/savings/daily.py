@@ -58,6 +58,17 @@ class SavingsTimezoneChanged(ValueError):
     """Pause calendar-dependent processing until the original installation timezone is restored."""
 
 
+@dataclass(frozen=True)
+class DailyCalculation:
+    """Group the calendar, contract and evaluation inputs for one measured day."""
+
+    day: str
+    timezone: str
+    contract: object
+    now: datetime
+    initial: datetime
+
+
 def finalization_time(day, timezone):
     """Allow three complete local calendar days after the measured day, including DST transitions."""
     following = datetime.fromisoformat(day).date() + timedelta(days=RECOVERY_CALENDAR_DAYS + 1)
@@ -320,7 +331,7 @@ class DailySavings:
         previous = self.store.day(before=start, latest=True)
         if previous and previous["end"] != start.isoformat():
             raise ValueError("Daily savings calendar continuity is unavailable")
-        report = self.calculate(day.isoformat(), timezone, contract, now, initial)
+        report = self.calculate(DailyCalculation(day.isoformat(), timezone, contract, now, initial))
         _finalize_report(report, upgrade, previous, now)
         self._publish_day(day, _end, report)
         return report
@@ -397,12 +408,19 @@ class DailySavings:
                     usable=True,
                 )
 
-    def calculate(self, day, timezone, contract, now, initial):
+    def calculate(self, calculation):
         """Estimate costs independently for each measured quarter.
 
         Apply the dated bonus rate and payment conditions without the export
         volume cap. Missing evidence affects only the quarter that requires it.
         """
+        day, timezone, contract, now, initial = (
+            calculation.day,
+            calculation.timezone,
+            calculation.contract,
+            calculation.now,
+            calculation.initial,
+        )
         self.runtime.issue, self.runtime.attention = None, False
         start, end = day_window(day, timezone)
         market_rows = self.store.published(start, end, contract.market_area, contract.currency)

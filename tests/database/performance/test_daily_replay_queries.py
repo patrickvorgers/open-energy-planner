@@ -9,7 +9,7 @@ from open_energy_planner.core.calendar import day_window
 from open_energy_planner.prices.model import MAX_PRICE_POINTS, PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
 from open_energy_planner.prices.storage.adapters.store import PriceStore
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
@@ -68,7 +68,9 @@ def test_full_day_replay_query_budget_preserves_independent_amounts(
     for _ in range(2):
         with executed_sql(engine) as statements:
             report = DailySavings(runtime).calculate(
-                day, zone, contract(buy="market + 0.2"), end + timedelta(hours=1), start
+                DailyCalculation(
+                    day, zone, contract(buy="market + 0.2"), end + timedelta(hours=1), start
+                )
             )
         reports.append(report)
         assert report["scenarios"]["actual"]["totals"]["purchase"] == pytest.approx(quarters * 0.3)
@@ -100,7 +102,7 @@ def test_full_day_replay_query_budget_preserves_independent_amounts(
             ),
         )
     corrected = DailySavings(runtime).calculate(
-        day, zone, contract(buy="market + 0.2"), end + timedelta(hours=2), start
+        DailyCalculation(day, zone, contract(buy="market + 0.2"), end + timedelta(hours=2), start)
     )
     assert corrected["scenarios"]["actual"]["totals"]["purchase"] == pytest.approx(
         quarters * 0.3 + 0.3

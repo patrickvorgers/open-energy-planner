@@ -7,7 +7,8 @@ from datetime import timedelta
 
 import pytest
 
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
+from open_energy_planner.savings.runtime import SettlementRequest
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
 from tests.database.support.history_datasets import (
@@ -387,11 +388,13 @@ def test_pending_capture_reuses_only_one_archived_binding_projection(settlement,
     monkeypatch.setattr(plans, "get_context", counted)
     for _ in range(2):
         assert runtime.request(
-            END + timedelta(hours=1),
-            SimpleNamespace(batteries=()),
-            SimpleNamespace(sources=()),
-            SimpleNamespace(terms=()),
-            None,
+            SettlementRequest(
+                END + timedelta(hours=1),
+                SimpleNamespace(batteries=()),
+                SimpleNamespace(sources=()),
+                SimpleNamespace(terms=()),
+                None,
+            )
         )
     assert read_ids == ["original-plan"]
 
@@ -505,7 +508,7 @@ def test_retained_export_seed_does_not_limit_current_estimates(settlement, monke
 
     monkeypatch.setattr(store, "frames", historical_context)
     result = DailySavings(runtime).calculate(
-        "2026-10-22", "UTC", selected, END + timedelta(days=1), START
+        DailyCalculation("2026-10-22", "UTC", selected, END + timedelta(days=1), START)
     )
     assert runtime.issue is None
     assert result["cash"]["coverage_seconds"] == 1800

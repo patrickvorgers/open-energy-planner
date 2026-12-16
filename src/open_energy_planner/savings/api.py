@@ -31,7 +31,7 @@ from .daily import (
 from .evidence import evidence
 from .forecast import comparison
 from .repricing import PlanValuations
-from .runtime import SavingsRuntime, quarter
+from .runtime import SavingsRuntime, SettlementRequest, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
 from .windows import plan_ere_interval_credits, window_summary
@@ -384,7 +384,7 @@ def register(
 
     def capture_bindings():
         """Borrow frozen source definitions under the app lock before any database worker yields."""
-        return (
+        return SettlementRequest(
             datetime.now(UTC),
             installation.current,
             solar.configuration,
@@ -394,7 +394,7 @@ def register(
 
     async def read_request(arguments):
         """Drain the captured archive reader before request cancellation or engine shutdown."""
-        worker = asyncio.create_task(asyncio.to_thread(runtime.request, *arguments))
+        worker = asyncio.create_task(asyncio.to_thread(runtime.request, arguments))
         cancellation = None
         try:
             while True:
@@ -432,9 +432,9 @@ def register(
                 arguments = capture_bindings()
             expected = await read_request(arguments)
             async with lock:
-                if arguments[1:] != capture_bindings()[1:]:
+                if arguments.identity() != capture_bindings().identity():
                     raise web.HTTPConflict(text="Settlement request changed")
-                site = arguments[-1]
+                site = arguments.location
             if expected is None:
                 raise web.HTTPConflict(text="No settlement capture is pending")
             try:

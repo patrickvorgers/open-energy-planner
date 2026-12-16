@@ -138,9 +138,9 @@ def test_settlement_source_change_during_read_rejects_ingress(tmp_path, monkeypa
             mutation_lock=asyncio.Lock(),
         )
 
-        def request(_runtime, _now, source, *_arguments):
+        def request(_runtime, captured):
             """Confirm the worker borrows the captured source rather than reading mutable owners."""
-            assert source is original_source
+            assert captured.settings is original_source
             entered.set()
             assert release.wait(3)
             return {"version": "captured-request"}

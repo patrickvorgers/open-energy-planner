@@ -12,6 +12,7 @@ from aiohttp.test_utils import TestServer
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings import daily
+from open_energy_planner.savings.daily import DailyCalculation
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import START, bindings, contract, frame, prices
 
@@ -113,7 +114,13 @@ def test_daily_invalid_quarters_keep_coverage_visible_without_action_required(mo
     for attempt, invalid in enumerate(((0,), (0,), (0,), (0, 1), (), (1,))):
         supply_measured_rows(monkeypatch, measured, invalid)
         report = savings.calculate(
-            day, "UTC", selected_contract, after_midnight + timedelta(seconds=30 * attempt), START
+            DailyCalculation(
+                day,
+                "UTC",
+                selected_contract,
+                after_midnight + timedelta(seconds=30 * attempt),
+                START,
+            )
         )
         assert report["cash"]["coverage_seconds"] == 900 * (3 - len(invalid))
         gaps = report["scenarios"]["actual"]["missing"]
@@ -139,7 +146,9 @@ def test_daily_contract_gap_still_requests_action_after_an_unknown_evidence_fail
     selected_contract = replace(selected_contract, periods=(tariff,))
     supply_measured_rows(monkeypatch, measured, (0,))
     report = savings.calculate(
-        START.date().isoformat(), "UTC", selected_contract, START + timedelta(days=1), START
+        DailyCalculation(
+            START.date().isoformat(), "UTC", selected_contract, START + timedelta(days=1), START
+        )
     )
     assert report["cash"]["coverage_seconds"] == 900
     assert {

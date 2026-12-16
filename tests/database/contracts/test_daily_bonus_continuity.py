@@ -8,7 +8,7 @@ import pytest
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
 from open_energy_planner.storage.adapters.lifecycle.schema import SETTLEMENT_FRAMES
 from tests.app.savings.support.scenarios import START, bindings, contract, frame
 
@@ -61,7 +61,13 @@ def _publish_completed_days(daily, selected, start, end):
     for offset in range((end - start).days):
         day = start.date() + timedelta(days=offset)
         report = daily.calculate(
-            day.isoformat(), "UTC", selected, end + timedelta(hours=12), start - timedelta(days=1)
+            DailyCalculation(
+                day.isoformat(),
+                "UTC",
+                selected,
+                end + timedelta(hours=12),
+                start - timedelta(days=1),
+            )
         )
         assert report["cash"]["coverage_seconds"] == 86400
         assert not any(scenario["missing"] for scenario in report["scenarios"].values())
@@ -110,7 +116,9 @@ def test_savings_prices_all_available_quarters_without_bonus_history(settlement)
     )
 
     next_day = end.date().isoformat()
-    empty = daily.calculate(next_day, "UTC", selected, end + timedelta(days=2), start)
+    empty = daily.calculate(
+        DailyCalculation(next_day, "UTC", selected, end + timedelta(days=2), start)
+    )
     store.put_day(empty, documents, (end + timedelta(days=1)).date().isoformat())
     with_gap = daily.overview(start, end + timedelta(days=1))["cash"]
     assert with_gap["coverage_seconds"] == cash["coverage_seconds"]

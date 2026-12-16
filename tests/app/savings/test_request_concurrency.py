@@ -8,7 +8,7 @@ import pytest
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.installation.location import SiteLocation
-from open_energy_planner.savings.runtime import SavingsRuntime
+from open_energy_planner.savings.runtime import SavingsRuntime, SettlementRequest
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import START
 
@@ -143,14 +143,14 @@ def test_interleaved_requests_keep_each_plans_original_bindings(tmp_path):
             SimpleNamespace(exists=lambda _name: False),
             SimpleNamespace(get_context=lambda plan: originals[plan]),
         )
-        arguments = (
+        arguments = SettlementRequest(
             START + timedelta(hours=2),
             SimpleNamespace(batteries=()),
             SimpleNamespace(sources=()),
             SimpleNamespace(terms=()),
             None,
         )
-        first = runtime.request(*arguments)
+        first = runtime.request(arguments)
         assert first["bindings"] == {"source": "original-a"}
         assert first["market_identity"] == {"market_area": "NL", "currency": "EUR"}
         interleaved = []
@@ -158,11 +158,11 @@ def test_interleaved_requests_keep_each_plans_original_bindings(tmp_path):
         def read_original():
             """Revisit the previous plan while a competing reader publishes a different cache entry."""
             selection["plan"] = "a"
-            interleaved.append(runtime.request(*arguments))
+            interleaved.append(runtime.request(arguments))
 
         selection["plan"] = "b"
         runtime.on_cache_write = read_original
-        result = runtime.request(*arguments)
+        result = runtime.request(arguments)
         assert result["bindings"] == {"source": "original-b"}
         assert result["market_identity"] == {"market_area": "GB", "currency": "GBP"}
         assert interleaved == [first]
