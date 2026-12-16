@@ -15,7 +15,7 @@ from .model import (
     CycleProfile,
     instant,
 )
-from .pauses import extends_quiet
+from .pauses import PauseDecision, quiet_decision
 
 MAX_RAW_STATES = 2049
 MAX_RAW_BODY_BYTES = 512 * 1024
@@ -114,11 +114,13 @@ class _RunBoundary:
     active_seconds: float = 0.0
     started: datetime | None = None
     last_active: datetime | None = None
+    pause_pending: bool = False
 
     def reset(self):
         """Discard the candidate after an unknown power interval."""
         self.quiet_seconds = self.active_seconds = 0.0
         self.started = self.last_active = None
+        self.pause_pending = False
 
     def is_quiet(self, quiet_minimum):
         """Require observed quiet and no still-open run."""
@@ -149,7 +151,7 @@ def _activity_threshold(segments):
     return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
 
 
-def _bracketed_runs(timeline, pause_references, threshold, boundary):
+def _bracketed_runs(timeline, pause_history, threshold, boundary):
     """Yield candidate runs when a fully observed quiet period closes them."""
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
 
@@ -167,27 +169,26 @@ def _bracketed_runs(timeline, pause_references, threshold, boundary):
             boundary.add_activity(start, finish, quiet_minimum)
             continue
         seconds = (finish - start).total_seconds()
-        if (
-            boundary.started is not None
-            and seconds >= quiet_minimum
-            and extends_quiet(
-                timeline, pause_references, boundary.started, (start, finish), threshold
+        if boundary.started is not None and seconds >= quiet_minimum:
+            decision = quiet_decision(
+                timeline, pause_history, boundary.started, (start, finish), threshold
             )
-        ):
-            continue
+            if decision is not PauseDecision.CLOSE:
+                boundary.pause_pending = decision is PauseDecision.WAIT
+                continue
         run = boundary.add_quiet(seconds, quiet_minimum)
         if run is not None:
             yield run
 
 
-def _detect_completed_cycles(timeline, pause_references, *, synthetic):
+def _detect_completed_cycles(timeline, pause_history, *, synthetic):
     """Learn only quiet-bracketed profiles with independently conserved energy."""
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
     active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
     threshold = _activity_threshold(timeline.segments)
     boundary = _RunBoundary()
     cycles, runs = [], []
-    for first, last, active in _bracketed_runs(timeline, pause_references, threshold, boundary):
+    for first, last, active in _bracketed_runs(timeline, pause_history, threshold, boundary):
         if not _usable_run(first, last, active, active_minimum):
             continue
         profile = (
@@ -199,7 +200,11 @@ def _detect_completed_cycles(timeline, pause_references, *, synthetic):
             cycles.append(_run_document(first, last, profile))
         runs.append(_run_document(first, last, profile))
     return CycleScan(
-        cycles, runs, boundary.started, boundary.active_seconds, boundary.is_quiet(quiet_minimum)
+        cycles,
+        runs,
+        None if boundary.pause_pending else boundary.started,
+        boundary.active_seconds,
+        boundary.is_quiet(quiet_minimum),
     )
 
 
@@ -307,7 +312,7 @@ def _capture_status(body, scan, running):
     return "limited" if body["limited"] else "no_complete_cycle"
 
 
-def analyze(body, *, pause_references=()):
+def analyze(body, *, pause_history=None):
     """Keep actual curves visible and train only fully bracketed, independently conserved runs.
 
     Power uses zero-order hold between actual Recorder state events. Extension
@@ -324,7 +329,7 @@ def analyze(body, *, pause_references=()):
     if _fresh_report(body, "power_reported_at", end):
         power_end = end
     timeline = RecorderTimeline(_power_segments(powers, first, power_end), counters)
-    scan = _detect_completed_cycles(timeline, pause_references, synthetic=body["synthetic"])
+    scan = _detect_completed_cycles(timeline, pause_history, synthetic=body["synthetic"])
     running = _running_observation(body, scan, timeline, (first, end))
     return {
         "cycles": scan.cycles,

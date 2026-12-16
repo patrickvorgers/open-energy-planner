@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import Enum, auto
 from itertools import groupby
 from statistics import mean
 
@@ -20,7 +21,6 @@ MIN_AGREEING_CYCLES = 2
 class PauseReference:
     """One independently learned curve on the existing five-minute recognition grid."""
 
-    completed: datetime
     powers: tuple[float, ...]
 
     def resume_bin(self, quiet_bin, threshold):
@@ -40,24 +40,30 @@ class PauseReference:
         return None
 
 
-def references(records, *, synthetic):
-    """Use distinct completed fine cycles from the same meter and evidence provenance."""
-    eligible = [
-        record
-        for record in records
-        if record.get("quality") in ("recorder_state", "five_minute_statistics")
-        and record.get("training_usable", True)
-        and record["synthetic"] == synthetic
-    ]
-    recent = evidence.distinct_ranges(eligible)[-MAX_RECENT_CYCLES:]
-    result = []
-    for record in recent:
-        profile = evidence.measured(record)
-        duration = int(profile.duration_seconds // FINE_PROFILE_SECONDS) * FINE_PROFILE_SECONDS
-        result.append(
-            PauseReference(instant(record["completed_at"]), profile_bins(profile, duration))
-        )
-    return tuple(result)
+@dataclass(frozen=True)
+class PauseHistory:
+    """Select bounded source-bound references as of the candidate cycle start."""
+
+    records: tuple
+    synthetic: bool
+
+    def before(self, started):
+        """Apply the time boundary before reconciling and limiting earlier fine evidence."""
+        eligible = [
+            record
+            for record in self.records
+            if instant(record["completed_at"]) < started
+            and record.get("quality") in ("recorder_state", "five_minute_statistics")
+            and record.get("training_usable", True)
+            and record["synthetic"] == self.synthetic
+        ]
+        recent = evidence.distinct_ranges(eligible)[-MAX_RECENT_CYCLES:]
+        result = []
+        for record in recent:
+            profile = evidence.measured(record)
+            duration = int(profile.duration_seconds // FINE_PROFILE_SECONDS) * FINE_PROFILE_SECONDS
+            result.append(PauseReference(profile_bins(profile, duration)))
+        return tuple(result)
 
 
 def _matches(measured, expected, threshold):
@@ -82,6 +88,14 @@ def _observed_prefix(timeline, started, count):
     return measured if len(measured) == count else ()
 
 
+class PauseDecision(Enum):
+    """Distinguish a provisional boundary from confirmed running evidence."""
+
+    CLOSE = auto()
+    WAIT = auto()
+    CONTINUE = auto()
+
+
 @dataclass(frozen=True)
 class PauseExpectation:
     """Hold the observed range and distinguish the continuation from a fresh start."""
@@ -91,19 +105,24 @@ class PauseExpectation:
     resumed_powers: tuple[float, ...]
     starting_powers: tuple[float, ...]
 
-    def matches_resumption(self, timeline, quiet_end, threshold):
-        """Keep a pending pause or check five minutes of actual resumed power."""
+    def decision(self, timeline, quiet_end, threshold):
+        """Wait for actual resumed power before returning a confirmed continuation."""
         if quiet_end > self.deadline:
-            return False
+            return PauseDecision.CLOSE
         observed_end = timeline.segments[-1][1]
         if quiet_end == observed_end:
-            return True
+            return PauseDecision.WAIT
         if quiet_end < self.earliest:
-            return False
+            return PauseDecision.CLOSE
         if quiet_end + STEP > observed_end:
-            return timeline.integrate(quiet_end, observed_end) is not None
+            covered = timeline.integrate(quiet_end, observed_end) is not None
+            return PauseDecision.WAIT if covered else PauseDecision.CLOSE
         resumed = _observed_prefix(timeline, quiet_end, 1)
-        return bool(resumed) and self.matches_power(resumed, threshold)
+        return (
+            PauseDecision.CONTINUE
+            if resumed and self.matches_power(resumed, threshold)
+            else PauseDecision.CLOSE
+        )
 
     def matches_power(self, resumed, threshold):
         """Recognize the expected continuation only if a fresh start fits worse."""
@@ -139,15 +158,15 @@ def _expected_resume(references, measured, started, threshold):
     )
 
 
-def extends_quiet(timeline, references, started, quiet, threshold):
-    """Keep one open run only while repeated evidence supports a pause or its resumption."""
+def quiet_decision(timeline, history, started, quiet, threshold):
+    """Distinguish a possible pause from a verified resumption or ordinary quiet."""
     quiet_start, quiet_end = quiet
     count = (quiet_start - started) // STEP
-    earlier = tuple(reference for reference in references if reference.completed < started)
-    if len(earlier) < MIN_AGREEING_CYCLES or count < MIN_RECOGNITION_BINS:
-        return False
+    if history is None or count < MIN_RECOGNITION_BINS:
+        return PauseDecision.CLOSE
+    earlier = history.before(started)
+    if len(earlier) < MIN_AGREEING_CYCLES:
+        return PauseDecision.CLOSE
     measured = _observed_prefix(timeline, started, count)
-    if not measured:
-        return False
-    expected = _expected_resume(earlier, measured, started, threshold)
-    return expected is not None and expected.matches_resumption(timeline, quiet_end, threshold)
+    expected = _expected_resume(earlier, measured, started, threshold) if measured else None
+    return expected.decision(timeline, quiet_end, threshold) if expected else PauseDecision.CLOSE

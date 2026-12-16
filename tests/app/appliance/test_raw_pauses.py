@@ -6,8 +6,8 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.service import ApplianceService
-from tests.app.appliance.raw_support import follow_raw_trace, raw_trace
-from tests.app.appliance.support import NOW
+from tests.app.appliance.raw_support import follow_raw_trace, raw_captures, raw_trace
+from tests.app.appliance.support import ENTITY, NOW
 
 
 def trace(start, *, gap=25, resumed_power=300):
@@ -99,3 +99,55 @@ def test_matching_short_program_prevents_a_pause_extension(service):
         timedelta(minutes=30),
         timedelta(minutes=15),
     ]
+
+
+def test_possible_pause_does_not_intercept_a_pending_task(service):
+    """The first usable counter sample in quiet cannot consume an accepted readiness task."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service.configure(ENTITY, True)
+    task = service.submit(ENTITY, "separate-task", start, start + timedelta(hours=5), start)
+
+    body = trace(start, gap=45, resumed_power=0)
+    quiet_capture = start + timedelta(minutes=60)
+    body["energy_states"].insert(
+        -1, {"at": quiet_capture.isoformat(), "state": "10.5", "unit": "kWh"}
+    )
+    for frame in raw_captures(body):
+        captured = instant(frame["end"])
+        if captured < quiet_capture:
+            frame["energy_reported_at"] = None
+        service.learn_raw_history(frame, captured)
+        if captured == quiet_capture:
+            observed = service.observed(ENTITY)
+            assert observed is None or observed["status"] != "observed"
+            assert not learned_runs(service, start)
+            assert service.state["tasks"][ENTITY] == task
+    assert service.state["tasks"][ENTITY] == task
+    assert [last - first for first, last, _ in learned_runs(service, start)] == [
+        timedelta(minutes=30)
+    ]
+
+
+def test_future_cycles_cannot_displace_an_earlier_ambiguous_program(service):
+    """An older replay still sees its earlier short program even with many later cycles."""
+    from open_energy_planner.appliances.cycles.pauses import PauseHistory
+    from open_energy_planner.appliances.cycles.raw import analyze
+
+    start = NOW - timedelta(hours=4)
+    follow_raw_trace(service, trace(start - timedelta(days=3), resumed_power=0))
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    records = list(service.documents.iter_prefix("appliance-raw-"))
+    later = [
+        {
+            **records[-1],
+            "started_at": (start + timedelta(days=day)).isoformat(),
+            "completed_at": (start + timedelta(days=day, hours=1)).isoformat(),
+        }
+        for day in range(1, 11)
+    ]
+
+    result = analyze(trace(start, gap=35), pause_history=PauseHistory(tuple(records + later), True))
+    assert [cycle["profile"].duration_seconds for cycle in result["cycles"]] == [1800, 900]
