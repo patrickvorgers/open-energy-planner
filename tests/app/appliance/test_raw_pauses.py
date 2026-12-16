@@ -202,3 +202,65 @@ def test_duplicate_recorder_captures_reuse_chronological_pause_selection(service
     assert [last - first for first, last, _ in learned_runs(service, start)] == [
         timedelta(minutes=80)
     ]
+
+
+@pytest.mark.parametrize("anchor_minute", [64, 65])
+def test_resumed_run_requires_a_counter_after_the_resume(service, anchor_minute):
+    """A recent counter from before new activity cannot intercept a pending task."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service.configure(ENTITY, True)
+    task = service.submit(ENTITY, "separate-task", start, start + timedelta(hours=5), start)
+    body = trace(start, gap=35)
+    body["energy_states"].pop(3)
+    body["energy_states"][3:3] = [
+        {"at": (start + timedelta(minutes=minute)).isoformat(), "state": state, "unit": "kWh"}
+        for minute, state in ((anchor_minute, "10.5"), (75, "10.55"))
+    ]
+    for frame in raw_captures(body):
+        captured = instant(frame["end"])
+        if captured < start + timedelta(minutes=60):
+            frame["energy_reported_at"] = None
+        service.learn_raw_history(frame, captured)
+        if captured == start + timedelta(minutes=70):
+            assert service.state["tasks"][ENTITY] == task
+        if captured == start + timedelta(minutes=75):
+            assert service.state["tasks"][ENTITY]["status"] == "execution_observed"
+            break
+
+
+@pytest.mark.parametrize("gap_minute", [67, 72])
+def test_power_gap_preserves_the_original_bracketed_run(service, gap_minute):
+    """Retain the complete first part even when the resumption cannot be learned."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    body = trace(start, gap=35)
+    body["power_states"].insert(
+        4,
+        {
+            "at": (start + timedelta(minutes=gap_minute)).isoformat(),
+            "state": "unavailable",
+            "unit": "W",
+        },
+    )
+    service = follow_raw_trace(service, body)
+    assert learned_runs(service, start) == [(start, start + timedelta(minutes=30), 0.5)]
+
+
+def test_counter_reset_preserves_both_independently_conserved_parts(service):
+    """A reset during quiet cannot make two otherwise valid parts unusable."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    body = trace(start, gap=35)
+    for row in body["energy_states"][3:]:
+        row["state"] = str(float(row["state"]) - 10.5)
+    service = follow_raw_trace(service, body)
+    actual = learned_runs(service, start)
+    assert [(first, last) for first, last, _ in actual] == [
+        (start, start + timedelta(minutes=30)),
+        (start + timedelta(minutes=65), start + timedelta(minutes=80)),
+    ]
+    assert [energy for _, _, energy in actual] == pytest.approx([0.5, 0.075])

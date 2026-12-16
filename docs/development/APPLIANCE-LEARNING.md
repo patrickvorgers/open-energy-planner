@@ -225,12 +225,16 @@ spell near the same point. Ambiguous prefixes keep the ordinary boundary. The
 app waits at most ten minutes past the latest matching expected resumption. It
 keeps one cycle if the next five minutes stay active, match that resumption and are
 distinguishable from a new cycle's opening power. A pending pause cannot create
-a running observation that withdraws a scheduled task. Only references completed
-before the candidate started can influence its boundary. If the pause expires or the
-power indicates another start, the earlier cycle still ends at its last active
-measurement. If a continuation exceeds twelve hours, the original quiet
-boundaries still separate the usable runs. Missing power breaks coverage and the complete cycle still needs
-independent counter conservation. Hourly estimates do not supply pause evidence.
+a running observation that withdraws a scheduled task. After a confirmed
+resumption, the latest counter sample must cover some resumed activity before
+the app can treat the appliance as running. Only references completed before
+the candidate started can influence its boundary. If the pause expires or the
+power indicates another start, the earlier cycle ends at its last active
+measurement. If the combined cycle exceeds twelve hours, crosses a power gap
+or fails counter conservation, the app checks each already bracketed part at
+its original boundaries. Each part still needs independent counter conservation.
+A valid combined cycle is learned as one cycle. Hourly estimates do not supply
+pause evidence.
 
 The app durably records bounded observation periods for the current sensor pair.
 Capture gaps and report gaps may be at most ten minutes, including exactly ten
