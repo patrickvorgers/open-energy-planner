@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from aiohttp import web
@@ -29,12 +30,18 @@ MAX_FORM_VALUE_LENGTH = 2048
 SOLVER_SHARING_PATH = "/v1/mcp-oauth/solver-sharing"
 
 
+MCPReply = tuple[int, object | None]
+ExportCheck = tuple[Callable[[], object], Callable[[], bool]]
+MCPHandler = Callable[[object, object, object | None], Awaitable[MCPReply]]
+MCPExportHandler = Callable[[object, object, object | None, ExportCheck], Awaitable[MCPReply]]
+
+
 @dataclass(frozen=True)
 class MCPDispatch:
     """Read-only MCP handlers shared by the OAuth bridge and its tools."""
 
-    dispatch: object
-    export_dispatch: object
+    dispatch: MCPHandler
+    export_dispatch: MCPExportHandler
 
 
 def resource_metadata(origin, proof):
