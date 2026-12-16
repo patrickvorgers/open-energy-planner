@@ -15,9 +15,9 @@ Open Energy Planner is a local home energy management system for Home Assistant.
 1. **Open Energy Planner Integration** connects OEP to your Home Assistant energy data. Install it through **Marketplace**, then restart Home Assistant.
 2. **Open Energy Planner App** calculates your energy plan and provides the OEP web interface. Install and start it through **Settings > Apps**.
 
-Use the same stable OEP release for both components. The standard installation requires **Home Assistant OS on AMD64** and **Home Assistant Core 2026.11.0 or later**. The components connect automatically on Home Assistant OS. [Installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/) · [Available releases](https://github.com/patrickvorgers/open-energy-planner/releases)
+Use the same stable OEP release for both components. The standard installation requires **Home Assistant OS on AMD64** and **Home Assistant Core 2026.11.0 or later**. The components connect automatically on Home Assistant OS.
 
-**[Documentation on GitHub Pages](https://patrickvorgers.github.io/open-energy-planner/)** · [Set up your first plan](docs/users/first-plan.md) · [Try the standalone demo](docs/users/demo.md)
+**[Documentation on GitHub Pages](https://patrickvorgers.github.io/open-energy-planner/)** · [Set up your first plan](docs/users/first-plan.md) · [Try the standalone demo](docs/users/demo.md) · [Installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/)
 
 [![Checks](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/checks.yaml/badge.svg?branch=main)](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/checks.yaml)
 [![Documentation](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/pages.yaml/badge.svg?branch=main)](https://patrickvorgers.github.io/open-energy-planner/)
