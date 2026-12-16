@@ -633,6 +633,33 @@ def test_candidate_keeps_non_provider_gates_with_owner_run(candidate, blocked):
         admit_candidate(event, OWNER_REPOSITORY, client)
 
 
+def _owner_exception_client(candidate, fault):
+    """Build an owner exception client with the selected failing non-provider check."""
+    reviews = [{"id": "PRR_99", "state": "CHANGES_REQUESTED"}] if fault == "objection" else []
+    client = OwnerEvidence(candidate, [], [review_page(reviews)])
+    if fault == "thread":
+        client.unresolved = True
+    if fault == "repowise":
+        client.repowise.clear()
+    return client
+
+
+def _configure_owner_exception(monkeypatch, event, fault):
+    """Apply the selected owner-exception fault to the event and environment."""
+    event["sender"] = {"id": 99 if fault == "sender" else OWNER_ACCOUNT}
+    event["repository"]["id"] = 99 if fault == "foreign" else OWNER_REPOSITORY_ID
+    event["inputs"]["owner_review_exception_reason"] = (
+        " " if fault == "reason" else "Quota exceeded <in provider>"
+    )
+    if fault == "number":
+        event["inputs"]["pull_request"] = "012"
+    workflow = ".github/workflows/other.yaml" if fault == "other_workflow" else OWNER_WORKFLOW_PATH
+    monkeypatch.setenv("GITHUB_ACTOR_ID", "99" if fault == "actor" else str(OWNER_ACCOUNT))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if fault == "rerun" else "1")
+    monkeypatch.setenv("GITHUB_SHA", "3" * 40 if fault == "new_main" else BASE)
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{OWNER_REPOSITORY}/{workflow}@refs/heads/main")
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -654,28 +681,12 @@ def test_issue_owner_exception_only_from_trusted_original_dispatch(
     candidate, monkeypatch, tmp_path, fault
 ):
     """Only the fixed owner can issue an exception, and issuance retains the non-provider checks."""
-    reviews = [{"id": "PRR_99", "state": "CHANGES_REQUESTED"}] if fault == "objection" else []
-    client = OwnerEvidence(candidate, [], [review_page(reviews)])
-    if fault == "thread":
-        client.unresolved = True
-    if fault == "repowise":
-        client.repowise.clear()
+    client = _owner_exception_client(candidate, fault)
     summary = _configure_formal_snapshot_event(monkeypatch, tmp_path, OWNER_REPOSITORY, None)
     event_path = tmp_path / "event.json"
     event = json.loads(event_path.read_text())
-    event["sender"] = {"id": 99 if fault == "sender" else OWNER_ACCOUNT}
-    event["repository"]["id"] = 99 if fault == "foreign" else OWNER_REPOSITORY_ID
-    event["inputs"]["owner_review_exception_reason"] = (
-        " " if fault == "reason" else "Quota exceeded <in provider>"
-    )
-    if fault == "number":
-        event["inputs"]["pull_request"] = "012"
+    _configure_owner_exception(monkeypatch, event, fault)
     event_path.write_text(json.dumps(event))
-    monkeypatch.setenv("GITHUB_ACTOR_ID", "99" if fault == "actor" else str(OWNER_ACCOUNT))
-    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if fault == "rerun" else "1")
-    monkeypatch.setenv("GITHUB_SHA", "3" * 40 if fault == "new_main" else BASE)
-    workflow = ".github/workflows/other.yaml" if fault == "other_workflow" else OWNER_WORKFLOW_PATH
-    monkeypatch.setenv("GITHUB_WORKFLOW_REF", f"{OWNER_REPOSITORY}/{workflow}@refs/heads/main")
     monkeypatch.setattr(review_state, "GitHub", lambda _token: client)
     assert review_state.main() == (1 if fault else 0)
     assert summary.exists() is (fault is None)

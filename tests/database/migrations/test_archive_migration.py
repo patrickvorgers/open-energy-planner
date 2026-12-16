@@ -847,11 +847,25 @@ def _prepare_retained_settings(source):
     return expected
 
 
+def _assert_namespace_documents(target, namespace, values):
+    """Verify exact retained settings for one namespace after reopening the target."""
+    assert SqlDocuments(target, namespace).read_many(tuple(values)) == values
+
+
 def _assert_target_evidence(target, settings, model_archive, selection):
     """Verify each settings target and both completed and pending evidence after reopening."""
-    for namespace, values in settings.items():
-        documents = SqlDocuments(target, namespace)
-        assert documents.read_many(tuple(values)) == values
+    _assert_namespace_documents(target, "contracts", settings["contracts"])
+    _assert_namespace_documents(target, "bonus-counters", settings["bonus-counters"])
+    _assert_namespace_documents(
+        target, "savings-bonus-counters", settings["savings-bonus-counters"]
+    )
+    _assert_namespace_documents(target, "demand", settings["demand"])
+    _assert_namespace_documents(target, "solar", settings["solar"])
+    _assert_namespace_documents(target, "weather", settings["weather"])
+    _assert_namespace_documents(target, "installation", settings["installation"])
+    _assert_namespace_documents(target, "prices", settings["prices"])
+    _assert_namespace_documents(target, "savings", settings["savings"])
+    _assert_namespace_documents(target, "planning", settings["planning"])
     expected_state, capture, pending_capture, evaluation = model_archive
     restored = SelectionStore(SqlDocuments(target, "planning"))
     assert restored.state == expected_state

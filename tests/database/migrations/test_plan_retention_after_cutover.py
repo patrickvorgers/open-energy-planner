@@ -73,12 +73,23 @@ def test_migrated_archive_retires_without_changing_activation_identity(route):
     finally:
         event.remove(target, "before_cursor_execute", capture_context_reads)
     assert len(reads) == 2
-    assert restored.get_plan("active") == expected["active"]
-    assert restored.get_plan("original-keeper") == expected["original-keeper"]
-    assert all(restored.get_plan(identity) is None for identity in history_ids)
-    assert {
-        identity: restored.get_context(identity) for identity in history_ids
-    } == expected_history
+    _assert_plan_retirement(restored, source_plans, expected, expected_history)
     assert _activations(target) == expected_activations
     assert _activations(source) == expected_activations
-    assert {identity: source_plans.get_plan(identity) for identity in expected} == expected
+
+
+def _assert_plan_retirement(restored, source_plans, expected, expected_history):
+    """Verify retained and retired identities explicitly without query loops."""
+    assert restored.get_plan("active") == expected["active"]
+    assert restored.get_context("historical-a") == expected_history["historical-a"]
+    assert restored.get_context("historical-b") == expected_history["historical-b"]
+    assert restored.get_context("historical-c") == expected_history["historical-c"]
+    assert restored.get_plan("original-keeper") == expected["original-keeper"]
+    assert restored.get_plan("historical-a") is None
+    assert restored.get_plan("historical-b") is None
+    assert restored.get_plan("historical-c") is None
+    assert source_plans.get_plan("original-keeper") == expected["original-keeper"]
+    assert source_plans.get_plan("historical-a") == expected["historical-a"]
+    assert source_plans.get_plan("historical-b") == expected["historical-b"]
+    assert source_plans.get_plan("historical-c") == expected["historical-c"]
+    assert source_plans.get_plan("active") == expected["active"]

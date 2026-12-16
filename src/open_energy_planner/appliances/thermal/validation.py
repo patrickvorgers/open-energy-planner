@@ -29,6 +29,93 @@ class AdmittedInterval:
     duration_hours: float
 
 
+class _ThermalValidator:
+    """Track admitted thermal state while independently checking each interval."""
+
+    def __init__(self, problem, tolerance):
+        """Initialize device temperatures and command tracking from the planning inputs."""
+        self.works = {work.device_id: work for work in getattr(problem, "thermal_work", ())}
+        self.previous = {identity: work.initial_c for identity, work in self.works.items()}
+        self.buffers = {
+            identity: work.buffer.initial_c for identity, work in self.works.items() if work.buffer
+        }
+        self.controls = {}
+        self.tolerance = tolerance
+
+    def check(self, problem, plan):
+        """Validate every interval and device against the admitted thermal state."""
+        for interval_index, (step, flow) in enumerate(
+            zip(problem.intervals, plan.flows, strict=True)
+        ):
+            self._interval(interval_index, step, flow)
+
+    def _interval(self, interval_index, step, flow):
+        rows = {row.device_id: row for row in flow.thermal}
+        _require(
+            len(rows) == len(flow.thermal) and rows.keys() == self.works.keys(),
+            "Thermal identities",
+        )
+        end = step.start + timedelta(hours=step.duration_h)
+        for row in rows.values():
+            self._row(row, interval_index, step, end)
+
+    def _row(self, row, interval_index, step, end):
+        identity = row.device_id
+        work = self.works[identity]
+        _validate_evidence(work, row, interval_index, self.tolerance)
+        active_start = max(step.start, work.state_at or step.start)
+        duration_hours = max(0, (end - active_start).total_seconds()) / SECONDS_PER_HOUR
+        active = AdmittedInterval(interval_index, active_start, end, duration_hours)
+        expected_temperature = self._row_temperature(identity, work, row, active)
+        self._require_balance(work, row, duration_hours, expected_temperature)
+        self.previous[identity] = row.end_c
+
+    def _row_temperature(self, identity, work, row, active):
+        if not active.duration_hours:
+            _require(
+                abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
+                "Thermal heating before state admission",
+            )
+            _require(
+                abs(row.unmet_draw_kwh) <= self.tolerance,
+                "Thermal unmet draw before state admission",
+            )
+            if work.buffer is not None:
+                validate_idle_buffer(row.buffer, self.buffers[identity], self.tolerance)
+            return self.previous[identity]
+        _validate_command(work, row, active, self.controls)
+        if work.buffer is not None:
+            expected = validate_buffer_interval(
+                BufferIntervalCheck(
+                    work,
+                    row,
+                    active,
+                    self.previous[identity],
+                    self.buffers[identity],
+                    self.tolerance,
+                )
+            )
+            self.buffers[identity] = row.buffer.end_c
+            return expected
+        return _expected_temperature(work, row, active, self.previous[identity])
+
+    def _require_balance(self, work, row, duration_hours, expected_temperature):
+        tolerance = self.tolerance
+        _require(
+            abs(row.ac_kwh - row.power_w * duration_hours / WATTS_PER_KW) <= tolerance,
+            "Thermal AC energy",
+        )
+        _require(
+            abs(row.end_c - expected_temperature) * work.capacity_kwh_per_c <= tolerance,
+            "Thermal heat balance",
+        )
+        expected_shortfall = max(0.0, work.minimum_c - row.end_c) * work.capacity_kwh_per_c
+        _require(
+            abs(row.shortfall_kwh - expected_shortfall) <= tolerance,
+            "Thermal physical shortfall",
+        )
+
+
 def validate(problem, plan, tolerance):
     """Reject fabricated heat, wrong devices, unbounded temperatures and inconsistent quarter controls.
 
@@ -37,62 +124,7 @@ def validate(problem, plan, tolerance):
     in (1 - exp(-exponent)) / exponent without sharing the builder's helper.
     Unmet draw requires no remaining heat above the tank's zero lower bound.
     """
-    works = {work.device_id: work for work in getattr(problem, "thermal_work", ())}
-    previous = {identity: work.initial_c for identity, work in works.items()}
-    buffers = {identity: work.buffer.initial_c for identity, work in works.items() if work.buffer}
-    controls = {}
-
-    for interval_index, (step, flow) in enumerate(zip(problem.intervals, plan.flows, strict=True)):
-        rows = {row.device_id: row for row in flow.thermal}
-        _require(
-            len(rows) == len(flow.thermal) and rows.keys() == works.keys(), "Thermal identities"
-        )
-        end = step.start + timedelta(hours=step.duration_h)
-        for identity, row in rows.items():
-            work = works[identity]
-            _validate_evidence(work, row, interval_index, tolerance)
-            active_start = max(step.start, work.state_at or step.start)
-            duration_hours = max(0, (end - active_start).total_seconds()) / SECONDS_PER_HOUR
-            if duration_hours:
-                active = AdmittedInterval(interval_index, active_start, end, duration_hours)
-                _validate_command(work, row, active, controls)
-                if work.buffer is not None:
-                    expected_temperature = validate_buffer_interval(
-                        BufferIntervalCheck(
-                            work, row, active, previous[identity], buffers[identity], tolerance
-                        )
-                    )
-                    buffers[identity] = row.buffer.end_c
-                else:
-                    expected_temperature = _expected_temperature(
-                        work, row, active, previous[identity]
-                    )
-            else:
-                _require(
-                    abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
-                    "Thermal heating before state admission",
-                )
-                _require(
-                    abs(row.unmet_draw_kwh) <= tolerance,
-                    "Thermal unmet draw before state admission",
-                )
-                if work.buffer is not None:
-                    validate_idle_buffer(row.buffer, buffers[identity], tolerance)
-                expected_temperature = previous[identity]
-            _require(
-                abs(row.ac_kwh - row.power_w * duration_hours / WATTS_PER_KW) <= tolerance,
-                "Thermal AC energy",
-            )
-            _require(
-                abs(row.end_c - expected_temperature) * work.capacity_kwh_per_c <= tolerance,
-                "Thermal heat balance",
-            )
-            expected_shortfall = max(0.0, work.minimum_c - row.end_c) * work.capacity_kwh_per_c
-            _require(
-                abs(row.shortfall_kwh - expected_shortfall) <= tolerance,
-                "Thermal physical shortfall",
-            )
-            previous[identity] = row.end_c
+    _ThermalValidator(problem, tolerance).check(problem, plan)
 
 
 def _require(condition, reason):
