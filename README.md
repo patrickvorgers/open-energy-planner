@@ -4,11 +4,11 @@
   <img src="src/open_energy_planner/web/public/icons/app.svg" alt="Open Energy Planner" width="88" height="88">
 </p>
 
-**Turn the Home Assistant Energy dashboard you already use into a plan for what to run next.**
+### Turn the Home Assistant Energy dashboard you already use into a plan for what to run next.
 
 Open Energy Planner is a local home energy management system for Home Assistant. It starts with the meters, devices and energy history you already have. Add your contract and equipment limits to see when to charge a battery or an EV, heat a room or hot water, or run a ready appliance.
 
-## Install in Home Assistant
+**Install in Home Assistant**
 
 **Open Energy Planner requires two components.**
 
