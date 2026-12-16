@@ -107,20 +107,15 @@ def _ev_changes(planner, ev, snapshot, now):
     return _EVChanges(deviation, new_sessions, stale_id)
 
 
-def _submission_due(
-    planner,
-    last_submission,
-    replan_requested,
-    measurement_replan_pending,
-    force,
-    boundary,
-    current,
-):
-    """Admit idle first, forced or recovered rounds independently of the scheduled window."""
+def _scheduled_submission_due(*, last_submission, replan_requested, boundary, current):
+    """Return whether the scheduled window admits a round."""
     if boundary is None:
-        scheduled = last_submission is None
-    else:
-        scheduled = current < boundary + BOUNDARY_START_WINDOW and replan_requested
+        return last_submission is None
+    return current < boundary + BOUNDARY_START_WINDOW and replan_requested
+
+
+def _submission_due(planner, *, force, measurement_replan_pending, scheduled):
+    """Admit idle first, forced or recovered rounds independently of the scheduled window."""
     return not planner.busy and (force or measurement_replan_pending or scheduled)
 
 
@@ -448,14 +443,17 @@ class LiveInputs:
         regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
         self.replan_requested = self._replan_needed(observation, regular, force, changes)
         self._mark_measurement_recovery()
+        scheduled = _scheduled_submission_due(
+            last_submission=self.last_submission,
+            replan_requested=self.replan_requested,
+            boundary=boundary,
+            current=current,
+        )
         if not _submission_due(
             self.planner,
-            self.last_submission,
-            self.replan_requested,
-            self._measurement_replan_pending,
-            force,
-            boundary,
-            current,
+            force=force,
+            measurement_replan_pending=self._measurement_replan_pending,
+            scheduled=scheduled,
         ):
             return
         retry_at = self._short_interval_retry(snapshot, current, boundary, force=force)
