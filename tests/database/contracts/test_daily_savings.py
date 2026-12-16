@@ -26,6 +26,17 @@ from tests.app.savings.support.scenarios import END, START, bindings, contract, 
 from tests.database.support.plan_identity import plan_key
 
 
+def _empty_request(now):
+    """Build one captured request with empty source bindings for restart selection tests."""
+    return SettlementRequest(
+        now,
+        SimpleNamespace(batteries=[]),
+        SimpleNamespace(sources=[]),
+        SimpleNamespace(terms=[]),
+        SiteLocation(52, 5, "UTC"),
+    )
+
+
 def test_daily_cash_advances_through_bounded_frame_pages(settlement, monkeypatch):
     """One retained quarter per page preserves the ordering and the matched day totals."""
     runtime, store, _documents, _engine, _plans = settlement
@@ -119,13 +130,7 @@ def test_permanent_first_gap_does_not_starve_later_recovery_after_restart(
     now = later + timedelta(days=1)
     forward = now - timedelta(minutes=15)
     documents.write("capture.json", {"end": forward.isoformat()})
-    arguments = SettlementRequest(
-        now,
-        SimpleNamespace(batteries=[]),
-        SimpleNamespace(sources=[]),
-        SimpleNamespace(terms=[]),
-        SiteLocation(52, 5, "UTC"),
-    )
+    arguments = _empty_request(now)
     first_request = runtime.request(arguments)
     assert first_request["start"] == START.isoformat()
     assert first_request["end"] == END.isoformat()
