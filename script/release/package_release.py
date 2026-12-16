@@ -95,14 +95,18 @@ def _package_integration(destination, version, identity_bytes):
     """Write the integration archive in source order with the app's exact identity bytes."""
     integration = destination / (DOMAIN + ".zip")
     component = ROOT / "custom_components" / DOMAIN
+    manifest_path = component / "manifest.json"
+    manifest_text = ""
+    if manifest_path.is_file():
+        metadata = json.loads(manifest_path.read_text(encoding="utf-8"))
+        metadata["version"] = version
+        manifest_text = json.dumps(metadata, indent=2) + "\n"
     with zipfile.ZipFile(integration, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path, name in _integration_files(component):
             if name == "build-info.json":
                 archive.writestr(name, identity_bytes)
             elif name == "manifest.json":
-                metadata = json.loads(path.read_text(encoding="utf-8"))
-                metadata["version"] = version
-                archive.writestr(name, json.dumps(metadata, indent=2) + "\n")
+                archive.writestr(name, manifest_text)
             else:
                 archive.write(path, name)
         for name in ("LICENSE", "NOTICE"):

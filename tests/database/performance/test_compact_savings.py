@@ -82,19 +82,20 @@ def _daily_reports(first, end):
 def _seed_daily_reports(engine, first, end):
     """Batch independent original report and compact cash rows outside the measured query."""
     with engine.begin() as connection:
+        first_id = next_archive_id(connection, SAVINGS_DAYS)
         for reports in batched(_daily_reports(first, end), 128):
             details, summaries = zip(*(_daily_rows(report) for report in reports), strict=True)
-            first = next_archive_id(connection, SAVINGS_DAYS)
             connection.execute(
                 SAVINGS_DAYS.insert(),
-                [{"id": key, **row} for key, row in enumerate(details, first)],
+                [{"id": key, **row} for key, row in enumerate(details, first_id)],
             )
             for row in summaries:
                 row.pop("start")
             connection.execute(
                 SAVINGS_UNCAPPED_DAYS.insert(),
-                [{"day_id": key, **row} for key, row in enumerate(summaries, first)],
+                [{"day_id": key, **row} for key, row in enumerate(summaries, first_id)],
             )
+            first_id += len(reports)
 
 
 def _daily_rows(report):
