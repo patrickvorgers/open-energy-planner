@@ -223,12 +223,13 @@ before the quiet spell matches at least two earlier completed fine cycles from
 the same sensor pair. Their reference curves must agree on an internal quiet
 spell near the same point. Ambiguous prefixes keep the ordinary boundary. The
 app waits at most ten minutes past the latest matching expected resumption. It
-keeps one cycle if the next five minutes of power match that resumption and are
+keeps one cycle if the next five minutes stay active, match that resumption and are
 distinguishable from a new cycle's opening power. A pending pause cannot create
 a running observation that withdraws a scheduled task. Only references completed
 before the candidate started can influence its boundary. If the pause expires or the
 power indicates another start, the earlier cycle still ends at its last active
-measurement. Missing power breaks coverage and the complete cycle still needs
+measurement. If a continuation exceeds twelve hours, the original quiet
+boundaries still separate the usable runs. Missing power breaks coverage and the complete cycle still needs
 independent counter conservation. Hourly estimates do not supply pause evidence.
 
 The app durably records bounded observation periods for the current sensor pair.

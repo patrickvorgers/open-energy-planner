@@ -96,6 +96,7 @@ class ApplianceService:
                 self.state["devices"][entity].update(progress)
         self.issue = None
         self._cycle_records = {}
+        self._pause_histories = {}
         self._phase_limited_entities = set()
         self._report_pairs = set()
         self._refresh_hourly_profiles()
@@ -224,9 +225,10 @@ class ApplianceService:
         for pair in tuple(self._cycle_records):
             if pair[0] in withdrawn:
                 self._cycle_records.pop(pair)
-        self._report_pairs.intersection_update(
-            (entity, self.source(entity)) for entity in data["devices"]
-        )
+        active_pairs = {(entity, self.source(entity)) for entity in data["devices"]}
+        for pair in self._pause_histories.keys() - active_pairs:
+            self._pause_histories.pop(pair)
+        self._report_pairs.intersection_update(active_pairs)
 
     @staticmethod
     def _discard_hourly_evidence(settings):
@@ -700,6 +702,17 @@ class ApplianceService:
             raise ValueError("Raw appliance history capture is stale or future dated")
         return entity, power_entity, end
 
+    def _pause_history(self, pair, records, synthetic):
+        """Reuse chronological evidence through duplicate captures for this exact meter."""
+        from .pauses import PauseHistory
+
+        existing = self._pause_histories.get(pair)
+        if existing and existing[0].keys() == records.keys() and existing[1].synthetic == synthetic:
+            return existing[1]
+        history = PauseHistory(tuple(records.values()), synthetic)
+        self._pause_histories[pair] = records, history
+        return history
+
     def learn_raw_history(self, body, now, *, processing_started=None):
         """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
 
@@ -711,19 +724,18 @@ class ApplianceService:
         """
         from .evidence import refine
         from .observed import HistoryObservation
-        from .pauses import PauseHistory
         from .raw import analyze
         from .report_coverage import advance
 
         processing_started = monotonic() if processing_started is None else processing_started
         entity, power_entity, end = self._validate_raw_history_capture(body, now)
         records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
-        pause_history = PauseHistory(tuple(records.values()), synthetic=body["synthetic"])
+        pair = (entity, power_entity)
+        pause_history = self._pause_history(pair, records, body["synthetic"])
         result = analyze(body, pause_history=pause_history)
         self.sync_sources()
         data = deepcopy(self.state)
         settings = data["devices"].setdefault(entity, {"shiftable": False})
-        pair = (entity, power_entity)
         previous_capture = settings.get("report_coverage", {}).get("captured_at")
         coverage = advance(
             settings.get("report_coverage"), body, continuous=pair in self._report_pairs

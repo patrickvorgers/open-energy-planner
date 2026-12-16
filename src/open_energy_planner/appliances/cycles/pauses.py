@@ -1,9 +1,12 @@
 """Recognize repeatable internal pauses from earlier source-bound cycle measurements."""
 
-from dataclasses import dataclass
+from bisect import bisect_left
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum, auto
+from functools import cached_property
 from itertools import groupby
+from operator import itemgetter
 from statistics import mean
 
 from . import evidence
@@ -46,17 +49,34 @@ class PauseHistory:
 
     records: tuple
     synthetic: bool
+    _recent_starts: dict = field(default_factory=dict, init=False, compare=False)
+
+    @cached_property
+    def _chronology(self):
+        """Normalize and sort reference timestamps once per archive snapshot."""
+        return sorted(
+            (
+                (instant(record["completed_at"]), record)
+                for record in self.records
+                if record.get("quality") in ("recorder_state", "five_minute_statistics")
+                and record.get("training_usable", True)
+                and record["synthetic"] == self.synthetic
+            ),
+            key=itemgetter(0),
+        )
 
     def before(self, started):
+        """Reuse recent queries while the same archived evidence remains current."""
+        if started not in self._recent_starts:
+            if len(self._recent_starts) == 2 * MAX_RECENT_CYCLES:
+                self._recent_starts.pop(next(iter(self._recent_starts)))
+            self._recent_starts[started] = self._select_before(started)
+        return self._recent_starts[started]
+
+    def _select_before(self, started):
         """Apply the time boundary before reconciling and limiting earlier fine evidence."""
-        eligible = [
-            record
-            for record in self.records
-            if instant(record["completed_at"]) < started
-            and record.get("quality") in ("recorder_state", "five_minute_statistics")
-            and record.get("training_usable", True)
-            and record["synthetic"] == self.synthetic
-        ]
+        stop = bisect_left(self._chronology, started, key=itemgetter(0))
+        eligible = (record for _, record in self._chronology[:stop])
         recent = evidence.distinct_ranges(eligible)[-MAX_RECENT_CYCLES:]
         result = []
         for record in recent:
@@ -88,6 +108,16 @@ def _observed_prefix(timeline, started, count):
     return measured if len(measured) == count else ()
 
 
+def _sustained_activity(timeline, start, threshold):
+    """Require each original interval in the confirmation window to remain active."""
+    end = start + STEP
+    return all(
+        power is not None and power > threshold
+        for first, last, power in timeline.segments
+        if first < end and start < last
+    )
+
+
 class PauseDecision(Enum):
     """Distinguish a provisional boundary from confirmed running evidence."""
 
@@ -117,6 +147,8 @@ class PauseExpectation:
         if quiet_end + STEP > observed_end:
             covered = timeline.integrate(quiet_end, observed_end) is not None
             return PauseDecision.WAIT if covered else PauseDecision.CLOSE
+        if not _sustained_activity(timeline, quiet_end, threshold):
+            return PauseDecision.CLOSE
         resumed = _observed_prefix(timeline, quiet_end, 1)
         return (
             PauseDecision.CONTINUE

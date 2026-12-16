@@ -1,7 +1,7 @@
 """Interpret bounded original Recorder events without inventing counter samples or scaling measured power."""
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import groupby, pairwise
 from math import isfinite
@@ -115,12 +115,14 @@ class _RunBoundary:
     started: datetime | None = None
     last_active: datetime | None = None
     pause_pending: bool = False
+    pause_splits: list = field(default_factory=list)
 
     def reset(self):
         """Discard the candidate after an unknown power interval."""
         self.quiet_seconds = self.active_seconds = 0.0
         self.started = self.last_active = None
         self.pause_pending = False
+        self.pause_splits.clear()
 
     def is_quiet(self, quiet_minimum):
         """Require observed quiet and no still-open run."""
@@ -135,14 +137,39 @@ class _RunBoundary:
             self.last_active = finish
         self.quiet_seconds = 0.0
 
+    def defer_close(self, decision, resume_at):
+        """Keep the original split available if a verified continuation grows too long."""
+        self.pause_pending = decision is PauseDecision.WAIT
+        if not self.pause_pending:
+            self.pause_splits.append((self.last_active, self.active_seconds, resume_at))
+
+    def _closed_runs(self):
+        """Preserve the ordinary quiet boundaries if the combined run exceeds the duration limit."""
+        run = self.started, self.last_active, self.active_seconds
+        if not self.pause_splits or self.last_active - self.started <= timedelta(
+            hours=MAX_CYCLE_HOURS
+        ):
+            return [run]
+        parts = []
+        first, previous_active = self.started, 0.0
+        for last, active, resume_at in [
+            *self.pause_splits,
+            (self.last_active, self.active_seconds, None),
+        ]:
+            parts.append((first, last, active - previous_active))
+            first, previous_active = resume_at, active
+        return parts
+
     def add_quiet(self, seconds, quiet_minimum):
-        """Return a bracketed run and retain its observed quiet tail for the next run."""
+        """Return bracketed runs and retain their observed quiet tail for the next run."""
         self.quiet_seconds += seconds
         if self.started is None or self.quiet_seconds < quiet_minimum:
-            return None
-        run = self.started, self.last_active, self.active_seconds
-        self.started, self.last_active, self.active_seconds = None, None, 0.0
-        return run
+            return ()
+        runs = self._closed_runs()
+        quiet = self.quiet_seconds
+        self.reset()
+        self.quiet_seconds = quiet
+        return runs
 
 
 def _activity_threshold(segments):
@@ -174,11 +201,9 @@ def _bracketed_runs(timeline, pause_history, threshold, boundary):
                 timeline, pause_history, boundary.started, (start, finish), threshold
             )
             if decision is not PauseDecision.CLOSE:
-                boundary.pause_pending = decision is PauseDecision.WAIT
+                boundary.defer_close(decision, finish)
                 continue
-        run = boundary.add_quiet(seconds, quiet_minimum)
-        if run is not None:
-            yield run
+        yield from boundary.add_quiet(seconds, quiet_minimum)
 
 
 def _detect_completed_cycles(timeline, pause_history, *, synthetic):

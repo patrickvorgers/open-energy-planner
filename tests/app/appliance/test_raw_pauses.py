@@ -10,10 +10,10 @@ from tests.app.appliance.raw_support import follow_raw_trace, raw_captures, raw_
 from tests.app.appliance.support import ENTITY, NOW
 
 
-def trace(start, *, gap=25, resumed_power=300):
+def trace(start, *, gap=25, resumed_power=300, resumed_minutes=15):
     """Provide independent cumulative readings at each original power transition."""
     body = raw_trace()
-    finish = 30 + gap + (15 if resumed_power else 0)
+    finish = 30 + gap + (resumed_minutes if resumed_power else 0)
     end = finish + 30
     changes = [(-30, 0), (0, 1000), (30, 0)]
     if resumed_power:
@@ -151,3 +151,54 @@ def test_future_cycles_cannot_displace_an_earlier_ambiguous_program(service):
 
     result = analyze(trace(start, gap=35), pause_history=PauseHistory(tuple(records + later), True))
     assert [cycle["profile"].duration_seconds for cycle in result["cycles"]] == [1800, 900]
+
+
+def test_quiet_pause_cannot_be_confirmed_by_a_matching_average_from_a_spike(service):
+    """One minute at 1500 W cannot stand in for five minutes at 300 W."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service = follow_raw_trace(service, trace(start, gap=35, resumed_power=1500, resumed_minutes=1))
+    assert [last - first for first, last, _ in learned_runs(service, start)] == [
+        timedelta(minutes=30)
+    ]
+
+
+def test_overlong_continuation_preserves_the_original_bracketed_runs(service):
+    """The twelve-hour limit must not erase the two separately usable runs."""
+    from open_energy_planner.appliances.cycles.pauses import PauseHistory
+    from open_energy_planner.appliances.cycles.raw import analyze
+
+    start = NOW - timedelta(hours=14)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    records = tuple(service.documents.iter_prefix("appliance-raw-"))
+    response = analyze(
+        trace(start, gap=35, resumed_minutes=680), pause_history=PauseHistory(records, True)
+    )
+    assert [cycle["profile"].duration_seconds for cycle in response["cycles"]] == [1800, 40800]
+    assert [cycle["profile"].energy_kwh for cycle in response["cycles"]] == pytest.approx(
+        [0.5, 3.4]
+    )
+
+
+def test_duplicate_recorder_captures_reuse_chronological_pause_selection(service, monkeypatch):
+    """Rechecking an open quiet interval does not reselect the unchanged archives."""
+    from open_energy_planner.appliances.cycles.pauses import PauseHistory
+
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    original = PauseHistory._select_before
+    selected = []
+
+    def track(history, began):
+        selected.append(began)
+        return original(history, began)
+
+    monkeypatch.setattr(PauseHistory, "_select_before", track)
+    service = follow_raw_trace(service, trace(start, gap=35))
+    assert selected.count(start) == 1
+    assert [last - first for first, last, _ in learned_runs(service, start)] == [
+        timedelta(minutes=80)
+    ]
