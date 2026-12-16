@@ -189,8 +189,16 @@ def test_background_cleanup_runs_at_startup_and_while_idle(tmp_path, monkeypatch
             assert not documents.exists("calculation-" + boundary["id"] + ".json")
             expired = datetime(2026, 11, 4, 23, 45, tzinfo=UTC)
             fresh = clock["now"]
-            await record(capture(expired), None, expired, expired, "planning_error")
-            await record(capture(fresh), None, fresh, fresh, "planning_error")
+            await record(
+                capture(expired),
+                None,
+                performance.CalculationTiming(expired, expired, "planning_error"),
+            )
+            await record(
+                capture(fresh),
+                None,
+                performance.CalculationTiming(fresh, fresh, "planning_error"),
+            )
         assert history.day("2026-11-05", "Europe/Amsterdam") == []
         assert len(history.day("2026-11-19", "Europe/Amsterdam")) == 1
 
