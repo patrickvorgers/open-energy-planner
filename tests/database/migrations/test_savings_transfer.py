@@ -8,7 +8,7 @@ import pytest
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
 from open_energy_planner.savings.runtime import SavingsRuntime
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -55,7 +55,9 @@ def test_settlement_transfers_with_every_archive_table(settlement, tmp_path):
     docs.write("recovery.json", {"end": END.isoformat()})
     daily = DailySavings(runtime)
     report = daily.calculate(
-        "2026-10-22", "UTC", contract(buy="market"), END + timedelta(days=1), START
+        DailyCalculation(
+            "2026-10-22", "UTC", contract(buy="market"), END + timedelta(days=1), START
+        )
     )
     runtime.store.put_day(report, docs, "2026-10-23")
     start, end = day_window("2026-10-22", "UTC")
@@ -91,7 +93,9 @@ def test_settlement_transfers_with_every_archive_table(settlement, tmp_path):
                 ),
             )
         corrected = DailySavings(restored).calculate(
-            "2026-10-22", "UTC", contract(buy="market"), END + timedelta(days=2), START
+            DailyCalculation(
+                "2026-10-22", "UTC", contract(buy="market"), END + timedelta(days=2), START
+            )
         )
         restored.store.put_day(corrected, restored.documents, "2026-10-23")
         assert DailySavings(restored).overview(start, end)["cash"]["actual_cost"] == pytest.approx(

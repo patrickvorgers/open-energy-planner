@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.retention import thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
@@ -207,7 +207,7 @@ def test_final_daily_totals_survive_expiring_temporary_quarters(settlement):
     """A sealed partial day's .60 measured cost remains exact after both raw frames have expired."""
     runtime, store, docs, _engine, _plans = settlement
     report = DailySavings(runtime).calculate(
-        "2026-10-22", "UTC", contract(), END + timedelta(days=4), START
+        DailyCalculation("2026-10-22", "UTC", contract(), END + timedelta(days=4), START)
     )
     report["finalized_at"] = (END + timedelta(days=4)).isoformat()
     store.put_day(report, docs, "2026-10-23")
@@ -248,7 +248,7 @@ def test_cached_final_day_end_cannot_authorize_expiring_later_unfinalized_frames
 
     runtime, store, docs, engine, _plans = settlement
     report = DailySavings(runtime).calculate(
-        "2026-10-22", "UTC", contract(), END + timedelta(days=4), START
+        DailyCalculation("2026-10-22", "UTC", contract(), END + timedelta(days=4), START)
     )
     report["finalized_at"] = (END + timedelta(days=4)).isoformat()
     store.put_day(report, docs, "2026-10-23")

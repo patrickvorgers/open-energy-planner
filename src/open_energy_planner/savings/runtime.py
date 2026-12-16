@@ -1,7 +1,7 @@
 """App-owned settlement orchestration. Original plans and measured evidence are never rewritten."""
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from itertools import pairwise
@@ -201,6 +201,21 @@ def capture_start(instant):
     return boundary if instant == boundary else boundary + SETTLEMENT_INTERVAL
 
 
+@dataclass(frozen=True)
+class SettlementRequest:
+    """Group one captured settlement request without changing source ownership."""
+
+    now: datetime
+    settings: object
+    solar: object
+    demand: object
+    location: object
+
+    def identity(self):
+        """Return the source fields that must stay frozen during an archive read."""
+        return self.settings, self.solar, self.demand, self.location
+
+
 class SavingsRuntime:
     """Keep measured-energy ingestion and immutable historical readers outside planning."""
 
@@ -213,8 +228,15 @@ class SavingsRuntime:
         self._request_bindings = None, None, None
         self._recovery_search = None, None
 
-    def request(self, now, settings, solar, demand, location):
+    def request(self, request):
         """Request at most one day after first publication. Wait for completed Recorder statistics."""
+        now, settings, solar, demand, location = (
+            request.now,
+            request.settings,
+            request.solar,
+            request.demand,
+            request.location,
+        )
         if settings is None or solar is None or demand is None:
             return None
         window = self._capture_window(now, location)

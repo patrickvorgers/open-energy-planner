@@ -13,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.prices.selection import ForecastPair, ForecastSelection
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
 from open_energy_planner.storage.adapters.activities import ActivityStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle import transactions
@@ -57,7 +57,9 @@ def test_domain_writer_and_contract_save_share_one_complete_guard(
     selection.load("NL")
     selector = ForecastSelection(selection, "NL", "primary", "alternative")
     result = DailySavings(runtime).calculate(
-        START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        DailyCalculation(
+            START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        )
     )
     new_frame = frame(start=END + timedelta(minutes=15))
     started, release = Event(), Event()

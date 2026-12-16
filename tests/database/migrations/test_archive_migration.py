@@ -11,6 +11,7 @@ from sqlalchemy import create_engine, event, func, literal, select, union_all
 from open_energy_planner.forecast_selection.storage import SelectionStore
 from open_energy_planner.prices.selection import ForecastSelection
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
+from open_energy_planner.savings.daily import DailyCalculation
 from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.storage.adapters.documents import DOCUMENT_NAMESPACES, SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
@@ -544,7 +545,7 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     )
     runtime = SavingsRuntime(store, documents, original)
     report = DailySavings(runtime).calculate(
-        "2026-10-22", "UTC", contract(), END + timedelta(days=4), START
+        DailyCalculation("2026-10-22", "UTC", contract(), END + timedelta(days=4), START)
     )
     report["finalized_at"] = (END + timedelta(days=4)).isoformat()
     store.put_day(report, documents, "2026-10-23")

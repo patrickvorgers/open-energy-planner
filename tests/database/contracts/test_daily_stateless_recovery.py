@@ -8,7 +8,7 @@ from sqlalchemy import delete
 
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
 from open_energy_planner.storage.adapters.lifecycle.schema import SETTLEMENT_FRAMES
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
 
@@ -56,11 +56,13 @@ def test_measured_cash_recovers_after_a_missing_quarter_without_stock_replay(set
     )
     store.put_frames(rows, {"bindings": selected, "seeds": [], "location": None})
     report = DailySavings(runtime).calculate(
-        "2026-10-22",
-        "UTC",
-        contract(bonus=stateful == "bonus"),
-        END + timedelta(days=1),
-        START,
+        DailyCalculation(
+            "2026-10-22",
+            "UTC",
+            contract(bonus=stateful == "bonus"),
+            END + timedelta(days=1),
+            START,
+        )
     )
     assert report["scenarios"]["actual"]["coverage_seconds"] == 1800
     assert report["cash"]["actual_cost"] == pytest.approx(0.60)
@@ -89,7 +91,7 @@ def test_absent_solar_meter_preserves_cash_without_inventing_measured_zero(settl
     )
     store.put_frames((measured,), {"bindings": selected, "seeds": [], "location": None})
     report = DailySavings(runtime).calculate(
-        "2026-10-22", "UTC", contract(), END + timedelta(days=1), START
+        DailyCalculation("2026-10-22", "UTC", contract(), END + timedelta(days=1), START)
     )
     assert report["energy"]["solar_ac"] == {"kwh": None, "coverage_seconds": 0}
     assert report["scenarios"]["actual"]["totals"]["purchase"] == pytest.approx(0.3)

@@ -10,7 +10,8 @@ from sqlalchemy import select
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
-from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.daily import DailyCalculation, DailySavings
+from open_energy_planner.savings.runtime import SettlementRequest
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import (
@@ -66,7 +67,9 @@ def test_gap_does_not_block_later_cash_or_require_soc_or_a_simulated_battery(
             ),
         )
     day = DailySavings(runtime).calculate(
-        START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        DailyCalculation(
+            START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        )
     )
     assert day["cash"]["savings"] == pytest.approx(1.20)
     assert day["cash"]["coverage_seconds"] == 1800
@@ -78,7 +81,9 @@ def test_cash_index_retains_matching_totals_and_does_not_mix_a_legacy_day(settle
     """Two import-only quarters cost .60 on both sides, and the independent cash index stores exact zero."""
     runtime, store, documents, _engine, _plans = settlement
     day = DailySavings(runtime).calculate(
-        START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        DailyCalculation(
+            START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        )
     )
     store.put_day(day, documents, (START.date() + timedelta(days=1)).isoformat())
     legacy = deepcopy(day)
@@ -118,7 +123,9 @@ def test_provisional_old_day_replays_without_migrating_its_existing_archive(sett
     start, end = day_window(START.date().isoformat(), "UTC")
     now = START + timedelta(days=2)
     daily = DailySavings(runtime)
-    current = daily.calculate(START.date().isoformat(), "UTC", contract(), now, START)
+    current = daily.calculate(
+        DailyCalculation(START.date().isoformat(), "UTC", contract(), now, START)
+    )
     older = deepcopy(current)
     older.update(policy="measured-battery-cash-v1", accounting_policy="measured-battery-cash-v1")
     older.pop("matched_components")
@@ -159,7 +166,9 @@ def test_finalized_cash_day_is_immutable_with_its_matching_index(settlement):
     """Finalized retries leave progress and cash unchanged. Corrections are rejected."""
     runtime, store, documents, _engine, _plans = settlement
     day = DailySavings(runtime).calculate(
-        START.date().isoformat(), "UTC", contract(), START + timedelta(days=7), START
+        DailyCalculation(
+            START.date().isoformat(), "UTC", contract(), START + timedelta(days=7), START
+        )
     )
     day["finalized_at"] = (START + timedelta(days=5)).isoformat()
     next_day = (START.date() + timedelta(days=1)).isoformat()
@@ -184,7 +193,7 @@ def test_cash_overview_rejects_a_period_with_two_historical_currencies(settlemen
     first_start, second_start = day_window(first_day, "UTC")
     second_day = second_start.date().isoformat()
     _start, end = day_window(second_day, "UTC")
-    report_eur = daily.calculate(first_day, "UTC", contract(), now, START)
+    report_eur = daily.calculate(DailyCalculation(first_day, "UTC", contract(), now, START))
     store.put_day(report_eur, documents, second_day)
 
     usd_frame = frame(start=second_start)
@@ -213,7 +222,7 @@ def test_cash_overview_rejects_a_period_with_two_historical_currencies(settlemen
             ),
         )
     usd_contract = replace(contract(buy="market"), currency="USD")
-    report_usd = daily.calculate(second_day, "UTC", usd_contract, now, START)
+    report_usd = daily.calculate(DailyCalculation(second_day, "UTC", usd_contract, now, START))
     store.put_day(report_usd, documents, end.date().isoformat())
 
     eur = daily.overview(first_start, second_start)
@@ -234,7 +243,7 @@ def test_final_day_and_cursors_rollback_when_capture_update_fails(settlement, mo
     now = START + timedelta(days=7)
     start, end = day_window(day_key, "UTC")
     daily = DailySavings(runtime)
-    report = daily.calculate(day_key, "UTC", contract(), now, START)
+    report = daily.calculate(DailyCalculation(day_key, "UTC", contract(), now, START))
     report["finalized_at"] = now.isoformat()
     prior_capture = {"end": start.isoformat()}
     prior_progress = {"next": day_key, "timezone": "UTC"}
@@ -269,7 +278,9 @@ def test_legacy_report_is_retained_without_fabricating_new_policy_totals(settlem
     """Keep the finalized record in the archive and omit it from the Savings comparison."""
     runtime, store, documents, _engine, _plans = settlement
     day = DailySavings(runtime).calculate(
-        START.date().isoformat(), "UTC", contract(), START + timedelta(days=7), START
+        DailyCalculation(
+            START.date().isoformat(), "UTC", contract(), START + timedelta(days=7), START
+        )
     )
     day.pop("cash")
     day["policy"] = "daily-savings-v1"
@@ -327,11 +338,13 @@ def test_frozen_market_identity_never_bills_an_old_frame_under_another_currency(
             ),
         )
     report = DailySavings(runtime).calculate(
-        "2026-10-22",
-        "UTC",
-        replace(contract(buy="market"), currency="USD"),
-        START + timedelta(days=2),
-        START,
+        DailyCalculation(
+            "2026-10-22",
+            "UTC",
+            replace(contract(buy="market"), currency="USD"),
+            START + timedelta(days=2),
+            START,
+        )
     )
     assert report["cash"]["savings"] is None
     assert report["cash"]["coverage_seconds"] == 0
@@ -349,11 +362,13 @@ def test_frozen_market_identity_never_bills_an_old_frame_under_another_currency(
         },
     )
     matching = DailySavings(runtime).calculate(
-        "2026-10-22",
-        "UTC",
-        replace(contract(buy="market"), currency="USD"),
-        START + timedelta(days=2),
-        START,
+        DailyCalculation(
+            "2026-10-22",
+            "UTC",
+            replace(contract(buy="market"), currency="USD"),
+            START + timedelta(days=2),
+            START,
+        )
     )
     assert matching["cash"]["coverage_seconds"] == 1800
     assert matching["cash"]["actual_cost"] == pytest.approx(0.8)
@@ -371,7 +386,7 @@ def test_dc_solar_preserves_actual_cash_without_fabricating_an_ac_comparison(set
         (frame(), frame(start=END)), {"bindings": selected, "seeds": [], "location": None}
     )
     report = DailySavings(runtime).calculate(
-        "2026-10-22", "UTC", contract(), START + timedelta(days=2), START
+        DailyCalculation("2026-10-22", "UTC", contract(), START + timedelta(days=2), START)
     )
     assert report["scenarios"]["actual"]["totals"]["grid_cash"] == pytest.approx(0.60)
     assert report["energy"]["household"]["kwh"] == 2
@@ -409,11 +424,13 @@ def test_unidentified_old_frames_never_infer_market_from_prices(
             ),
         )
     report = DailySavings(runtime).calculate(
-        "2026-10-22",
-        "UTC",
-        replace(contract(buy="market"), currency=currency, market_area=area),
-        START + timedelta(days=2),
-        START,
+        DailyCalculation(
+            "2026-10-22",
+            "UTC",
+            replace(contract(buy="market"), currency=currency, market_area=area),
+            START + timedelta(days=2),
+            START,
+        )
     )
     assert report["cash"]["coverage_seconds"] == 0
     assert report["cash"]["actual_cost"] is None
@@ -464,11 +481,13 @@ def test_missing_price_skips_only_its_quarter_with_multiple_dated_bonus_rules(se
         },
     )
     report = DailySavings(runtime).calculate(
-        "2026-10-22",
-        "UTC",
-        selected,
-        START + timedelta(days=2),
-        START,
+        DailyCalculation(
+            "2026-10-22",
+            "UTC",
+            selected,
+            START + timedelta(days=2),
+            START,
+        )
     )
     assert report["cash"]["coverage_seconds"] == 1800
     assert report["scenarios"]["without_battery"]["totals"]["bonus"] == pytest.approx(0.10)
@@ -517,11 +536,13 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
                 )
             )
     request = runtime.request(
-        START + timedelta(hours=2),
-        SimpleNamespace(batteries=[]),
-        SimpleNamespace(sources=[]),
-        SimpleNamespace(terms=[]),
-        None,
+        SettlementRequest(
+            START + timedelta(hours=2),
+            SimpleNamespace(batteries=[]),
+            SimpleNamespace(sources=[]),
+            SimpleNamespace(terms=[]),
+            None,
+        )
     )
     assert request["market_identity"] == {"currency": "EUR", "market_area": "NL"}
     assert (
@@ -603,11 +624,13 @@ def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlem
     monkeypatch.setattr(store, "activations", read_activations)
     for index, area in enumerate(("NL", "BE"), start=1):
         report = DailySavings(runtime).calculate(
-            "2026-10-22",
-            "UTC",
-            replace(contract(), market_area=area),
-            START + timedelta(days=2),
-            START,
+            DailyCalculation(
+                "2026-10-22",
+                "UTC",
+                replace(contract(), market_area=area),
+                START + timedelta(days=2),
+                START,
+            )
         )
         assert activations == [(midnight, midnight + timedelta(days=1))] * index
         assert report["energy"]["grid_import"]["kwh"] == 2
@@ -620,7 +643,9 @@ def test_cash_breakdown_aggregates_signed_income_across_a_long_range(settlement,
     """Matched signed components remain exact across years without loading report payloads."""
     runtime, store, documents, _engine, _plans = settlement
     day = DailySavings(runtime).calculate(
-        START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        DailyCalculation(
+            START.date().isoformat(), "UTC", contract(), START + timedelta(days=2), START
+        )
     )
     for offset in (0, 400):
         report = deepcopy(day)

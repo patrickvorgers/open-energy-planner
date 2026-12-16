@@ -15,6 +15,7 @@ from open_energy_planner.demand.calculation.model import EnergyTerm
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.runtime import SettlementRequest
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
@@ -139,13 +140,15 @@ def test_capture_preserves_an_unresolved_financial_status(tmp_path, attention):
         location = [SiteLocation(52, 6, "UTC")]
         _app, _capture, runtime = settlement_service(repository, location)
         pending = runtime.request(
-            START + timedelta(hours=1),
-            SimpleNamespace(batteries=()),
-            SimpleNamespace(sources=()),
-            SimpleNamespace(
-                terms=(EnergyTerm("sensor.import", 1), EnergyTerm("sensor.export", -1))
-            ),
-            location[0],
+            SettlementRequest(
+                START + timedelta(hours=1),
+                SimpleNamespace(batteries=()),
+                SimpleNamespace(sources=()),
+                SimpleNamespace(
+                    terms=(EnergyTerm("sensor.import", 1), EnergyTerm("sensor.export", -1))
+                ),
+                location[0],
+            )
         )
         runtime.issue, runtime.attention = (
             "Existing financial evidence needs investigation",
