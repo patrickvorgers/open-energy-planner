@@ -1515,10 +1515,10 @@ class ApplianceView:
 
 def _task_matches_resumed_run(task, run):
     """Match resumed activity only to work accepted and ready at the original start."""
-    if task is None:
+    if task is None or task.get("accepted_at") is None:
         return False
     ready = instant(task["ready_at"])
-    accepted = instant(task.get("accepted_at", task["ready_at"]))
+    accepted = instant(task["accepted_at"])
     return max(ready, accepted) <= instant(run["started_at"])
 
 

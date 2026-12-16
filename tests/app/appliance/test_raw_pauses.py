@@ -266,8 +266,8 @@ def test_counter_reset_preserves_both_independently_conserved_parts(service):
     assert [energy for _, _, energy in actual] == pytest.approx([0.5, 0.075])
 
 
-@pytest.mark.parametrize("backdate_ready", [False, True])
-def test_resumption_from_before_readiness_cannot_withdraw_the_next_task(service, backdate_ready):
+@pytest.mark.parametrize("readiness", ["current", "backdated", "legacy"])
+def test_resumption_from_before_readiness_cannot_withdraw_the_next_task(service, readiness):
     """Late evidence for a short resumption belongs to the earlier physical cycle."""
     start = NOW - timedelta(hours=4)
     for days in (2, 1):
@@ -284,10 +284,17 @@ def test_resumption_from_before_readiness_cannot_withdraw_the_next_task(service,
             task = service.submit(
                 ENTITY,
                 "next-load",
-                start if backdate_ready else ready,
+                ready if readiness == "current" else start,
                 ready + timedelta(hours=4),
                 ready,
             )
+            if readiness == "legacy":
+                from copy import deepcopy
+
+                data = deepcopy(service.state)
+                data["tasks"][ENTITY].pop("accepted_at")
+                service.commit(data)
+                task = data["tasks"][ENTITY]
         service.learn_raw_history(frame, captured)
         if captured == ready:
             assert service.observed(ENTITY)["started_at"] == start.isoformat()
@@ -332,3 +339,30 @@ def test_overlong_continuation_archives_first_part_before_rolling_window_moves(s
     }
     service.learn_raw_history(rolled, rolled_end)
     assert learned_runs(service, start) == [first_part]
+
+
+def test_split_overlong_resumption_cannot_withdraw_a_later_task(service):
+    """The still-running tail keeps resumption provenance after the joined run is split."""
+    start = NOW - timedelta(hours=15)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service.configure(ENTITY, True)
+    ready = start + timedelta(hours=12, minutes=5)
+    body = trace(start, gap=35, resumed_minutes=680)
+    body["energy_states"].insert(4, {"at": ready.isoformat(), "state": "13.8", "unit": "kWh"})
+    for frame in raw_captures(body):
+        captured = instant(frame["end"])
+        if captured < ready:
+            frame["energy_reported_at"] = None
+        if captured == ready:
+            task = service.submit(
+                ENTITY, "after-long-tail", ready, ready + timedelta(hours=4), ready
+            )
+        service.learn_raw_history(frame, captured)
+        if captured == ready:
+            assert (
+                service.observed(ENTITY)["started_at"]
+                == (start + timedelta(minutes=65)).isoformat()
+            )
+            assert service.state["tasks"][ENTITY] == task
+            break

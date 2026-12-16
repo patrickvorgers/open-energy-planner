@@ -118,12 +118,13 @@ class _RunBoundary:
     started: datetime | None = None
     last_active: datetime | None = None
     pause_pending: bool = False
+    resumed_at: datetime | None = None
     pause_splits: list = field(default_factory=list)
 
     def reset(self):
         """Discard the candidate after an unknown power interval."""
         self.quiet_seconds = self.active_seconds = 0.0
-        self.started = self.last_active = None
+        self.started = self.last_active = self.resumed_at = None
         self.pause_pending = False
         self.pause_splits.clear()
 
@@ -144,6 +145,7 @@ class _RunBoundary:
         """Remember the ordinary boundary before a confirmed resumption."""
         self.pause_pending = decision is PauseDecision.WAIT
         if not self.pause_pending:
+            self.resumed_at = resume_at
             self.pause_splits.append((self.last_active, self.active_seconds, resume_at))
 
     def ordinary_runs(self, *, closed):
@@ -278,7 +280,7 @@ def _detect_completed_cycles(timeline, pause_history, *, synthetic, coverage):
         None if boundary.pause_pending else boundary.started,
         boundary.active_seconds,
         boundary.is_quiet(quiet_minimum),
-        boundary.pause_splits[-1][2] if boundary.pause_splits else None,
+        boundary.resumed_at,
     )
 
 
