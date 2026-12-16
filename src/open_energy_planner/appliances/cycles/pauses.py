@@ -147,14 +147,16 @@ class PauseExpectation:
         if quiet_end + STEP > observed_end:
             covered = timeline.integrate(quiet_end, observed_end) is not None
             return PauseDecision.WAIT if covered else PauseDecision.CLOSE
+        if self.confirms_resumption(timeline, quiet_end, threshold):
+            return PauseDecision.CONTINUE
+        return PauseDecision.CLOSE
+
+    def confirms_resumption(self, timeline, quiet_end, threshold):
+        """Match measured power only after a fully observed active window."""
         if not _sustained_activity(timeline, quiet_end, threshold):
-            return PauseDecision.CLOSE
+            return False
         resumed = _observed_prefix(timeline, quiet_end, 1)
-        return (
-            PauseDecision.CONTINUE
-            if resumed and self.matches_power(resumed, threshold)
-            else PauseDecision.CLOSE
-        )
+        return bool(resumed) and self.matches_power(resumed, threshold)
 
     def matches_power(self, resumed, threshold):
         """Recognize the expected continuation only if a fresh start fits worse."""
@@ -190,7 +192,7 @@ def _expected_resume(references, measured, started, threshold):
     )
 
 
-def quiet_decision(timeline, history, started, quiet, threshold):
+def quiet_decision(timeline, history, started, quiet):
     """Distinguish a possible pause from a verified resumption or ordinary quiet."""
     quiet_start, quiet_end = quiet
     count = (quiet_start - started) // STEP
@@ -200,5 +202,6 @@ def quiet_decision(timeline, history, started, quiet, threshold):
     if len(earlier) < MIN_AGREEING_CYCLES:
         return PauseDecision.CLOSE
     measured = _observed_prefix(timeline, started, count)
+    threshold = timeline.activity_threshold
     expected = _expected_resume(earlier, measured, started, threshold) if measured else None
     return expected.decision(timeline, quiet_end, threshold) if expected else PauseDecision.CLOSE

@@ -3,6 +3,7 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cached_property
 from itertools import groupby, pairwise
 from math import isfinite
 
@@ -167,15 +168,10 @@ class _RunBoundary:
         return runs
 
 
-def _activity_threshold(segments):
-    """Raise the minimum activity threshold above the observed standby floor."""
-    finite = (power for _, _, power in segments if power is not None)
-    return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
-
-
-def _bracketed_runs(timeline, pause_history, threshold, boundary):
+def _bracketed_runs(timeline, pause_history, boundary):
     """Yield candidate runs when a fully observed quiet period closes them."""
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
+    threshold = timeline.activity_threshold
 
     def activity(segment):
         power = segment[2]
@@ -194,9 +190,7 @@ def _bracketed_runs(timeline, pause_history, threshold, boundary):
             continue
         seconds = (finish - start).total_seconds()
         if boundary.started is not None and seconds >= quiet_minimum:
-            decision = quiet_decision(
-                timeline, pause_history, boundary.started, (start, finish), threshold
-            )
+            decision = quiet_decision(timeline, pause_history, boundary.started, (start, finish))
             if decision is not PauseDecision.CLOSE:
                 boundary.defer_close(decision, finish)
                 continue
@@ -233,11 +227,10 @@ def _detect_completed_cycles(timeline, pause_history, *, synthetic):
     """Learn only quiet-bracketed profiles with independently conserved energy."""
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
     active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
-    threshold = _activity_threshold(timeline.segments)
     boundary = _RunBoundary()
     runs = [
         run
-        for group in _bracketed_runs(timeline, pause_history, threshold, boundary)
+        for group in _bracketed_runs(timeline, pause_history, boundary)
         for run in _evaluated_runs(timeline, group, active_minimum, synthetic)
     ]
     return CycleScan(
@@ -258,14 +251,16 @@ def _fresh_report(body, field, end):
     )
 
 
-def _current_energy_end(body, timeline, window):
-    """Require fresh power and energy reports and a recent counter anchor."""
+def _current_energy_end(body, timeline, window, resumed_at):
+    """Require fresh reports and a recent counter anchor covering any resumption."""
     first, end = window
     if not all(
         _fresh_report(body, field, end) for field in ("power_reported_at", "energy_reported_at")
     ):
         return None
     energy_until = timeline.counters[-1][0] if timeline.counters else first
+    if resumed_at is not None and energy_until <= resumed_at:
+        return None
     return energy_until if end - energy_until <= timedelta(seconds=2 * SAMPLE_SECONDS) else None
 
 
@@ -275,10 +270,8 @@ def _running_observation(body, scan, timeline, window):
     active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
     if started is None or scan.active_seconds < active_minimum:
         return None
-    energy_until = _current_energy_end(body, timeline, window)
+    energy_until = _current_energy_end(body, timeline, window, scan.resumed_at)
     if energy_until is None or energy_until < started:
-        return None
-    if scan.resumed_at is not None and energy_until <= scan.resumed_at:
         return None
     measured = timeline.integrate(started, energy_until)
     if measured is None or not timeline.conserved(started, energy_until):
@@ -297,6 +290,12 @@ class RecorderTimeline:
 
     segments: list
     counters: list
+
+    @cached_property
+    def activity_threshold(self):
+        """Raise the minimum activity threshold above the observed standby floor."""
+        finite = (power for _, _, power in self.segments if power is not None)
+        return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
 
     def integrate(self, left, right):
         """Integrate only a completely covered span, preserving original phase edges."""
