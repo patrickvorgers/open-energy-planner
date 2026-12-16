@@ -4,11 +4,18 @@
   <img src="src/open_energy_planner/web/public/icons/app.svg" alt="Open Energy Planner" width="88" height="88">
 </p>
 
-**Turn the Home Assistant Energy dashboard you already use into a plan for what to run next.**
+### Turn the Home Assistant Energy dashboard you already use into a plan for what to run next.
 
 Open Energy Planner is a local home energy management system for Home Assistant. It starts with the meters, devices and energy history you already have. Add your contract and equipment limits to see when to charge a battery or an EV, heat a room or hot water, or run a ready appliance.
 
-**[Documentation on GitHub Pages](https://patrickvorgers.github.io/open-energy-planner/)** · [Set up your first plan](docs/users/first-plan.md) · [Try the standalone demo](docs/users/demo.md) · [Install in Home Assistant](docs/users/install.md)
+**To install Open Energy Planner in Home Assistant, you need two components.**
+
+1. **Open Energy Planner Integration** connects OEP to your energy data and provides virtual devices that your automations can use to control your equipment. Install it through **Marketplace**, then restart Home Assistant.
+2. **Open Energy Planner App** calculates your energy plan and provides the OEP web interface. [Add the OEP app repository](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/#3-add-the-app-repository-and-install-the-oep-planner-app), then install and start the app through **Settings > Apps**.
+
+Use the same stable OEP release for both components. The standard installation requires **Home Assistant OS on AMD64** and **Home Assistant Core 2026.11.0 or later**. The components connect automatically on Home Assistant OS.
+
+**[Documentation on GitHub Pages](https://patrickvorgers.github.io/open-energy-planner/)** · [Set up your first plan](docs/users/first-plan.md) · [Try the standalone demo](docs/users/demo.md) · [Installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/)
 
 [![Checks](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/checks.yaml/badge.svg?branch=main)](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/checks.yaml)
 [![Documentation](https://github.com/patrickvorgers/open-energy-planner/actions/workflows/pages.yaml/badge.svg?branch=main)](https://patrickvorgers.github.io/open-energy-planner/)
@@ -81,12 +88,6 @@ For example, a battery automation can read **Control mode**, then use **Power ta
 - **Planning performance**, **Activity** and **Data storage** help you see when plans are produced, inspect events and check the size and health of retained data. [Planning performance](docs/users/planning-performance.md) · [Activity](docs/users/activity.md) · [Data storage](docs/users/data-storage.md)
 
 [![Forecast quality compares the original household demand forecast with measured consumption and states how many hours were covered.](docs/assets/forecast-quality.png)](docs/assets/forecast-quality.png)
-
-## Install in Home Assistant
-
-Open Energy Planner runs on AMD64 Home Assistant OS with Home Assistant Core 2026.11.0 or newer. Install the integration through Marketplace and the matching planner through the Home Assistant app store. The installation guide covers the requirements, exact repository links, first connection and how to update both components together. [Follow the installation guide](docs/users/install.md)
-
-Installation through those channels requires a stable release with both packages. Check availability or explore the example data in the standalone demo. [Check available releases](https://github.com/patrickvorgers/open-energy-planner/releases) · [Try the demo](docs/users/demo.md)
 
 ## Get your first plan
 
