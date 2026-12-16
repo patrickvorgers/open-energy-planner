@@ -36,6 +36,14 @@ BOUNDARY_RETRY_REASONS = (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_INPUT_VERSION_LABELS = (
+    "configuration",
+    "demand/solar forecasts",
+    "market prices",
+    "appliance requests",
+    "EV charging",
+    "thermal storage",
+)
 
 
 def _clock_boundary(now, minutes):
@@ -75,6 +83,106 @@ class _PreparedObservation:
             self.snapshot.ev_revision,
             self.snapshot.thermal_revision,
         )
+
+
+@dataclass(frozen=True)
+class _EVChanges:
+    """Keep EV execution deviation, unclaimed sessions and stale snapshot identity together."""
+
+    deviation: bool
+    new_sessions: dict
+    stale_id: str | None
+
+
+def _ev_changes(planner, ev, snapshot, now):
+    """Read EV departures from published execution and sessions unclaimed by an active round."""
+    published = getattr(planner, "published", None)
+    deviation = bool(
+        ev is not None and ev.execution_deviated(published[1] if published else {}, now)
+    )
+    active = getattr(planner, "active", None)
+    stale = active if getattr(planner, "reason", None) == "stale_input" else None
+    stale_id = stale.snapshot_id if stale is not None else None
+    new_sessions = ev.unsubmitted_sessions(snapshot.problem, stale_id) if ev is not None else {}
+    return _EVChanges(deviation, new_sessions, stale_id)
+
+
+def _submission_due(
+    planner,
+    last_submission,
+    replan_requested,
+    measurement_replan_pending,
+    force,
+    boundary,
+    current,
+):
+    """Admit idle first, forced or recovered rounds independently of the scheduled window."""
+    if boundary is None:
+        scheduled = last_submission is None
+    else:
+        scheduled = current < boundary + BOUNDARY_START_WINDOW and replan_requested
+    return not planner.busy and (force or measurement_replan_pending or scheduled)
+
+
+def _changed_input_labels(previous, versions):
+    """Describe which admitted input versions differ from the last submitted round."""
+    if previous is None:
+        return ""
+    return ", ".join(
+        label
+        for label, old, new in zip(_INPUT_VERSION_LABELS, previous, versions, strict=True)
+        if old != new
+    )
+
+
+def _submission_reason(
+    *,
+    measurement_replan_pending,
+    regular,
+    force,
+    first_submission,
+    new_ev_sessions,
+    previous_versions,
+    versions,
+):
+    """Describe the admitted round using the existing precedence for overlapping causes."""
+    if measurement_replan_pending:
+        return "required Home Assistant measurements recovered"
+    changed = _changed_input_labels(previous_versions, versions)
+    if regular:
+        return "a new quarter-hour started"
+    if force:
+        return "an explicit settings or user request"
+    if first_submission:
+        return "all required inputs are ready"
+    if new_ev_sessions:
+        return "a new EV session is ready to plan"
+    if changed:
+        return f"updated {changed}"
+    return "pending measurement or publication updates"
+
+
+def _log_submission(observation, reason, elapsed):
+    """Log the admitted round and its exact prepared evidence before submission."""
+    snapshot, versions = observation.snapshot, observation.versions
+    _LOGGER.info(
+        "Planning requested: %s. %s",
+        reason,
+        f"Previous round was {elapsed:.0f} seconds ago."
+        if elapsed is not None
+        else "This is the first ready request.",
+    )
+    _LOGGER.debug(
+        "Planning input snapshot %s. Measurement version: %s. Future input versions: %s.",
+        snapshot.snapshot_id,
+        snapshot.measurement_version,
+        versions,
+    )
+
+
+def _log_recovery_failure(message, error):
+    """Log a contained measurement recovery failure with its trace."""
+    _LOGGER.error("%s (%s).\n%s", message, type(error).__name__, failure_trace(error))
 
 
 class LiveInputs:
@@ -214,11 +322,7 @@ class LiveInputs:
             if task is not None:
                 await asyncio.wait((task,))
                 if not task.cancelled() and (error := task.exception()) is not None:
-                    _LOGGER.error(
-                        "Previous planning task failed while draining (%s).\n%s",
-                        type(error).__name__,
-                        failure_trace(error),
-                    )
+                    _log_recovery_failure("Previous planning task failed while draining", error)
             async with lock:
                 if not self._measurement_recovery.is_set():
                     continue
@@ -226,11 +330,7 @@ class LiveInputs:
                 try:
                     await self.refresh_async(commit_on_cancel=False)
                 except Exception as error:  # noqa: BLE001 - Contain worker preparation failures.
-                    _LOGGER.error(
-                        "Planning measurement recovery refresh failed (%s).\n%s",
-                        type(error).__name__,
-                        failure_trace(error),
-                    )
+                    _log_recovery_failure("Planning measurement recovery refresh failed", error)
 
     async def _wait_until(self, boundary, sleep):
         """Wait for the captured UTC boundary without assuming one sleep reaches it."""
@@ -344,17 +444,33 @@ class LiveInputs:
         versions = observation.versions
         self.current_snapshot = snapshot
         elapsed = (now - self.last_submission).total_seconds() if self.last_submission else None
-        changes = self._ev_changes(snapshot, now)
+        changes = _ev_changes(self.planner, self.ev, snapshot, now)
         regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
         self.replan_requested = self._replan_needed(observation, regular, force, changes)
         self._mark_measurement_recovery()
-        if not self._submission_due(force, boundary, current):
+        if not _submission_due(
+            self.planner,
+            self.last_submission,
+            self.replan_requested,
+            self._measurement_replan_pending,
+            force,
+            boundary,
+            current,
+        ):
             return
         retry_at = self._short_interval_retry(snapshot, current, boundary, force=force)
         if retry_at is not None:
             return retry_at
-        _, new_ev_sessions, stale_id = changes
-        reason = self._submission_reason(regular, force, new_ev_sessions, versions)
+        new_ev_sessions, stale_id = changes.new_sessions, changes.stale_id
+        reason = _submission_reason(
+            measurement_replan_pending=self._measurement_replan_pending,
+            regular=regular,
+            force=force,
+            first_submission=self.last_submission is None,
+            new_ev_sessions=new_ev_sessions,
+            previous_versions=self.last_basis,
+            versions=versions,
+        )
         self._submit_prepared(observation, reason, elapsed)
         if self.ev is not None:
             self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
@@ -393,95 +509,21 @@ class LiveInputs:
         """Keep pending work and request a new round for admitted input or execution changes."""
         if self.replan_requested or regular or force:
             return True
-        ev_deviation, new_ev_sessions, _ = changes
         return (
             observation.versions != self.last_basis
-            or bool(new_ev_sessions)
-            or ev_deviation
+            or bool(changes.new_sessions)
+            or changes.deviation
             or self.deviated(observation.snapshot, observation.now)
         )
 
-    def _ev_changes(self, snapshot, now):
-        """Read EV departures from published execution and sessions unclaimed by an active round."""
-        published = getattr(self.planner, "published", None)
-        ev_deviation = bool(
-            self.ev is not None
-            and self.ev.execution_deviated(published[1] if published else {}, now)
-        )
-        active = getattr(self.planner, "active", None)
-        stale = active if getattr(self.planner, "reason", None) == "stale_input" else None
-        stale_id = stale.snapshot_id if stale is not None else None
-        new_ev_sessions = (
-            self.ev.unsubmitted_sessions(snapshot.problem, stale_id) if self.ev is not None else {}
-        )
-        return ev_deviation, new_ev_sessions, stale_id
-
-    def _submission_due(self, force, boundary, current):
-        """Admit idle first, forced or recovered rounds independently of the scheduled window."""
-        if boundary is None:
-            scheduled = self.last_submission is None
-        else:
-            scheduled = current < boundary + BOUNDARY_START_WINDOW and self.replan_requested
-        return not self.planner.busy and (force or self._measurement_replan_pending or scheduled)
-
-    def _submission_reason(self, regular, force, new_ev_sessions, versions):
-        """Describe the admitted round using the existing precedence for overlapping causes."""
-        if self._measurement_replan_pending:
-            return "required Home Assistant measurements recovered"
-        changed = (
-            ", ".join(
-                label
-                for label, previous, current in zip(
-                    (
-                        "configuration",
-                        "demand/solar forecasts",
-                        "market prices",
-                        "appliance requests",
-                        "EV charging",
-                        "thermal storage",
-                    ),
-                    self.last_basis,
-                    versions,
-                    strict=True,
-                )
-                if previous != current
-            )
-            if self.last_basis is not None
-            else ""
-        )
-        if regular:
-            return "a new quarter-hour started"
-        if force:
-            return "an explicit settings or user request"
-        if self.last_submission is None:
-            return "all required inputs are ready"
-        if new_ev_sessions:
-            return "a new EV session is ready to plan"
-        if changed:
-            return f"updated {changed}"
-        return "pending measurement or publication updates"
-
     def _submit_prepared(self, observation, reason, elapsed):
         """Log and latch the exact prepared evidence before handing it to the coordinator."""
-        snapshot, versions = observation.snapshot, observation.versions
-        _LOGGER.info(
-            "Planning requested: %s. %s",
-            reason,
-            f"Previous round was {elapsed:.0f} seconds ago."
-            if elapsed is not None
-            else "This is the first ready request.",
-        )
-        _LOGGER.debug(
-            "Planning input snapshot %s. Measurement version: %s. Future input versions: %s.",
-            snapshot.snapshot_id,
-            snapshot.measurement_version,
-            versions,
-        )
-        self.last_submission, self.last_basis = observation.now, versions
+        _log_submission(observation, reason, elapsed)
+        self.last_submission, self.last_basis = observation.now, observation.versions
         self.replan_requested = False
         self._measurement_replan_pending = False
         self._measurement_recovery.clear()
-        self.planner.submit(snapshot)
+        self.planner.submit(observation.snapshot)
 
     def deviated(self, snapshot, now):
         """Compare grid power and device state with the active published trajectory.
