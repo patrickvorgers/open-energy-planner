@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from aiohttp import web
@@ -110,8 +111,26 @@ def _intent_write(service, catalogue, body):
     return service.configure, (configuration, catalogue.value)
 
 
-def register(app, service, catalogue, repository, live, lock):
+@dataclass(frozen=True)
+class ThermalApiRequest:
+    """Application components shared by thermal settings and paired observations."""
+
+    app: object
+    service: object
+    catalogue: object
+    repository: object
+    live: object
+    lock: object
+
+
+def register(request):
     """Reuse app authorization, publication locking and cancellation-safe durable writes."""
+    app = request.app
+    service = request.service
+    catalogue = request.catalogue
+    repository = request.repository
+    live = request.live
+    lock = request.lock
 
     def document():
         """Expose original planned temperatures alongside current physical reports."""

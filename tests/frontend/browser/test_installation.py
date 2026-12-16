@@ -2669,14 +2669,8 @@ def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
 
 
-@pytest.mark.parametrize("shared_converter", [True, False], ids=["shared", "separate"])
-def test_installation_diagram_follows_saved_converter_connections(app_page, shared_converter):
-    """Show the saved converter links and let a user open a specific battery editor."""
-    page, url = app_page
-    _configure_summary_capacities(page, url, 2, shared_converter)
-    installation_area(page, 0)
-    settings = page.get_by_role("tab", name="Connection and household settings", exact=True)
-    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+def _assert_installation_diagram_tabs(page, settings, diagram):
+    """Check diagram tabpanel visibility and keyboard tab switching."""
     expect(diagram).to_be_visible()
     diagram_tab = page.get_by_role("tab", name="Installation diagram", exact=True)
     diagram_tab.focus()
@@ -2684,6 +2678,10 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     expect(settings).to_have_attribute("aria-selected", "true")
     settings.press("Home")
     expect(diagram).to_be_visible()
+
+
+def _assert_installation_diagram_solar_geometry(diagram, shared_converter):
+    """Check home/grid cards and solar wire geometry for the converter mode."""
     home_and_grid = diagram.locator(".installation-diagram-grid")
     expect(home_and_grid.locator("strong")).to_have_text("Home and grid")
     expect(home_and_grid.locator("small")).to_have_text("Shared AC bus")
@@ -2718,6 +2716,10 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
         }""",
         shared_converter,
     )
+
+
+def _assert_installation_diagram_battery_geometry(page, diagram):
+    """Check battery wire alignment, charge text and horizontal overflow."""
     expect(diagram.locator(".installation-diagram-battery")).to_have_count(2)
     assert diagram.evaluate("""panel => {
       const paths = [...panel.querySelectorAll(".installation-diagram-ac-wire")];
@@ -2757,6 +2759,10 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     }""")
     expect(diagram.locator(".installation-diagram-battery").first).to_contain_text("98.0% Charge")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def _assert_installation_diagram_default_routes(page, diagram, shared_converter):
+    """Check default route values, capture evidence and solar route selection."""
     source = diagram.get_by_role("combobox", name="Source", exact=True)
     target = diagram.get_by_role("combobox", name="Destination", exact=True)
     result = diagram.get_by_role("list", name="Power at each step")
@@ -2782,6 +2788,13 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     if shared_converter:
         expect(diagram.locator(".installation-diagram-grid.is-on-route")).to_have_count(0)
         expect(diagram.locator(".installation-diagram-converter.is-on-route")).to_have_count(1)
+
+
+def _assert_installation_diagram_grid_route(page, diagram, shared_converter):
+    """Check the grid route, reset behavior and battery editor navigation."""
+    source = diagram.get_by_role("combobox", name="Source", exact=True)
+    target = diagram.get_by_role("combobox", name="Destination", exact=True)
+    result = diagram.get_by_role("list", name="Power at each step")
     source.select_option("grid")
     expect(result).to_contain_text("940.8 W")
     expect(diagram.locator(".installation-route-efficiency strong")).to_have_text("94.08%")
@@ -2797,6 +2810,8 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
             return cards.every(card => getComputedStyle(card).backgroundColor !== inactiveBackground);
         }"""
     )
+    captures = Path("results/ci/installation-diagram")
+    viewport = page.viewport_size
     page.set_viewport_size({"width": viewport["width"], "height": 2100})
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(
@@ -2816,6 +2831,21 @@ def test_installation_diagram_follows_saved_converter_connections(app_page, shar
     expect(source).to_have_value("")
     expect(target).to_have_value("")
     expect(result).to_have_count(0)
+
+
+@pytest.mark.parametrize("shared_converter", [True, False], ids=["shared", "separate"])
+def test_installation_diagram_follows_saved_converter_connections(app_page, shared_converter):
+    """Show the saved converter links and let a user open a specific battery editor."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 2, shared_converter)
+    installation_area(page, 0)
+    settings = page.get_by_role("tab", name="Connection and household settings", exact=True)
+    diagram = page.get_by_role("tabpanel", name="Installation diagram")
+    _assert_installation_diagram_tabs(page, settings, diagram)
+    _assert_installation_diagram_solar_geometry(diagram, shared_converter)
+    _assert_installation_diagram_battery_geometry(page, diagram)
+    _assert_installation_diagram_default_routes(page, diagram, shared_converter)
+    _assert_installation_diagram_grid_route(page, diagram, shared_converter)
 
 
 def test_installation_diagram_defaults_to_charging_without_solar(app_page):

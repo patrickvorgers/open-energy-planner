@@ -193,28 +193,21 @@ find("add-thermal-application").onclick = () => {
     applicationDialog.showModal();
 };
 find("close-thermal-application").onclick = () => applicationDialog.close();
-find("thermal-application-form").onsubmit = event => {
-    event.preventDefault();
-    if (editing || saveState.busy) return;
-    const kind = find("thermal-application-kind").value;
-    if (kind === "space_heating_buffer") {
-        const owner = (draft.applications || []).find(app =>
-            app.id === bufferOwner.value && app.kind === SPACE_HEATING && !app.buffer);
-        if (!owner) return;
-        editOriginId = selectedId;
-        owner.buffer = bufferDefaults();
-        selectedId = owner.id;
-        editing = true;
-        applicationDialog.close();
-        renderEditor();
-        find("thermal-editor").querySelector('[data-field="buffer-temperature"]')?.focus();
-        refreshSources();
-        return;
-    }
-    if (kind === "electric_boiler") {
-        applicationDialog.close();
-        return addElectricBoiler();
-    }
+function addBufferApplication() {
+    const owner = (draft.applications || []).find(app =>
+        app.id === bufferOwner.value && app.kind === SPACE_HEATING && !app.buffer);
+    if (!owner) return;
+    editOriginId = selectedId;
+    owner.buffer = bufferDefaults();
+    selectedId = owner.id;
+    editing = true;
+    applicationDialog.close();
+    renderEditor();
+    find("thermal-editor").querySelector('[data-field="buffer-temperature"]')?.focus();
+    refreshSources();
+}
+
+function addStandardApplication(kind) {
     if (![SPACE_HEATING, HOT_WATER].includes(kind)) return;
     const application = {id: identity(), kind, name: "", area_id: null, climate_entity: null, maximum_preheat_c: null, sources: []};
     editOriginId = selectedId;
@@ -225,6 +218,18 @@ find("thermal-application-form").onsubmit = event => {
     renderEditor();
     find("thermal-editor").querySelector("select, input")?.focus();
     refreshSources();
+}
+
+find("thermal-application-form").onsubmit = event => {
+    event.preventDefault();
+    if (editing || saveState.busy) return;
+    const kind = find("thermal-application-kind").value;
+    if (kind === "space_heating_buffer") return addBufferApplication();
+    if (kind === "electric_boiler") {
+        applicationDialog.close();
+        return addElectricBoiler();
+    }
+    addStandardApplication(kind);
 };
 /** Refresh Energy choices with the editor temporarily busy. */
 async function loadBoilerChoices() {

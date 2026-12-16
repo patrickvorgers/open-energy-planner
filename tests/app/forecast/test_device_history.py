@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 
-from open_energy_planner.demand.api import register
+from open_energy_planner.demand.api import DemandApiRequest, register
 from open_energy_planner.demand.calculation.forecasting import RidgeDemandModel
 from open_energy_planner.demand.calculation.model import DemandConfiguration, DemandHour, EnergyTerm
 from open_energy_planner.demand.storage import DemandStore
@@ -116,13 +116,15 @@ def test_slow_background_replay_does_not_hold_live_prediction():
         )
         app = web.Application()
         build_live = register(
-            app,
-            demand,
-            live=None,
-            setup_catalogue=None,
-            lock=asyncio.Lock(),
-            persist_then_install=None,
-            snapshot=None,
+            DemandApiRequest(
+                app,
+                demand,
+                live=None,
+                setup_catalogue=None,
+                lock=asyncio.Lock(),
+                persist_then_install=None,
+                snapshot=None,
+            )
         )
         lifecycle = app.cleanup_ctx[-1](app)
         await anext(lifecycle)

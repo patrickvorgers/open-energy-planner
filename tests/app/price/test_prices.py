@@ -32,9 +32,9 @@ from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.activities import ActivityStore
 from tests.database.support.archive import (
     corrupt_document,
-    list_documents,
     make_store,
     read_document,
+    read_payloads,
 )
 
 NOW = datetime(2026, 10, 20, 0, tzinfo=UTC)
@@ -821,10 +821,7 @@ def test_cache_problem_does_not_abort_app_startup(tmp_path, fault):
                 {"null": "null", "array": "[]", "scalar": "42"}[fault],
             )
         area = "BE" if fault == "area" else "NL"
-        before = {
-            name: read_document(tmp_path, "prices", name)
-            for name in list_documents(tmp_path, "prices")
-        }
+        before = read_payloads(tmp_path, "prices")
 
         @asynccontextmanager
         async def factory(_database_engine):
@@ -857,10 +854,7 @@ def test_cache_problem_does_not_abort_app_startup(tmp_path, fault):
                     assert response.status == 200
         finally:
             await runner.cleanup()
-        assert before == {
-            name: read_document(tmp_path, "prices", name)
-            for name in list_documents(tmp_path, "prices")
-        }
+        assert before == read_payloads(tmp_path, "prices")
 
     asyncio.run(scenario())
 

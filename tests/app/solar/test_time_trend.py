@@ -228,7 +228,7 @@ def test_seasonal_backtests_never_train_on_the_outcomes_they_score(monkeypatch):
 def test_production_fit_retains_the_selected_trend_and_does_not_tune_on_its_final_week(tmp_path):
     """The real cumulative-history fit carries its trend into archives without using final-week outcomes."""
     from open_energy_planner.history.model import EnergyHistory, EnergyHour
-    from open_energy_planner.solar.boosting import fit_boosted_model
+    from open_energy_planner.solar.boosting import BoostedModelRequest, fit_boosted_model
     from open_energy_planner.solar.calculation.model import SolarEnergy
     from open_energy_planner.solar.training import TrainingEvidence
     from open_energy_planner.weather.model import WeatherHour
@@ -256,13 +256,15 @@ def test_production_fit_retains_the_selected_trend_and_does_not_tune_on_its_fina
             readings.append(EnergyHour(instant, total, total))
         history = EnergyHistory("sensor.pv0", tuple(readings))
         result = fit_boosted_model(
-            configuration.sources[0],
-            configuration.inverters[0],
-            SITE,
-            history,
-            tuple(physical),
-            tuple(weather),
-            before,
+            BoostedModelRequest(
+                configuration.sources[0],
+                configuration.inverters[0],
+                SITE,
+                history,
+                tuple(physical),
+                tuple(weather),
+                before,
+            )
         )
         return result, history
 

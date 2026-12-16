@@ -1,7 +1,7 @@
 """App-owned setup interface and bounded HA discovery metadata. No HA or device drivers."""
 
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import partial
 
@@ -133,21 +133,25 @@ def _validate_setup_converters(physical, pv):
     )
 
 
-def register(
-    app,
-    installation,
-    demand,
-    solar,
-    lock,
-    live,
-    persist,
-    *,
-    required=False,
-    contracts=None,
-    catalogue=None,
-    appliances=None,
-    source_entities,
-):
+@dataclass(frozen=True)
+class SetupApiRequest:
+    """Application components and optional catalogue hooks for setup routes."""
+
+    app: object
+    installation: object
+    demand: object
+    solar: object
+    lock: object
+    live: object
+    persist: object
+    required: bool = False
+    contracts: object = None
+    catalogue: object = None
+    appliances: object = None
+    source_entities: object = None
+
+
+def register(request):
     """Register public setup pages/metadata and authenticated configuration routes.
 
     Ready Energy discovery reconciles source membership, demand balance/timezone
@@ -156,7 +160,18 @@ def register(
     source_entities supplies current persisted bindings for serialized metadata
     confirmation, using the same composition projection as command snapshots.
     """
-    catalogue = catalogue or HACatalogue()
+    app = request.app
+    installation = request.installation
+    demand = request.demand
+    solar = request.solar
+    lock = request.lock
+    live = request.live
+    persist = request.persist
+    required = request.required
+    contracts = request.contracts
+    catalogue = request.catalogue or HACatalogue()
+    appliances = request.appliances
+    source_entities = request.source_entities
     if live:
         if required:
             catalogue.request_refresh()

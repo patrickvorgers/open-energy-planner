@@ -974,10 +974,16 @@ def test_captured_weather_service_is_archived_with_old_forecast_rows_despite_a_l
     runtime.set_weather(SITE, original_weather, service=original_service)
     monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
 
-    def candidate(configuration, location, weather, issued_at, _models, *, grid):
+    def candidate(request):
         """Supply a distinct deterministic candidate only to exercise its independent archive projection."""
         return replace(
-            PVWattsPredictor().forecast(configuration, location, weather, issued_at, grid=grid),
+            PVWattsPredictor().forecast(
+                request.configuration,
+                request.location,
+                request.weather,
+                request.now,
+                grid=request.grid,
+            ),
             model="solar-xgboost-production-v2",
             quality="shadow",
         )

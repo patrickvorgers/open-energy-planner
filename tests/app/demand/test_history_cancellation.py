@@ -19,10 +19,10 @@ def test_cancelled_history_request_keeps_owner_lock_until_commit_and_install(tmp
     owners = {}
     register = app_module.register_demand
 
-    def capture(app, runtime, live, catalogue, lock, *callbacks):
+    def capture(request):
         """Retain the real runtime and asyncio lock without replacing any production route."""
-        owners["runtime"], owners["lock"] = runtime, lock
-        return register(app, runtime, live, catalogue, lock, *callbacks)
+        owners["runtime"], owners["lock"] = request.demand, request.lock
+        return register(request)
 
     monkeypatch.setattr(app_module, "register_demand", capture)
 

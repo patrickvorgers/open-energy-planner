@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from math import exp, isfinite
 
 from open_energy_planner.appliances.thermal.buffer_validation import (
+    BufferIntervalCheck,
     validate_buffer_interval,
     validate_idle_buffer,
 )
@@ -32,6 +33,7 @@ class _ThermalValidator:
     """Track admitted thermal state while independently checking each interval."""
 
     def __init__(self, problem, tolerance):
+        """Initialize device temperatures and command tracking from the planning inputs."""
         self.works = {work.device_id: work for work in getattr(problem, "thermal_work", ())}
         self.previous = {identity: work.initial_c for identity, work in self.works.items()}
         self.buffers = {
@@ -83,12 +85,14 @@ class _ThermalValidator:
         _validate_command(work, row, active, self.controls)
         if work.buffer is not None:
             expected = validate_buffer_interval(
-                work,
-                row,
-                active,
-                self.previous[identity],
-                self.buffers[identity],
-                self.tolerance,
+                BufferIntervalCheck(
+                    work,
+                    row,
+                    active,
+                    self.previous[identity],
+                    self.buffers[identity],
+                    self.tolerance,
+                )
             )
             self.buffers[identity] = row.buffer.end_c
             return expected

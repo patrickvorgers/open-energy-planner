@@ -97,6 +97,27 @@ def _elapsed_interval_message(planner, plan, acknowledged):
     return "waiting", "Waiting for the next planning attempt", "Planning retries automatically."
 
 
+def _failed_message_with_plan(planner, plan, acknowledged):
+    """Report a failure while retaining the confirmation state of any active plan."""
+    phase, title, detail = _failed_planning_message(planner)
+    if plan:
+        confirmation = (
+            "The current plan remains confirmed by Home Assistant."
+            if plan["plan_id"] == acknowledged
+            else "Home Assistant has yet to confirm the current plan."
+        )
+        detail = f"{detail} {confirmation}"
+    return phase, title, detail
+
+
+def _calculating_message(planner):
+    """Name the calculation phase according to whether a completed round exists."""
+    title = (
+        "Calculating a new plan" if planner.first_round_finished else "Calculating the first plan"
+    )
+    return "calculating", title, "The plan will be checked before Home Assistant can use it."
+
+
 def planning_message(planner, plan, acknowledged):
     """Describe the live phase using the current command authority."""
     if planner.status in {"failed", "not_ready"} and isinstance(
@@ -104,26 +125,13 @@ def planning_message(planner, plan, acknowledged):
     ):
         return _elapsed_interval_message(planner, plan, acknowledged)
     if planner.status == "failed":
-        phase, title, detail = _failed_planning_message(planner)
-        if plan:
-            confirmation = (
-                "The current plan remains confirmed by Home Assistant."
-                if plan["plan_id"] == acknowledged
-                else "Home Assistant has yet to confirm the current plan."
-            )
-            detail = f"{detail} {confirmation}"
-        return phase, title, detail
+        return _failed_message_with_plan(planner, plan, acknowledged)
     if planner.status == "not_ready":
         return _waiting_planning_message(planner.reason, planner.block_text)
     if plan:
         return _current_plan_message(plan, acknowledged)
     if planner.status == "calculating":
-        title = (
-            "Calculating a new plan"
-            if planner.first_round_finished
-            else "Calculating the first plan"
-        )
-        return "calculating", title, "The plan will be checked before Home Assistant can use it."
+        return _calculating_message(planner)
     return "waiting", "Waiting for planning inputs", ""
 
 

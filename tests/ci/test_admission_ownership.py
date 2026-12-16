@@ -220,8 +220,7 @@ def test_every_ci_job_uses_fixed_github_hosted_capacity():
     directory = root / ".github/workflows"
     workflows = sorted((*directory.glob("*.yaml"), *directory.glob("*.yml")))
     assert workflows
-    for path in workflows:
-        source = path.read_text()
+    for path, source in zip(workflows, map(Path.read_text, workflows), strict=True):
         labels = re.findall(r"^\s+runs-on:\s*(.+)$", source, re.MULTILINE)
         if labels:
             assert all(label == "ubuntu-24.04" for label in labels), path

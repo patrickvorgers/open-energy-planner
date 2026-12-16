@@ -119,7 +119,7 @@ def wait_for(
 class NoSupervisorRedirects(HTTPRedirectHandler):
     """Never forward the private Supervisor credential to a redirected endpoint."""
 
-    def redirect_request(self, request, response, code, message, headers, new_url):
+    def redirect_request(self, *_args):
         """Reject every redirect instead of constructing an authenticated follow-up request."""
         return
 

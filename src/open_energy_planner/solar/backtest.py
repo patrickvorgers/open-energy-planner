@@ -494,20 +494,22 @@ class _WindowReplay:
 
     def fit(self, source, history, origin, physical) -> TrainingResult:
         """Use the simulated origin as the fit cutoff and the real replay time as known-at."""
-        from open_energy_planner.solar.boosting import fit_boosted_model
+        from open_energy_planner.solar.boosting import BoostedModelRequest, fit_boosted_model
 
         return fit_boosted_model(
-            source,
-            self.site.inverter,
-            self.site.location,
-            history,
-            (),
-            (),
-            origin,
-            forecast_runs=self.evidence.runs,
-            forecast_physical=physical,
-            known_at=self.now,
-            feedback=self.site.feedback.get(source.curtailment_entity_id),
+            BoostedModelRequest(
+                source,
+                self.site.inverter,
+                self.site.location,
+                history,
+                (),
+                (),
+                origin,
+                forecast_runs=self.evidence.runs,
+                forecast_physical=physical,
+                known_at=self.now,
+                feedback=self.site.feedback.get(source.curtailment_entity_id),
+            )
         )
 
     def fitted_siblings(self, origin, physical):
@@ -548,7 +550,10 @@ class _WindowReplay:
 
     def errors(self, run, instants, result, physical) -> tuple[float, ...]:
         """Score physics, the raw challenger and the served forecast on the same metered hours."""
-        from open_energy_planner.solar.calculation.projection import learned_forecast
+        from open_energy_planner.solar.calculation.projection import (
+            LearnedForecastRequest,
+            learned_forecast,
+        )
 
         site = self.site
         source_id = site.source.source_id
@@ -556,23 +561,27 @@ class _WindowReplay:
         sibling_models = self.fitted_siblings(origin, physical)
         raw_models = {source_id: result.challenger, **sibling_models}
         raw = learned_forecast(
-            site.configuration,
-            site.location,
-            run.hours,
-            self.now,
-            raw_models,
-            planning_origin=origin,
+            LearnedForecastRequest(
+                site.configuration,
+                site.location,
+                run.hours,
+                self.now,
+                raw_models,
+                planning_origin=origin,
+            )
         )
         served = None
         if result.model:
             served_models = {source_id: result.model, **sibling_models}
             served = learned_forecast(
-                site.configuration,
-                site.location,
-                run.hours,
-                self.now,
-                served_models,
-                planning_origin=origin,
+                LearnedForecastRequest(
+                    site.configuration,
+                    site.location,
+                    run.hours,
+                    self.now,
+                    served_models,
+                    planning_origin=origin,
+                )
             )
         field_name = "ac_kwh" if site.source.measurement_boundary == "ac" else "dc_kwh"
         baseline = {

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
 
 from open_energy_planner.app import create_app
 from open_energy_planner.solar.calculation.inverter_efficiency import InverterStage
@@ -18,7 +19,7 @@ from open_energy_planner.solar.calculation.model import (
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.solar.wire import document
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, SCHEMA
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
     archive_engine,
@@ -166,9 +167,16 @@ def test_setup_save_rolls_back_all_domains_and_skips_unchanged_forecasts(
                 name: before[name] for name in proposal
             }
             with closing(SqlPlanRepository(tmp_path, database_url=panel_database)) as repository:
-                for name in proposal:
-                    documents = SqlDocuments(repository.engine, name)
-                    assert documents.exists("current.json") is bool(before[name]), name
+                with repository.engine.connect() as connection:
+                    present = set(
+                        connection.scalars(
+                            select(DOCUMENTS.c.namespace).where(
+                                DOCUMENTS.c.name == "current.json",
+                                DOCUMENTS.c.namespace.in_(tuple(proposal)),
+                            )
+                        )
+                    )
+                assert present == {name for name in proposal if before[name]}
 
             loop = asyncio.get_running_loop()
             restored = asyncio.Event()

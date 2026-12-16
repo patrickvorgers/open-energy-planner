@@ -27,7 +27,10 @@ from open_energy_planner.storage.adapters.documents import (
 )
 from open_energy_planner.storage.adapters.lifecycle import sqlalchemy as archive_adapter
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
-from open_energy_planner.storage.adapters.lifecycle.document_references import index_document
+from open_energy_planner.storage.adapters.lifecycle.document_references import (
+    DocumentIndexRequest,
+    index_document,
+)
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
     DOCUMENTS,
@@ -663,7 +666,10 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
         connection = documents.pending.connection
         connection.execute(DOCUMENT_METADATA.delete().where(metadata_key))
         index_document(
-            connection, documents.namespace, wrong_links, {"references": ["b" * 64, "c" * 64]}
+            connection,
+            DocumentIndexRequest(
+                documents.namespace, wrong_links, {"references": ["b" * 64, "c" * 64]}
+            ),
         )
 
     def index_state():

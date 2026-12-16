@@ -33,26 +33,38 @@ function restoreInputFocus(focused, field, fieldIndex) {
     else if (fieldIndex >= 0) fieldControls(field)[fieldIndex]?.focus({preventScroll: true});
 }
 
-/** Rebuild source options while retaining draft input text, invalid values and keyboard focus. */
-export function retainInputs(render) {
-    const inputs = inputControls(), focused = document.activeElement;
+function captureDraftInputs(inputs) {
     const previous = new Map();
     for (const input of inputs) {
         const identity = inputIdentity(input);
         if (!previous.has(identity)) previous.set(identity, []);
         previous.get(identity).push({input, value: input.value});
     }
+    return previous;
+}
+
+function guardNativeEditing(focused) {
+    const keepNativeEditing = event => event.stopImmediatePropagation();
+    for (const type of nativeEditingEvents) focused.addEventListener(type, keepNativeEditing, true);
+    return () => {
+        for (const type of nativeEditingEvents) focused.removeEventListener(type, keepNativeEditing, true);
+    };
+}
+
+/** Rebuild source options while retaining draft input text, invalid values and keyboard focus. */
+export function retainInputs(render) {
+    const inputs = inputControls(), focused = document.activeElement;
+    const previous = captureDraftInputs(inputs);
     const retainsNativeFocus = inputs.includes(focused);
     const field = focused?.dataset.field;
     const fieldIndex = field ? fieldControls(field).indexOf(focused) : -1;
-    const keepNativeEditing = event => event.stopImmediatePropagation();
-    if (retainsNativeFocus) for (const type of nativeEditingEvents) focused.addEventListener(type, keepNativeEditing, true);
+    const releaseNativeEditing = retainsNativeFocus ? guardNativeEditing(focused) : null;
     try {
         render();
         restoreInputDraft(previous, focused);
         restoreInputFocus(focused, field, fieldIndex);
     } finally {
-        if (retainsNativeFocus) for (const type of nativeEditingEvents) focused.removeEventListener(type, keepNativeEditing, true);
+        releaseNativeEditing?.();
     }
 }
 
