@@ -217,6 +217,18 @@ carries a live integration observer session and the matching HA `last_reported`
 timestamp. Identical values remain fresh when the integration reports them
 again. A changed-value timestamp is not used as a heartbeat.
 
+For original Recorder states, thirty quiet minutes normally close the cycle at
+its last active measurement. The app can defer closure when the measured power
+before the quiet spell matches at least two earlier completed fine cycles from
+the same sensor pair. Their reference curves must agree on an internal quiet
+spell near the same point. Ambiguous prefixes keep the ordinary boundary. The
+app waits at most ten minutes past the latest matching expected resumption. It
+keeps one cycle if the next five minutes of power match that resumption and are
+distinguishable from a new cycle's opening power. If the pause expires or the
+power indicates another start, the earlier cycle still ends at its last active
+measurement. Missing power breaks coverage and the complete cycle still needs
+independent counter conservation. Hourly estimates do not supply pause evidence.
+
 The app durably records bounded observation periods for the current sensor pair.
 Capture gaps and report gaps may be at most ten minutes, including exactly ten
 minutes. Missing, invalid, stale or future reports interrupt the period. A new

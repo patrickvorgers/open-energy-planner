@@ -3,7 +3,7 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from itertools import pairwise
+from itertools import groupby, pairwise
 from math import isfinite
 
 from .learning import MIN_ACTIVE_SAMPLES, MIN_ACTIVITY_W, QUIET_SAMPLES, SAMPLE_SECONDS
@@ -15,6 +15,7 @@ from .model import (
     CycleProfile,
     instant,
 )
+from .pauses import extends_quiet
 
 MAX_RAW_STATES = 2049
 MAX_RAW_BODY_BYTES = 512 * 1024
@@ -143,28 +144,47 @@ def _activity_threshold(segments):
     return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
 
 
-def _detect_completed_cycles(segments, conserved, *, synthetic):
+def _detect_completed_cycles(timeline, pause_references, *, synthetic):
     """Detect quiet-bracketed runs and learn only profiles with conserved energy."""
+    segments = timeline.segments
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
     active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
     threshold = _activity_threshold(segments)
     boundary = _RunBoundary()
     cycles, runs = [], []
-    for start, finish, power in segments:
-        if power is None:
+
+    def activity(segment):
+        power = segment[2]
+        return None if power is None else power > threshold
+
+    for active, group in groupby(segments, key=activity):
+        period = tuple(group)
+        start, finish = period[0][0], period[-1][1]
+        if active is None:
             boundary = _RunBoundary()
             continue
-        if power > threshold:
+        if active:
             boundary.add_activity(start, finish, quiet_minimum)
             continue
-        run = boundary.add_quiet((finish - start).total_seconds(), quiet_minimum)
+        seconds = (finish - start).total_seconds()
+        if (
+            boundary.started is not None
+            and seconds >= quiet_minimum
+            and extends_quiet(
+                timeline, pause_references, boundary.started, start, finish, threshold
+            )
+        ):
+            continue
+        run = boundary.add_quiet(seconds, quiet_minimum)
         if run is None:
             continue
         first, last, active = run
         if not _usable_run(first, last, active, active_minimum):
             continue
         profile = (
-            _completed_profile(segments, first, last, synthetic) if conserved(first, last) else None
+            _completed_profile(segments, first, last, synthetic)
+            if timeline.conserved(first, last)
+            else None
         )
         if profile is not None:
             cycles.append(_run_document(first, last, profile))
@@ -278,7 +298,7 @@ def _capture_status(body, scan, running):
     return "limited" if body["limited"] else "no_complete_cycle"
 
 
-def analyze(body):
+def analyze(body, *, pause_references=()):
     """Keep actual curves visible and train only fully bracketed, independently conserved runs.
 
     Power uses zero-order hold between actual Recorder state events. Extension
@@ -295,9 +315,7 @@ def analyze(body):
     if _fresh_report(body, "power_reported_at", end):
         power_end = end
     timeline = RecorderTimeline(_power_segments(powers, first, power_end), counters)
-    scan = _detect_completed_cycles(
-        timeline.segments, timeline.conserved, synthetic=body["synthetic"]
-    )
+    scan = _detect_completed_cycles(timeline, pause_references, synthetic=body["synthetic"])
     running = _running_observation(body, scan, timeline, (first, end))
     return {
         "cycles": scan.cycles,

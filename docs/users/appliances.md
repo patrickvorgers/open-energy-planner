@@ -495,6 +495,12 @@ Original measurement times refine the profile only after the planner has
 continuously followed a complete cycle and its quiet boundaries. Reports may
 be at most ten minutes apart. Repeated reports of the same value count as fresh.
 A restart, an observation outage or stale reports interrupt this coverage.
+When original power readings show a long quiet phase, the cycle can stay open
+if earlier complete runs with a matching power pattern show a pause at that
+point. If the appliance stays quiet or appears to start a new program, the
+previous cycle ends at its last active reading. Hourly history can still supply
+a first profile, but its resolution cannot establish these pauses.
+
 Old Recorder history alone cannot prove that identical reports kept arriving.
 
 A curve marked as not continuously followed remains available for inspection.

@@ -711,14 +711,16 @@ class ApplianceService:
         """
         from .evidence import refine
         from .observed import HistoryObservation
+        from .pauses import references
         from .raw import analyze
         from .report_coverage import advance
 
         processing_started = monotonic() if processing_started is None else processing_started
         entity, power_entity, end = self._validate_raw_history_capture(body, now)
-        result = analyze(body)
-        self.sync_sources()
         records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
+        pause_references = references(records.values(), synthetic=body["synthetic"])
+        result = analyze(body, pause_references=pause_references)
+        self.sync_sources()
         data = deepcopy(self.state)
         settings = data["devices"].setdefault(entity, {"shiftable": False})
         pair = (entity, power_entity)
