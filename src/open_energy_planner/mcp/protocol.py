@@ -17,7 +17,7 @@ from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
 from .forecasts import FORECAST_TOOLS, ForecastTools
 from .insights import INSIGHT_TOOLS, InsightTools
 from .oauth import OAuthAccess
-from .oauth_api import register_oauth
+from .oauth_api import MCPDispatch, register_oauth
 from .reports import REPORT_TOOLS, ReportTools
 from .schedules import SCHEDULE_TOOLS, ScheduleTools
 from .solver_export import EXPORT_TOOLS, export_handlers
@@ -313,4 +313,6 @@ def register(app, directory, planning, host_port=None):
     oauth = OAuthAccess(Path(directory))
     dispatch, export_dispatch = _register_endpoint(app, access, planning, directory)
     register_settings(app, access, planning.installation_id, host_port, oauth)
-    register_oauth(app, oauth, dispatch, export_dispatch, lambda: app[PAIRING_KEY].ui_url)
+    register_oauth(
+        app, oauth, MCPDispatch(dispatch, export_dispatch), lambda: app[PAIRING_KEY].ui_url
+    )

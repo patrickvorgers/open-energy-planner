@@ -63,6 +63,48 @@ class _ChunkScope:
     floor: datetime | None
 
 
+@dataclass(frozen=True)
+class _ChunkWindow:
+    """Selected bounded UTC range for one import year."""
+
+    year: int
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
+class _DiscoveryScope:
+    """Inputs that select one availability discovery request."""
+
+    entity: str
+    state: dict | None
+    configuration_version: str
+    now: datetime
+    target: datetime
+
+
+@dataclass(frozen=True)
+class _IncomingReport:
+    """Validated report and its original request context."""
+
+    request: dict
+    report: HistoryReport
+    bounds: tuple
+    now: datetime
+
+
+def _validate_discovery_bounds(report, bounds):
+    """Require an available start within the requested discovery range."""
+    start, end = bounds
+    if report.available_start is not None and not start <= report.available_start < end:
+        raise ValueError("Energy availability outside requested range")
+
+
+def _available_start_text(report):
+    """Format a discovered availability start only when Recorder returned one."""
+    return report.available_start.isoformat() if report.available_start else None
+
+
 def _finite(value):
     """Keep finite numeric source evidence without treating booleans as energy or timestamps."""
     try:
@@ -603,7 +645,9 @@ class HistoryImport:
         target = now.replace(hour=0, minute=0, second=0, microsecond=0) - HOUR
         state = self._state(entity)
         if self._needs_discovery(state, now):
-            return self._discovery_request(entity, state, configuration_version, now, target)
+            return self._discovery_request(
+                _DiscoveryScope(entity, state, configuration_version, now, target)
+            )
         days = self.lookback_days if lookback_days is None else lookback_days
         floor = target - timedelta(days=days) if days is not None else None
         return self._chunk_request(_ChunkScope(entity, state, target, configuration_version, floor))
@@ -622,16 +666,16 @@ class HistoryImport:
             and datetime.fromisoformat(state["discovered_at"]).date() == now.date()
         )
 
-    def _discovery_request(self, entity, state, configuration_version, now, target):
+    def _discovery_request(self, scope):
         """Build an availability discovery request, or skip a repeat on the same UTC day."""
-        if self._discovered_today(state, now):
+        if self._discovered_today(scope.state, scope.now):
             return None
         body = {
             "basis": self.discovery_basis,
-            "entity_id": entity,
+            "entity_id": scope.entity,
             "start": HISTORY_EPOCH.isoformat(),
-            "end": target.isoformat(),
-            "configuration_version": configuration_version,
+            "end": scope.target.isoformat(),
+            "configuration_version": scope.configuration_version,
         }
         return {**body, "version": version(body)}
 
@@ -650,9 +694,10 @@ class HistoryImport:
             start, end = self._chunk_range(scope, year, first_endpoint)
             if end <= start:
                 continue
-            if self._chunk_current(scope, completed, year, start, end):
+            window = _ChunkWindow(year, start, end)
+            if self._chunk_current(scope, completed, window):
                 continue
-            return self._chunk_body(scope, year, start, end, first_endpoint)
+            return self._chunk_body(scope, window, first_endpoint)
         return None
 
     def _chunk_range(self, scope, year, first_endpoint):
@@ -661,23 +706,27 @@ class HistoryImport:
         end = min(datetime(year + 1, 1, 1, tzinfo=UTC), scope.target)
         return start, end
 
-    def _chunk_current(self, scope, completed, year, start, end):
+    def _chunk_current(self, scope, completed, window):
         """Check whether an accepted chunk and live refresh already cover this range."""
-        chunk = completed.get(year)
-        if chunk is None or chunk["start"] != start.isoformat() or chunk["end"] != end.isoformat():
+        chunk = completed.get(window.year)
+        if (
+            chunk is None
+            or chunk["start"] != window.start.isoformat()
+            or chunk["end"] != window.end.isoformat()
+        ):
             return False
         if self.binding_documents is None:
             return True
-        return self.refreshed.get((scope.entity, year)) == scope.target
+        return self.refreshed.get((scope.entity, window.year)) == scope.target
 
-    def _chunk_body(self, scope, year, start, end, first_endpoint):
+    def _chunk_body(self, scope, window, first_endpoint):
         """Build the signed request fields for one bounded annual transfer."""
         body = {
             "basis": self.chunk_basis,
             "entity_id": scope.entity,
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "import_year": year,
+            "start": window.start.isoformat(),
+            "end": window.end.isoformat(),
+            "import_year": window.year,
             "configuration_version": scope.configuration_version,
         }
         if self.binding_documents is not None:
@@ -691,7 +740,7 @@ class HistoryImport:
         report = self._normalize_report(request, report)
         bounds = self._request_bounds(request)
         state = self._state(entity)
-        proposed = self._admit_report(request, state, report, bounds, now)
+        proposed = self._admit_report(state, _IncomingReport(request, report, bounds, now))
         if window_start := request.get("window_start"):
             proposed = self._retain_window(proposed, window_start)
         history = self._activate(entity, proposed)
@@ -715,11 +764,11 @@ class HistoryImport:
         """Decode the timezone-aware start and end bounds of one submitted request."""
         return tuple(aware(datetime.fromisoformat(request[field])) for field in ("start", "end"))
 
-    def _admit_report(self, request, state, report, bounds, now):
+    def _admit_report(self, state, incoming):
         """Dispatch a matching report to its discovery or annual chunk admission path."""
-        if request["basis"] == self.discovery_basis:
-            return self._admit_discovery(state, report, bounds, now)
-        return self._admit_chunk(state, request, report, bounds)
+        if incoming.request["basis"] == self.discovery_basis:
+            return self._admit_discovery(state, incoming)
+        return self._admit_chunk(state, incoming)
 
     def _record_refresh(self, request):
         """Remember which target a live annual refresh completed."""
@@ -813,36 +862,40 @@ class HistoryImport:
             raise HistoryContinuityError("Energy statistics identity changed")
         return reference
 
-    def _admit_discovery(self, state, report, bounds, now):
+    def _admit_discovery(self, state, incoming):
         """Record discovered availability while retaining accepted chunks and earlier coverage."""
-        start, end = bounds
-        if report.available_start is not None and not start <= report.available_start < end:
-            raise ValueError("Energy availability outside requested range")
+        report = incoming.report
+        _validate_discovery_bounds(report, incoming.bounds)
         entity = report.entity_id
-        captured_at = aware(now).isoformat()
+        captured_at = aware(incoming.now).isoformat()
         discovery = {
             "entity_id": entity,
             **self._cohort_fields(entity),
             "statistics_identity": report.statistics_identity,
-            "available_start": report.available_start.isoformat()
-            if report.available_start
-            else None,
+            "available_start": _available_start_text(report),
             "captured_at": captured_at,
         }
         self._archive_incoming("history-import-discovery", discovery, state)
         available = self._retained_available_start(state, discovery["available_start"])
-        proposed = {
-            "entity_id": entity,
-            **self._cohort_fields(entity),
-            "statistics_identity": report.statistics_identity,
-            "available_start": available,
-            "discovered_at": captured_at,
-            "chunks": list(state["chunks"]) if state and available else [],
-            "conflicts": state.get("conflicts", []) if state else [],
-        }
+        proposed = self._proposed_discovery(state, discovery, available)
         if self.binding_documents is not None and available is None:
             return self._retain_window(proposed, HISTORY_EPOCH.isoformat())
         return proposed
+
+    def _proposed_discovery(self, state, discovery, available):
+        """Build the accepted discovery state while retaining still-valid chunks."""
+        entity = discovery["entity_id"]
+        chunks = list(state["chunks"]) if state and available else []
+        conflicts = state.get("conflicts", []) if state else []
+        return {
+            "entity_id": entity,
+            **self._cohort_fields(entity),
+            "statistics_identity": discovery["statistics_identity"],
+            "available_start": available,
+            "discovered_at": discovery["captured_at"],
+            "chunks": chunks,
+            "conflicts": conflicts,
+        }
 
     def _retained_available_start(self, state, available):
         """Keep the earliest recorded availability when the source is not live."""
@@ -850,10 +903,11 @@ class HistoryImport:
             available = min(filter(None, (state["available_start"], available)))
         return available
 
-    def _admit_chunk(self, state, request, report, bounds):
+    def _admit_chunk(self, state, incoming):
         """Archive one bounded annual batch and prepare its replacement manifest."""
         if state is None:
             raise ValueError("Energy history source/range mismatch")
+        request, report, bounds = incoming.request, incoming.report, incoming.bounds
         year = request["import_year"]
         body = {
             "entity_id": report.entity_id,

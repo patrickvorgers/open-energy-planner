@@ -20,7 +20,7 @@ _RESOURCE = "/api/open_energy_planner/mcp"
 class _NoRedirect(HTTPRedirectHandler):
     """Keep the OAuth credential on the exact caller-selected HTTPS resource."""
 
-    def redirect_request(self, request, response, code, message, headers, new_url):
+    def redirect_request(self, *_args):
         """Let the HTTP client report the redirect as an error."""
 
 

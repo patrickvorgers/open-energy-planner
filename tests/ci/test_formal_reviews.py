@@ -646,6 +646,12 @@ def _owner_exception_client(candidate, fault):
 
 def _configure_owner_exception(monkeypatch, event, fault):
     """Apply the selected owner-exception fault to the event and environment."""
+    _configure_owner_exception_event(event, fault)
+    _configure_owner_exception_environment(monkeypatch, fault)
+
+
+def _configure_owner_exception_event(event, fault):
+    """Apply the selected owner-exception fault to the workflow event fields."""
     event["sender"] = {"id": 99 if fault == "sender" else OWNER_ACCOUNT}
     event["repository"]["id"] = 99 if fault == "foreign" else OWNER_REPOSITORY_ID
     event["inputs"]["owner_review_exception_reason"] = (
@@ -653,6 +659,10 @@ def _configure_owner_exception(monkeypatch, event, fault):
     )
     if fault == "number":
         event["inputs"]["pull_request"] = "012"
+
+
+def _configure_owner_exception_environment(monkeypatch, fault):
+    """Apply the selected owner-exception fault to the workflow environment."""
     workflow = ".github/workflows/other.yaml" if fault == "other_workflow" else OWNER_WORKFLOW_PATH
     monkeypatch.setenv("GITHUB_ACTOR_ID", "99" if fault == "actor" else str(OWNER_ACCOUNT))
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2" if fault == "rerun" else "1")

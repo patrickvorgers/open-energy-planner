@@ -379,11 +379,9 @@ def register(app, documents, timezone):
         """Return details for one retained calculation."""
         return web.json_response(await read_detail(request.match_info["identity"]))
 
-    async def record(snapshot, outcome, started, finished, reason):
+    async def record(snapshot, outcome, timing: CalculationTiming):
         """Enqueue bounded detached data without making the next round wait for SQL."""
-        observation = history.capture(
-            snapshot, outcome, CalculationTiming(started, finished, reason)
-        )
+        observation = history.capture(snapshot, outcome, timing)
         try:
             pending.put_nowait(observation)
         except asyncio.QueueFull:

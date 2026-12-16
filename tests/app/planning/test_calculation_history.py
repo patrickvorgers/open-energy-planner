@@ -106,7 +106,7 @@ def test_history_failure_cannot_block_validated_publication():
         await coordinator.wait()
         assert coordinator.status == "ready"
         assert len(published) == len(observed) == 1
-        assert observed[0][-1] == "published"
+        assert observed[0][-1].reason == "published"
         assert observed[0][1].result.progress
         await coordinator.close()
 
@@ -134,7 +134,7 @@ def test_old_input_attempt_records_absent_progress_without_calling_solver():
         coordinator.submit(capture(NOW))
         await coordinator.wait()
         assert len(observed) == 1
-        assert observed[0][-1] == "stale_input"
+        assert observed[0][-1].reason == "stale_input"
         assert observed[0][1].result is None
 
     asyncio.run(scenario())
@@ -199,7 +199,11 @@ def test_history_worker_survives_write_failure_and_bounds_pending_memory(monkeyp
     """Thirty-two detached observations fit. Overload is reported and a failed first write cannot stop later ones."""
     from aiohttp import web
 
-    from open_energy_planner.optimization.performance import CalculationHistory, register
+    from open_energy_planner.optimization.performance import (
+        CalculationHistory,
+        CalculationTiming,
+        register,
+    )
 
     attempts, written = [], []
 
@@ -222,8 +226,9 @@ def test_history_worker_survives_write_failure_and_bounds_pending_memory(monkeyp
         try:
             started = datetime.now(UTC)
             snapshot = capture(started)
+            timing = CalculationTiming(started, started, "planning_error")
             for _ in range(34):
-                await record(snapshot, None, started, started, "planning_error")
+                await record(snapshot, None, timing)
         finally:
             await runner.cleanup()
         assert len(attempts) == 32
@@ -311,8 +316,14 @@ def test_history_worker_rechecks_retention_after_waiting_for_observation(monkeyp
         try:
             expires = boundary_day - timedelta(minutes=30)
             snapshot = capture(expires)
-            await record(snapshot, None, expires, expires, "planning_error")
-            await record(snapshot, None, boundary_day, boundary_day, "planning_error")
+            await record(
+                snapshot, None, performance.CalculationTiming(expires, expires, "planning_error")
+            )
+            await record(
+                snapshot,
+                None,
+                performance.CalculationTiming(boundary_day, boundary_day, "planning_error"),
+            )
         finally:
             await runner.cleanup()
 

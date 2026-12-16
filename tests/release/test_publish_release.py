@@ -255,7 +255,10 @@ def test_release_publication_resumes_same_bytes_even_after_full_workflow_retry(
         "ha-app-repository.tar.gz",
     ]
     assert state["assets"] == {
-        name: (bundles["1"] / name).read_bytes() for name in state["uploads"]
+        "release-manifest.json": (bundles["1"] / "release-manifest.json").read_bytes(),
+        "SHA256SUMS": (bundles["1"] / "SHA256SUMS").read_bytes(),
+        "open_energy_planner.zip": (bundles["1"] / "open_energy_planner.zip").read_bytes(),
+        "ha-app-repository.tar.gz": (bundles["1"] / "ha-app-repository.tar.gz").read_bytes(),
     }
     assert state["app_publications"][-1] == ("42.1", "example/planner")
     assert state["events"].index("publish-app") < state["events"].index("publish-release")
@@ -345,7 +348,10 @@ def test_missing_staged_asset_after_batch_download_stops_before_bundle_fetch(rel
     """A partially successful CLI download cannot publish or recover from a different bundle."""
     state, bundles = release_cli
     names = ("SHA256SUMS", "release-manifest.json")
-    state["assets"] = {name: (bundles["1"] / name).read_bytes() for name in names}
+    state["assets"] = {
+        "SHA256SUMS": (bundles["1"] / "SHA256SUMS").read_bytes(),
+        "release-manifest.json": (bundles["1"] / "release-manifest.json").read_bytes(),
+    }
     state["missing_staged_asset"] = "SHA256SUMS"
 
     with pytest.raises(ValueError, match="Staged release asset download is incomplete"):
@@ -387,31 +393,32 @@ def test_success_requires_public_release_readback(release_cli):
     assert state["is_draft"] is True
 
 
-def test_release_workflow_requires_explicit_tag_request_after_quality():
-    """The publication boundary is a deliberate tagged dispatch with successful full quality."""
-    workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
-    workflow = (workflows / "checks.yaml").read_text(encoding="utf-8")
-    triggers = workflow.split("\npermissions:", 1)[0]
-    dispatch = triggers.split("\n  workflow_dispatch:\n", 1)[1]
-    publication = workflow.split("\n  publish-release:\n", 1)[1]
-    # The producer and publisher use the same direct Checks run and counter.
-    launcher = (workflows / "release.yaml").read_text(encoding="utf-8")
+def _assert_release_launcher(launcher):
+    """The launcher forwards one explicit request without release privileges or reusable workflow calls."""
     assert "\n  workflow_dispatch:" in launcher
     assert "permissions: {}" in launcher
     assert "actions: write" in launcher
     assert "contents: write" not in launcher
     assert "run-name: Release request" in launcher
-    assert "inputs.release_tag != '' && 'Release Checks'" in workflow
     assert "group: oep-release-request-${{ github.run_id }}" in launcher
+    assert "uses: ./.github/workflows/checks.yaml" not in launcher
+
+
+def _assert_release_triggers(workflow, triggers, dispatch):
+    """Checks accepts only a tagged manual request with an explicit revision and request identity."""
+    assert "\n  workflow_call:" not in triggers
+    assert "\n  release:" not in triggers
+    assert "inputs.release_tag != '' && 'Release Checks'" in workflow
     assert "format('oep-release-checks-{0}', github.run_id)" in workflow
     assert "format('pr-ci-{0}', github.event.pull_request.number || github.ref)" in workflow
     assert "release_revision:" in dispatch and "release_request_id:" in dispatch
     assert "python -m unittest discover -s script/ci/host_tests" in workflow
-    assert "uses: ./.github/workflows/checks.yaml" not in launcher
-    assert "\n  workflow_call:" not in triggers
-    assert "\n  release:" not in triggers
     assert "release_tag:" in dispatch and "required: false" in dispatch
     assert "default: ''" in dispatch
+
+
+def _assert_release_publication(workflow, publication):
+    """Publication runs only after successful full quality with serialized writes and the requested tag."""
     assert "OEP_BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}" in workflow
     assert "if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''" in publication
     assert "needs: quality" in publication
@@ -420,3 +427,16 @@ def test_release_workflow_requires_explicit_tag_request_after_quality():
         in publication
     )
     assert "OEP_RELEASE_TAG: ${{ inputs.release_tag }}" in publication
+
+
+def test_release_workflow_requires_explicit_tag_request_after_quality():
+    """The publication boundary is a deliberate tagged dispatch with successful full quality."""
+    workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+    workflow = (workflows / "checks.yaml").read_text(encoding="utf-8")
+    triggers = workflow.split("\npermissions:", 1)[0]
+    dispatch = triggers.split("\n  workflow_dispatch:\n", 1)[1]
+    publication = workflow.split("\n  publish-release:\n", 1)[1]
+    launcher = (workflows / "release.yaml").read_text(encoding="utf-8")
+    _assert_release_launcher(launcher)
+    _assert_release_triggers(workflow, triggers, dispatch)
+    _assert_release_publication(workflow, publication)

@@ -37,6 +37,7 @@ from .optimization.domain import (
     Status,
     Strategy,
 )
+from .optimization.performance import CalculationTiming
 from .runtime.diagnostics.input_expiry import PlanningIntervalElapsed, expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import (
@@ -590,10 +591,56 @@ class PublicationSuperseded(Exception):
         self.block_text = block_text
 
 
-def _interval_energy_change(flow, before, batteries, interval, current, until):
+@dataclass(frozen=True)
+class _DispatchInterval:
+    """Timing context for one interval that still has valid battery dispatch."""
+
+    interval: object
+    current: object
+    until: datetime
+
+
+@dataclass
+class _DispatchTracker:
+    """Advance validated battery energy and limited commands across dispatch intervals."""
+
+    before: dict
+    batteries: dict
+    energy: dict
+    until: datetime
+    limited: tuple
+    steps: object
+    command: object
+
+    def allow_interval(self, interval, flow, current):
+        """Validate one interval and advance projections only when its commands fit."""
+        window = _DispatchInterval(interval, current, self.until)
+        fraction, remaining_start, remaining_end, ends, changed = _interval_energy_change(
+            flow, self.before, self.batteries, window
+        )
+        if not _project_battery_energy(self.energy, self.batteries, changed):
+            return False
+        if not self._command_allowed(fraction, remaining_start, remaining_end):
+            return False
+        self.before = ends
+        return True
+
+    def _command_allowed(self, fraction, start, end):
+        """Require the covering fixed command to fit the measured projection when limits apply."""
+        if not self.limited or fraction <= 0:
+            return True
+        self.command = _covering_command(self.command, self.steps, start, end)
+        return self.command is not None and _limited_commands_allowed(
+            self.limited, self.command[2], self.energy
+        )
+
+
+def _interval_energy_change(flow, before, batteries, window):
     """Project one interval's flow onto its remaining valid fraction and tracked batteries."""
+    interval = window.interval
     start, end = interval.start, interval.start + timedelta(hours=interval.duration_h)
-    remaining_start, remaining_end = max(start, current.measured_at), min(end, until)
+    remaining_start = max(start, window.current.measured_at)
+    remaining_end = min(end, window.until)
     fraction = (
         max(0, (remaining_end - remaining_start).total_seconds()) / (end - start).total_seconds()
     )
@@ -604,6 +651,31 @@ def _interval_energy_change(flow, before, batteries, interval, current, until):
     return fraction, remaining_start, remaining_end, ends, changed
 
 
+def _dispatch_setup(document, original, current):
+    """Build initial projections and limits, or return None when battery identities differ."""
+    before = {
+        battery_item.device_id: battery_item.battery.initial_kwh
+        for battery_item in original.problem.batteries
+    }
+    batteries = {unit.device_id: unit for unit in current.problem.batteries}
+    if before.keys() != batteries.keys():
+        return None
+    energy = {key: unit.battery.initial_kwh for key, unit in batteries.items()}
+    limited = tuple(
+        unit for unit in batteries.values() if unit.charge_soc_limits or unit.discharge_soc_limits
+    )
+    steps = iter(_command_windows(document)) if limited else iter(())
+    return _DispatchTracker(
+        before=before,
+        batteries=batteries,
+        energy=energy,
+        until=datetime.fromisoformat(document["valid_until"]),
+        limited=limited,
+        steps=steps,
+        command=next(steps, None),
+    )
+
+
 def battery_dispatch_available(document, original, current):
     """Check remaining valid dispatch against measured storage, without treating forecast drift as a fault.
 
@@ -611,33 +683,14 @@ def battery_dispatch_available(document, original, current):
     Later horizon steps will be reconsidered by subsequent rounds. Physical protection
     and fast grid-following remain owned by HA and equipment.
     """
-    before = {
-        battery_item.device_id: battery_item.battery.initial_kwh
-        for battery_item in original.problem.batteries
-    }
-    batteries = {unit.device_id: unit for unit in current.problem.batteries}
-    if before.keys() != batteries.keys():
+    tracker = _dispatch_setup(document, original, current)
+    if tracker is None:
         return False
-    energy = {key: unit.battery.initial_kwh for key, unit in batteries.items()}
-    until = datetime.fromisoformat(document["valid_until"])
-    limited = tuple(
-        unit for unit in batteries.values() if unit.charge_soc_limits or unit.discharge_soc_limits
-    )
-    steps = iter(_command_windows(document)) if limited else iter(())
-    command = next(steps, None)
     for interval, flow in zip(original.problem.intervals, document["expected_flows"], strict=True):
-        if interval.start >= until:
+        if interval.start >= tracker.until:
             break
-        fraction, remaining_start, remaining_end, ends, changed = _interval_energy_change(
-            flow, before, batteries, interval, current, until
-        )
-        if not _project_battery_energy(energy, batteries, changed):
+        if not tracker.allow_interval(interval, flow, current):
             return False
-        if limited and fraction > 0:
-            command = _covering_command(command, steps, remaining_start, remaining_end)
-            if command is None or not _limited_commands_allowed(limited, command[2], energy):
-                return False
-        before = ends
     return True
 
 
@@ -1143,7 +1196,9 @@ class PlanningCoordinator:
         if self.record_calculation is not None:
             try:
                 await self.record_calculation(
-                    snapshot, outcome, calculation_started, self.clock(), calculation_reason
+                    snapshot,
+                    outcome,
+                    CalculationTiming(calculation_started, self.clock(), calculation_reason),
                 )
             except Exception:
                 _LOGGER.exception("Calculation history unavailable. Planning is unaffected")
