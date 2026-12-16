@@ -71,6 +71,14 @@ class PointPlanEvidence:
     deviations: dict
 
 
+@dataclass(frozen=True)
+class _DispatchTiming:
+    """Clock bounds that determine when an EV charging session may start."""
+
+    now: datetime
+    earliest_dispatch: datetime
+
+
 class EVService:
     """Retain intent and labelled SoC estimates while requiring fresh physical connection evidence."""
 
@@ -409,21 +417,19 @@ class EVService:
 
     def work(self, now, timezone, *, dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS):
         """Collect eligible sessions at the earliest dispatch and exclude ambiguous assignments."""
-        earliest_dispatch = now + timedelta(seconds=dispatch_lead_seconds)
+        timing = _DispatchTiming(now, now + timedelta(seconds=dispatch_lead_seconds))
         telemetry = {row["id"]: row for row in self.live(now)}
         readings = self.vehicle_readings(now)
         vehicles = {car["id"]: (car, readings.get(car["id"], {})) for car in self.state["vehicles"]}
         selected = []
         for point in self.state["points"]:
-            work = self._work_for_point(
-                point, telemetry.get(point["id"]), vehicles, now, earliest_dispatch
-            )
+            work = self._work_for_point(point, telemetry.get(point["id"]), vehicles, timing)
             if work is not None:
                 selected.append(work)
         counts = Counter(work.vehicle_id for work in selected)
         return tuple(work for work in selected if counts[work.vehicle_id] == 1)
 
-    def _work_for_point(self, point, actual, vehicles, now, earliest_dispatch):
+    def _work_for_point(self, point, actual, vehicles, timing):
         """Build one candidate from fresh identified, controllable charging evidence."""
         if not self.energy_source_available(point):
             return None
@@ -434,25 +440,23 @@ class EVService:
             return None
         if vehicle_observation[1].get("soc") is None:
             return None
-        return self._requested_work(
-            point, actual["session_id"], vehicle_observation, now, earliest_dispatch
-        )
+        return self._requested_work(point, actual["session_id"], vehicle_observation, timing)
 
-    def _requested_work(self, point, session_id, vehicle_observation, now, earliest_dispatch):
+    def _requested_work(self, point, session_id, vehicle_observation, timing):
         """Project one current request onto the admitted equipment and live session."""
         car, measured = vehicle_observation
         request = active_request(self.state, car["id"])
         if request is None:
             return None
         deadline = instant(request["departure"])
-        if deadline <= now:
+        if deadline <= timing.now:
             return None
         maximum = min(point["maximum_w"], car["maximum_w"])
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
         ready = min(
-            max(earliest_dispatch, instant(request["ready_at"])),
+            max(timing.earliest_dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
         )
         return EVWork(

@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from dataclasses import dataclass
 
 from aiohttp import web
 
@@ -26,6 +27,14 @@ from .oauth import (
 MAX_FORM_FIELDS = 20
 MAX_FORM_VALUE_LENGTH = 2048
 SOLVER_SHARING_PATH = "/v1/mcp-oauth/solver-sharing"
+
+
+@dataclass(frozen=True)
+class MCPDispatch:
+    """Read-only MCP handlers shared by the OAuth bridge and its tools."""
+
+    dispatch: object
+    export_dispatch: object
 
 
 def resource_metadata(origin, proof):
@@ -74,7 +83,7 @@ def _reply(status=200, body=None, *, challenge=None):
     )
 
 
-async def _rpc(oauth, origin, body, dispatch, export_dispatch):
+async def _rpc(oauth, origin, body, dispatch):
     """Enforce OAuth access before invoking the same read-only MCP protocol."""
     authorization = body.get("authorization")
     snapshot = await asyncio.to_thread(oauth.rpc_authorization, origin, authorization)
@@ -92,9 +101,11 @@ async def _rpc(oauth, origin, body, dispatch, export_dispatch):
 
     request = (body.get("method"), body.get("message"), body.get("protocol"))
     if snapshot.export:
-        status, payload = await export_dispatch(*request, (authorize_export, current_export))
+        status, payload = await dispatch.export_dispatch(
+            *request, (authorize_export, current_export)
+        )
     else:
-        status, payload = await dispatch(*request)
+        status, payload = await dispatch.dispatch(*request)
     return _reply(status, payload)
 
 
@@ -107,7 +118,7 @@ async def _bridge_input(request):
     return origin, body
 
 
-def register_oauth(app, oauth, dispatch, export_dispatch, app_details):
+def register_oauth(app, oauth, dispatch, app_details):
     """Register paired transport and the ingress-only administration surface."""
 
     async def exchange(origin, body):
@@ -118,7 +129,7 @@ def register_oauth(app, oauth, dispatch, export_dispatch, app_details):
         if operation == "server":
             return _reply(body=server_metadata(origin))
         if operation == "rpc":
-            return await _rpc(oauth, origin, body, dispatch, export_dispatch)
+            return await _rpc(oauth, origin, body, dispatch)
         if operation == "register":
             args = body.get("args")
             if not isinstance(args, dict):

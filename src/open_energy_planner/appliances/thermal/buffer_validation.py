@@ -133,7 +133,7 @@ def _validate_mode(check, mode):
         return 0
     if abs(result.delivered_kwh) > tolerance:
         raise ValueError("Buffer delivery requires use mode")
-    _require_mode_power(work, buffer, row, mode, tolerance)
+    _require_mode_power(check, buffer, mode)
     return buffer.charge_cop * row.ac_kwh if mode is BufferMode.CHARGE else 0
 
 
@@ -150,8 +150,8 @@ def _require_buffer_supply(check, buffer, result):
         raise ValueError("Buffer cannot supply this interval")
 
 
-def _require_mode_power(work, buffer, row, mode, tolerance):
+def _require_mode_power(check, buffer, mode):
     """Require the measured compressor power that matches the selected non-use mode."""
-    allowed = (buffer.charge_w,) if mode is BufferMode.CHARGE else (0, work.heater_w)
-    if not any(abs(row.power_w - watts) <= tolerance for watts in allowed):
+    allowed = (buffer.charge_w,) if mode is BufferMode.CHARGE else (0, check.work.heater_w)
+    if not any(abs(check.row.power_w - watts) <= check.tolerance for watts in allowed):
         raise ValueError("Buffer compressor power")

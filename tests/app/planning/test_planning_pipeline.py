@@ -213,7 +213,7 @@ def test_invalid_or_missing_candidates_never_reach_publication(mutation):
         assert published == []
         assert len(observed) == 1
         assert observed[0][1].document is None and observed[0][1].result is not None
-        assert observed[0][-1] == (
+        assert observed[0][-1].reason == (
             "candidate_rejected" if mutation in {"cost", "state"} else mutation
         )
 
@@ -807,7 +807,7 @@ def test_closing_during_publication_preserves_the_confirmed_attempt_without_sett
         assert coordinator.status == "calculating"
         audit.assert_awaited_once()
         assert audit.await_args.args[0] is snapshot
-        assert audit.await_args.args[-1] == "published"
+        assert audit.await_args.args[-1].reason == "published"
 
     asyncio.run(scenario())
 
@@ -837,9 +837,11 @@ def test_round_finishes_activity_before_audit_on_close_and_cancellation(cancelle
             """Record the activity disposition before optional history starts."""
             trace.append(("activity", activity, state, message, usable, context))
 
-        async def record(*arguments):
+        async def record(snapshot, outcome, timing):
             """Record the exact attempted snapshot, result, timestamps and reason."""
-            trace.append(("audit", *arguments))
+            trace.append(
+                ("audit", snapshot, outcome, timing.started, timing.finished, timing.reason)
+            )
 
         coordinator = PlanningCoordinator(
             SimpleNamespace(calculate=calculate),
@@ -901,9 +903,9 @@ def test_stale_round_rechecks_latest_after_audit_changes_the_pending_snapshot():
                 coordinator.submit(replacement)
             return PlanningOutcome(None, "no_usable_plan", None)
 
-        async def record(snapshot, _outcome, _started, _finished, reason):
+        async def record(snapshot, _outcome, timing):
             """Reselect the original while the stale attempt's history callback still owns the round."""
-            audited.append((snapshot, reason))
+            audited.append((snapshot, timing.reason))
             if len(audited) == 1:
                 coordinator.submit(original)
 

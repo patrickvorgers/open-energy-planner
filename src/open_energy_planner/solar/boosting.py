@@ -1093,6 +1093,73 @@ class BoostedModelRequest:
     feedback: object = None
 
 
+@dataclass(frozen=True)
+class _TrainingEntry:
+    """Resolved training evidence and source limits for one boosted fit."""
+
+    before: object
+    known_at: object
+    samples: object
+    instants: object
+    geometry: object
+    max_power_kw: float
+
+
+def _training_entry(request):
+    """Resolve training samples, instants, geometry and source power limit."""
+    source = request.source
+    before, known_at = _training_cutoffs(request.before, request.known_at)
+    samples = (
+        _controlled_weather_samples(source.source_id, request.weather, request.physical_hours)
+        if request.forecast_runs is None
+        else _forecast_weather_samples(
+            source.source_id, request.location, request.forecast_runs, request.forecast_physical
+        )
+    )
+    instants = (
+        tuple(following.start for following in request.history.hours[1:]) if request.history else ()
+    )
+    geometry = _history_geometry(instants, request.location)
+    max_power_kw = (
+        request.inverter.ac_limit_w / 1000
+        if source.measurement_boundary == "ac"
+        else source.capacity_w / 1000 * MAX_DC_CAPACITY_MULTIPLE
+    )
+    return _TrainingEntry(before, known_at, samples, instants, geometry, max_power_kw)
+
+
+def _training_rejection(summary, validation):
+    """Return why training cannot be scored, or None when validation may continue."""
+    if (
+        summary.training_hours < MIN_CALIBRATION_SAMPLES
+        or summary.training_days < MIN_TRAINING_DAYS
+    ):
+        return summary
+    return _incomplete_validation(summary, validation)
+
+
+def _build_boosted_model(request, entry, summary, training):
+    """Build the fitted boosted model with measured training evidence and source limits."""
+    model_json, time_trend, trend_assessment = _choose_trend(tuple(training), entry.max_power_kw)
+    model = SolarBoostedModel(
+        request.source.source_id,
+        version({"source": asdict(request.source), "inverter": request.inverter.record()}),
+        version(asdict(request.location)),
+        request.source.capacity_w / 1000,
+        request.source.measurement_boundary,
+        entry.max_power_kw,
+        training[-1][0] + timedelta(hours=1),
+        entry.known_at,
+        version(training),
+        distribution_version("xgboost-cpu"),
+        model_json,
+        hashlib.sha256(model_json.encode()).hexdigest(),
+        time_trend=time_trend,
+        weather_policy=summary.weather_policy,
+    )
+    return model, trend_assessment
+
+
 def fit_boosted_model(request):
     """Train direct measured production on clean older daylight and score a later week.
 
@@ -1101,68 +1168,27 @@ def fit_boosted_model(request):
     Raw cumulative history remains unchanged. Control declarations are bounded
     to their explicit historical UTC period and cannot authorize future outcomes.
     """
-    source = request.source
-    inverter = request.inverter
-    location = request.location
-    history = request.history
-    physical_hours = request.physical_hours
-    weather = request.weather
-    forecast_runs = request.forecast_runs
-    forecast_physical = request.forecast_physical
-    known_at = request.known_at
-    feedback = request.feedback
-    before, known_at = _training_cutoffs(request.before, known_at)
-    samples = (
-        _controlled_weather_samples(source.source_id, weather, physical_hours)
-        if forecast_runs is None
-        else _forecast_weather_samples(source.source_id, location, forecast_runs, forecast_physical)
+    entry = _training_entry(request)
+    admission = _TrainingAdmission(
+        request.source, entry.before, entry.known_at, entry.max_power_kw, request.feedback
     )
-    instants = tuple(following.start for following in history.hours[1:]) if history else ()
-    geometry = _history_geometry(instants, location)
-    max_power_kw = (
-        inverter.ac_limit_w / 1000
-        if source.measurement_boundary == "ac"
-        else source.capacity_w / 1000 * MAX_DC_CAPACITY_MULTIPLE
-    )
-    admission = _TrainingAdmission(source, before, known_at, max_power_kw, feedback)
     rows, excluded, diagnostics = admission.training_rows(
-        admission.meter_hours(history), samples, geometry
+        admission.meter_hours(request.history), entry.samples, entry.geometry
     )
-    window = _split_training_window(rows, before)
+    window = _split_training_window(rows, entry.before)
     training, validation = window.training, window.validation
-    diagnostics.extend(_yield_anomalies(training, source.capacity_w))
+    diagnostics.extend(_yield_anomalies(training, request.source.capacity_w))
     summary = _describe_training(
-        len(instants),
+        len(entry.instants),
         window,
         excluded,
         sorted(set(diagnostics)),
-        provider_weather=forecast_runs is not None,
+        provider_weather=request.forecast_runs is not None,
     )
-    if (
-        summary.training_hours < MIN_CALIBRATION_SAMPLES
-        or summary.training_days < MIN_TRAINING_DAYS
-    ):
-        return TrainingResult(None, summary)
-    incomplete = _incomplete_validation(summary, validation)
-    if incomplete is not None:
-        return TrainingResult(None, incomplete)
+    rejection = _training_rejection(summary, validation)
+    if rejection is not None:
+        return TrainingResult(None, rejection)
     baseline_error = _hourly_mae(validation, [abs(row[1] - row[2]) for row in validation])
-    model_json, time_trend, trend_assessment = _choose_trend(tuple(training), max_power_kw)
-    model = SolarBoostedModel(
-        source.source_id,
-        version({"source": asdict(source), "inverter": inverter.record()}),
-        version(asdict(location)),
-        source.capacity_w / 1000,
-        source.measurement_boundary,
-        max_power_kw,
-        training[-1][0] + timedelta(hours=1),
-        known_at,
-        version(training),
-        distribution_version("xgboost-cpu"),
-        model_json,
-        hashlib.sha256(model_json.encode()).hexdigest(),
-        time_trend=time_trend,
-        weather_policy=summary.weather_policy,
-    )
+    model, trend_assessment = _build_boosted_model(request, entry, summary, training)
     summary = replace(summary, time_trend=trend_assessment)
     return _score_validation(model, validation, summary, baseline_error)
