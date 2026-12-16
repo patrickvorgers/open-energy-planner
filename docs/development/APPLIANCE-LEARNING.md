@@ -229,7 +229,9 @@ a running observation that withdraws a scheduled task. After a confirmed
 resumption, the latest counter sample must cover some resumed activity before
 the app can treat the appliance as running. A resumed run that began before
 the task was accepted or ready does not consume that task. A resumed run also
-leaves tasks without a recorded acceptance time in place. Only references completed before
+leaves tasks without a recorded acceptance time in place. Authenticated start
+feedback can still preserve a task's frozen program when its recorded start
+matches the measured run. Only references completed before
 the candidate started can influence its boundary. If the pause expires or the
 power indicates another start, the earlier cycle ends at its last active
 measurement. The app checks each bracketed part at its original boundaries

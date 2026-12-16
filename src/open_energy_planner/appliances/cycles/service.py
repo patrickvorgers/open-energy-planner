@@ -453,12 +453,13 @@ class ApplianceService:
         if not observe(settings, evidence, now):
             return
         run = settings["observed_run"]
-        if evidence.pause_resumed and not _task_matches_resumed_run(task, run):
-            task = None
-        self._observed_profile(settings, task, run, previous_run)
+        may_intercept = not evidence.pause_resumed or _task_matches_resumed_run(task, run)
+        profile_task = task if may_intercept or _task_matches_confirmed_start(task, run) else None
+        self._observed_profile(settings, profile_task, run, previous_run)
         self._recognize_observed_profile(settings, run, evidence.rows, evidence.raw_power)
 
-        self._intercept_unconfirmed_task(task)
+        if may_intercept:
+            self._intercept_unconfirmed_task(task)
 
     @staticmethod
     def _intercept_unconfirmed_task(task):
@@ -1520,6 +1521,15 @@ def _task_matches_resumed_run(task, run):
     ready = instant(task["ready_at"])
     accepted = instant(task["accepted_at"])
     return max(ready, accepted) <= instant(run["started_at"])
+
+
+def _task_matches_confirmed_start(task, run):
+    """Use a frozen profile when authenticated start feedback identifies the measured run."""
+    attempt = task.get("attempt") if task else None
+    if not attempt or attempt["status"] != "started":
+        return False
+    started = attempt.get("started_at")
+    return started is not None and instant(started) == instant(run["started_at"])
 
 
 def _available_deadline(deadline, now):
