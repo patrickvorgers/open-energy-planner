@@ -56,10 +56,11 @@ class _ThermalValidator:
             "Thermal identities",
         )
         end = step.start + timedelta(hours=step.duration_h)
-        for identity, row in rows.items():
-            self._row(identity, row, interval_index, step, end)
+        for row in rows.values():
+            self._row(row, interval_index, step, end)
 
-    def _row(self, identity, row, interval_index, step, end):
+    def _row(self, row, interval_index, step, end):
+        identity = row.device_id
         work = self.works[identity]
         _validate_evidence(work, row, interval_index, self.tolerance)
         active_start = max(step.start, work.state_at or step.start)
