@@ -22,11 +22,12 @@ def read_schema_version(connection):
 
 def _create_baseline(connection, existing_tables, required):
     """Permit creating a schema only when no application data requires an explicit conversion."""
-    if required or any(
-        connection.execute(select(literal(1)).select_from(table).limit(1)).first() is not None
-        for table in SCHEMA.tables.values()
-        if table.name in existing_tables
-    ):
+    tables = [table for table in SCHEMA.tables.values() if table.name in existing_tables]
+    populated = False
+    if tables:
+        probes = [select(literal(1)).select_from(table).exists() for table in tables]
+        populated = any(connection.execute(select(*probes)).one())
+    if required or populated:
         raise OSError("Active archive metadata is missing. Restore it before starting")
     SCHEMA.create_all(connection)
     connection.execute(META.insert().values(id=SCHEMA_META_ID, version=SCHEMA_VERSION))

@@ -1,7 +1,8 @@
 FROM ghcr.io/home-assistant/home-assistant:2026.12.2@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
 WORKDIR /workspace
 COPY requirements-ci-ha.txt ./
-RUN uv pip install --system -r requirements-ci-ha.txt
+# CI test tools are not HA runtime packages. Install the pinned tools from PyPI only.
+RUN UV_EXTRA_INDEX_URL= uv pip install --system -r requirements-ci-ha.txt
 COPY pyproject.toml ./
 COPY requirements.txt LICENSE NOTICE THIRD_PARTY_NOTICES.md ./
 COPY ha_app ./ha_app

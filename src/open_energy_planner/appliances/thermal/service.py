@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.appliances.thermal.applications import (
     UNKNOWN_MODE,
     ApplicationKind,
+    AttributionRequest,
     application_documents,
     application_meters,
     attribute_history,
@@ -54,6 +55,7 @@ from open_energy_planner.appliances.thermal.room import (
 from open_energy_planner.appliances.thermal.telemetry import (
     MAX_SOURCE_MODE_SAMPLES,
     SOURCE_MODE_HISTORY_DAYS,
+    RoomHistoryCapture,
     admit_boiler_readings,
     admit_climate,
     fresh_reading,
@@ -192,12 +194,14 @@ class ThermalService:
                 continue
             samples = self.source_mode_history.get(meter, ())
             result[meter] = attribute_history(
-                history,
-                samples,
-                source_mode_options(source),
-                start,
-                validity,
-                limit_to_retained=len(samples) >= MAX_SOURCE_MODE_SAMPLES,
+                AttributionRequest(
+                    history,
+                    samples,
+                    source_mode_options(source),
+                    start,
+                    validity,
+                    limit_to_retained=len(samples) >= MAX_SOURCE_MODE_SAMPLES,
+                )
             )
         return result
 
@@ -404,11 +408,13 @@ class ThermalService:
         if recovery is not None and captured < recovery + timedelta(hours=1):
             return
         history = room_history_after(
-            self.room_history,
-            self.state.get("applications", []),
-            readings,
-            captured,
-            self.room_exclusions,
+            RoomHistoryCapture(
+                self.room_history,
+                self.state.get("applications", []),
+                readings,
+                captured,
+                self.room_exclusions,
+            )
         )
         if history is not None:
             self.documents.write(ROOM_HISTORY_KEY, room_history_document(history))

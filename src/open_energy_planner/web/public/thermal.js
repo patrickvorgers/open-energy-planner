@@ -30,17 +30,32 @@ async function intent(field, value) {
     catch (error) { find("status").textContent = error.message; }
     finally { busy = false; controls.forEach(control => { control.disabled = false; }); }
 }
+/** Populate the store selector from the accepted device list. */
+function renderDeviceSelector(devices) {
+    const selector = find("thermal-store-select");
+    selector.replaceChildren();
+    for (const device of devices) {
+        const option = node("option", device.name);
+        option.value = device.id;
+        selector.append(option);
+    }
+    selector.value = selectedId || "";
+    selector.disabled = busy || !devices.length;
+}
 /** Refresh measurements and the retained plan without replacing an unapplied comfort request. */
 async function load() {
     const generation = ++requestGeneration;
     const data = await api("v1/thermal");
     if (generation !== requestGeneration) return;
-    current = data; useHomeAssistantTimezone(data.timezone || data.catalogue?.timezone);
-    if (!data.devices.some(device => device.id === selectedId)) { selectedId = data.devices[0]?.id || null; minimumDirty = false; }
-    const selector = find("thermal-store-select"); selector.replaceChildren();
-    for (const device of data.devices) { const option = node("option", device.name); option.value = device.id; selector.append(option); }
-    selector.value = selectedId || ""; selector.disabled = busy || !data.devices.length;
-    find("connect").hidden = true; find("thermal-monitor").hidden = false;
+    current = data;
+    useHomeAssistantTimezone(data.timezone || data.catalogue?.timezone);
+    if (!data.devices.some(device => device.id === selectedId)) {
+        selectedId = data.devices[0]?.id || null;
+        minimumDirty = false;
+    }
+    renderDeviceSelector(data.devices);
+    find("connect").hidden = true;
+    find("thermal-monitor").hidden = false;
     renderBufferEvidence(data.applications || []);
     renderSelection();
 }

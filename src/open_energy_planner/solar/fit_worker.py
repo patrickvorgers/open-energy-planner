@@ -5,10 +5,10 @@ from dataclasses import dataclass, replace
 
 from open_energy_planner.runtime.diagnostics.logging import failure_trace
 
-from .boosting import TrainingResult, TrainingStatus, TrainingSummary
+from .boosting import BoostedModelRequest, TrainingResult, TrainingStatus, TrainingSummary
 from .calculation.model import version
 from .curtailment import archive_feedback
-from .training import EvidenceRevisions, TrainingEvidence
+from .training import EvidenceRevisions, SolarTrainingContext, TrainingEvidence
 from .wire import document
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,7 +80,7 @@ class SolarCandidateLearning:
             )
             if source.entity_id in inputs.awaiting_history:
                 return self.training.recover(
-                    source, inverter, inputs.location, revisions, inputs.now
+                    SolarTrainingContext(source, inverter, inputs.location, revisions, inputs.now)
                 ), False
             evidence = TrainingEvidence(
                 history, inputs.weather, inputs.forecast_runs, feedback, revisions
@@ -91,16 +91,18 @@ class SolarCandidateLearning:
             if cached is not None:
                 return cached, False
             result = self.fit_model(
-                source,
-                inverter,
-                inputs.location,
-                history,
-                inputs.hourly,
-                inputs.weather,
-                inputs.now,
-                forecast_runs=inputs.forecast_runs,
-                forecast_physical=forecast_physical,
-                feedback=feedback,
+                BoostedModelRequest(
+                    source,
+                    inverter,
+                    inputs.location,
+                    history,
+                    inputs.hourly,
+                    inputs.weather,
+                    inputs.now,
+                    forecast_runs=inputs.forecast_runs,
+                    forecast_physical=forecast_physical,
+                    feedback=feedback,
+                )
             )
             result = self._attach_historical_assessment(result, inputs, source)
             record = self._training_record(result, inputs, source, feedback)

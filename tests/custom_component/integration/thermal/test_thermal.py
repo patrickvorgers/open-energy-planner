@@ -1239,13 +1239,139 @@ def test_buffer_cop_capture_skips_unavailable_invalid_and_stale_sensors(tmp_path
     asyncio.run(scenario())
 
 
-def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tmp_path):
-    """Expose the current mode only while the matching plan and local sensor allow it."""
-    from custom_components.open_energy_planner.coordinator import PlanCoordinator
+def _buffer_target_fixture(hass, now, boundary):
+    """Create coordinator evidence and buffer target controls for one HA instance."""
     from custom_components.open_energy_planner.protocol import Schedule
-    from custom_components.open_energy_planner.thermal import next_buffer_boundary
     from custom_components.open_energy_planner.thermal_controls import BufferTarget
     from tests.ha_contract.support.commands import command_plan
+
+    room = {
+        "id": "room",
+        "name": "Living room",
+        "climate_entity": "climate.hall",
+        "energy_entity": "sensor.room_heat",
+        "maximum_preheat_c": 0.6,
+        "buffer": {
+            "temperature_entity": "sensor.buffer_water",
+            "minimum_c": 35,
+            "maximum_c": 55,
+        },
+    }
+    data = coordinator(hass, device(now))
+    data.thermal["climate_bindings"] = [room]
+    data.consumer_forecasts["options"] = [{"entity_id": room["energy_entity"]}]
+    data.schedule.document["thermal_context"]["devices"] = [
+        {
+            **deepcopy(room),
+            "kind": "space_heating",
+            "target_c": 20,
+            "heater_w": 1000,
+            "ready_at": now.isoformat(),
+        }
+    ]
+    target = SimpleNamespace(
+        device_id="room", buffer_mode="use_buffer", power_w=0, buffer_delivery_w=1250
+    )
+    data.schedule.project = lambda instant: SimpleNamespace(
+        command=SimpleNamespace(devices=[target]) if instant < boundary else None
+    )
+    forecast_boundary = now + timedelta(minutes=1)
+    plan = command_plan(now, powers=(0,), seconds=600)
+    plan["grid_power"] = {
+        "ends": [forecast_boundary.isoformat(), boundary.isoformat()],
+        "watts": [300, -150],
+    }
+    timing = Schedule()
+    timing.accept(plan, now)
+    data.schedule.next_boundary = timing.next_boundary
+    assert timing.next_refresh_boundary(now) == forecast_boundary
+    hass.states.async_set("climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20})
+    return SimpleNamespace(
+        data=data,
+        target=target,
+        mode=BufferTarget(data, room, "buffer_mode"),
+        maximum=BufferTarget(data, room, "buffer_target"),
+        expiry=BufferTarget(data, room, "buffer_valid_until"),
+        power=BufferTarget(data, room, "buffer_power"),
+        delivery=BufferTarget(data, room, "buffer_delivery"),
+    )
+
+
+def _set_buffer_water(hass, value, reported_at=None):
+    """Set the independent buffer thermometer, including unchanged reports."""
+    hass.states.async_set(
+        "sensor.buffer_water",
+        value,
+        {"device_class": "temperature", "unit_of_measurement": "°C"},
+        timestamp=(reported_at or dt_util.utcnow()).timestamp(),
+    )
+
+
+async def _verify_buffer_watch_and_expiry(hass, fixture, now, boundary):
+    """Watch the buffer sensor and assert initial availability and expiry boundaries."""
+    from custom_components.open_energy_planner.coordinator import PlanCoordinator
+    from custom_components.open_energy_planner.thermal import next_buffer_boundary
+
+    data, mode = fixture.data, fixture.mode
+    _set_buffer_water(hass, 42, now - timedelta(minutes=6))
+    assert not mode.available
+    data.thermal_watch, data.thermal_cancel, data.thermal_report_cancel = (), None, None
+    modes = []
+    data.refresh = lambda: modes.append(mode.native_value)
+    PlanCoordinator.watch_thermal(data)
+    try:
+        _set_buffer_water(hass, 42)
+        await hass.async_block_till_done()
+        assert modes == ["use_buffer"]
+    finally:
+        data.thermal_cancel()
+        data.thermal_report_cancel()
+    assert fixture.delivery.native_value == 1250
+    assert command(data, "room") is False
+    assert mode.native_value == "use_buffer"
+    report = hass.states.get("sensor.buffer_water")
+    measurement_expiry = report.last_reported + timedelta(minutes=5)
+    assert fixture.expiry.native_value == measurement_expiry
+    assert next_buffer_boundary(data, dt_util.utcnow()) == measurement_expiry
+    assert next_buffer_boundary(data, measurement_expiry) is None
+    with patch(
+        "custom_components.open_energy_planner.thermal.dt_util.utcnow",
+        return_value=measurement_expiry,
+    ):
+        assert not mode.available
+        assert not fixture.delivery.available
+    assert not fixture.maximum.available
+
+
+def _verify_buffer_mode_fallbacks(hass, fixture, boundary):
+    """Assert cold-water, charging and direct-heating target fallbacks."""
+    data, target, mode = fixture.data, fixture.target, fixture.mode
+    _set_buffer_water(hass, 34)
+    assert not mode.available
+    target.buffer_mode = "charge_buffer"
+    assert fixture.maximum.native_value == 55
+    _set_buffer_water(hass, 55)
+    assert not mode.available
+    target.buffer_mode = "direct_heating"
+    assert mode.native_value == "direct_heating"
+    assert fixture.power.available and fixture.power.native_value == 0
+    assert fixture.expiry.native_value == boundary
+    assert not fixture.delivery.available
+    assert command(data, "room") is False
+    target.power_w = 1000
+    assert fixture.power.native_value == 1000
+    assert command(data, "room") is True
+    with patch(
+        "custom_components.open_energy_planner.thermal.dt_util.utcnow",
+        return_value=boundary,
+    ):
+        assert not mode.available
+        assert not fixture.expiry.available
+        assert not fixture.power.available
+
+
+def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tmp_path):
+    """Expose the current mode only while the matching plan and local sensor allow it."""
 
     async def scenario():
         """Use actual HA state transitions without an attached valve or heat pump."""
@@ -1253,117 +1379,9 @@ def test_buffer_target_follows_the_mode_and_withdraws_on_cold_water_or_expiry(tm
         try:
             now = dt_util.utcnow()
             boundary = now + timedelta(minutes=10)
-            room = {
-                "id": "room",
-                "name": "Living room",
-                "climate_entity": "climate.hall",
-                "energy_entity": "sensor.room_heat",
-                "maximum_preheat_c": 0.6,
-                "buffer": {
-                    "temperature_entity": "sensor.buffer_water",
-                    "minimum_c": 35,
-                    "maximum_c": 55,
-                },
-            }
-            data = coordinator(hass, device(now))
-            data.thermal["climate_bindings"] = [room]
-            data.consumer_forecasts["options"] = [{"entity_id": room["energy_entity"]}]
-            data.schedule.document["thermal_context"]["devices"] = [
-                {
-                    **deepcopy(room),
-                    "kind": "space_heating",
-                    "target_c": 20,
-                    "heater_w": 1000,
-                    "ready_at": now.isoformat(),
-                }
-            ]
-            target = SimpleNamespace(
-                device_id="room",
-                buffer_mode="use_buffer",
-                power_w=0,
-                buffer_delivery_w=1250,
-            )
-            data.schedule.project = lambda instant: SimpleNamespace(
-                command=SimpleNamespace(devices=[target]) if instant < boundary else None
-            )
-            forecast_boundary = now + timedelta(minutes=1)
-            plan = command_plan(now, powers=(0,), seconds=600)
-            plan["grid_power"] = {
-                "ends": [forecast_boundary.isoformat(), boundary.isoformat()],
-                "watts": [300, -150],
-            }
-            timing = Schedule()
-            timing.accept(plan, now)
-            data.schedule.next_boundary = timing.next_boundary
-            assert timing.next_refresh_boundary(now) == forecast_boundary
-            hass.states.async_set(
-                "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
-            )
-
-            def water(value, reported_at=None):
-                """Set the independent buffer thermometer, including unchanged reports."""
-                hass.states.async_set(
-                    "sensor.buffer_water",
-                    value,
-                    {"device_class": "temperature", "unit_of_measurement": "°C"},
-                    timestamp=(reported_at or dt_util.utcnow()).timestamp(),
-                )
-
-            mode = BufferTarget(data, room, "buffer_mode")
-            maximum = BufferTarget(data, room, "buffer_target")
-            expiry = BufferTarget(data, room, "buffer_valid_until")
-            power = BufferTarget(data, room, "buffer_power")
-            delivery = BufferTarget(data, room, "buffer_delivery")
-            water(42, now - timedelta(minutes=6))
-            assert not mode.available
-            data.thermal_watch, data.thermal_cancel, data.thermal_report_cancel = (), None, None
-            modes = []
-            data.refresh = lambda: modes.append(mode.native_value)
-            PlanCoordinator.watch_thermal(data)
-            try:
-                water(42)
-                await hass.async_block_till_done()
-                assert modes == ["use_buffer"]
-            finally:
-                data.thermal_cancel()
-                data.thermal_report_cancel()
-            assert delivery.native_value == 1250
-            assert command(data, "room") is False
-            assert mode.native_value == "use_buffer"
-            report = hass.states.get("sensor.buffer_water")
-            measurement_expiry = report.last_reported + timedelta(minutes=5)
-            assert expiry.native_value == measurement_expiry
-            assert next_buffer_boundary(data, dt_util.utcnow()) == measurement_expiry
-            assert next_buffer_boundary(data, measurement_expiry) is None
-            with patch(
-                "custom_components.open_energy_planner.thermal.dt_util.utcnow",
-                return_value=measurement_expiry,
-            ):
-                assert not mode.available
-                assert not delivery.available
-            assert not maximum.available
-            water(34)
-            assert not mode.available
-            target.buffer_mode = "charge_buffer"
-            assert maximum.native_value == 55
-            water(55)
-            assert not mode.available
-            target.buffer_mode = "direct_heating"
-            assert mode.native_value == "direct_heating"
-            assert power.available and power.native_value == 0
-            assert expiry.native_value == boundary
-            assert not delivery.available
-            assert command(data, "room") is False
-            target.power_w = 1000
-            assert power.native_value == 1000
-            assert command(data, "room") is True
-            with patch(
-                "custom_components.open_energy_planner.thermal.dt_util.utcnow",
-                return_value=boundary,
-            ):
-                assert not mode.available
-                assert not expiry.available
-                assert not power.available
+            fixture = _buffer_target_fixture(hass, now, boundary)
+            await _verify_buffer_watch_and_expiry(hass, fixture, now, boundary)
+            _verify_buffer_mode_fallbacks(hass, fixture, boundary)
         finally:
             await hass.async_stop()
 

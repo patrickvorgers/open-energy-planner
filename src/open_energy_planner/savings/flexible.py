@@ -1,6 +1,6 @@
 """Price-independent service for Planning references, never executable device commands."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from math import exp, expm1, fsum
 
@@ -50,7 +50,18 @@ def _heater(document):
     )
 
 
-def _heat(work, step, interval_index, temperature, available_w):
+@dataclass(frozen=True)
+class HeatRequest:
+    """Thermostat work, step, temperature and available power for one reference sample."""
+
+    work: object
+    step: object
+    interval_index: int
+    temperature: float
+    available_w: float
+
+
+def _heat(request):
     """Maintain the requested temperature without price lookahead, using mean thermostat duty.
 
     Conventional thermostat cycling can stop inside a billing segment. The mean
@@ -59,6 +70,11 @@ def _heat(work, step, interval_index, temperature, available_w):
     Reserve the full on-power for concurrent loads whenever the thermostat runs.
     These mean flows do not authorize an OEP heater command.
     """
+    work = request.work
+    step = request.step
+    interval_index = request.interval_index
+    temperature = request.temperature
+    available_w = request.available_w
     hours = active_hours(work, step)
     energy = unmet = 0.0
     if hours:
@@ -165,7 +181,9 @@ def reference_context(plan):
         )
         thermal = []
         for work in heaters:
-            row = _heat(work, step, interval_index, temperatures[work.device_id], available_w)
+            row = _heat(
+                HeatRequest(work, step, interval_index, temperatures[work.device_id], available_w)
+            )
             temperatures[work.device_id] = row["end_c"]
             thermal.append(row)
             if row["ac_kwh"] > ENERGY_TOLERANCE_KWH:

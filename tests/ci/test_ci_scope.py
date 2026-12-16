@@ -111,6 +111,12 @@ def test_shared_ci_tools_match_native_pins(tool_requirements):
         assert toolchain[name] == native[name]
 
 
+def test_ha_image_installs_ci_tools_from_pypi_only():
+    """Keep shared CI test tool pins installable without the older HA wheel index."""
+    recipe = (ROOT / "Dockerfile.chain-test").read_text(encoding="utf-8")
+    assert "RUN UV_EXTRA_INDEX_URL= uv pip install --system -r requirements-ci-ha.txt" in recipe
+
+
 def test_development_tools_match_native_pins():
     """Keep the developer extra compatible with the versions installed by native CI."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]

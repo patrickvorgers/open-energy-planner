@@ -2,7 +2,7 @@
 
 import json
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from math import isfinite
@@ -28,6 +28,50 @@ PROJECTION_BINDING = "projection_binding"
 MAX_PROFILE_CELLS = DAYS_PER_WEEK * HOURS_PER_DAY
 _LOGGER = logging.getLogger(__name__)
 _TRAINING_LOGS = WeakKeyDictionary()
+
+
+@dataclass(frozen=True)
+class ProjectionRequest:
+    """Inputs for restoring a retained daily projection without fitting."""
+
+    documents: object
+    target: str
+    binding: str
+    configuration: object
+    now: datetime
+
+
+@dataclass(frozen=True)
+class DailyFitReceipt:
+    """Identity and admitted inputs for one durable daily training receipt."""
+
+    target: str
+    binding: str
+    projection_binding: str
+    day: str
+    input_version: str
+    models: dict
+    complete: bool
+
+
+@dataclass(frozen=True)
+class DailyTrainingContext:
+    """Identity, retained state and inputs for one daily training update."""
+
+    documents: object
+    configuration: object
+    target: str
+    binding: str
+    projection_binding: str
+    day: str
+    previous: dict
+    complete: bool
+    use_weather_model: bool
+    learner: str
+    on_complete: object
+    now: datetime
+    samples: object
+    raise_on_transient_failure: bool
 
 
 def _training_log(documents, binding, kind):
@@ -181,11 +225,18 @@ def needs_retained_fit(entities, histories, blocked_sources):
     )
 
 
-def _restore_projection(documents, target, binding, configuration, now):
+def _restore_projection(request):
     """Use a retained fit only if it can prove its current measurement boundary."""
     try:
-        state = _read(documents, target, binding, binding_field=PROJECTION_BINDING)
-        return _restore_accepted_models(documents, state, configuration, now)
+        state = _read(
+            request.documents,
+            request.target,
+            request.binding,
+            binding_field=PROJECTION_BINDING,
+        )
+        return _restore_accepted_models(
+            request.documents, state, request.configuration, request.now
+        )
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return {}
 
@@ -290,7 +341,9 @@ def daily_models(
     projection_binding = digest(binding_inputs)
     target = "active-training-" + digest(learner) + ".json"
     if retained_only:
-        return _restore_projection(documents, target, projection_binding, configuration, now)
+        return _restore_projection(
+            ProjectionRequest(documents, target, projection_binding, configuration, now)
+        )
     binding = (
         digest([*binding_inputs, recorder_version])
         if recorder_version is not None
@@ -299,11 +352,25 @@ def daily_models(
     state = _read(documents, target, binding)
     previous = _restore_accepted_models(documents, state, configuration, now)
     complete = state.get("complete", False)
-    if reuse_accepted:
-        return previous or {"baseline": _baseline_fit(configuration, samples, previous)}
-    if state.get("day") == day and complete:
-        return _notify_complete(previous, complete, on_complete, learner)
-
+    request = DailyTrainingContext(
+        documents,
+        configuration,
+        target,
+        binding,
+        projection_binding,
+        day,
+        previous,
+        complete,
+        use_weather_model,
+        learner,
+        on_complete,
+        now,
+        samples,
+        raise_on_transient_failure,
+    )
+    reused = _reuse_daily_fit(request, state, reuse_accepted)
+    if reused is not None:
+        return reused
     training, weather = _available_training_rows(
         samples,
         temperatures,
@@ -320,23 +387,53 @@ def daily_models(
     )
     if state.get("input_version") == input_version:
         return _notify_complete(previous, complete, on_complete, learner)
-    baseline = _baseline_fit(configuration, training, previous)
+    return _fit_daily_models(request, training, weather, input_version)
+
+
+def _reuse_daily_fit(request, state, reuse_accepted):
+    """Return retained daily models when reuse is requested or today's fit is complete."""
+    if reuse_accepted:
+        return request.previous or {
+            "baseline": _baseline_fit(request.configuration, request.samples, request.previous)
+        }
+    if state.get("day") == request.day and request.complete:
+        return _notify_complete(
+            request.previous, request.complete, request.on_complete, request.learner
+        )
+    return None
+
+
+def _fit_daily_models(request, training, weather, input_version):
+    """Fit and store updated models, retaining accepted rows after transient failure."""
+    baseline = _baseline_fit(request.configuration, training, request.previous)
     models, complete, failed = _fit_models(
-        partial(_training_log, documents, binding),
-        previous,
+        partial(_training_log, request.documents, request.binding),
+        request.previous,
         _learned_fits(
-            configuration, training, weather, weather_known_at=now if use_weather_model else None
+            request.configuration,
+            training,
+            weather,
+            weather_known_at=request.now if request.use_weather_model else None,
         ),
-        raise_on_transient_failure=raise_on_transient_failure,
+        raise_on_transient_failure=request.raise_on_transient_failure,
     )
     models = {"baseline": baseline, **models}
     if failed:
-        return {**previous, **models}
-    if documents is not None:
+        return {**request.previous, **models}
+    if request.documents is not None:
         _store_daily_fit(
-            documents, target, binding, day, input_version, models, complete, projection_binding
+            request.documents,
+            DailyFitReceipt(
+                request.target,
+                request.binding,
+                request.projection_binding,
+                request.day,
+                input_version,
+                models,
+                complete,
+            ),
         )
-        return _notify_complete(models, complete, on_complete, learner)
+        return _notify_complete(models, complete, request.on_complete, request.learner)
     return models
 
 
@@ -347,20 +444,18 @@ def _notify_complete(models, complete, on_complete, learner):
     return models
 
 
-def _store_daily_fit(
-    documents, target, binding, day, input_version, models, complete, projection_binding
-):
+def _store_daily_fit(documents, receipt):
     """Publish the fit receipt atomically with the parameters it admits."""
     body = {
         "schema": MODEL_DOCUMENT_SCHEMA,
-        "binding": binding,
-        PROJECTION_BINDING: projection_binding,
-        "day": day,
-        "input_version": input_version,
-        "models": {kind: _parameters(model) for kind, model in models.items()},
-        "complete": complete,
+        "binding": receipt.binding,
+        PROJECTION_BINDING: receipt.projection_binding,
+        "day": receipt.day,
+        "input_version": receipt.input_version,
+        "models": {kind: _parameters(model) for kind, model in receipt.models.items()},
+        "complete": receipt.complete,
     }
-    documents.write(target, {**body, "checksum": digest(body)})
+    documents.write(receipt.target, {**body, "checksum": digest(body)})
 
 
 def _learned_fits(configuration, training, weather, *, weather_known_at):

@@ -1,6 +1,7 @@
 """Lexicographic reserve restoration within the existing isolated native model."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import timedelta
 from math import isfinite, nextafter
 from time import perf_counter
@@ -130,7 +131,8 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline, *, observe
     if not units:
         return None
     with _reserve_options(native):
-        columns, issue = _restore_checkpoints(context, problem, units, deadline, observe)
+        scope = _RestoreRequest(context, problem, units, deadline, observe)
+        columns, issue = _restore_checkpoints(scope)
         if issue is not None:
             return issue
     # Adding the final priority row invalidates HiGHS' automatic incumbent reuse.
@@ -224,8 +226,21 @@ def _checkpoint_start(context, units, interval_index, columns):
     return [*columns, *deficits]
 
 
-def _restore_checkpoints(context, problem, units, deadline, observe):
+@dataclass(frozen=True)
+class _RestoreRequest:
+    """Native model, problem and proof scope for reserve checkpoint recovery."""
+
+    context: object
+    problem: object
+    units: tuple
+    deadline: float
+    observe: object
+
+
+def _restore_checkpoints(request):
     """Lock each proved aggregate optimum before progressing to the next original boundary."""
+    context, problem, units = request.context, request.problem, request.units
+    deadline, observe = request.deadline, request.observe
     native = context.native
     reusable = None
     native_proved = reused = 0
