@@ -82,51 +82,72 @@ def _observed_prefix(timeline, started, count):
     return measured if len(measured) == count else ()
 
 
+@dataclass(frozen=True)
+class PauseExpectation:
+    """Hold the observed range and distinguish the continuation from a fresh start."""
+
+    earliest: datetime
+    deadline: datetime
+    resumed_powers: tuple[float, ...]
+    starting_powers: tuple[float, ...]
+
+    def matches_resumption(self, timeline, quiet_end, threshold):
+        """Keep a pending pause or check five minutes of actual resumed power."""
+        if quiet_end > self.deadline:
+            return False
+        observed_end = timeline.segments[-1][1]
+        if quiet_end == observed_end:
+            return True
+        if quiet_end < self.earliest:
+            return False
+        if quiet_end + STEP > observed_end:
+            return timeline.integrate(quiet_end, observed_end) is not None
+        resumed = _observed_prefix(timeline, quiet_end, 1)
+        return bool(resumed) and self.matches_power(resumed, threshold)
+
+    def matches_power(self, resumed, threshold):
+        """Recognize the expected continuation only if a fresh start fits worse."""
+        matches_resume = all(
+            _matches(resumed, (power,), threshold) for power in self.resumed_powers
+        )
+        matches_start = any(
+            _matches(resumed, (power,), threshold) for power in self.starting_powers
+        )
+        return matches_resume and not matches_start
+
+
 def _expected_resume(references, measured, started, threshold):
     """Require two agreeing examples and reject a matching prefix with a different ending."""
-    candidates = []
-    for reference in references:
-        if reference.completed >= started:
-            continue
-        if _matches(measured, reference.powers[: len(measured)], threshold):
-            candidates.append(reference)
+    candidates = [
+        reference
+        for reference in references
+        if _matches(measured, reference.powers[: len(measured)], threshold)
+    ]
     if len(candidates) < MIN_AGREEING_CYCLES:
-        return ()
+        return None
     resume_bins = [reference.resume_bin(len(measured), threshold) for reference in candidates]
     if None in resume_bins or max(resume_bins) - min(resume_bins) > 2:
-        return ()
-    return tuple(
-        (resume_bin, reference.powers[resume_bin])
-        for reference, resume_bin in zip(candidates, resume_bins, strict=True)
+        return None
+    return PauseExpectation(
+        earliest=started + (min(resume_bins) - 2) * STEP,
+        deadline=started + (max(resume_bins) + 2) * STEP,
+        resumed_powers=tuple(
+            reference.powers[resume_bin]
+            for reference, resume_bin in zip(candidates, resume_bins, strict=True)
+        ),
+        starting_powers=tuple(reference.powers[0] for reference in references if reference.powers),
     )
 
 
-def extends_quiet(timeline, references, started, quiet_start, quiet_end, threshold):
+def extends_quiet(timeline, references, started, quiet, threshold):
     """Keep one open run only while repeated evidence supports a pause or its resumption."""
+    quiet_start, quiet_end = quiet
     count = (quiet_start - started) // STEP
-    if not references or count < MIN_RECOGNITION_BINS:
+    earlier = tuple(reference for reference in references if reference.completed < started)
+    if len(earlier) < MIN_AGREEING_CYCLES or count < MIN_RECOGNITION_BINS:
         return False
     measured = _observed_prefix(timeline, started, count)
     if not measured:
         return False
-    expected = _expected_resume(references, measured, started, threshold)
-    if not expected or quiet_end > started + (max(offset for offset, _ in expected) + 2) * STEP:
-        return False
-
-    observed_end = timeline.segments[-1][1]
-    if quiet_end == observed_end:
-        return True
-    if quiet_end < started + (min(offset for offset, _ in expected) - 2) * STEP:
-        return False
-    if quiet_end + STEP > observed_end:
-        return timeline.integrate(quiet_end, observed_end) is not None
-    resumed = _observed_prefix(timeline, quiet_end, 1)
-    if not resumed:
-        return False
-    matches_resume = all(_matches(resumed, (power,), threshold) for _, power in expected)
-    matches_start = any(
-        _matches(resumed, reference.powers[:1], threshold)
-        for reference in references
-        if reference.completed < started
-    )
-    return matches_resume and not matches_start
+    expected = _expected_resume(earlier, measured, started, threshold)
+    return expected is not None and expected.matches_resumption(timeline, quiet_end, threshold)

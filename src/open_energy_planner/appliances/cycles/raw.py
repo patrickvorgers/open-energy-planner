@@ -115,6 +115,11 @@ class _RunBoundary:
     started: datetime | None = None
     last_active: datetime | None = None
 
+    def reset(self):
+        """Discard the candidate after an unknown power interval."""
+        self.quiet_seconds = self.active_seconds = 0.0
+        self.started = self.last_active = None
+
     def is_quiet(self, quiet_minimum):
         """Require observed quiet and no still-open run."""
         return self.quiet_seconds >= quiet_minimum and self.started is None
@@ -144,24 +149,19 @@ def _activity_threshold(segments):
     return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
 
 
-def _detect_completed_cycles(timeline, pause_references, *, synthetic):
-    """Detect quiet-bracketed runs and learn only profiles with conserved energy."""
-    segments = timeline.segments
+def _bracketed_runs(timeline, pause_references, threshold, boundary):
+    """Yield candidate runs when a fully observed quiet period closes them."""
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
-    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
-    threshold = _activity_threshold(segments)
-    boundary = _RunBoundary()
-    cycles, runs = [], []
 
     def activity(segment):
         power = segment[2]
         return None if power is None else power > threshold
 
-    for active, group in groupby(segments, key=activity):
+    for active, group in groupby(timeline.segments, key=activity):
         period = tuple(group)
         start, finish = period[0][0], period[-1][1]
         if active is None:
-            boundary = _RunBoundary()
+            boundary.reset()
             continue
         if active:
             boundary.add_activity(start, finish, quiet_minimum)
@@ -171,18 +171,27 @@ def _detect_completed_cycles(timeline, pause_references, *, synthetic):
             boundary.started is not None
             and seconds >= quiet_minimum
             and extends_quiet(
-                timeline, pause_references, boundary.started, start, finish, threshold
+                timeline, pause_references, boundary.started, (start, finish), threshold
             )
         ):
             continue
         run = boundary.add_quiet(seconds, quiet_minimum)
-        if run is None:
-            continue
-        first, last, active = run
+        if run is not None:
+            yield run
+
+
+def _detect_completed_cycles(timeline, pause_references, *, synthetic):
+    """Learn only quiet-bracketed profiles with independently conserved energy."""
+    quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
+    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
+    threshold = _activity_threshold(timeline.segments)
+    boundary = _RunBoundary()
+    cycles, runs = [], []
+    for first, last, active in _bracketed_runs(timeline, pause_references, threshold, boundary):
         if not _usable_run(first, last, active, active_minimum):
             continue
         profile = (
-            _completed_profile(segments, first, last, synthetic)
+            _completed_profile(timeline.segments, first, last, synthetic)
             if timeline.conserved(first, last)
             else None
         )
