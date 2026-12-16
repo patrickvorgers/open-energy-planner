@@ -498,9 +498,10 @@ A restart, an observation outage or stale reports interrupt this coverage.
 When original power readings show a long quiet phase, the cycle can stay open
 if earlier complete runs with a matching power pattern show a pause at that
 point. If the appliance stays quiet or appears to start a new program, the
-previous cycle ends at its last active reading. If data after a pause are
-missing or the energy meter resets, an earlier part can still be learned when
-its own power and energy readings agree. Hourly history can still supply a
+previous cycle ends at its last active reading. If live reports stop or the
+energy meter resets, OEP can still learn an earlier part when its power and
+energy readings agree and OEP followed it continuously. A resumed cycle that
+started before you marked the next load ready leaves that request in place. Hourly history can still supply a
 first profile, but its resolution cannot establish these pauses.
 
 Old Recorder history alone cannot prove that identical reports kept arriving.

@@ -264,3 +264,71 @@ def test_counter_reset_preserves_both_independently_conserved_parts(service):
         (start + timedelta(minutes=65), start + timedelta(minutes=80)),
     ]
     assert [energy for _, _, energy in actual] == pytest.approx([0.5, 0.075])
+
+
+@pytest.mark.parametrize("backdate_ready", [False, True])
+def test_resumption_from_before_readiness_cannot_withdraw_the_next_task(service, backdate_ready):
+    """Late evidence for a short resumption belongs to the earlier physical cycle."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service.configure(ENTITY, True)
+    ready = start + timedelta(minutes=70)
+    body = trace(start, gap=35, resumed_minutes=10)
+    body["energy_states"].insert(4, {"at": ready.isoformat(), "state": "10.525", "unit": "kWh"})
+    for frame in raw_captures(body):
+        captured = instant(frame["end"])
+        if captured < ready:
+            frame["energy_reported_at"] = None
+        if captured == ready:
+            task = service.submit(
+                ENTITY,
+                "next-load",
+                start if backdate_ready else ready,
+                ready + timedelta(hours=4),
+                ready,
+            )
+        service.learn_raw_history(frame, captured)
+        if captured == ready:
+            assert service.observed(ENTITY)["started_at"] == start.isoformat()
+            assert service.state["tasks"][ENTITY] == task
+            break
+
+
+def test_report_outage_in_pause_keeps_the_independently_followed_first_part(service):
+    """Conserved Recorder holds across a live outage cannot replace followed evidence."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service = follow_raw_trace(
+        service,
+        trace(start, gap=35),
+        gap_at=(start + timedelta(minutes=65), start + timedelta(minutes=80)),
+    )
+    assert learned_runs(service, start) == [(start, start + timedelta(minutes=30), 0.5)]
+
+
+def test_overlong_continuation_archives_first_part_before_rolling_window_moves(service):
+    """Store the first part while the active tail is open and the old boundaries are visible."""
+    start = NOW - timedelta(hours=15)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    body = trace(start, gap=35, resumed_minutes=680)
+    first_part = (start, start + timedelta(minutes=30), 0.5)
+    for frame in raw_captures(body):
+        captured = instant(frame["end"])
+        service.learn_raw_history(frame, captured)
+        if captured == start + timedelta(hours=12, minutes=5):
+            assert learned_runs(service, start) == [first_part]
+            break
+
+    rolled_end = start + timedelta(hours=14, minutes=5)
+    rolled = {
+        **body,
+        "start": (rolled_end - timedelta(hours=14)).isoformat(),
+        "end": rolled_end.isoformat(),
+        "power_reported_at": rolled_end.isoformat(),
+        "energy_reported_at": rolled_end.isoformat(),
+    }
+    service.learn_raw_history(rolled, rolled_end)
+    assert learned_runs(service, start) == [first_part]

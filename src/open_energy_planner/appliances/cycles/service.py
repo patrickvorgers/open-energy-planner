@@ -453,6 +453,8 @@ class ApplianceService:
         if not observe(settings, evidence, now):
             return
         run = settings["observed_run"]
+        if evidence.pause_resumed and not _task_matches_resumed_run(task, run):
+            task = None
         self._observed_profile(settings, task, run, previous_run)
         self._recognize_observed_profile(settings, run, evidence.rows, evidence.raw_power)
 
@@ -644,7 +646,7 @@ class ApplianceService:
 
     def _filter_raw_observations(self, result, coverage):
         """Require continuous reports before interpreting recent running or completed motion."""
-        from .report_coverage import covers
+        from .report_coverage import covers, covers_cycle
 
         if result["running"] and not covers(
             coverage,
@@ -656,11 +658,7 @@ class ApplianceService:
         result["cycles"] = [
             cycle
             for cycle in result["cycles"]
-            if covers(
-                coverage,
-                instant(cycle["started_at"]) - timedelta(minutes=30),
-                instant(cycle["completed_at"]) + timedelta(minutes=30),
-            )
+            if covers_cycle(coverage, instant(cycle["started_at"]), instant(cycle["completed_at"]))
         ]
 
     def _project_raw_history(self, settings, power_entity, body, result):
@@ -732,7 +730,6 @@ class ApplianceService:
         records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
         pair = (entity, power_entity)
         pause_history = self._pause_history(pair, records, body["synthetic"])
-        result = analyze(body, pause_history=pause_history)
         self.sync_sources()
         data = deepcopy(self.state)
         settings = data["devices"].setdefault(entity, {"shiftable": False})
@@ -741,6 +738,7 @@ class ApplianceService:
             settings.get("report_coverage"), body, continuous=pair in self._report_pairs
         )
         settings["report_coverage"] = coverage
+        result = analyze(body, pause_history=pause_history, coverage=coverage)
         if changed:
             refine(settings, list(records.values()))
         archive = cycle_archive.RecorderArchive.from_capture(body, result, coverage)
@@ -762,6 +760,7 @@ class ApplianceService:
             {"running": result["running"], "quiet": result["quiet"]},
             observed_until=observed_until,
             raw_power=result["power_curve"],
+            pause_resumed=result["pause_resumed"],
         )
         self.observe_history(data, evidence, now, processing_started=processing_started)
         self.commit(data, extra=extra)
@@ -918,6 +917,7 @@ class ApplianceService:
         task = {
             **request,
             "id": str(uuid4()),
+            "accepted_at": now.isoformat(),
             "status": "pending",
             "profile": additional if program == CycleProgram.ADDITIONAL else settings["profile"],
             **({"additional_profile": additional} if additional and program is None else {}),
@@ -1511,6 +1511,15 @@ class ApplianceView:
         if self.issue or observed_run(self.state, self.options, entity):
             return None
         return start_authority.published_request(task, authority)
+
+
+def _task_matches_resumed_run(task, run):
+    """Match resumed activity only to work accepted and ready at the original start."""
+    if task is None:
+        return False
+    ready = instant(task["ready_at"])
+    accepted = instant(task.get("accepted_at", task["ready_at"]))
+    return max(ready, accepted) <= instant(run["started_at"])
 
 
 def _available_deadline(deadline, now):
