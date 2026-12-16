@@ -8,7 +8,7 @@
 
 Open Energy Planner is a local home energy management system for Home Assistant. It starts with the meters, devices and energy history you already have. Add your contract and equipment limits to see when to charge a battery or an EV, heat a room or hot water, or run a ready appliance.
 
-**Installing Open Energy Planner in Home Assistant requires two components.**
+**To install Open Energy Planner in Home Assistant, you need two components.**
 
 1. **Open Energy Planner Integration** connects OEP to your Home Assistant energy data. Install it through **Marketplace**, then restart Home Assistant.
 2. **Open Energy Planner App** calculates your energy plan and provides the OEP web interface. Install and start it through **Settings > Apps**.
