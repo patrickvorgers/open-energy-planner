@@ -1076,20 +1076,24 @@ def _training_cutoffs(before, known_at):
     return before, known_at
 
 
-def fit_boosted_model(
-    source,
-    inverter,
-    location,
-    history,
-    physical_hours,
-    weather,
-    before,
-    *,
-    forecast_runs=None,
-    forecast_physical=None,
-    known_at=None,
-    feedback=None,
-):
+@dataclass(frozen=True)
+class BoostedModelRequest:
+    """Source, evidence and control context used to fit one boosted solar model."""
+
+    source: object
+    inverter: object
+    location: object
+    history: object
+    physical_hours: object
+    weather: object
+    before: object
+    forecast_runs: object = None
+    forecast_physical: object = None
+    known_at: object = None
+    feedback: object = None
+
+
+def fit_boosted_model(request):
     """Train direct measured production on clean older daylight and score a later week.
 
     PVWatts enters only the held-out comparison. Neither its estimates nor model
@@ -1097,7 +1101,17 @@ def fit_boosted_model(
     Raw cumulative history remains unchanged. Control declarations are bounded
     to their explicit historical UTC period and cannot authorize future outcomes.
     """
-    before, known_at = _training_cutoffs(before, known_at)
+    source = request.source
+    inverter = request.inverter
+    location = request.location
+    history = request.history
+    physical_hours = request.physical_hours
+    weather = request.weather
+    forecast_runs = request.forecast_runs
+    forecast_physical = request.forecast_physical
+    known_at = request.known_at
+    feedback = request.feedback
+    before, known_at = _training_cutoffs(request.before, known_at)
     samples = (
         _controlled_weather_samples(source.source_id, weather, physical_hours)
         if forecast_runs is None

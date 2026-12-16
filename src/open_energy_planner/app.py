@@ -15,6 +15,7 @@ from uuid import uuid4
 from aiohttp import web
 
 from open_energy_planner.appliances.ev.ere import meter_evidence
+from open_energy_planner.appliances.thermal.api import ThermalApiRequest
 from open_energy_planner.contracts.api import ContractAPI
 from open_energy_planner.contracts.bonus_history import BonusBudgetPreview, BonusHistory
 from open_energy_planner.contracts.storage import ContractStore
@@ -40,6 +41,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from open_energy_planner.storage.counters import CounterStore
 
 from .build_info import RELEASE
+from .demand.api import DemandApiRequest
 from .demand.api import register as register_demand
 from .demand.runtime import DemandRuntime
 from .demand.storage import DemandStore
@@ -49,7 +51,9 @@ from .frontend.assets import register as register_assets
 from .frontend.session import register as register_session
 from .home_assistant.catalogue import HACatalogue
 from .home_assistant.source_choices import configured_sources
+from .installation.api import InstallationApiRequest
 from .installation.api import register as register_installation
+from .installation.api.setup import SetupApiRequest
 from .installation.api.setup import register as register_setup
 from .installation.basis import InstallationBasisSource
 from .installation.commands import PLAN_SCHEMA_VERSION
@@ -176,13 +180,15 @@ class _DemandAppInputs:
     def register(self, app, weather_documents, temperature_polling):
         """Register routes, demand forecasts and independent historical temperature input."""
         build = register_demand(
-            app,
-            self.demand,
-            self.live,
-            self.setup_catalogue,
-            self.lock,
-            self.persist_then_install,
-            self.snapshot,
+            DemandApiRequest(
+                app,
+                self.demand,
+                self.live,
+                self.setup_catalogue,
+                self.lock,
+                self.persist_then_install,
+                self.snapshot,
+            )
         )
         _register_demand_worker(app, self, build)
         register_weather_history(
@@ -967,6 +973,11 @@ def _bind_live_strategy(live, strategy):
         live.strategy_issue = lambda: strategy.issue
 
 
+def _configured_source_states(live, ev, thermal):
+    """Return configured source identifiers for the setup API request."""
+    return configured_sources(live.configuration if live else None, ev.state, thermal.state)
+
+
 def _register_configuration_endpoints(
     app,
     *,
@@ -991,20 +1002,20 @@ def _register_configuration_endpoints(
 ):
     """Wire setup, device settings and the installation-owned input APIs."""
     setup_catalogue = register_setup(
-        app,
-        installation,
-        demand,
-        solar,
-        lock,
-        live,
-        persist_then_install,
-        required=installation_basis,
-        catalogue=setup_catalogue,
-        contracts=contracts,
-        appliances=appliances,
-        source_entities=lambda: configured_sources(
-            live.configuration if live else None, ev.state, thermal.state
-        ),
+        SetupApiRequest(
+            app,
+            installation,
+            demand,
+            solar,
+            lock,
+            live,
+            persist_then_install,
+            required=installation_basis,
+            catalogue=setup_catalogue,
+            contracts=contracts,
+            appliances=appliances,
+            source_entities=lambda: _configured_source_states(live, ev, thermal),
+        )
     )
     register_session(app, setup_catalogue)
     register_assets(app, installation, demand, solar)
@@ -1022,7 +1033,7 @@ def _register_configuration_endpoints(
     register_ev(app, ev, setup_catalogue, repository, live, lock, thermal, demand)
     from open_energy_planner.appliances.thermal.api import register as register_thermal
 
-    register_thermal(app, thermal, setup_catalogue, repository, live, lock)
+    register_thermal(ThermalApiRequest(app, thermal, setup_catalogue, repository, live, lock))
     _bind_live_strategy(live, strategy)
     register_strategy(
         app,
@@ -1048,7 +1059,9 @@ def _register_configuration_endpoints(
         ),
     )
     register_installation(
-        app, installation, solar, live, lock, persist_then_install, snapshot, setup_catalogue
+        InstallationApiRequest(
+            app, installation, solar, live, lock, persist_then_install, snapshot, setup_catalogue
+        )
     )
     return setup_catalogue
 

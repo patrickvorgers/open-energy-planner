@@ -502,6 +502,17 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
     return body
 
 
+def _chooser_cop_matches(state, unit):
+    """Accept unitless numeric states inside the supported buffer COP range."""
+    if unit not in (None, ""):
+        return False
+    try:
+        low, high = BUFFER_COP_BOUNDS
+        return low <= float(state.state) <= high
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _chooser_sensor_matches(state, scope):
     """Admit only the measurement sources supported by the selected editor."""
     kind = state.attributes.get("device_class")
@@ -512,13 +523,7 @@ def _chooser_sensor_matches(state, scope):
         return unit == "%" and kind in (None, "", "battery")
     if kind == "temperature" and unit in ("°C", "°F"):
         return True
-    if unit not in (None, ""):
-        return False
-    try:
-        low, high = BUFFER_COP_BOUNDS
-        return low <= float(state.state) <= high
-    except (TypeError, ValueError, OverflowError):
-        return False
+    return _chooser_cop_matches(state, unit)
 
 
 async def source_choices(hass, scope):

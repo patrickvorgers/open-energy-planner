@@ -71,14 +71,14 @@ class CommittedHistory:
     extended: bool
 
 
-def _run_learning_fit(*args, **kwargs):
+def _run_learning_fit(request):
     """Keep the runtime's model fitting boundary visible in sanitized diagnostic traces."""
-    return fit_boosted_model(*args, **kwargs)
+    return fit_boosted_model(request)
 
 
-def _run_learned_prediction(*args, **kwargs):
+def _run_learned_prediction(request):
     """Keep the runtime's learned projection boundary visible in diagnostic traces."""
-    return learned_forecast(*args, **kwargs)
+    return learned_forecast(request)
 
 
 class SolarRuntime:

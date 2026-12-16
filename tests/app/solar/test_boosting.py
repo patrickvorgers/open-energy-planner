@@ -10,7 +10,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
-from open_energy_planner.solar.boosting import SolarBoostedModel, fit_boosted_model
+from open_energy_planner.solar.boosting import (
+    BoostedModelRequest,
+    SolarBoostedModel,
+    fit_boosted_model,
+)
 from open_energy_planner.solar.calculation.model import SolarEnergy
 from open_energy_planner.solar.curtailment import CurtailmentHistory
 from open_energy_planner.solar.trend import YieldTrend
@@ -92,13 +96,15 @@ def fit_case(**changes):
     configuration = plant()
     history, physical, weather, before = training_data(**changes)
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     return result, history, physical, weather, before
 
@@ -118,14 +124,16 @@ def test_switchable_source_can_train_before_its_first_feedback_observation(linke
         else None
     )
     result = fit_boosted_model(
-        source,
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
-        feedback=feedback,
+        BoostedModelRequest(
+            source,
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+            feedback=feedback,
+        )
     )
     assert result.model is not None
     assert result.summary.training_days >= 28
@@ -139,13 +147,15 @@ def test_valid_daylight_production_is_not_rejected_by_a_zero_physical_prediction
     history, physical, weather, before = training_data()
     physical = tuple(replace(row, dc_kwh=0, ac_kwh=0) for row in physical)
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     assert result.summary.training_hours >= 392
     assert result.summary.validation_hours >= 56
@@ -177,13 +187,15 @@ def test_cleaning_retains_repeated_shade_and_original_counter_payloads():
     original = deepcopy(history)
     configuration = plant()
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     assert history == original
     assert result.model is not None
@@ -371,21 +383,23 @@ def test_pure_hybrid_pv_can_learn_while_actual_curtailment_still_excludes_hours(
     configuration = plant()
     history, physical, weather, before = training_data()
     result = fit_boosted_model(
-        replace(
-            configuration.sources[0],
-            can_curtail=curtail,
-            measurement_boundary=boundary,
-            curtailment_entity_id="binary_sensor.curtailed" if curtail else None,
-        ),
-        replace(configuration.inverters[0], hybrid=hybrid),
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
-        feedback=CurtailmentHistory("binary_sensor.curtailed", before, ((START, True),))
-        if curtail
-        else None,
+        BoostedModelRequest(
+            replace(
+                configuration.sources[0],
+                can_curtail=curtail,
+                measurement_boundary=boundary,
+                curtailment_entity_id="binary_sensor.curtailed" if curtail else None,
+            ),
+            replace(configuration.inverters[0], hybrid=hybrid),
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+            feedback=CurtailmentHistory("binary_sensor.curtailed", before, ((START, True),))
+            if curtail
+            else None,
+        )
     )
     if curtail:
         assert result.model is None
@@ -545,7 +559,10 @@ def test_independent_sources_share_one_inverter_cap_without_borrowing_missing_mo
     learned_sources,
 ):
     """One 0.5 kW converter caps direct source outputs once while absent model sources stay absent."""
-    from open_energy_planner.solar.calculation.projection import learned_forecast
+    from open_energy_planner.solar.calculation.projection import (
+        LearnedForecastRequest,
+        learned_forecast,
+    )
     from tests.app.solar.support import START as NOW
     from tests.app.solar.support import weather
 
@@ -566,11 +583,13 @@ def test_independent_sources_share_one_inverter_cap_without_borrowing_missing_mo
 
     configuration = plant(count=2, shared=True, limit=500)
     forecast = learned_forecast(
-        configuration,
-        SITE,
-        weather(NOW),
-        NOW,
-        {source_id: BoundaryModel() for source_id in learned_sources},
+        LearnedForecastRequest(
+            configuration,
+            SITE,
+            weather(NOW),
+            NOW,
+            {source_id: BoundaryModel() for source_id in learned_sources},
+        )
     )
     assert forecast.model == "solar-xgboost-production-v2"
     assert {row.source_id for row in forecast.energies} == set(learned_sources)
@@ -609,23 +628,27 @@ def test_physical_prediction_changes_do_not_change_native_weights_or_predictions
     configuration = plant()
     history, physical, weather, before = training_data()
     original = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     low_physics = tuple(replace(row, dc_kwh=0.001, ac_kwh=0.001) for row in physical)
     changed = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        low_physics,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            low_physics,
+            weather,
+            before,
+        )
     )
     assert original.model is not None and changed.model is not None
     assert original.model.model_json == changed.model.model_json
@@ -658,13 +681,15 @@ def test_missing_validation_day_is_distinguished_from_insufficient_training():
     cutoff = before - timedelta(days=1)
     history = replace(history, hours=tuple(row for row in history.hours if row.start < cutoff))
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     assert result.summary.training_hours >= 392
     assert result.summary.status == "insufficient_validation_history"
@@ -692,13 +717,15 @@ def test_a_dark_validation_day_counts_when_its_zero_measurements_are_complete():
         for row in physical
     )
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     assert result.summary.validation_days == 7
     assert result.summary.validation_hours >= 56
@@ -723,13 +750,15 @@ def test_meter_gap_and_negative_correction_remain_excluded_without_rewriting_his
     weather = tuple(row for row in weather if row.start != correction_at)
     original = deepcopy(history)
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     assert history == original
     assert result.summary.excluded_counts["history_gap"] == 1
@@ -749,13 +778,15 @@ def test_training_weather_received_after_fit_time_does_not_enter_the_model():
         for row in weather
     )
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+        )
     )
     assert result.summary.excluded_counts["weather_not_known"] == 1
     assert result.model is not None
@@ -779,14 +810,16 @@ def test_original_weather_mode_never_backfills_with_weather_observations(late_ru
         )
 
     result = fit_boosted_model(
-        configuration.sources[0],
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
-        forecast_runs=runs,
+        BoostedModelRequest(
+            configuration.sources[0],
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+            forecast_runs=runs,
+        )
     )
 
     assert result.model is None
@@ -814,18 +847,20 @@ def test_observed_unrestricted_history_admits_only_its_bounded_period():
         unrestricted_history_end=before.isoformat(),
     )
     result = fit_boosted_model(
-        source,
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
-        feedback=CurtailmentHistory(
-            "binary_sensor.curtailed",
-            before + timedelta(hours=1),
-            ((START, True), (start, False), (before, True)),
-        ),
+        BoostedModelRequest(
+            source,
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+            feedback=CurtailmentHistory(
+                "binary_sensor.curtailed",
+                before + timedelta(hours=1),
+                ((START, True), (start, False), (before, True)),
+            ),
+        )
     )
     assert result.model is not None
     assert result.summary.excluded_counts["control_history_unconfirmed"] > 0
@@ -852,16 +887,20 @@ def test_observed_curtailment_cannot_score_a_restricted_validation_day():
         unrestricted_history_end=(before - timedelta(days=1)).isoformat(),
     )
     result = fit_boosted_model(
-        source,
-        configuration.inverters[0],
-        SITE,
-        history,
-        physical,
-        weather,
-        before,
-        feedback=CurtailmentHistory(
-            "binary_sensor.curtailed", before, ((START, False), (before - timedelta(days=1), True))
-        ),
+        BoostedModelRequest(
+            source,
+            configuration.inverters[0],
+            SITE,
+            history,
+            physical,
+            weather,
+            before,
+            feedback=CurtailmentHistory(
+                "binary_sensor.curtailed",
+                before,
+                ((START, False), (before - timedelta(days=1), True)),
+            ),
+        )
     )
     assert result.model is None
     assert result.summary.training_days >= 28
@@ -1101,9 +1140,14 @@ def test_repeated_multiyear_fits_reuse_history_geometry_without_prediction_evict
         physical,
         weather,
     )
-    first = fit_boosted_model(*arguments, before)
-    repeated = fit_boosted_model(*arguments, before)
-    earlier = fit_boosted_model(*arguments, before - timedelta(days=7), known_at=before)
+
+    def fit_at(cutoff, **changes):
+        """Fit with the shared evidence and a varied cutoff."""
+        return fit_boosted_model(BoostedModelRequest(*arguments, before=cutoff, **changes))
+
+    first = fit_at(before)
+    repeated = fit_at(before)
+    earlier = fit_at(before - timedelta(days=7), known_at=before)
     assert first == repeated
     assert first.model is not None and earlier.challenger is not None
     assert earlier.challenger.trained_until < first.challenger.trained_until
@@ -1115,7 +1159,7 @@ def test_repeated_multiyear_fits_reuse_history_geometry_without_prediction_evict
         assert first.model.predict(
             conditions, SITE, known_at=before, duration_h=0.25, offset_minutes=15
         )
-    assert fit_boosted_model(*arguments, before) == first
+    assert fit_at(before) == first
     assert len(computed) == 13
     assert [count for count, _latitude, _longitude in computed].count(179200) == 1
 

@@ -967,12 +967,8 @@ def _assert_published_buffer_plan(prepared, service, metadata):
     _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved)
 
 
-@pytest.mark.parametrize("remove_buffer", [False, True])
-def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(
-    service, remove_buffer
-):
-    """Select the actual COP inputs and archive a guarded command through the real planner."""
-    metadata = catalogue()
+def _configure_buffer_service(service, metadata):
+    """Configure one buffered room and reject duplicate temperature bindings."""
     metadata["areas"] = [{"id": "room", "name": "Room"}]
     metadata["entities"].extend(
         [
@@ -1008,7 +1004,11 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     with pytest.raises(ValueError, match="measurement bindings must be unique"):
         service.configure(duplicate, metadata)
     service.configure(config, metadata)
+    return config, room
 
+
+def _assert_buffer_observation_and_reload(service, metadata, config, room):
+    """Publish buffer evidence, reload it and verify changed heater power."""
     indoor, outdoor, history = evidence()
     service.room_history[service.room_history_id(room)] = indoor
     service.consumers.histories[METER] = history
@@ -1040,7 +1040,6 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     baseline = service.prepare(current, demand, NOW, "Europe/Amsterdam").problem
     assert baseline.thermal_work == ()
     assert sum(step.load_kwh for step in baseline.intervals) == pytest.approx(1.4)
-
     reading["buffer_temperature_c"] = 48
     service.receive(incoming, NOW)
     prepared = service.prepare(current, demand, NOW, "Europe/Amsterdam")
@@ -1050,16 +1049,27 @@ def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps
     restored = ThermalService(service.documents, service.consumers, service.appliances, service.ev)
     assert restored.state["applications"][0]["buffer"] == room["buffer"]
     assert restored.fresh_climate(ROOM, NOW) is None
-
     room["sources"][0]["full_load_power_w"] = 1200
     restored.configure(config, metadata)
     restored.receive({**incoming, "configuration_version": restored.configuration_version}, NOW)
     changed = restored.prepare(current, demand, NOW, "Europe/Amsterdam")
     (updated_work,) = changed.problem.thermal_work
     assert (updated_work.heater_w, updated_work.buffer.charge_w) == (1200, 1200)
-
     binding = restored.room_history_id(room)
     calibration_key = f"buffer-room-{binding}.json"
+    return restored, current, demand, incoming, reading, indoor, binding, calibration_key
+
+
+@pytest.mark.parametrize("remove_buffer", [False, True])
+def test_buffer_observation_reaches_published_plan_and_missing_temperature_keeps_baseline(
+    service, remove_buffer
+):
+    """Select the actual COP inputs and archive a guarded command through the real planner."""
+    metadata = catalogue()
+    config, room = _configure_buffer_service(service, metadata)
+    restored, current, demand, incoming, reading, indoor, binding, calibration_key = (
+        _assert_buffer_observation_and_reload(service, metadata, config, room)
+    )
     archived = restored.documents.read(calibration_key)
     if remove_buffer:
         archived["direct_heating_model"]["gain_c_per_kwh"] = 10**400

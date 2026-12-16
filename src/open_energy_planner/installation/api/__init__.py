@@ -1,7 +1,7 @@
 """Authenticated native installation settings and capability catalogue, with app-owned persistence."""
 
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 from aiohttp import web
@@ -115,8 +115,30 @@ def catalogue(store, solar, snapshot=None):
     return devices
 
 
-def register(app, store, solar, live, lock, persist, snapshot, membership):
+@dataclass(frozen=True)
+class InstallationApiRequest:
+    """Application components shared by installation settings and catalogue routes."""
+
+    app: object
+    store: object
+    solar: object
+    live: object
+    lock: object
+    persist: object
+    snapshot: object
+    membership: object
+
+
+def register(request):
     """Register bounded compare-and-set settings without provider access or physical control."""
+    app = request.app
+    store = request.store
+    solar = request.solar
+    live = request.live
+    lock = request.lock
+    persist = request.persist
+    snapshot = request.snapshot
+    membership = request.membership
 
     async def read_settings():
         """Return cached editable settings and explicit read faults."""

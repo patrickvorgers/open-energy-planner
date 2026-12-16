@@ -79,8 +79,8 @@ class WorkingHistoryDocuments:
         """Clear a retained cohort pointer when Recorder provides no usable evidence."""
         self.values.pop(name, None)
 
-    def retain_current(self, allowed_pointers=None):
-        """Discard superseded raw chunks unless an accepted cohort still references them."""
+    def _pointer_roots(self, allowed_pointers):
+        """Collect retained pointer documents and the raw references they own."""
         pointers = {}
         roots = set()
         for name, value in self.values.items():
@@ -93,6 +93,11 @@ class WorkingHistoryDocuments:
             elif name.startswith(("household-history-cohort-", "consumer-history-cohort-")):
                 pointers[name] = value
                 roots.update(value.values())
+        return pointers, roots
+
+    def _referenced_pointers(self, roots):
+        """Keep manifests, chunks and faults reachable from accepted references."""
+        pointers = {}
         for reference in roots:
             manifest = f"history-import-{reference}.json"
             if manifest in self.values:
@@ -104,4 +109,10 @@ class WorkingHistoryDocuments:
             fault = f"history-import-fault-{reference}.json"
             if fault in self.values:
                 pointers[fault] = self.values[fault]
+        return pointers
+
+    def retain_current(self, allowed_pointers=None):
+        """Discard superseded raw chunks unless an accepted cohort still references them."""
+        pointers, roots = self._pointer_roots(allowed_pointers)
+        pointers.update(self._referenced_pointers(roots))
         self.values = pointers

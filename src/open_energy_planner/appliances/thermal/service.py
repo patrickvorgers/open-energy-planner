@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.appliances.thermal.applications import (
     UNKNOWN_MODE,
     ApplicationKind,
+    AttributionRequest,
     application_documents,
     application_meters,
     attribute_history,
@@ -193,12 +194,14 @@ class ThermalService:
                 continue
             samples = self.source_mode_history.get(meter, ())
             result[meter] = attribute_history(
-                history,
-                samples,
-                source_mode_options(source),
-                start,
-                validity,
-                limit_to_retained=len(samples) >= MAX_SOURCE_MODE_SAMPLES,
+                AttributionRequest(
+                    history,
+                    samples,
+                    source_mode_options(source),
+                    start,
+                    validity,
+                    limit_to_retained=len(samples) >= MAX_SOURCE_MODE_SAMPLES,
+                )
             )
         return result
 

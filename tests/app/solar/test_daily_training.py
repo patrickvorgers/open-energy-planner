@@ -160,9 +160,9 @@ def test_forecast_reuse_keeps_daily_validation_retry(tmp_path, monkeypatch, stat
     )
     attempts = []
 
-    def fit(_source, _inverter, _location, _history, _hourly, _weather, now, **_options):
+    def fit(request):
         """Record only fits admitted by the real runtime and training store."""
-        attempts.append(now)
+        attempts.append(request.before)
         return TrainingResult(None, TrainingSummary(status, 1, 0, 0, {}, ()))
 
     monkeypatch.setattr("open_energy_planner.solar.runtime.fit_boosted_model", fit)

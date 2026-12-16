@@ -83,7 +83,9 @@ def failure_route(kind, reject_operation, *, project_document=None):
             },
         )
     if kind == "thermal":
-        thermal_api.register(app, service, catalogue, repository, None, lock)
+        thermal_api.register(
+            thermal_api.ThermalApiRequest(app, service, catalogue, repository, None, lock)
+        )
         return (
             app,
             "POST",
