@@ -31,7 +31,7 @@ SOLVER_SHARING_PATH = "/v1/mcp-oauth/solver-sharing"
 
 
 MCPReply = tuple[int, object | None]
-ExportCheck = tuple[Callable[[], object], Callable[[], bool]]
+ExportCheck = tuple[Callable[[], bool], Callable[[], bool]]
 MCPHandler = Callable[[object, object, object | None], Awaitable[MCPReply]]
 MCPExportHandler = Callable[[object, object, object | None, ExportCheck], Awaitable[MCPReply]]
 
