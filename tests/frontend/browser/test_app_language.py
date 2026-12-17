@@ -323,14 +323,12 @@ def test_language_choice_applies_when_workspace_content_is_inaccessible(app_page
     page.goto(url + "/workspace?page=%2Factivity")
     content = page.frame_locator("#workspace-content")
     expect(content.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
-    inaccessible = "http://localhost:12345/oep-language-frame"
-    page.route(
-        inaccessible,
-        lambda route: route.fulfill(content_type="text/html", body="<h1>External</h1>"),
-    )
-    page.locator("#workspace-content").evaluate(
-        "(frame, url) => { frame.src = url; }", inaccessible
-    )
+    unavailable = url + "/oep-language-frame"
+    page.route(unavailable, lambda route: route.abort())
+    with page.expect_event("requestfailed", predicate=lambda request: request.url == unavailable):
+        page.locator("#workspace-content").evaluate(
+            "(frame, url) => { frame.src = url; }", unavailable
+        )
     page.wait_for_function("document.getElementById('workspace-content').contentDocument === null")
 
     dialog = _open_language(page, "Language: English")
