@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import product
 from math import ceil, floor
 from random import Random
 
@@ -73,23 +74,24 @@ class Trade:
 def _generate_trades():
     """Use a fixed seed and sweep each hard bound with and without a profitable sale."""
     generator = Random(741)
-    for capacity, incoming, outgoing in (
+    limits = (
         (Fraction(3, 10), 4000, 4000),
         (Fraction(1), 1000, 4000),
         (Fraction(1), 4000, 1000),
+    )
+    for (capacity, incoming, outgoing), profitable, _variation in product(
+        limits, (False, True), range(4)
     ):
-        for profitable in (False, True):
-            for _variation in range(4):
-                yield Trade(
-                    capacity,
-                    incoming,
-                    outgoing,
-                    generator.choice((Fraction(3, 4), Fraction(4, 5), Fraction(1))),
-                    generator.choice((Fraction(4, 5), Fraction(9, 10), Fraction(1))),
-                    generator.choice((Fraction(0), Fraction(1, 25), Fraction(1, 10))),
-                    generator.choice((Fraction(3, 25), Fraction(4, 25), Fraction(1, 5))),
-                    Fraction(3, 4) if profitable else Fraction(1, 20),
-                )
+        yield Trade(
+            capacity,
+            incoming,
+            outgoing,
+            generator.choice((Fraction(3, 4), Fraction(4, 5), Fraction(1))),
+            generator.choice((Fraction(4, 5), Fraction(9, 10), Fraction(1))),
+            generator.choice((Fraction(0), Fraction(1, 25), Fraction(1, 10))),
+            generator.choice((Fraction(3, 25), Fraction(4, 25), Fraction(1, 5))),
+            Fraction(3, 4) if profitable else Fraction(1, 20),
+        )
 
 
 @pytest.mark.planner_scenario

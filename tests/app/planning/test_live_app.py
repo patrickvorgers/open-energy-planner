@@ -1379,14 +1379,10 @@ def test_repeated_live_replanning_crosses_outage_and_restart_without_reusing_aut
                     current += timedelta(minutes=15)
                 provider.available = True
                 provider.future = None
-                plan = await _publish_measured_day(
-                    session,
-                    url,
-                    configuration,
-                    current,
-                    measured_soc,
-                    ticks=ticks if elapsed else None,
-                )
+                await send(session, url, configuration, now=current, soc=measured_soc)
+                if elapsed:
+                    ticks.put_nowait(current)
+                plan = await _assert_measured_day(session, url, current, measured_soc)
                 origins[plan["plan_id"]] = read_plan(tmp_path, plan["plan_id"])
             assert len(origins) == 2
 
@@ -1397,7 +1393,8 @@ def test_repeated_live_replanning_crosses_outage_and_restart_without_reusing_aut
             assert restored["measurement_config"] == configuration
             assert restored["plan"] is None
             assert restored["planning"]["reason"] == "waiting_for_measurements"
-            plan = await _publish_measured_day(session, url, configuration, current, 50)
+            await send(session, url, configuration, now=current, soc=50)
+            plan = await _assert_measured_day(session, url, current, 50)
             assert plan["plan_id"] not in origins
             for identity, original in origins.items():
                 assert read_plan(tmp_path, identity) == original
@@ -1405,11 +1402,8 @@ def test_repeated_live_replanning_crosses_outage_and_restart_without_reusing_aut
     asyncio.run(run_days())
 
 
-async def _publish_measured_day(session, url, configuration, current, measured_soc, *, ticks=None):
+async def _assert_measured_day(session, url, current, measured_soc):
     """Check a newly published plan's physical input and authority interval."""
-    await send(session, url, configuration, soc=measured_soc, now=current)
-    if ticks is not None:
-        ticks.put_nowait(current)
     plan = (await wait_ready(session, url, polls=1000))["plan"]
     assert datetime.fromisoformat(plan["generated_at"]) == current
     assert datetime.fromisoformat(plan["valid_until"]) > current
