@@ -361,12 +361,17 @@ def _begin_access_language_change(page, content):
 
 
 def _enable_https_access_fixture(page, url):
-    def with_proof(route):
-        response = route.fetch()
-        assert response.ok
-        route.fulfill(response=response, json={**response.json(), "https_proof": "synthetic-proof"})
-
-    page.route(url + "/v1/mcp-access", with_proof)
+    """Reuse the real initial Access document without a live response in the route callback."""
+    path = url + "/v1/mcp-access"
+    response = page.request.get(path)
+    assert response.ok
+    initial = {**response.json(), "https_proof": "synthetic-proof"}
+    page.route(
+        path,
+        lambda route: (
+            route.fulfill(json=initial) if route.request.method == "GET" else route.fallback()
+        ),
+    )
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
