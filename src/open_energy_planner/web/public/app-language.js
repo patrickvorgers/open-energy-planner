@@ -85,7 +85,10 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
             return true;
         };
         const frame = document.getElementById("workspace-content");
-        if (guardNavigation(apply, frame?.contentDocument || document)) closeMenu();
+        if (guardNavigation(apply, frame?.contentDocument || document)) {
+            control.closest("details").open = false;
+            closeMenu();
+        }
         else apply();
     });
 }

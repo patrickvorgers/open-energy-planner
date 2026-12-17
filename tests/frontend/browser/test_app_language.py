@@ -9,6 +9,13 @@ from tests.frontend.browser.helpers import discover, open_primary_navigation
 from tests.frontend.browser.test_unsaved_navigation import add_vehicle_draft
 
 
+def _open_language(container):
+    """Expand the compact setting in the open navigation area."""
+    disclosure = container.locator(".app-language")
+    if disclosure.get_attribute("open") is None:
+        disclosure.locator("summary").click()
+
+
 @pytest.mark.parametrize("app_site", ["activity_ingress"], indirect=True)
 def test_language_follows_ha_and_can_be_overridden(app_page):
     """The HA profile wins by default and an override survives reopening the same page."""
@@ -41,8 +48,15 @@ def test_language_follows_ha_and_can_be_overridden(app_page):
 
     open_menu()
     expect(app.get_by_role("link", name="Gegevensopslag", exact=True)).to_be_visible()
-    control = app.get_by_label("Taal", exact=True)
+    expect(app.get_by_role("combobox", name="Taal", exact=True, include_hidden=True)).to_be_hidden()
+    _open_language(app)
+    control = app.get_by_role("combobox", name="Taal", exact=True)
     expect(control).to_have_value("auto")
+    control_box = control.bounding_box()
+    summary_box = app.locator(".app-language summary").bounding_box()
+    assert 24 <= control_box["height"] <= 32
+    assert control_box["width"] < 160
+    assert summary_box["width"] < 90
     expect(
         content.get_by_role("heading", name="Geschatte batterijbesparing", exact=True)
     ).to_be_visible()
@@ -58,7 +72,8 @@ def test_language_follows_ha_and_can_be_overridden(app_page):
     page.reload()
     expect(content.locator("html")).to_have_attribute("lang", "en")
     open_menu()
-    control = app.get_by_label("Language", exact=True)
+    _open_language(app)
+    control = app.get_by_role("combobox", name="Language", exact=True)
     expect(control).to_have_value("en")
     control.select_option("auto")
     expect(content.get_by_role("heading", name="Besparing", exact=True)).to_be_visible()
@@ -71,7 +86,8 @@ def test_standalone_language_preference_is_browser_local(app_page):
     menu = page.get_by_role("button", name="Menu", exact=True)
     if menu.is_visible():
         menu.click()
-    language = page.get_by_label("Language", exact=True)
+    _open_language(page)
+    language = page.get_by_role("combobox", name="Language", exact=True)
     expect(language).to_have_value("auto")
     language.select_option("nl")
     expect(page).to_have_url(url + "/activity")
@@ -89,14 +105,15 @@ def test_language_switch_asks_before_discarding_a_workspace_draft(app_page):
     capacity = add_vehicle_draft(content)
     open_primary_navigation(page)
 
-    control = page.get_by_label("Language", exact=True)
+    _open_language(page)
+    control = page.get_by_role("combobox", name="Language", exact=True)
     control.select_option("nl")
     confirmation = content.get_by_role("alertdialog", name="Leave without saving?", exact=True)
     confirmation.get_by_role("button", name="Cancel", exact=True).click()
     expect(capacity).to_have_value("74")
-    expect(control).to_have_value("auto")
-
     open_primary_navigation(page)
+    _open_language(page)
+    expect(control).to_have_value("auto")
     control.select_option("nl")
     confirmation.get_by_role("button", name="Discard and leave", exact=True).click()
     expect(content.locator("html")).to_have_attribute("lang", "nl")
