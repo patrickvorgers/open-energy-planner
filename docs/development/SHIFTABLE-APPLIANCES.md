@@ -287,10 +287,11 @@ Set `mode: parallel` if one automation handles both execution and feedback, or
 use separate automations so feedback can run independently of the physical start
 action. If completion is observed before OEP accepts `started` for the same
 task and attempt, retain the completion observation until start is accepted.
-Send `completed` through `open_energy_planner.appliance_feedback` with that
-`task_id`, `attempt_id`, virtual `device_id` and the original observation time in
-`at` (an ISO 8601 timestamp with timezone). If the attempt changes while
-waiting, keep the observation separate and never apply it to the newer attempt.
+Send `started` and `completed` through `open_energy_planner.appliance_feedback`
+with the matching `task_id`, `attempt_id`, and virtual `device_id`. Set `at` on
+both reports to the original physical observation time as an ISO 8601 timestamp
+with timezone. Home Assistant otherwise defaults to submission time. If the
+attempt changes while waiting, keep the observation separate from the new attempt.
 The app remains the single transition authority.
 
 ## User-visible evidence
