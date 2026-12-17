@@ -43,6 +43,11 @@ CODEQL_APP_ID = 57789
 REPOWISE_APP_ID = 3768688
 MAX_REPOWISE_STATE_CHARACTERS = 10000
 MAX_PR_FILES = 150
+MAX_DOCUMENTATION_SCOPE_FILES = 20
+DOCUMENTATION_SCOPE_PATH = re.compile(
+    r"README\.md|CONTRIBUTING\.md|docs/index\.md|"
+    r"(?:docs/(?:users|development)|design)/[A-Za-z0-9][A-Za-z0-9_-]*\.md"
+)
 PREREQUISITE_CHECKS = (
     ("Quick checks", GITHUB_ACTIONS_APP_ID),
     ("GitHub Verified PR commits", GITHUB_ACTIONS_APP_ID),
@@ -509,7 +514,7 @@ def _ready_scan_completion(scan, ready_at):
     return completed_at
 
 
-def _documentation_tree_entry(repository, tree_sha, component, client):
+def _documentation_tree_entry(repository, tree_sha, component, client, *, allow_missing=False):
     """Read one unambiguous entry from a complete, exact Git tree."""
     tree = client.get(f"repos/{repository}/git/trees/{tree_sha}")
     rows = tree.get("tree")
@@ -519,14 +524,18 @@ def _documentation_tree_entry(repository, tree_sha, component, client):
         or not isinstance(rows, list)
     ):
         raise VerificationError("Invalid RepoWise documentation scope tree")
-    entries = [row for row in rows if isinstance(row, dict) and row.get("path") == component]
+    if any(not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in rows):
+        raise VerificationError("Invalid RepoWise documentation scope tree entry")
+    entries = [row for row in rows if row["path"] == component]
+    if allow_missing and not entries:
+        return None
     if len(entries) != 1:
         raise VerificationError("Missing or ambiguous RepoWise documentation path")
     return entries[0]
 
 
-def _documentation_blob(repository, revision, components, client):
-    """Walk the pinned commit's directories to an existing regular Markdown blob."""
+def _documentation_blob(repository, revision, components, client, *, allow_missing=False):
+    """Prove a regular Markdown blob or an absent leaf in the pinned commit."""
     commit = client.get(f"repos/{repository}/git/commits/{revision}")
     if commit.get("sha") != revision or not isinstance(commit.get("tree"), dict):
         raise VerificationError("Invalid RepoWise documentation scope commit")
@@ -536,43 +545,65 @@ def _documentation_blob(repository, revision, components, client):
         if (entry.get("type"), entry.get("mode")) != ("tree", "040000"):
             raise VerificationError("RepoWise documentation path requires regular directories")
         tree_sha = sha(entry.get("sha"))
-    blob = _documentation_tree_entry(repository, tree_sha, components[-1], client)
+    blob = _documentation_tree_entry(
+        repository, tree_sha, components[-1], client, allow_missing=allow_missing
+    )
+    if blob is None:
+        return None
     if (blob.get("type"), blob.get("mode")) != ("blob", "100644"):
         raise VerificationError("RepoWise scope skip requires a regular Markdown file")
     return sha(blob.get("sha"))
 
 
-def _documentation_scope_path(current, comparison):
-    """Apply the no-code exception to one modified guide in an explicit path allowlist."""
-    files = comparison.get("files")
-    count = current.get("changed_files")
-    if not isinstance(files, list) or (type(count), count, len(files)) != (int, 1, 1):
-        raise VerificationError(
-            "RepoWise scope skip requires exactly one modified documentation file"
-        )
-    file = files[0]
-    if not isinstance(file, dict) or (file.get("status"), file.get("previous_filename")) != (
-        "modified",
-        None,
-    ):
+def _documentation_change(file):
+    """Recognize in-place documentation edits and deletion of an existing design guide."""
+    if not isinstance(file, dict) or file.get("previous_filename") is not None:
         raise VerificationError("RepoWise scope skip requires a documentation content edit")
     path = file.get("filename")
-    if not isinstance(path, str) or not re.fullmatch(
-        r"README\.md|docs/(?:users|development)/[A-Za-z0-9][A-Za-z0-9_-]*\.md",
-        path,
+    if (
+        not isinstance(path, str)
+        or not DOCUMENTATION_SCOPE_PATH.fullmatch(path)
+        or path.rsplit("/", 1)[-1].casefold() == "agents.md"
     ):
         raise VerificationError("RepoWise scope skip requires an eligible documentation path")
-    return path.split("/")
+    status = file.get("status")
+    if status != "modified" and not (status == "removed" and path.startswith("design/")):
+        raise VerificationError("RepoWise scope skip requires a documentation content edit")
+    return path, status
+
+
+def _documentation_scope_changes(current, comparison):
+    """Check that the exact comparison contains only distinct allowlisted paths."""
+    files = comparison.get("files")
+    count = current.get("changed_files")
+    if (
+        not isinstance(files, list)
+        or type(count) is not int
+        or len(files) != count
+        or not 1 <= count <= MAX_DOCUMENTATION_SCOPE_FILES
+    ):
+        raise VerificationError(
+            "RepoWise scope skip requires a complete bounded documentation diff"
+        )
+    changes = [_documentation_change(file) for file in files]
+    if len({path for path, _ in changes}) != count:
+        raise VerificationError("Duplicate RepoWise documentation path")
+    return changes
 
 
 def _require_documentation_scope(current, comparison, repository, client):
-    """Verify that the entry is a regular file with changed content in both exact revisions."""
-    components = _documentation_scope_path(current, comparison)
+    """Prove every content edit or design-guide deletion in both exact revisions."""
+    changes = _documentation_scope_changes(current, comparison)
     head, base = current["head"]["sha"], current["base"]["sha"]
-    if _documentation_blob(repository, base, components, client) == _documentation_blob(
-        repository, head, components, client
-    ):
-        raise VerificationError("RepoWise scope skip requires a documentation content edit")
+    for path, status in changes:
+        components = path.split("/")
+        original = _documentation_blob(repository, base, components, client)
+        removed = status == "removed"
+        updated = _documentation_blob(repository, head, components, client, allow_missing=removed)
+        if removed and updated is not None:
+            raise VerificationError("RepoWise documentation deletion must be absent in the head")
+        if updated == original:
+            raise VerificationError("RepoWise scope skip requires a documentation content edit")
 
 
 def repowise_disposition_author_ids(current):

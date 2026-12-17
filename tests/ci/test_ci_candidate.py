@@ -325,6 +325,88 @@ def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
         assert run_gate() == (HEAD if gate == "candidate" else None)
 
 
+def _design_retirement_scope(candidate):
+    """Provide one existing root guide edit and one deleted design guide."""
+    _, current, _ = candidate
+    client, state = _readme_scope_evidence(candidate)
+    current["changed_files"] = 2
+    filename = "FIRST-RELEASE-SCOPE.md"
+    client.comparison_files.append({"filename": f"design/{filename}", "status": "removed"})
+    root = f"repos/{REPOSITORY}/git/trees"
+    for root_id, design_id in (("3", "7"), ("4", "8")):
+        tree_sha = design_id * 40
+        root_entries = client.git_objects[f"{root}/{root_id * 40}"]["tree"]
+        root_entries.append({"path": "design", "type": "tree", "mode": "040000", "sha": tree_sha})
+        client.git_objects[f"{root}/{tree_sha}"] = {
+            "sha": tree_sha,
+            "truncated": False,
+            "tree": [],
+        }
+    base_entries = client.git_objects[f"{root}/{'7' * 40}"]["tree"]
+    base_entries.append({"path": filename, "type": "blob", "mode": "100644", "sha": "a" * 40})
+    return client, state
+
+
+@pytest.mark.parametrize("gate", ["candidate", "review-state"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "agent-instructions",
+        "file-count",
+        "duplicate",
+        "missing-base-file",
+        "still-in-head",
+        "executable-base",
+        "truncated-head",
+        "malformed-head",
+        "added-file",
+    ],
+)
+def test_documentation_batch_proves_each_edit_and_retirement(candidate, gate, fault):
+    """Verify exact deletion evidence while rejecting unsafe or incomplete Git trees."""
+    event, current, checks = candidate
+    client, state = _design_retirement_scope(candidate)
+    checks[-1]["output"]["text"] = "```json\n" + json.dumps(state) + "\n```"
+    tree_prefix = f"repos/{REPOSITORY}/git/trees"
+    base_entries = client.git_objects[f"{tree_prefix}/{'7' * 40}"]["tree"]
+    head_tree = client.git_objects[f"{tree_prefix}/{'8' * 40}"]
+    if fault == "agent-instructions":
+        client.comparison_files[1]["filename"] = "design/Agents.md"
+    elif fault == "file-count":
+        client.comparison_files.extend(
+            {"filename": f"design/Guide-{index}.md", "status": "modified"} for index in range(19)
+        )
+        current["changed_files"] = 21
+    elif fault == "duplicate":
+        original, _ = client.comparison_files
+        client.comparison_files = [original, original.copy()]
+    elif fault == "missing-base-file":
+        base_entries.clear()
+    elif fault == "still-in-head":
+        head_tree["tree"] = deepcopy(base_entries)
+    elif fault == "executable-base":
+        base_entries[0]["mode"] = "100755"
+    elif fault == "truncated-head":
+        head_tree["truncated"] = True
+    elif fault == "malformed-head":
+        head_tree["tree"] = [None]
+    elif fault == "added-file":
+        client.comparison_files[1]["status"] = "added"
+
+    def run_gate():
+        """Enter each gate through its public flow."""
+        if gate == "candidate":
+            return check(event, REPOSITORY, client)
+        return review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
+
+    if fault:
+        with pytest.raises(VerificationError, match="RepoWise"):
+            run_gate()
+    else:
+        assert run_gate() == (HEAD if gate == "candidate" else None)
+
+
 def _guide_scope_evidence(candidate, folder):
     """Provide exact nested Git trees for a modified Markdown guide."""
     client, state = _readme_scope_evidence(candidate)
