@@ -2031,7 +2031,8 @@ Backend transfer copies progress with the rest of the planning namespace.
 Progress, cycle-profile learning and inactive hourly candidates do not change
 `appliance_revision` used by planning. Task changes, manual profile settings and
 observed-run transitions do. The public appliance read revision still changes when
-the learned profile changes so the interface reloads its projection. API-only `history_request` projects
+the learned profile changes so the interface reloads its projection. API-only
+`history_request` projects
 the next seven-day core from the cursor, together with app-owned `read_start` and
 `read_end` including detector overlap. `learning_half_life_days`, `profile_kind`
 and `learning_status` are projections, not additional persisted policies. Historical
