@@ -36,7 +36,7 @@ alternatives against frozen original inputs and preserve solver proof status.
 
 *Local energy optimization for Home Assistant.*
 
-The [release scope](FIRST-RELEASE-SCOPE.md) and [requirements](REQUIREMENTS.md) are authoritative. Milestones are implementation steps within that scope, not smaller product promises. Labelled proposals are not automatically confirmed requirements. Implement technical details within the agreed boundary. Changes to behaviour/user obligations need an explicit product decision. Solver/synthetic app/HA experiments exist. The full product does not. Experiments do not control production hardware. See [development foundation](DEVELOPMENT-FOUNDATION.md) for repository ownership, provisioning, CI and review limits. All project artifacts and names use English.
+The [requirements](REQUIREMENTS.md) define agreed product behaviour. Labelled proposals need an explicit product decision before they become requirements. The [release procedure](../docs/development/RELEASE-IDENTITY.md) defines the evidence needed to publish a release. See [development foundation](DEVELOPMENT-FOUNDATION.md) for repository ownership, provisioning, CI and review limits. All project artifacts and names use English.
 
 ## 1. Structure
 

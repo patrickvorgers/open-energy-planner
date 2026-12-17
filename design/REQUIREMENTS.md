@@ -4,11 +4,11 @@ Version: 0.147
 
 Updated: 5 November 2026
 
-Status: the functional first-release scope is agreed. Technical implementation and release acceptance remain incomplete. The solver experiment, minimal app/HA chain and first validated synthetic planning round exist. Development experiments do not control production hardware.
+These requirements record product decisions. Use the [user guides](../docs/index.md) and the published release notes to verify which capabilities are available in a particular release.
 
 The user requested a private `patrickvorgers/open-energy-planner` repository before more feature work. See [development foundation](DEVELOPMENT-FOUNDATION.md). The agreed public-source product release remains future work. All maintained documentation, directory/file names, code, tests and UI text must be English.
 
-This document records decisions from the requirements discussion. An assistant proposal is not automatically an accepted requirement. Later explicit user corrections take precedence. The [technical design](TECHNICAL-DESIGN.md) develops these decisions into an implementation, without turning proposals into requirements. The [first-release scope](FIRST-RELEASE-SCOPE.md) defines inclusions, exclusions and release gates. Implementation choices within those boundaries do not need another product interview. Changes to behaviour, scope or user obligations require an explicit decision. A completed experiment or milestone is not a completed product release.
+This document records decisions from the requirements discussion. An assistant proposal is not automatically an accepted requirement. Later explicit user corrections take precedence. The [technical design](TECHNICAL-DESIGN.md) develops these decisions into an implementation, without turning proposals into requirements. These requirements and the linked domain contracts define the agreed product behaviour. The [release procedure](../docs/development/RELEASE-IDENTITY.md) defines publication checks and evidence. Changes to behaviour, scope or user obligations require an explicit decision. A completed experiment or milestone is not a completed product release.
 
 Confirmed project name: **Open Energy Planner**. Confirmed subtitle: **Local energy optimization for Home Assistant.** A public web/GitHub search on 18 October 2026 found no software project with this exact name. This does not establish exclusivity, domain availability or trademark clearance. YAEMS was a brainstorming suggestion only.
 
