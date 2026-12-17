@@ -50,6 +50,7 @@ export function languageOverride() {
 /** Translate only explicitly marked product copy. Dynamic and user-supplied values are untouched. */
 export function localizePage() {
     document.documentElement.lang = language;
+    document.documentElement.dataset.appLanguagePreference = preference;
     for (const element of document.querySelectorAll("[data-i18n]")) {
         const source = element.dataset.i18n || element.textContent.trim();
         const translation = message(source);
@@ -124,7 +125,10 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
         const requested = form.elements.language.value;
         dialog.close();
         if (!choices.has(requested)) return;
-        if (requested === preference) {
+        const frame = document.getElementById("workspace-content");
+        const content = frame?.contentDocument || document;
+        const contentPreference = content.documentElement?.dataset.appLanguagePreference ?? preference;
+        if (requested === preference && requested === contentPreference) {
             saveLanguageSelection(requested, dialog, error);
             return;
         }
@@ -133,7 +137,6 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
             location.reload();
             return true;
         };
-        const frame = document.getElementById("workspace-content");
-        if (!guardNavigation(apply, frame?.contentDocument || document)) apply();
+        if (!guardNavigation(apply, content)) apply();
     });
 }

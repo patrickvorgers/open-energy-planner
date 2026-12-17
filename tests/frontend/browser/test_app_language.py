@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.frontend.browser.ev_request_fixture import configure_ev
-from tests.frontend.browser.helpers import discover
+from tests.frontend.browser.helpers import discover, open_primary_navigation
 from tests.frontend.browser.test_unsaved_navigation import add_vehicle_draft
 
 
@@ -274,3 +274,26 @@ def test_applying_current_language_after_read_failure_keeps_workspace_draft(app_
     expect(dialog).to_be_hidden()
     expect(content.get_by_role("alertdialog", name="Leave without saving?")).to_have_count(0)
     expect(capacity).to_have_value("74")
+
+
+def test_workspace_applies_current_shell_language_to_differently_localized_content(app_page):
+    """Auto resets both the original shell and content loaded after another tab chose Dutch."""
+    page, url = app_page
+    page.goto(url + "/workspace?page=%2Foverview%23savings")
+    content = page.frame_locator("#workspace-content")
+    expect(content.get_by_role("heading", name="Savings", exact=True)).to_be_visible()
+
+    other_tab = page.context.new_page()
+    other_tab.goto(url + "/activity")
+    dialog = _open_language(other_tab, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(other_tab.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+
+    open_primary_navigation(page)
+    page.get_by_role("link", name="Activity", exact=True).click()
+    expect(content.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Follow Home Assistant (English)", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(content.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
