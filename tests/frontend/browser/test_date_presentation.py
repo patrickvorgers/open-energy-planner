@@ -60,7 +60,7 @@ def test_home_assistant_preferences_reach_nested_content_and_refresh(app_page):
         url,
     )
     frame = page.frame_locator("#date-shell")
-    frame.get_by_role("heading", name="Contract settings", exact=True).wait_for()
+    frame.get_by_role("heading", name="Contractinstellingen", exact=True).wait_for()
     frame.locator("body").evaluate(
         """(body, url) => {
             const child = document.createElement('iframe');
@@ -69,7 +69,9 @@ def test_home_assistant_preferences_reach_nested_content_and_refresh(app_page):
         url,
     )
     content = frame.frame_locator("#date-content")
-    content.get_by_role("heading", name="Contract settings", exact=True).wait_for(state="attached")
+    content.get_by_role("heading", name="Contractinstellingen", exact=True).wait_for(
+        state="attached"
+    )
     result = content.locator("body").evaluate(
         """async () => {
             const display = await import('/setup/display.js');

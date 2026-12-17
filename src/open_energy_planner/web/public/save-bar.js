@@ -1,4 +1,5 @@
 /** One save state and floating action pattern for editable configuration pages. */
+import {message} from "./app-language.js";
 import {confirmAction} from "./confirmation.js";
 
 const MODIFIED_CLICK_KEYS = ["ctrlKey", "metaKey", "shiftKey", "altKey"];
@@ -88,10 +89,10 @@ export class SaveBar {
         new ResizeObserver(() => {
             document.body.style.setProperty("--save-bar-height", `${this.bar.getBoundingClientRect().height}px`);
         }).observe(this.bar);
-        this.bar.setAttribute("aria-label", "Save changes");
+        this.bar.setAttribute("aria-label", message("Save changes"));
         this.status.setAttribute("role", "status");
         this.status.setAttribute("aria-live", "polite");
-        this.discard.textContent = "Discard changes";
+        this.discard.textContent = message("Discard changes");
     }
 
     /** Keep native unload protection separate from app navigation consent. */

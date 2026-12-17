@@ -1,4 +1,6 @@
 /** Show one app-owned confirmation using native modal focus and keyboard behavior. */
+import {message as translate} from "./app-language.js";
+
 let pending = false;
 
 /** Exclude detached, hidden and disabled controls from focus restoration. */
@@ -35,9 +37,10 @@ function createConfirmationDialog({title, message, confirmLabel}) {
     dialog.setAttribute("aria-labelledby", "confirmation-title");
     dialog.setAttribute("aria-describedby", "confirmation-message");
     dialog.innerHTML = '<form method="dialog"><h2 id="confirmation-title"></h2><p id="confirmation-message"></p><footer class="confirmation-actions"><button type="submit" value="cancel" class="secondary" autofocus>Cancel</button><button type="submit" value="confirm" class="confirmation-accept"></button></footer></form>';
-    dialog.querySelector("h2").textContent = title;
-    dialog.querySelector("p").textContent = message;
-    dialog.querySelector(".confirmation-accept").textContent = confirmLabel;
+    dialog.querySelector("h2").textContent = translate(title);
+    dialog.querySelector("p").textContent = translate(message);
+    dialog.querySelector(".confirmation-accept").textContent = translate(confirmLabel);
+    dialog.querySelector('[value="cancel"]').textContent = translate("Cancel");
     dialog.addEventListener("keydown", wrapConfirmationFocus);
     dialog.addEventListener("click", dismissConfirmationBackdrop);
     return dialog;

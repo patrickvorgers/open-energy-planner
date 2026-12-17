@@ -1258,6 +1258,13 @@ regression tests capture native query plans and warmed timing evidence. See
 
 [EMS visualization](../docs/development/EMS-VISUALIZATION.md) records the chart selection, local Chart.js dependency, navigation, accessibility, units, missing-coverage rules and scheduling ownership. Original plan content and financial evaluations remain authoritative. Browser exploration never changes control state. Command lifetime is separate from input admission age, with a central next-quarter-plus-five-minute deadline and immediate hard revocation.
 
+The app resolves language from the same-origin Home Assistant profile or the
+browser when the profile is unavailable. The app-only override is stored per
+profile in browser storage. An explicit language switch uses the existing draft
+navigation guard. The app translates owned presentation strings at their
+rendering boundary. The integration uses Home Assistant's native translation
+catalogues. Neither path changes wire values or persisted planning data.
+
 ### Active notification center
 
 Home Assistant sensor timestamps are provenance, not implicit heartbeats. The

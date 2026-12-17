@@ -1,4 +1,6 @@
 /** Shared presentation only: preserve calculation precision and use the HA installation timezone. */
+import {languageOverride, message} from "./app-language.js";
+
 export const MONEY_DECIMALS = 2;
 const CONFIGURED_RATE_SIGNIFICANT_DIGITS = 21;
 const SOURCE_NAMES_REFRESH_MS = 30000;
@@ -45,6 +47,8 @@ function homeAssistantLocale() {
 
 /** System numeric dates use the browser. Text dates retain HA language, with invalid language falling back safely. */
 function dateLanguage(locale, format) {
+    const override = languageOverride();
+    if (override) return override;
     const textual = format.weekday !== undefined || ["short", "long", "narrow"].includes(format.month) || ["medium", "long", "full"].includes(format.dateStyle);
     if ((locale.date_format === "system" && !textual) || typeof locale.language !== "string") return undefined;
     try { return Intl.getCanonicalLocales(locale.language)[0]; }
@@ -91,7 +95,7 @@ export function configuredRate(value) {
 }
 /** Format percent units, not fractions, with one locale decimal. Separate-unit tables omit the suffix. */
 export function percentage(value, withUnit = true) {
-    return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {minimumFractionDigits: PERCENTAGE_DECIMALS, maximumFractionDigits: PERCENTAGE_DECIMALS}) + (withUnit ? "%" : "") : "Unavailable";
+    return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {minimumFractionDigits: PERCENTAGE_DECIMALS, maximumFractionDigits: PERCENTAGE_DECIMALS}) + (withUnit ? "%" : "") : message("Unavailable");
 }
 /** Round idle percentage editors and return a setter that keeps exact values and native validation. */
 export function percentageInput(input, value) {
@@ -121,7 +125,7 @@ export function inputNumber(input) {
 }
 /** Show the supported plan strategy without exposing unknown archived values. */
 export function planStrategy(value) {
-    return value === "minimize cost" ? "Minimize cost" : value === "minimize consumption" ? "Minimize consumption" : "Unknown";
+    return value === "minimize cost" ? message("Minimize cost") : value === "minimize consumption" ? message("Minimize consumption") : message("Unknown");
 }
 /** Name a captured plan consistently with the Planning selector, using the installation timezone. */
 export function planName(plan) {
@@ -161,7 +165,7 @@ export function when(value, options = {}, zone = timeZone) {
 }
 /** Present a calendar date without shifting its day. Timestamp dates still use installation time. */
 export function dateLabel(value) {
-    if (value == null || value === "") return "Unavailable";
+    if (value == null || value === "") return message("Unavailable");
     const calendar = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
     return when(calendar ? value + "T00:00:00Z" : value, {year: "numeric", month: "numeric", day: "numeric"}, calendar ? "UTC" : timeZone);
 }
