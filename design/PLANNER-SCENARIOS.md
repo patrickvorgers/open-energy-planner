@@ -147,6 +147,87 @@ inputs in this case. It does not test a different solver build or guarantee
 that the same time-out would recur.
 [Portable replay test](../tests/app/runtime/test_solver_replay.py)
 
+### X08: Generated whole-watt dispatch against an independent oracle
+
+Use a fixed seed to generate 24 two-quarter installations. Sweep a limiting
+capacity, import limit and export limit with profitable and unprofitable sales,
+while varying efficiencies, wear and the purchase price. Enumerate every feasible
+export watt and calculate the minimum whole-watt purchase needed to support it.
+Exact fractions determine the best executable cash cost. The continuous
+relaxation is a separate bound. In cases where the optimum lands between whole
+watts, verify the executable schedule against the discrete oracle and the
+native bound against the continuous and discrete limits.
+[Generated dispatch tests](../tests/app/solver_regression/test_generated_dispatch.py)
+
+### X09: Portable incident replay corpus
+
+Replay three independently reconstructed failures from local capture files.
+An unreachable 2 kWh household load behind a 1 kWh grid quarter remains
+infeasible. A dark quarter stays enabled despite a negative export price
+while the subsequent producing quarter curtails. An EV limited to a
+0.50 kWh target imports exactly that amount at EUR -0.30/kWh even when a
+second negative-price quarter is available. The file remains unchanged.
+These are synthetic reconstructions, so the results check the underlying
+failure modes rather than claim timing reproduction for a specific home.
+[Incident replay tests](../tests/app/runtime/test_solver_replay.py)
+
+### X10: Repeated live planning across an outage and restart
+
+Advance a composed app over three simulated days with real HTTP captures,
+a controlled clock, SQLite persistence and the process solver. The provider
+becomes unavailable after the first plan expires. Recovered forecasts and a
+new measurement must publish a new plan at the next boundary. A restart
+requires fresh measurements before another plan becomes active. Verify all
+three plans use the measured SoC of their own round and the historical plans
+remain byte-equivalent as stored documents. X03 separately reopens the
+durable export counter between replans and verifies that the forecast does
+not spend measured quota.
+[Multi-day live test](../tests/app/planning/test_live_app.py)
+
+### X11: A second-day bonus boundary inside one PV control quarter
+
+PV can export 1 kWh in the quarter starting at 06:00 UTC on the second day.
+The base export costs EUR 0.10/kWh and bonus eligibility starts at 06:07.
+A EUR 0.20/kWh bonus makes keeping the whole quarter on profitable by
+`8/15 * 0.20 - 0.10 = 1/150 EUR` with uniform power. A EUR 0.16/kWh bonus
+makes the whole quarter cost money, so it switches off. Assert the same state
+on both billing segments and exactly one physical command at that quarter
+in the 192-quarter document.
+[Second-day contract test](../tests/app/contract/test_contract_bonuses.py)
+
+### X12: Combined PV and battery export earns bonus after converter losses
+
+Fixed 0.75 kWh DC solar contributes 0.60 kWh at the AC meter. At 4 kW
+connection capacity only another 0.40 kWh can reach the meter, requiring
+0.50 kWh at the battery terminal. At 8 kW connection capacity the battery
+can use all 0.80 kWh of initial stock, delivering 0.576 kWh after cell and
+converter losses. Check gross metered export of 1.00 and 1.176 kWh
+respectively. Both plans can collect only 0.75 kWh of bonus for EUR 0.03.
+[Export topology tests](../tests/app/solver_regression/test_planner_scenarios.py)
+
+### X13: Incomplete tariffs shorten a live worker plan
+
+Start at 12:07:30 UTC with a 48-hour demand forecast and only one or two
+priced quarters. Each complete quarter has 0.40 kWh of fixed demand.
+The first priced quarter has only 7.5 minutes left, so its import is
+0.20 kWh at EUR 0.30/kWh. A second priced quarter adds 0.40 kWh at
+EUR 0.50/kWh. Expected cost is EUR 0.06 or EUR 0.26. The real worker and
+HA parser must retain only these priced intervals and limit execution to
+the provider expiry at 12:12 UTC even if the command document includes a
+later priced quarter.
+[Short-horizon worker tests](../tests/app/contract/test_contract_prices.py)
+
+### Repeat the coverage review
+
+Start with the [requirements catalogue](TEST-COVERAGE.md) and verify which
+behaviors already have independent assertions. Then check interactions
+between timing, inputs, dispatch, settlement and the HA command. Add a
+combined regression when the component checks would all pass if that
+interaction broke. Prefer stable incident reproductions and bounded variants
+that strengthen a numerical or physical claim. X11 through X13 close the second-day tariff/command, post-conversion
+export-counter and truncated-horizon publication gaps found by this pass. Repeat the check on changes to requirements, physical
+topologies, provider contracts and publication rules.
+
 The combined scenarios exercise specific mixed installations and failure
 sequences. Keep adding independently checkable cases when requirements,
 physical topologies, provider contracts or publication rules change. Native

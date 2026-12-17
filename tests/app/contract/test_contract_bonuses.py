@@ -574,6 +574,8 @@ def test_48_hour_local_year_rollover_reprices_both_runs_without_spending_measure
         assert costs.bonus_income == pytest.approx((before_reset_credit + 1) * 0.04, abs=1e-6)
         assert len(CommandMapper().build(snapshot, result, costs, NOW)["steps"]) == 192
         assert counter_store.current == book
+        counter_store = make_store(tmp_path, CounterStore)
+        assert counter_store.current == book
 
 
 def test_failed_counter_pointer_write_preserves_active_revision(tmp_path, monkeypatch):
@@ -952,3 +954,49 @@ def test_daylight_bonus_uses_only_complete_minutes(
         assert start >= sunrise and end <= sunset
     finally:
         bonus_module.solar_window.cache_clear()
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("rate", "enabled", "cash"), [("0.20", True, -1 / 150), ("0.16", False, 0)]
+)
+def test_second_day_bonus_boundary_prices_one_indivisible_pv_command(tmp_path, rate, enabled, cash):
+    """Bill seven unpaid and eight paid minutes without adding a quarter-internal PV switch."""
+    slot_start = NOW + timedelta(hours=18)
+    edge = slot_start + timedelta(minutes=7)
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index), 0.25, 999, 999, pv_kwh=1 if index == 72 else 0
+        )
+        for index in range(192)
+    )
+    future = Future(steps)
+    [array] = future.problem.pv_sources
+    future.problem = replace(future.problem, pv_sources=(replace(array, can_curtail=True),))
+    current = rule(window="clock", start_time="06:07", end_time="22:00", timezone="UTC")
+    current = replace(current, rate_formula=Formula(rate))
+    config, report, book = measured_inputs(used=0)
+    source = input_source(
+        tmp_path,
+        rules=replace(contract(sell="-0.10"), bonuses=(current,)),
+        series=price_series((0,) * 192),
+        future=future,
+    )
+    source.counters = lambda: book
+    basis = source.current(config, NOW, report=report)
+    snapshot = SnapshotAssembler().build(config, report, basis, NOW)
+    result = HighsSolver().solve(snapshot.problem)
+
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    plan = result.plan
+    costs = validate(snapshot.problem, plan)
+    assert costs.cash_cost == pytest.approx(cash, abs=1e-6)
+    billed = [
+        (step.start, flow.solar[0].enabled)
+        for step, flow in zip(snapshot.problem.intervals, plan.flows, strict=True)
+        if slot_start <= step.start < slot_start + timedelta(minutes=15)
+    ]
+    assert billed == [(slot_start, enabled), (edge, enabled)]
+    commands = CommandMapper().build(snapshot, result, costs, NOW)["steps"]
+    assert len(commands) == 192
+    assert commands[72]["devices"]["pv"]["enabled"] is enabled

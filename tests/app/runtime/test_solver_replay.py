@@ -350,3 +350,69 @@ def test_exported_capture_replays_compiled_contract_in_clean_directory(tmp_path,
     assert costs.bonus_income == pytest.approx(0.016, abs=1e-6)
     assert costs.cash_cost == pytest.approx(-0.116, abs=1e-6)
     assert list(clean.iterdir()) == [exported]
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    "incident", ["unreachable-grid-load", "night-curtailment", "negative-price-ev"]
+)
+def test_solver_capture_incident_corpus_has_independent_expected_behavior(tmp_path, incident):
+    """Replay synthetic reproductions for three distinct failure modes without installation data."""
+    inputs = _incident_inputs(incident)
+    store = LocalSolveCapture(tmp_path)
+    store.schedule("failure")
+    stop = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
+    assert store.store((inputs, SolveOptions(120), 125), stop)
+    path = tmp_path / CAPTURE_FILE
+    saved = path.read_bytes()
+    recovered, base = read_capture(path)
+    assert base is None
+    outcome = asyncio.run(replay(recovered))
+    assert path.read_bytes() == saved
+
+    if incident == "unreachable-grid-load":
+        assert outcome.status == Status.INFEASIBLE
+        assert outcome.plan is None
+        return
+
+    from open_energy_planner.installation.validation import validate
+
+    assert outcome.status == Status.OPTIMAL, outcome.stop_reason
+    plan = outcome.plan
+    costs = validate(recovered.problem, plan)
+    if incident == "night-curtailment":
+        assert [flow.solar[0].enabled for flow in plan.flows] == [True, False]
+        assert costs.cash_cost == pytest.approx(0, abs=1e-6)
+    else:
+        stored = sum(flow.ev[0].stored_kwh for flow in plan.flows)
+        imported = sum(flow.grid_import for flow in plan.flows)
+        assert stored == pytest.approx(0.5, abs=1e-6)
+        assert imported == pytest.approx(0.5, abs=1e-6)
+        assert costs.cash_cost == pytest.approx(-0.15, abs=1e-6)
+
+
+def _incident_inputs(incident):
+    """Build portable small inputs independently from any production capture."""
+    from open_energy_planner.appliances.ev.model import EVWork, refine
+    from tests.app.solver_regression.cases import START, installation, intervals
+
+    if incident == "unreachable-grid-load":
+        return installation(intervals((0.2,), (0,), load=2))
+    if incident == "night-curtailment":
+        dark, daylight = intervals((0.2, 0.2), (-0.2, -0.2), pv=1)
+        return installation((replace(dark, pv_kwh=0), daylight), can_curtail=True)
+    car = EVWork(
+        "session",
+        "point",
+        "vehicle",
+        START,
+        START + timedelta(minutes=30),
+        10,
+        0,
+        5,
+        0,
+        4000,
+        "variable",
+        ((4000, 100),),
+    )
+    return refine(installation(intervals((-0.3, -0.2), (0, 0))), (car,))

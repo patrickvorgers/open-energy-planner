@@ -245,3 +245,37 @@ def _forecast_command_document(solver, problem):
     document = plan_document(snapshot, result, validate(problem, result.plan), START)
     assert len(Plan.parse(document, "demo-1").steps) == len(problem.intervals)
     return document
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("grid_limit", "exported", "terminal_dc"), [(4000, 1, 0.5), (8000, 1.176, 0.72)]
+)
+def test_export_bonus_counts_meter_energy_after_both_converter_paths(
+    solver, grid_limit, exported, terminal_dc
+):
+    """Fixed PV and battery discharge share one AC meter with independently derived losses."""
+    problem = installation(
+        intervals((0.3,), (0.1,), pv=0.75),
+        battery=Battery(1, 0.8, charge_limit_w=0, discharge_efficiency=0.9),
+        pv_efficiency=0.8,
+        battery_efficiency=0.8,
+        export_limit=grid_limit,
+    )
+    problem = replace(
+        problem, export_bonuses=(ExportBonus("meter-bonus", (0.04,), (0.75,), ("period",), 0),)
+    )
+    result = solver.solve(problem)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    plan = result.plan
+    costs = validate(problem, plan)
+    [flow] = plan.flows
+    [cell] = flow.batteries
+    [bonus] = plan.export_bonus_results
+    assert flow.grid_export == pytest.approx(exported, abs=1e-6)
+    assert cell.discharge_kwh == pytest.approx(terminal_dc, abs=1e-6)
+    assert cell.end_kwh == pytest.approx(0.8 - terminal_dc / 0.9, abs=1e-6)
+    assert bonus.quota_kwh == pytest.approx((0.75,), abs=1e-6)
+    assert bonus.counters_kwh == pytest.approx((exported,), abs=1e-6)
+    assert costs.export_income == pytest.approx(exported * 0.1, abs=1e-6)
+    assert costs.bonus_income == pytest.approx(0.03, abs=1e-6)

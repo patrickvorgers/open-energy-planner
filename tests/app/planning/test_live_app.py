@@ -368,8 +368,11 @@ def test_device_preparation_does_not_block_authenticated_plan_history(tmp_path, 
     asyncio.run(scenario())
 
 
-def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_path):
+def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_path, monkeypatch):
     """A delayed consumption solve preserves cost commands/history. Only its complete accepted replacement changes strategy."""
+
+    observed_at = datetime(2026, 10, 24, 22, 1, tzinfo=UTC)
+    _set_live_clock(monkeypatch, lambda: observed_at)
 
     async def scenario():
         """Use real HTTP, active storage and a gated native solve to observe the pending transition."""
@@ -389,7 +392,7 @@ def test_manual_strategy_switch_retains_old_plan_until_valid_replacement(tmp_pat
 
         async with running_app(tmp_path, FutureSource(), solver=DelayedSolver()) as (session, url):
             state = await configure(session, url)
-            await send(session, url, state["measurement_config"])
+            await send(session, url, state["measurement_config"], now=observed_at)
             original = await wait_ready(session, url)
             plan = original["plan"]
             original_record = read_plan(tmp_path, plan["plan_id"])
@@ -1337,3 +1340,100 @@ def test_failed_source_save_preserves_acknowledged_revision_report_plan_and_retr
             assert retried["plan"] is None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.planner_scenario
+def test_repeated_live_replanning_crosses_outage_and_restart_without_reusing_authority(
+    tmp_path, monkeypatch
+):
+    """Run several days of live admission and real solving without waiting in wall time."""
+    from open_energy_planner import live_inputs
+    from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+
+    first = datetime(2026, 10, 24, 22, tzinfo=UTC)
+    current = first
+
+    ticks = asyncio.Queue()
+
+    async def hold_tick(_live, _boundary, _sleep):
+        """Wake the real scheduler explicitly at the recovery boundary."""
+        return await ticks.get()
+
+    _set_live_clock(monkeypatch, lambda: current)
+    monkeypatch.setattr(live_inputs.LiveInputs, "_wait_until", hold_tick)
+
+    async def run_days():
+        nonlocal current
+        provider = FutureSource()
+        origins = {}
+        async with running_app(tmp_path, provider, ProcessSolver()) as (session, url):
+            initial = await configure(session, url)
+            configuration = initial["measurement_config"]
+            for elapsed, measured_soc in ((0, 75), (24, 25)):
+                current = first + timedelta(hours=elapsed)
+                if elapsed:
+                    provider.available = False
+                    outage = await send(session, url, configuration, now=current)
+                    assert outage["plan"] is None
+                    assert outage["planning"]["status"] == "not_ready"
+                    current += timedelta(minutes=15)
+                provider.available = True
+                provider.future = None
+                plan = await _publish_measured_day(
+                    session,
+                    url,
+                    configuration,
+                    current,
+                    measured_soc,
+                    ticks=ticks if elapsed else None,
+                )
+                origins[plan["plan_id"]] = read_plan(tmp_path, plan["plan_id"])
+            assert len(origins) == 2
+
+        current = first + timedelta(hours=48)
+        async with running_app(tmp_path, FutureSource(), ProcessSolver()) as (session, url):
+            async with session.get(url + "/v1/snapshot") as response:
+                restored = await response.json()
+            assert restored["measurement_config"] == configuration
+            assert restored["plan"] is None
+            assert restored["planning"]["reason"] == "waiting_for_measurements"
+            plan = await _publish_measured_day(session, url, configuration, current, 50)
+            assert plan["plan_id"] not in origins
+            for identity, original in origins.items():
+                assert read_plan(tmp_path, identity) == original
+
+    asyncio.run(run_days())
+
+
+async def _publish_measured_day(session, url, configuration, current, measured_soc, *, ticks=None):
+    """Check a newly published plan's physical input and authority interval."""
+    await send(session, url, configuration, soc=measured_soc, now=current)
+    if ticks is not None:
+        ticks.put_nowait(current)
+    plan = (await wait_ready(session, url, polls=1000))["plan"]
+    assert datetime.fromisoformat(plan["generated_at"]) == current
+    assert datetime.fromisoformat(plan["valid_until"]) > current
+    measured = plan["input_snapshot"]["problem"]["batteries"][0]["battery"]["initial_kwh"]
+    assert measured == pytest.approx(measured_soc / 100)
+    return plan
+
+
+def _set_live_clock(monkeypatch, now):
+    """Use one simulated clock through observations, scheduling, and HA command expiry."""
+    from open_energy_planner import app, live_inputs, planning
+    from open_energy_planner.home_assistant import plan_api
+    from open_energy_planner.runtime import observation_ingress
+
+    class ClockType(type):
+        def __instancecheck__(cls, value):
+            """Preserve normal datetime checks on frozen data."""
+            return isinstance(value, datetime)
+
+    class Clock(datetime, metaclass=ClockType):
+        @classmethod
+        def now(cls, tz=None):
+            """Give each live layer the same simulated clock."""
+            return now().astimezone(tz)
+
+    for module in (app, live_inputs, observation_ingress, plan_api, planning):
+        monkeypatch.setattr(module, "datetime", Clock)
