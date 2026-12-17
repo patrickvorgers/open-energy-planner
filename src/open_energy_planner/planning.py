@@ -1225,12 +1225,12 @@ class PlanningCoordinator:
         """Clear authority only if the discarded candidate still owns the latest input."""
         reason = str(error) or "inputs_changed"
         detail = (
-            error.block_text.message + " "
+            f" {error.block_text.message}"
             if reason == "planning_work_changed" and error.block_text is not None
             else ""
         )
         _LOGGER.info(
-            "Plan discarded before publication (%s). %sNo partial plan was activated. %s",
+            "Plan discarded before publication (%s).%s No partial plan was activated. %s",
             reason,
             detail,
             "Rechecking the latest inputs."
