@@ -96,6 +96,7 @@ class ApplianceService:
                 self.state["devices"][entity].update(progress)
         self.issue = None
         self._cycle_records = {}
+        self._pause_histories = {}
         self._phase_limited_entities = set()
         self._report_pairs = set()
         self._refresh_hourly_profiles()
@@ -224,9 +225,10 @@ class ApplianceService:
         for pair in tuple(self._cycle_records):
             if pair[0] in withdrawn:
                 self._cycle_records.pop(pair)
-        self._report_pairs.intersection_update(
-            (entity, self.source(entity)) for entity in data["devices"]
-        )
+        active_pairs = {(entity, self.source(entity)) for entity in data["devices"]}
+        for pair in self._pause_histories.keys() - active_pairs:
+            self._pause_histories.pop(pair)
+        self._report_pairs.intersection_update(active_pairs)
 
     @staticmethod
     def _discard_hourly_evidence(settings):
@@ -615,34 +617,48 @@ class ApplianceService:
         """Stage original frames and admit conserved runs before one atomic commit."""
         body = archive.source
         extra = []
+        visible = []
         for cycle in result["runs"]:
-            key, record = self._stage_raw_cycle(archive, cycle, result)
-            if record is None:
-                continue
-            records = self._admit_raw_cycle(data, records, record)
-            if record.get("rejection") == "complexity_limited":
-                result["status"] = "complexity_limited"
-            extra.append((key, record))
+            records, record, key = self._retain_raw_cycle(data, records, archive, cycle)
+            if key is not None:
+                extra.append((key, record))
+            result["status"] = _raw_record_status(record, archived=key is None) or result["status"]
+            parts = (
+                cycle.get("ordinary_parts", ())
+                if record.get("rejection") == "complexity_limited"
+                else ()
+            )
+            records, admitted, writes = self._retain_ordinary_parts(data, records, archive, parts)
+            extra.extend(writes)
+            visible.extend(admitted or [cycle])
+        result["runs"] = visible
         if extra:
             extra.insert(0, (archive.frame, body))
         return records, extra
 
-    def _stage_raw_cycle(self, archive, cycle, result):
-        """Keep prior records authoritative and retain any reason training was refused."""
+    def _retain_ordinary_parts(self, data, records, archive, parts):
+        """Keep independently admitted ordinary boundaries and their staged writes."""
+        admitted, writes = [], []
+        for part in parts:
+            records, record, key = self._retain_raw_cycle(data, records, archive, part)
+            if key is not None:
+                writes.append((key, record))
+            if record["training_usable"]:
+                admitted.append(part)
+        return records, admitted, writes
+
+    def _retain_raw_cycle(self, data, records, archive, cycle):
+        """Return the record and a write key only for a newly evaluated identity."""
         identity, followed = archive.cycle_identity(cycle)
-        if cycle["profile"] is not None and not followed:
-            result["status"] = "not_observed"
         key = "appliance-raw-" + identity + ".json"
-        if not self.documents.exists(key):
-            return key, archive.record(cycle, identity, followed)
-        retained = self.documents.read(key)
-        if not retained["training_usable"]:
-            result["status"] = retained.get("rejection", "unverified")
-        return key, None
+        if self.documents.exists(key):
+            return records, self.documents.read(key), None
+        record = archive.record(cycle, identity, followed)
+        return self._admit_raw_cycle(data, records, record), record, key
 
     def _filter_raw_observations(self, result, coverage):
         """Require continuous reports before interpreting recent running or completed motion."""
-        from .report_coverage import covers
+        from .report_coverage import covers, covers_cycle
 
         if result["running"] and not covers(
             coverage,
@@ -651,14 +667,10 @@ class ApplianceService:
         ):
             result["running"] = None
             result["status"] = "not_observed"
-        result["cycles"] = [
+        result["observed_cycles"] = [
             cycle
-            for cycle in result["cycles"]
-            if covers(
-                coverage,
-                instant(cycle["started_at"]) - timedelta(minutes=30),
-                instant(cycle["completed_at"]) + timedelta(minutes=30),
-            )
+            for cycle in result["observed_cycles"]
+            if covers_cycle(coverage, instant(cycle["started_at"]), instant(cycle["completed_at"]))
         ]
 
     def _project_raw_history(self, settings, power_entity, body, result):
@@ -700,6 +712,17 @@ class ApplianceService:
             raise ValueError("Raw appliance history capture is stale or future dated")
         return entity, power_entity, end
 
+    def _pause_history(self, pair, records, synthetic):
+        """Reuse chronological evidence through duplicate captures for this exact meter."""
+        from .pauses import PauseHistory
+
+        existing = self._pause_histories.get(pair)
+        if existing and existing[0].keys() == records.keys() and existing[1].synthetic == synthetic:
+            return existing[1]
+        history = PauseHistory(tuple(records.values()), synthetic)
+        self._pause_histories[pair] = records, history
+        return history
+
     def learn_raw_history(self, body, now, *, processing_started=None):
         """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
 
@@ -716,17 +739,18 @@ class ApplianceService:
 
         processing_started = monotonic() if processing_started is None else processing_started
         entity, power_entity, end = self._validate_raw_history_capture(body, now)
-        result = analyze(body)
-        self.sync_sources()
         records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
+        pair = (entity, power_entity)
+        pause_history = self._pause_history(pair, records, body["synthetic"])
+        self.sync_sources()
         data = deepcopy(self.state)
         settings = data["devices"].setdefault(entity, {"shiftable": False})
-        pair = (entity, power_entity)
         previous_capture = settings.get("report_coverage", {}).get("captured_at")
         coverage = advance(
             settings.get("report_coverage"), body, continuous=pair in self._report_pairs
         )
         settings["report_coverage"] = coverage
+        result = analyze(body, pause_history=pause_history, coverage=coverage)
         if changed:
             refine(settings, list(records.values()))
         archive = cycle_archive.RecorderArchive.from_capture(body, result, coverage)
@@ -739,7 +763,7 @@ class ApplianceService:
         )
         cycles = [
             (instant(cycle["started_at"]), instant(cycle["completed_at"]), ())
-            for cycle in result["cycles"]
+            for cycle in result["observed_cycles"]
         ]
         evidence = HistoryObservation(
             pair,
@@ -1497,6 +1521,15 @@ class ApplianceView:
         if self.issue or observed_run(self.state, self.options, entity):
             return None
         return start_authority.published_request(task, authority)
+
+
+def _raw_record_status(record, *, archived):
+    """Report refusal without overriding stronger evidence for a new unprofiled candidate."""
+    if record["training_usable"]:
+        return None
+    if archived or record.get("profile") is not None:
+        return record.get("rejection", "unverified")
+    return None
 
 
 def _available_deadline(deadline, now):

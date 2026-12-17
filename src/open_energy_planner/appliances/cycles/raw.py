@@ -1,9 +1,10 @@
 """Interpret bounded original Recorder events without inventing counter samples or scaling measured power."""
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import pairwise
+from functools import cache, cached_property, partial
+from itertools import groupby, pairwise
 from math import isfinite
 
 from .learning import MIN_ACTIVE_SAMPLES, MIN_ACTIVITY_W, QUIET_SAMPLES, SAMPLE_SECONDS
@@ -15,6 +16,8 @@ from .model import (
     CycleProfile,
     instant,
 )
+from .pauses import PauseDecision, quiet_decision
+from .report_coverage import covers_cycle
 
 MAX_RAW_STATES = 2049
 MAX_RAW_BODY_BYTES = 512 * 1024
@@ -87,6 +90,7 @@ class CycleScan:
     started: datetime | None
     active_seconds: float
     quiet: bool
+    joined_tail_at: datetime | None
 
 
 def _usable_run(started, last_active, active, minimum):
@@ -113,6 +117,14 @@ class _RunBoundary:
     active_seconds: float = 0.0
     started: datetime | None = None
     last_active: datetime | None = None
+    joined_tail_at: datetime | None = None
+    pause_splits: list = field(default_factory=list)
+
+    def reset(self):
+        """Discard the candidate after an unknown power interval."""
+        self.quiet_seconds = self.active_seconds = 0.0
+        self.started = self.last_active = self.joined_tail_at = None
+        self.pause_splits.clear()
 
     def is_quiet(self, quiet_minimum):
         """Require observed quiet and no still-open run."""
@@ -127,50 +139,136 @@ class _RunBoundary:
             self.last_active = finish
         self.quiet_seconds = 0.0
 
+    def defer_close(self, decision, resume_at):
+        """Remember the ordinary boundary before a confirmed resumption."""
+        if decision is PauseDecision.CONTINUE:
+            self.joined_tail_at = resume_at
+            self.pause_splits.append((self.last_active, self.active_seconds, resume_at))
+
+    def ordinary_runs(self, *, closed):
+        """Recover original quiet-bracketed parts without crossing a power gap."""
+        first, previous_active = self.started, 0.0
+        for last, active, resume_at in self.pause_splits:
+            yield first, last, active - previous_active
+            first, previous_active = resume_at, active
+        if closed:
+            yield first, self.last_active, self.active_seconds - previous_active
+
+    def closed_parts(self):
+        """Keep the original quiet-bracketed parts when a join can no longer be followed."""
+        return tuple((run, ()) for run in self.ordinary_runs(closed=False))
+
+    def split_overlong_run(self):
+        """Release closed parts as soon as the join exceeds the maximum duration."""
+        if not self.pause_splits or self.last_active - self.started <= timedelta(
+            hours=MAX_CYCLE_HOURS
+        ):
+            return ()
+        closed = self.closed_parts()
+        _, previous_active, self.started = self.pause_splits[-1]
+        self.active_seconds -= previous_active
+        self.pause_splits.clear()
+        return closed
+
     def add_quiet(self, seconds, quiet_minimum):
-        """Return a bracketed run and retain its observed quiet tail for the next run."""
+        """Return bracketed runs and retain their observed quiet tail for the next run."""
         self.quiet_seconds += seconds
         if self.started is None or self.quiet_seconds < quiet_minimum:
-            return None
-        run = self.started, self.last_active, self.active_seconds
-        self.started, self.last_active, self.active_seconds = None, None, 0.0
-        return run
+            return ()
+        combined = self.started, self.last_active, self.active_seconds
+        alternatives = tuple(self.ordinary_runs(closed=True)) if self.pause_splits else ()
+        runs = ((combined, alternatives),)
+        quiet = self.quiet_seconds
+        self.reset()
+        self.quiet_seconds = quiet
+        return runs
 
 
-def _activity_threshold(segments):
-    """Raise the minimum activity threshold above the observed standby floor."""
-    finite = (power for _, _, power in segments if power is not None)
-    return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
-
-
-def _detect_completed_cycles(segments, conserved, *, synthetic):
-    """Detect quiet-bracketed runs and learn only profiles with conserved energy."""
+def _bracketed_runs(timeline, pause_history, boundary):
+    """Yield candidate runs when a fully observed quiet period closes them."""
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
-    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
-    threshold = _activity_threshold(segments)
-    boundary = _RunBoundary()
-    cycles, runs = [], []
-    for start, finish, power in segments:
-        if power is None:
-            boundary = _RunBoundary()
+    threshold = timeline.activity_threshold
+
+    def activity(segment):
+        power = segment[2]
+        return None if power is None else power > threshold
+
+    for active, group in groupby(timeline.segments, key=activity):
+        period = tuple(group)
+        start, finish = period[0][0], period[-1][1]
+        if active is None:
+            yield from boundary.closed_parts()
+            boundary.reset()
             continue
-        if power > threshold:
+        if active:
             boundary.add_activity(start, finish, quiet_minimum)
+            yield from boundary.split_overlong_run()
             continue
-        run = boundary.add_quiet((finish - start).total_seconds(), quiet_minimum)
-        if run is None:
-            continue
-        first, last, active = run
-        if not _usable_run(first, last, active, active_minimum):
-            continue
-        profile = (
-            _completed_profile(segments, first, last, synthetic) if conserved(first, last) else None
+        seconds = (finish - start).total_seconds()
+        if boundary.started is not None and seconds >= quiet_minimum:
+            decision = quiet_decision(timeline, pause_history, boundary.started, (start, finish))
+            if decision is not PauseDecision.CLOSE:
+                boundary.defer_close(decision, finish)
+                continue
+        yield from boundary.add_quiet(seconds, quiet_minimum)
+
+
+def _evaluate_run(timeline, run, minimum, synthetic):
+    """Retain the observed boundary and attach a profile only when energy conserves."""
+    first, last, active = run
+    if not _usable_run(first, last, active, minimum):
+        return None
+    profile = (
+        _completed_profile(timeline.segments, first, last, synthetic)
+        if timeline.conserved(first, last)
+        else None
+    )
+    return _run_document(first, last, profile)
+
+
+def _conserved_and_followed(run, coverage):
+    """Require both meter conservation and live coverage for a joined profile."""
+    return (
+        run is not None
+        and run["profile"] is not None
+        and (
+            coverage is None
+            or covers_cycle(coverage, instant(run["started_at"]), instant(run["completed_at"]))
         )
-        if profile is not None:
-            cycles.append(_run_document(first, last, profile))
-        runs.append(_run_document(first, last, profile))
+    )
+
+
+def _evaluated_runs(boundary_group, evaluate, coverage):
+    """Prefer one followed combined cycle, otherwise test original parts independently."""
+    combined, alternatives = boundary_group
+    run = evaluate(combined)
+    whole = [run] if run is not None else []
+    if not alternatives:
+        return whole
+    ordinary = [part for span in alternatives if (part := evaluate(span)) is not None]
+    if _conserved_and_followed(run, coverage):
+        return [{**run, "ordinary_parts": ordinary}]
+    if run is None or run["profile"] is None:
+        return ordinary
+    return ordinary if any(_conserved_and_followed(part, coverage) for part in ordinary) else whole
+
+
+def _detect_completed_cycles(timeline, pause_history, evaluate, coverage):
+    """Find quiet-bracketed profiles, retaining their original alternate boundaries."""
+    quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
+    boundary = _RunBoundary()
+    runs = [
+        run
+        for group in _bracketed_runs(timeline, pause_history, boundary)
+        for run in _evaluated_runs(group, evaluate, coverage)
+    ]
     return CycleScan(
-        cycles, runs, boundary.started, boundary.active_seconds, boundary.is_quiet(quiet_minimum)
+        [run for run in runs if run["profile"] is not None],
+        runs,
+        boundary.started,
+        boundary.active_seconds,
+        boundary.is_quiet(quiet_minimum),
+        boundary.joined_tail_at,
     )
 
 
@@ -183,7 +281,7 @@ def _fresh_report(body, field, end):
 
 
 def _current_energy_end(body, timeline, window):
-    """Require fresh power and energy reports and a recent counter anchor."""
+    """Require fresh reports and a recent counter anchor."""
     first, end = window
     if not all(
         _fresh_report(body, field, end) for field in ("power_reported_at", "energy_reported_at")
@@ -219,6 +317,12 @@ class RecorderTimeline:
 
     segments: list
     counters: list
+
+    @cached_property
+    def activity_threshold(self):
+        """Raise the minimum activity threshold above the observed standby floor."""
+        finite = (power for _, _, power in self.segments if power is not None)
+        return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
 
     def integrate(self, left, right):
         """Integrate only a completely covered span, preserving original phase edges."""
@@ -278,7 +382,7 @@ def _capture_status(body, scan, running):
     return "limited" if body["limited"] else "no_complete_cycle"
 
 
-def analyze(body):
+def analyze(body, *, pause_history=None, coverage=None):
     """Keep actual curves visible and train only fully bracketed, independently conserved runs.
 
     Power uses zero-order hold between actual Recorder state events. Extension
@@ -295,15 +399,29 @@ def analyze(body):
     if _fresh_report(body, "power_reported_at", end):
         power_end = end
     timeline = RecorderTimeline(_power_segments(powers, first, power_end), counters)
-    scan = _detect_completed_cycles(
-        timeline.segments, timeline.conserved, synthetic=body["synthetic"]
+    evaluate = cache(
+        partial(
+            _evaluate_run,
+            timeline,
+            minimum=MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS,
+            synthetic=body["synthetic"],
+        )
     )
-    running = _running_observation(body, scan, timeline, (first, end))
+    measured = _detect_completed_cycles(timeline, None, evaluate, None)
+    scan = (
+        _detect_completed_cycles(timeline, pause_history, evaluate, coverage)
+        if pause_history is not None
+        else measured
+    )
+    running = _running_observation(body, measured, timeline, (first, end))
+    if running and measured.started == scan.joined_tail_at:
+        running["remaining_profile_uncertain"] = True
     return {
         "cycles": scan.cycles,
         "runs": scan.runs,
         "running": running,
-        "quiet": scan.quiet,
+        "observed_cycles": measured.cycles,
+        "quiet": measured.quiet,
         "observed_until": power_end.isoformat(),
         "status": _capture_status(body, scan, running),
         "power_curve": [{"at": at.isoformat(), "power_w": value} for at, value in powers],

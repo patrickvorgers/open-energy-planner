@@ -112,3 +112,9 @@ def covers(coverage, start, end):
         instant(first) <= start and end <= instant(last)
         for first, last in coverage.get("windows", [])
     )
+
+
+def covers_cycle(coverage, start, end):
+    """Apply the same quiet flanks to raw training selection and archive admission."""
+    flank = timedelta(minutes=30)
+    return covers(coverage, start - flank, end + flank)
