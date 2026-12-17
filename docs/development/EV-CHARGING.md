@@ -341,9 +341,11 @@ Local unknown identity, unplugging, reached measured target, pause or expiry
 withdraw them even during an app outage. Unplugging alone does not bypass
 the normal replanning cadence for redistributing the freed capacity. Configure the
 automation to run when either virtual entity changes, when Home Assistant
-starts, and periodically. Re-read both live entities on every run. Use the
-integration's current guarded permission and power from the same virtual
-charging point. Charge only when both values are available and current,
+starts, and periodically. Set `mode: restart` so a withdrawal can supersede an
+in-progress automation run. Re-read both live entities on every run and put
+the charge-or-stop decision inside the action sequence so a withdrawal always
+has a stop path. Use the integration's current guarded permission and power
+from the same virtual charging point. Charge only when both values are available and current,
 permission is `on`, and the requested watts are finite and positive. Run the
 stop action for all other cases, including `off`, unknown, unavailable, stale
 or unverifiable inputs, and zero power. The integration checks the accepted
