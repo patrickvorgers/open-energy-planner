@@ -77,7 +77,12 @@ def competing_loads(recover_reserve, departure_minutes):
 def test_reserve_ev_and_non_interruptible_appliance_share_grid(
     solver, strategy, recover_reserve, departure_minutes, grid, ev, reserve, cash
 ):
-    """Reserve, EV service and deadline govern whose 0.5 kWh can use each quarter."""
+    """Reserve, EV service and deadline govern whose 0.5 kWh can use each quarter.
+
+    Three occupied quarters cost 0.50 * (0.05 + 0.60 + 0.20) = EUR 0.425.
+    Two occupied quarters cost 0.50 * (0.05 + 0.20) = EUR 0.125. The
+    respective service priorities are specified in design/PLANNER-SCENARIOS.md X02.
+    """
     problem = competing_loads(recover_reserve, departure_minutes)
     result = solver.solve(problem, SolveOptions(strategy=strategy))
 
@@ -97,7 +102,11 @@ def test_reserve_ev_and_non_interruptible_appliance_share_grid(
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("strategy", [Strategy.COST, Strategy.CONSUMPTION])
 def test_48_hour_multi_battery_ev_and_hot_water_priorities(solver, strategy):
-    """Four congested quarters restore two reserves and serve two departures before cheap heat."""
+    """Four congested quarters restore two reserves and serve two departures before cheap heat.
+
+    The full half-kWh imports cost 0.50 * (0.50 + 0.60 + 0.70 + 0.80 + 0.02)
+    = EUR 1.31. See the energy and deadline rationale in design/PLANNER-SCENARIOS.md X04.
+    """
     prices = (0.50, 0.60, 0.70, 0.80) + (0.30,) * 96 + (0.02,) + (0.30,) * 91
     batteries = (
         BatteryState(

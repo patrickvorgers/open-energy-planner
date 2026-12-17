@@ -97,7 +97,10 @@ def _generate_trades():
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("trade", tuple(_generate_trades()))
 def test_generated_two_quarter_trade_matches_an_independent_bound(solver, trade):
-    """The first lower buy price and finite route bound determine every possible gain."""
+    """The first lower buy price and finite route bound determine every possible gain.
+
+    Use the whole-watt oracle and separate relaxation in design/PLANNER-SCENARIOS.md X08.
+    """
     problem = trade.inputs()
     result = solver.solve(problem)
     assert result.status == Status.OPTIMAL, result.stop_reason

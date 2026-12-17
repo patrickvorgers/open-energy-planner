@@ -184,7 +184,10 @@ def test_bonus_credit_is_chronological_even_with_forced_export(solver):
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("authorized", [True, False])
 def test_corrected_pv_forecast_changes_curtailment_and_grid_following(solver, authorized):
-    """Keep the reserve charge fixed, honor PV permission and follow the grid only when eligible."""
+    """Keep the reserve charge fixed, honor PV permission and follow the grid only when eligible.
+
+    Use the before-and-after energy balance in design/PLANNER-SCENARIOS.md X06.
+    """
     steps = intervals((0.3,) * 3, (-0.2,) * 3)
     steps = (
         replace(steps[0], pv_kwh=0.75),
@@ -254,7 +257,10 @@ def _forecast_command_document(solver, problem):
 def test_export_bonus_counts_meter_energy_after_both_converter_paths(
     solver, grid_limit, exported, terminal_dc
 ):
-    """Fixed PV and battery discharge share one AC meter with independently derived losses."""
+    """Fixed PV and battery discharge share one AC meter with independently derived losses.
+
+    The shared export limit and credited energy follow design/PLANNER-SCENARIOS.md X12.
+    """
     problem = installation(
         intervals((0.3,), (0.1,), pv=0.75),
         battery=Battery(1, 0.8, charge_limit_w=0, discharge_efficiency=0.9),

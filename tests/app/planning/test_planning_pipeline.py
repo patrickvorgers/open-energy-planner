@@ -118,7 +118,10 @@ def test_real_worker_validates_48_hour_plan_and_preserves_input_and_costs():
 def test_dst_48_hour_worker_plan_preserves_distinct_tariff_quarters(
     start, charge_at, export_at, local_times, strategy, expected_cost
 ):
-    """Price a unique 1 kWh shift at 0.28 EUR while minimum import keeps the battery idle."""
+    """Price a unique 1 kWh shift at 0.28 EUR while minimum import keeps the battery idle.
+
+    The distinct UTC quarters and costs are specified in design/PLANNER-SCENARIOS.md X01.
+    """
     reference = capture(start)
     intervals = tuple(
         replace(

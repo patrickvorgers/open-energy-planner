@@ -303,7 +303,11 @@ def test_replay_rejects_an_invalid_scalar_in_a_same_build_capture(tmp_path, fiel
 
 @pytest.mark.planner_scenario
 def test_exported_capture_replays_compiled_contract_in_clean_directory(tmp_path, monkeypatch):
-    """Use only the portable JSON to recreate validated 0.116 EUR of export revenue."""
+    """Use only the portable JSON to recreate validated 0.116 EUR of export revenue.
+
+    The single kWh earns EUR 0.10 plus (100 - 99.60) * 0.04 = EUR 0.016.
+    Design X07 in design/PLANNER-SCENARIOS.md specifies the frozen inputs.
+    """
     from open_energy_planner.installation.validation import validate
     from open_energy_planner.optimization.domain import Interval
     from tests.app.contract.test_contract_bonuses import measured_inputs, rule
@@ -357,7 +361,11 @@ def test_exported_capture_replays_compiled_contract_in_clean_directory(tmp_path,
     "incident", ["unreachable-grid-load", "night-curtailment", "negative-price-ev"]
 )
 def test_solver_capture_incident_corpus_has_independent_expected_behavior(tmp_path, incident):
-    """Replay synthetic reproductions for three distinct failure modes without installation data."""
+    """Replay synthetic reproductions for three distinct failure modes without installation data.
+
+    Check infeasible load, daylight-only curtailment and capped EV charging.
+    The arithmetic for each outcome is documented in _incident_inputs.
+    """
     inputs = _incident_inputs(incident)
     store = LocalSolveCapture(tmp_path)
     store.schedule("failure")
@@ -392,7 +400,13 @@ def test_solver_capture_incident_corpus_has_independent_expected_behavior(tmp_pa
 
 
 def _incident_inputs(incident):
-    """Build portable small inputs independently from any production capture."""
+    """Build portable small inputs independently from any production capture.
+
+    The three outcomes follow design/PLANNER-SCENARIOS.md X09. A 2 kWh load
+    exceeds the quarter's 4 kW * 0.25 h import allowance. Only the daylight
+    quarter produces PV and curtailing it avoids the negative export price.
+    A 10 kWh EV at 0% needs 0.50 kWh to reach 5%, costing EUR -0.15.
+    """
     from open_energy_planner.appliances.ev.model import EVWork, refine
     from tests.app.solver_regression.cases import START, installation, intervals
 

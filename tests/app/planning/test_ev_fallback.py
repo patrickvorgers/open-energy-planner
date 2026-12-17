@@ -472,7 +472,10 @@ def test_wait_notice_distinguishes_an_active_plan_from_a_blocker():
 
 @pytest.mark.planner_scenario
 def test_new_session_arriving_during_warm_timeout_publishes_only_fresh_commands(monkeypatch):
-    """Reject the old cold fallback and deliver only the current EV session to the HA parser."""
+    """Reject the old cold fallback and deliver only the current EV session to the HA parser.
+
+    See the session and timeout sequence in design/PLANNER-SCENARIOS.md X05.
+    """
     original = _charge_snapshot_with_usable_battery()
     car = replace(original.problem.ev_work[0], session_id="replacement-session")
     revised = replace(

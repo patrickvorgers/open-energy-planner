@@ -1346,7 +1346,12 @@ def test_failed_source_save_preserves_acknowledged_revision_report_plan_and_retr
 def test_repeated_live_replanning_crosses_outage_and_restart_without_reusing_authority(
     tmp_path, monkeypatch
 ):
-    """Run several days of live admission and real solving without waiting in wall time."""
+    """Run several days of live admission and real solving without waiting in wall time.
+
+    Publish from fresh measurements and withhold the unexpired plan on restart.
+
+    The expected authority transitions are specified in design/PLANNER-SCENARIOS.md X10.
+    """
     from open_energy_planner import live_inputs
     from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
 

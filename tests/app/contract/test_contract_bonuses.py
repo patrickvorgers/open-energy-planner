@@ -532,7 +532,10 @@ def test_contract_year_boundary_and_future_reset_keep_measured_initial_volume(tm
 def test_48_hour_local_year_rollover_reprices_both_runs_without_spending_measured_quota(
     tmp_path, used, before_reset_credit
 ):
-    """Credit only the remaining old quota, then credit one full kWh in the new contract year."""
+    """Credit only the remaining old quota, then credit one full kWh in the new contract year.
+
+    Use the measured-counter arithmetic in design/PLANNER-SCENARIOS.md X03.
+    """
     reset = datetime(2026, 10, 20, 22, tzinfo=UTC)
     prior_period = datetime(2025, 10, 20, 22, tzinfo=UTC)
     current = rule(reset_month=10, reset_day=21, timezone="Europe/Amsterdam")
@@ -962,7 +965,10 @@ def test_daylight_bonus_uses_only_complete_minutes(
     ("rate", "enabled", "cash"), [("0.20", True, -1 / 150), ("0.16", False, 0)]
 )
 def test_second_day_bonus_boundary_prices_one_indivisible_pv_command(tmp_path, rate, enabled, cash):
-    """Bill seven unpaid and eight paid minutes without adding a quarter-internal PV switch."""
+    """Bill seven unpaid and eight paid minutes without adding a quarter-internal PV switch.
+
+    The bill and break-even rates follow design/PLANNER-SCENARIOS.md X11.
+    """
     slot_start = NOW + timedelta(hours=18)
     edge = slot_start + timedelta(minutes=7)
     steps = tuple(
