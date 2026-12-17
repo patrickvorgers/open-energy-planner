@@ -352,7 +352,12 @@ or unverifiable inputs, and zero power. The integration checks the accepted
 plan and vehicle observations on the Home Assistant side and withdraws the
 request at expiry or loss of local evidence. Avoid cached or restored values
 while the integration initializes. Use immediate, idempotent actions without
-queued starts.
+queued starts. Restarting a Home Assistant run does not cancel commands already
+sent to the wallbox. Use a control path that can cancel or supersede pending
+starts on withdrawal. If a dispatched start cannot be cancelled, re-read
+permission after it settles and stop again while unauthorized. Confirm the
+physical stop from wallbox feedback and retry the stop while charging continues
+without permission. Keep the wallbox's own safety limits active.
 Relevant capacities and limits have separate native sensors. A five-percentage-point
 vehicle SoC deviation from the published trajectory requests a round at the next
 five-minute clock boundary. Newly usable charging work for a physical connection
