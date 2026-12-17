@@ -1262,8 +1262,16 @@ The app resolves language from the same-origin Home Assistant profile or the
 browser when the profile is unavailable. The app-only override is stored per
 profile in browser storage. An explicit language switch uses the existing draft
 navigation guard. The app translates owned presentation strings at their
-rendering boundary. The integration uses Home Assistant's native translation
-catalogues. Neither path changes wire values or persisted planning data.
+rendering boundary. To add an app language, add its message catalogue and
+register its lowercase locale code, translatable display name and native name in
+[app-languages.js](../src/open_energy_planner/web/public/app-languages.js).
+The picker, locale resolution and message lookup use this registry. Locale
+resolution tries the full locale, then its primary language, then English.
+Templates mark translatable strings with `data-i18n`. JavaScript calls
+`message(english)`, using the English source string as the catalogue key and
+fallback. The integration uses Home Assistant's native JSON catalogues under
+`custom_components/open_energy_planner/translations/`. Translation leaves wire
+values and persisted planning data intact.
 
 ### Active notification center
 

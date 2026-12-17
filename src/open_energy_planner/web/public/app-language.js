@@ -1,7 +1,7 @@
 /** Choose UI language separately from the Home Assistant date and timezone preferences. */
-import {dutch} from "./dutch.js";
+import {appLanguages, defaultLanguage} from "./app-languages.js";
 
-const choices = new Set(["auto", "en", "nl"]);
+const choices = new Set(["auto", ...Object.keys(appLanguages)]);
 const preferencePrefix = "oep.app-language.";
 
 function homeAssistantContext() {
@@ -31,16 +31,23 @@ function languagePreference() {
 }
 
 function resolveLanguage(preference, homeAssistantLanguage, browserLanguage) {
-    if (preference === "nl" || preference === "en") return preference;
-    const language = homeAssistantLanguage || browserLanguage;
-    return /^nl(?:-|$)/i.test(language || "") ? "nl" : "en";
+    if (Object.hasOwn(appLanguages, preference)) return preference;
+    try {
+        const locale = new Intl.Locale(homeAssistantLanguage || browserLanguage || defaultLanguage);
+        const supported = [locale.baseName.toLowerCase(), locale.language]
+            .find(code => Object.hasOwn(appLanguages, code));
+        return supported ?? defaultLanguage;
+    } catch { return defaultLanguage; }
 }
 
 const preference = languagePreference();
 const language = resolveLanguage(preference, hass.locale?.language, globalThis.navigator?.language);
 
+const catalogue = appLanguages[language].messages;
+
+/** Return the localized message or its English source text. */
 export function message(english) {
-    return language === "nl" && Object.hasOwn(dutch, english) ? dutch[english] : english;
+    return Object.hasOwn(catalogue, english) ? catalogue[english] : english;
 }
 
 export function languageOverride() {
@@ -66,7 +73,19 @@ export function localizePage() {
 }
 
 function languageName(code) {
-    return message(code === "nl" ? "Dutch" : "English");
+    return message(appLanguages[code].name);
+}
+
+function addLanguageChoices(fieldset) {
+    const template = fieldset.querySelector("template");
+    for (const [code, {nativeName}] of Object.entries(appLanguages)) {
+        const label = template.content.querySelector("label").cloneNode(true);
+        label.querySelector("input").value = code;
+        const name = label.querySelector("span");
+        name.lang = code;
+        name.textContent = nativeName;
+        template.before(label);
+    }
 }
 
 function prepareLanguageDialog(template) {
@@ -77,6 +96,7 @@ function prepareLanguageDialog(template) {
     trigger.setAttribute("aria-label", message("Language") + ": " + languageName(language));
     dialog.querySelector("h2").textContent = message("Language");
     form.querySelector("legend").textContent = message("App language");
+    addLanguageChoices(form.querySelector("fieldset"));
     form.querySelector(".language-cancel").textContent = message("Cancel");
     form.querySelector('[type="submit"]').textContent = message("Apply");
     const inherited = resolveLanguage("auto", hass.locale?.language, globalThis.navigator?.language);

@@ -8,11 +8,11 @@ import {message} from "./app-language.js";
 const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
 const connect = document.getElementById("connect");
 const accessStatus = document.getElementById("access-status");
+const languageWaitNotice = document.getElementById("access-language-wait");
 const READ_TIMEOUT_MS = 10000;
 let installationToken = "";
 let installationTimezone = null;
 let pendingAccessWrites = 0;
-let languageWaitNotice;
 
 /** Use the installation credential only on Open Energy Planner's same-origin administration routes. */
 async function requestAccess(path, method, body) {
@@ -37,10 +37,7 @@ async function api(path, method = "GET", body) {
     try { return await requestAccess(path, method, body); }
     finally {
         pendingAccessWrites--;
-        if (!pendingAccessWrites) {
-            languageWaitNotice?.remove();
-            languageWaitNotice = undefined;
-        }
+        if (!pendingAccessWrites) languageWaitNotice.hidden = true;
     }
 }
 
@@ -58,8 +55,7 @@ function bindAccessLanguageGuard(field, hasNetworkDraft) {
         if (event.detail.reason !== "language") return;
         if (pendingAccessWrites) {
             event.preventDefault();
-            languageWaitNotice ??= document.createTextNode(message("Wait for the access settings change to finish before switching languages."));
-            accessStatus.append(languageWaitNotice);
+            languageWaitNotice.hidden = false;
             return;
         }
         const notices = accessReloadNotices(field, hasNetworkDraft);

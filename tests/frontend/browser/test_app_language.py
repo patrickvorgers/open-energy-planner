@@ -437,26 +437,75 @@ def test_language_switch_waits_for_mcp_disconnect_result(app_page):
     """Keep feedback for an unsuccessful disconnect visible before allowing a reload."""
     page, url = app_page
     _enable_https_access_fixture(page, url)
-    pending = []
+    pending = {}
+    sharing = url + "/v1/mcp-oauth/solver-sharing"
+
+    def hold(route):
+        pending[route.request.method] = route
+        route.request.frame.evaluate(
+            "(method) => { document.documentElement.dataset['pending' + method.toLowerCase()] = 'yes'; }",
+            route.request.method,
+        )
 
     def consent(route):
         if route.request.method == "DELETE":
-            pending.append(route)
+            hold(route)
         else:
             route.fulfill(json={"has_grants": True, "clients": ["Example AI client"]})
 
+    page.route(sharing, hold, times=1)
     page.route(url + "/v1/mcp-oauth/consent", consent)
     page, content = _open_access_workspace(app_page)
     content.get_by_role("button", name="Disconnect all OAuth clients").click()
+    expect(content.locator("html")).to_have_attribute("data-pendingdelete", "yes")
     _apply_dutch(page)
-    status = content.locator("#access-status")
-    expect(status).to_contain_text("Wait for the access settings change")
-    assert len(pending) == 1
+    status = content.locator("#access-language-wait")
+    expect(status).to_be_visible()
 
-    pending[0].fulfill(status=503)
-    expect(status).to_be_empty()
+    expect(content.locator("html")).to_have_attribute("data-pendingget", "yes")
+    pending["GET"].fulfill(json={"enabled": False})
+    expect(content.locator("#connect")).to_be_hidden()
+    expect(status).to_be_visible()
+    pending["DELETE"].fulfill(status=503)
+    expect(status).to_be_hidden()
     expect(content.locator("#mcp-clients-status")).to_have_text(
         "Could not disconnect OAuth clients. Try again."
     )
     _apply_dutch(page)
     expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()
+
+
+def test_registered_app_language_is_inherited_and_selectable(app_page):
+    """A catalogue registration drives locale matching, language options and English fallback."""
+    page, url = app_page
+
+    def add_french(route):
+        response = route.fetch()
+        registry = """
+        appLanguages.fr = {
+            name: "French", nativeName: "Français", messages: {"Activity": "Activité"}
+        };
+        """
+        route.fulfill(response=response, body=response.text() + registry)
+
+    page.route("**/app-languages.js", add_french)
+    page.route(
+        url + "/language-host",
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body=(
+                "<home-assistant></home-assistant><script>"
+                "document.querySelector('home-assistant').hass={locale:{language:'fr-CA'}};"
+                f'</script><iframe id="ha-app" src="{url}/activity" '
+                'style="position:absolute;inset:0;width:100%;height:100%;border:0"></iframe>'
+            ),
+        ),
+    )
+    page.goto(url + "/language-host")
+    app = page.frame_locator("#ha-app")
+    expect(app.get_by_role("heading", name="Activité", exact=True)).to_be_visible()
+    dialog = _open_language(app, "Language: French")
+    expect(dialog.get_by_role("radio", name="Follow Home Assistant (French)")).to_be_checked()
+    expect(dialog.get_by_role("radio", name="Français", exact=True)).to_have_attribute(
+        "value", "fr"
+    )
