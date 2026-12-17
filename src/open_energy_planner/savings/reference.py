@@ -89,7 +89,7 @@ def _dispatch_battery(unit, converter, old, surplus):
     duration = converter.duration_h
     if not -ENERGY_TOLERANCE_KWH <= old <= battery.capacity_kwh + ENERGY_TOLERANCE_KWH:
         raise ValueError("Reference battery state outside capacity")
-    room = max(0, battery.capacity_kwh - old) / battery.charge_efficiency
+    room = max(0, battery.charging_limit_kwh - old) / battery.charge_efficiency
     charge_limit = battery.charge_limit_w * duration / WATTS_PER_KW
     # Local clipping never reached the AC bus. Storing it sacrifices no load supply.
     inverter = converter.inverter

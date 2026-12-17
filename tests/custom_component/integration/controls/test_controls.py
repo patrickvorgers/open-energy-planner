@@ -953,6 +953,7 @@ def _independent_unit_capabilities(coordinator):
                 "can_follow_grid": True,
                 "wear_cost_per_kwh": 0.025,
                 "minimum_soc": 20,
+                "maximum_soc": 100,
                 "charge_limit_w": 2000,
                 "inverter": {
                     "inverter_id": "hybrid",
@@ -991,9 +992,14 @@ def _assert_battery_configuration(hass, entry, details_id, solar_id):
     permission_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_can_follow_grid"
     )
+    maximum_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_maximum_soc"
+    )
     wear_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_wear_cost_per_kwh"
     )
+    assert hass.states.get(maximum_id).state == "100"
+    assert hass.states.get(maximum_id).attributes["unit_of_measurement"] == "%"
     assert hass.states.get(permission_id).state == "yes"
     assert registry.async_get(permission_id).translation_key == "permission"
     assert registry.async_get(details_id).translation_key == "setup_status"

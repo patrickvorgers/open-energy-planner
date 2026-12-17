@@ -157,6 +157,17 @@ class _BatteryTrajectories:
             <= battery.capacity_kwh + tolerance,
             "Battery reserve",
         )
+        maximum_kwh = battery.charging_limit_kwh
+        if previous > maximum_kwh + tolerance:
+            _require(
+                flow.charge_kwh <= tolerance and flow.end_kwh <= previous + tolerance,
+                "Battery maximum state of charge",
+            )
+        else:
+            _require(
+                flow.end_kwh <= maximum_kwh + tolerance,
+                "Battery maximum state of charge",
+            )
         _require(
             self.close(
                 flow.end_kwh,
@@ -166,7 +177,7 @@ class _BatteryTrajectories:
             ),
             "Stored energy conservation",
         )
-        remaining_charge = (battery.capacity_kwh - previous) / battery.charge_efficiency
+        remaining_charge = max(0, battery.charging_limit_kwh - previous) / battery.charge_efficiency
         self.stored[unit.device_id] = flow.end_kwh
         return remaining_charge
 
@@ -174,7 +185,11 @@ class _BatteryTrajectories:
         """Check rounding before the calibration group commits to its whole-watt request."""
         battery = unit.battery
         power = (flow.discharge_kwh - flow.charge_kwh) * WATTS_PER_KW / duration_hours
-        if calibration_charge and power <= 0 and self.close(flow.end_kwh, battery.capacity_kwh):
+        if (
+            calibration_charge
+            and power <= 0
+            and self.close(flow.end_kwh, battery.charging_limit_kwh)
+        ):
             power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
             _require(
                 -power <= battery.charge_limit_w + self.tolerance,
@@ -236,8 +251,9 @@ class _BatteryTrajectories:
 
 
 def _storage_acceptance_saturated(unit, flow, duration_hours, close):
-    """Clipping needs either a full attached battery or its full charge acceptance."""
-    if close(flow.end_kwh, unit.battery.capacity_kwh):
+    """Clipping needs either a battery at its ceiling or its full charge acceptance."""
+    maximum_kwh = unit.battery.charging_limit_kwh
+    if flow.end_kwh >= maximum_kwh or close(flow.end_kwh, maximum_kwh):
         return True
     return any(
         close(flow.charge_kwh, watts * duration_hours / WATTS_PER_KW)

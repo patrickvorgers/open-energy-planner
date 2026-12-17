@@ -297,7 +297,7 @@ Current calculations freeze an `InstallationProblem` under
 | --- | --- |
 | `intervals` | Contiguous absolute start/duration, buy/sell prices, household/PV energy, per-source PV quantities and optional original `control_group`. Billing splits retain each original control decision. |
 | `inverters` | Stable converter identities, AC ratings, scalar fallback efficiency and topology. Optional `charge_stages` and `discharge_stages` each hold `power_w` at the AC port and the efficiency fraction for that direction. A hybrid curve ends at the shared AC rating. A dedicated inverter curve can end below that rating and caps the AC power in that direction. |
-| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. `calibration_charge` indicates an open charging window and `calibration_hold_until` records an observed hold's expected end as an aware ISO instant. Optional `calibration_hold_hours` freezes the configured hold duration in elapsed hours. `calibration_earliest_at` and `calibration_due_at` freeze the lower and upper completion bounds as aware ISO instants. Legacy plans can omit the bounds and duration. Optional `charge_soc_limits` and `discharge_soc_limits` contain increasing `soc_percent` thresholds and battery-terminal `power_w` limits. Charging thresholds cover [0, 100) and discharge thresholds cover (0, 100]. A charging threshold at 0% or a discharge threshold at 100% covers the first band in that direction without an empty unrestricted band. |
+| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/charge ceiling/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. The optional `maximum_kwh` ceiling defaults to the physical capacity when absent and caps planned charging while allowing a measured state above it to discharge. `calibration_charge` indicates an open charging window and `calibration_hold_until` records an observed hold's expected end as an aware ISO instant. Optional `calibration_hold_hours` freezes the configured hold duration in elapsed hours. `calibration_earliest_at` and `calibration_due_at` freeze the lower and upper completion bounds as aware ISO instants. Legacy plans can omit the bounds and duration. Optional `charge_soc_limits` and `discharge_soc_limits` contain increasing `soc_percent` thresholds and battery-terminal `power_w` limits. Charging thresholds cover [0, 100) and discharge thresholds cover (0, 100]. A charging threshold at 0% or a discharge threshold at 100% covers the first band in that direction without an empty unrestricted band. |
 | `pv_sources` | Source identity, converter connection and on/off curtailment capability. |
 | `grid_import_limit_w`, `grid_export_limit_w` | Aggregate installation connection limits. |
 | `export_bonuses` | Aligned compiled aggregate-grid-export rules with chronological counters and quotas. No inert singular `bonus` member or source-attribution bonus contract. |
@@ -1150,6 +1150,12 @@ state evolution from the permission boundary for starting new heat.
 The `installation` JSON additionally retains Energy-owned battery
 `charge_energy_entity` (the cumulative charging meter) alongside `energy_entity`
 (discharging), `soc_entity`, normalized `power_entity` and usable `capacity_kwh`.
+The optional `maximum_soc` percentage sets the highest charge level that planning
+may use. It defaults to 100 and is omitted from records at that default so older
+immutable hashes remain unchanged. It must be between `minimum_soc` and 100, and
+periodic calibration requires 100. If measured stored energy is above the
+resulting ceiling, planning may discharge but does not charge until it is at or
+below the ceiling.
 Each installed battery's `wear_cost_per_kwh` is a finite nonnegative rate in
 contract currency per internal kWh discharged, defaulting to zero. It is copied
 into the solver battery and immutable plan input snapshot. Wear is internal

@@ -62,6 +62,7 @@ VALIDATION_MESSAGES = (
     "Battery calibration discharge requires a complete planned hold",
     "Battery calibration forbids active discharge",
     "Battery identities",
+    "Battery maximum state of charge",
     "Battery reserve",
     "Battery terminal bounds",
     "Bonus result shape",
@@ -698,13 +699,20 @@ def _project_battery_energy(energy, batteries, changes):
     """Advance the measured projection while preserving reserve and storage room."""
     for key, unit in batteries.items():
         battery = unit.battery
-        floor = min(battery.minimum_kwh, energy[key])
+        before = energy[key]
+        floor = min(battery.minimum_kwh, before)
         energy[key] += changes[key]
         if (
             not floor - DEFAULT_VALIDATION_TOLERANCE
             <= energy[key]
             <= battery.capacity_kwh + DEFAULT_VALIDATION_TOLERANCE
         ):
+            return False
+        maximum_kwh = battery.charging_limit_kwh
+        if before > maximum_kwh + DEFAULT_VALIDATION_TOLERANCE:
+            if energy[key] > before + DEFAULT_VALIDATION_TOLERANCE:
+                return False
+        elif energy[key] > maximum_kwh + DEFAULT_VALIDATION_TOLERANCE:
             return False
     return True
 

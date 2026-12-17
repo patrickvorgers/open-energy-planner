@@ -27,6 +27,7 @@ from .soc_limits import SocPowerLimit, discharge_reserve_kwh, normalize_soc_limi
 from .valuation import TerminalValuation
 
 DEFAULT_MINIMUM_SOC_PERCENT = 10
+DEFAULT_MAXIMUM_SOC_PERCENT = FULL_SOC_PERCENT
 DEFAULT_CELL_EFFICIENCY = 0.95
 DEFAULT_NEW_CHARGE_EFFICIENCY = 0.98
 DEFAULT_NEW_DISCHARGE_EFFICIENCY = 0.97
@@ -66,6 +67,7 @@ def _omit_default_battery_settings(battery):
         "charge_energy_entity": None,
         "can_follow_grid": False,
         "recover_reserve": False,
+        "maximum_soc": DEFAULT_MAXIMUM_SOC_PERCENT,
     }
     for key, default in optional_defaults.items():
         if battery[key] == default:
@@ -109,6 +111,7 @@ class InstalledBattery:
     calibration_hold_hours: float = DEFAULT_CALIBRATION_HOLD_HOURS
     charge_soc_limits: tuple[SocPowerLimit, ...] = ()
     discharge_soc_limits: tuple[SocPowerLimit, ...] = ()
+    maximum_soc: float = DEFAULT_MAXIMUM_SOC_PERCENT
 
     def __post_init__(self):
         """Validate finite terminal ratings and keep investment-related wear disabled by default."""
@@ -151,10 +154,13 @@ class InstalledBattery:
             ("discharge_efficiency", MIN_POSITIVE_BATTERY_SETTING, 1),
             ("wear_cost_per_kwh", 0, MAX_BATTERY_NUMERIC_SETTING),
             ("minimum_soc", 0, FULL_SOC_PERCENT),
+            ("maximum_soc", 0, FULL_SOC_PERCENT),
             ("dc_efficiency", MIN_POSITIVE_BATTERY_SETTING, 1),
         ):
             number(getattr(self, name), lower, upper)
             object.__setattr__(self, name, float(getattr(self, name)))
+        if self.maximum_soc < self.minimum_soc:
+            raise ValueError("Maximum state of charge must not be below minimum state of charge")
 
     def _validate_calibration(self):
         """Check the optional schedule and ensure an enabled battery can charge."""
@@ -169,6 +175,8 @@ class InstalledBattery:
         object.__setattr__(self, "calibration_hold_hours", float(self.calibration_hold_hours))
         if self.calibration_enabled and not self.charge_limit_w:
             raise ValueError("Calibration requires charging capability")
+        if self.calibration_enabled and self.maximum_soc < FULL_SOC_PERCENT:
+            raise ValueError("Calibration requires a maximum state of charge of 100%")
 
     def state(self, soc):
         """Retain measured energy below reserve. The model forbids further discharge and owns recovery timing."""
@@ -183,6 +191,9 @@ class InstalledBattery:
             self.discharge_efficiency,
             self.wear_cost_per_kwh,
             self.recover_reserve,
+            None
+            if self.maximum_soc == FULL_SOC_PERCENT
+            else self.capacity_kwh * self.maximum_soc / FULL_SOC_PERCENT,
         )
 
 
@@ -485,9 +496,8 @@ class InstallationProblem:
         for curve in curves:
             unit = battery_states[curve.device_id]
             reserve = discharge_reserve_kwh(unit)
-            if (
-                curve.reserve_kwh != reserve
-                or curve.usable_kwh > unit.battery.capacity_kwh - reserve
+            if curve.reserve_kwh != reserve or curve.usable_kwh > max(
+                0, unit.battery.charging_limit_kwh - reserve
             ):
                 raise ValueError(error_message)
 

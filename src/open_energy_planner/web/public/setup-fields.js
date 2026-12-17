@@ -50,7 +50,7 @@ function fieldInput(title, key, value, options) {
         input.step = "any";
         input.min = options.min ?? "0";
         input.max = options.max ?? "10000000";
-        if (key === "minimum_soc") percentageInput(input, value);
+        if (key === "minimum_soc" || key === "maximum_soc") percentageInput(input, value);
     }
     if (options.required) input.required = true;
     return input;

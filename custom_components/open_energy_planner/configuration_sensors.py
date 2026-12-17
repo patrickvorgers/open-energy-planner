@@ -15,6 +15,7 @@ PROPERTIES = {
     "charge_limit_w": ("Maximum charge power", "W"),
     "discharge_limit_w": ("Maximum discharge power", "W"),
     "minimum_soc": ("Minimum state of charge", "%"),
+    "maximum_soc": ("Maximum state of charge", "%"),
     "charge_efficiency": ("Charge efficiency", "%"),
     "discharge_efficiency": ("Discharge efficiency", "%"),
     "dc_efficiency": ("DC efficiency", "%"),

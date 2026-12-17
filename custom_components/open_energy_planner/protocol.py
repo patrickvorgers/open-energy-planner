@@ -79,6 +79,7 @@ _DEVICE_CONFIGURATION_FIELDS = {
     "charge_limit_w",
     "discharge_limit_w",
     "minimum_soc",
+    "maximum_soc",
     "charge_efficiency",
     "discharge_efficiency",
     "wear_cost_per_kwh",

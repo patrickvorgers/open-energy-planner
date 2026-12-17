@@ -157,6 +157,25 @@ class BusPV:
                 add_constraint(variables["on"][interval_index] == 1)
 
 
+def _add_storage_ceiling_constraints(
+    context, variables, battery, interval_index, previous, endpoint, duration_hours
+):
+    """Enforce the configured charge ceiling while allowing a measured state above it to discharge."""
+    maximum_kwh = battery.charging_limit_kwh
+    add_constraint = context.native.addConstr
+    if battery.initial_kwh <= maximum_kwh:
+        add_constraint(endpoint <= maximum_kwh)
+        return
+    excess = battery.initial_kwh - maximum_kwh
+    overflow = context.native.addBinary()
+    add_constraint(previous <= maximum_kwh + excess * overflow)
+    add_constraint(endpoint <= maximum_kwh + excess * overflow)
+    add_constraint(
+        variables["charge"][interval_index]
+        <= battery.charge_limit_w * duration_hours / WATTS_PER_KW * (1 - overflow)
+    )
+
+
 def _power_limit_at_soc(native, energy, bands):
     """Select the endpoint band, allowing either adjacent cap at a shared boundary."""
     if len(bands) == 1:
@@ -273,7 +292,15 @@ class BusBattery:
                 - battery.minimum_kwh
                 + battery.minimum_kwh * variables["direction"][interval_index]
             )
-        add_constraint(variables["energy"][interval_index] <= battery.capacity_kwh)
+        _add_storage_ceiling_constraints(
+            context,
+            variables,
+            battery,
+            interval_index,
+            previous,
+            variables["energy"][interval_index],
+            context.intervals[interval_index].duration_h,
+        )
 
     def _add_storage_soc_constraints(self, context, variables, interval_index, duration_hours):
         """Apply the configured directional SoC band limits and return both limits."""
@@ -306,7 +333,7 @@ class BusBattery:
         interval_index = step.interval_index
         add_constraint(
             variables["energy"][interval_index]
-            >= battery.capacity_kwh * variables["full"][interval_index]
+            >= battery.charging_limit_kwh * variables["full"][interval_index]
         )
         add_constraint(
             variables["charge"][interval_index]
