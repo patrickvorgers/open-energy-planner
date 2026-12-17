@@ -2,6 +2,21 @@
 
 Configure sources and limits before interpreting a plan or connecting physical actions. This guide shows the order and the owner of each setting. Use the linked pages for the actual steps and field meanings.
 
+## Choose the app language
+
+The app follows the language in your Home Assistant profile. Choose **NL** or
+**EN** beside the version at the bottom of the sidebar. On a phone, open
+**Menu** first. The language dialog offers **Nederlands**, **English** and
+**Follow Home Assistant**. The app remembers your choice in the current browser for your Home
+Assistant profile. The standalone app follows the browser language by default.
+Other languages fall back to English.
+
+The Home Assistant integration uses Home Assistant's own translations. Changing
+the app language leaves that preference in Home Assistant intact. App navigation
+and translated controls can be used in Dutch. Messages that do not yet have a
+Dutch translation appear in English. Device names, entity IDs and stored plan
+data retain their original values.
+
 ## Work through the setup in order
 
 | Step | What you establish | Continue with |

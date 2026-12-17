@@ -1761,8 +1761,7 @@ def test_stale_initial_plan_success_cannot_hide_newer_selection_failure(app_page
 def test_percentage_display_preserves_precise_edits_and_saved_state(app_page, browser, locale):
     """Desktop/mobile show one locale decimal, retain unknowns and preserve exact percentage drafts across focus and blur."""
     original_page, url = app_page
-    context = browser.new_context(locale=locale, viewport=original_page.viewport_size)
-    try:
+    with browser.new_context(locale=locale, viewport=original_page.viewport_size) as context:
         page = context.new_page()
         page.goto(url + "/contract")
         formatted = page.evaluate("""async () => {
@@ -1784,14 +1783,15 @@ def test_percentage_display_preserves_precise_edits_and_saved_state(app_page, br
             return [0, 50, 12.3456, 12.35, null, NaN, Infinity].map(value => display.percentage(value));
         }""")
         decimal = "," if locale == "nl-NL" else "."
+        unavailable = "Niet beschikbaar" if locale == "nl-NL" else "Unavailable"
         assert formatted == [
             f"0{decimal}0%",
             f"50{decimal}0%",
             f"12{decimal}3%",
             f"12{decimal}4%",
-            "Unavailable",
-            "Unavailable",
-            "Unavailable",
+            unavailable,
+            unavailable,
+            unavailable,
         ]
         field = page.locator("#percentage-input")
         expect(field).to_have_value("12.3")
@@ -1801,39 +1801,21 @@ def test_percentage_display_preserves_precise_edits_and_saved_state(app_page, br
         expect(field).to_have_value("12.3")
         assert page.evaluate("window.percentageTest.state.dirty") is False
         assert (
-            page.evaluate(
-                "window.percentageTest.display.inputNumber(document.getElementById('percentage-input'))"
-            )
-            == 12.3456
+            field.evaluate("input => window.percentageTest.display.inputNumber(input)") == 12.3456
         )
         field.fill("8.7654")
         field.press("Tab")
         expect(field).to_have_value("8.8")
         assert page.evaluate("window.percentageTest.state.dirty") is True
-        assert (
-            page.evaluate(
-                "window.percentageTest.display.inputNumber(document.getElementById('percentage-input'))"
-            )
-            == 8.7654
-        )
+        assert field.evaluate("input => window.percentageTest.display.inputNumber(input)") == 8.7654
         field.fill("12.35")
         field.press("Tab")
         expect(field).to_have_value("12.4")
-        assert (
-            page.evaluate(
-                "window.percentageTest.display.inputNumber(document.getElementById('percentage-input'))"
-            )
-            == 12.35
-        )
+        assert field.evaluate("input => window.percentageTest.display.inputNumber(input)") == 12.35
         field.fill("")
         field.press("Tab")
         expect(field).to_have_value("")
-        assert (
-            page.evaluate(
-                "window.percentageTest.display.inputNumber(document.getElementById('percentage-input'))"
-            )
-            is None
-        )
+        assert field.evaluate("input => window.percentageTest.display.inputNumber(input)") is None
         field.fill("-0.04")
         field.press("Tab")
         expect(field).to_have_value("-0.04")
@@ -1842,14 +1824,7 @@ def test_percentage_display_preserves_precise_edits_and_saved_state(app_page, br
         field.press("Tab")
         expect(field).to_have_value("100.04")
         assert field.evaluate("input => input.validity.rangeOverflow") is True
-        assert (
-            page.evaluate(
-                "window.percentageTest.display.inputNumber(document.getElementById('percentage-input'))"
-            )
-            is None
-        )
-    finally:
-        context.close()
+        assert field.evaluate("input => window.percentageTest.display.inputNumber(input)") is None
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

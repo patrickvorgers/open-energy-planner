@@ -1,4 +1,5 @@
 /** Share active notices with navigation and show their full explanation on the recovery page. */
+import {message as translate} from "./app-language.js";
 import {when} from "./display.js";
 import {connectEvents, observeEvents} from "./events.js";
 
@@ -44,7 +45,7 @@ function bindWorkspaceCenter() {
             return;
         }
         if (source === content || content?.querySelector(".workspace-main")) return;
-        renderCenter({notifications: []}, "Notification status is unavailable. Check the app connection.");
+        renderCenter({notifications: []}, translate("Notification status is unavailable. Check the app connection."));
     }
 
     frame.addEventListener("load", synchronizeContent);
@@ -68,7 +69,7 @@ function bindContentNotifications(main) {
     banner = document.createElement("section");
     banner.id = "planning-notifications";
     banner.className = "planning-notifications";
-    banner.setAttribute("aria-label", "Notifications");
+    banner.setAttribute("aria-label", translate("Notifications"));
     banner.setAttribute("aria-live", "polite");
     banner.hidden = true;
     main.prepend(banner);
@@ -118,7 +119,7 @@ function createNotificationToggle() {
         path.setAttribute("d", shape);
         icon.append(path);
     }
-    label.textContent = "Notifications";
+    label.textContent = translate("Notifications");
     label.className = "notification-label";
     notificationCount = document.createElement("span");
     notificationCount.className = "notification-count";
@@ -133,14 +134,14 @@ function createNotificationPopup() {
     panel.className = "notification-popup";
     panel.setAttribute("popover", "auto");
     panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-label", "Notifications");
+    panel.setAttribute("aria-label", translate("Notifications"));
     const header = document.createElement("header"), heading = document.createElement("h2"), close = document.createElement("button");
-    heading.textContent = "Notifications";
+    heading.textContent = translate("Notifications");
     close.type = "button";
     close.autofocus = true;
     close.className = "secondary";
-    close.textContent = "Close";
-    close.setAttribute("aria-label", "Close notifications");
+    close.textContent = translate("Close");
+    close.setAttribute("aria-label", translate("Close notifications"));
     close.addEventListener("click", () => panel.hidePopover());
     header.append(heading, close);
     centerWarning = document.createElement("p");

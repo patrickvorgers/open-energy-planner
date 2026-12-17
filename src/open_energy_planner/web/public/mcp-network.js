@@ -1,6 +1,7 @@
 /** Edit network policy through the authenticated installation connection. */
 const NETWORK_PATH = "/v1/mcp-oauth/network";
 
+/** Bind the policy editor, returning its loader and an unsaved-draft check for navigation. */
 export function bindNetwork(api, field, refreshDiscovery) {
     const form = field("network");
     const scope = field("network-scope");
@@ -10,6 +11,10 @@ export function bindNetwork(api, field, refreshDiscovery) {
     const save = field("network-save");
     const status = field("network-status");
     let savedNetworks = [];
+    let savedScope = "";
+    let savedInput = "";
+    /** Compare visible fields with the rendered baseline, including any suggested subnets. */
+    const hasDraft = () => scope.value !== savedScope || (scope.value === "local" && networks.value !== savedInput);
 
     function showScope() {
         row.hidden = scope.value !== "local";
@@ -25,12 +30,15 @@ export function bindNetwork(api, field, refreshDiscovery) {
         }
     }
 
+    /** Replace the editor and its draft baseline with the confirmed policy. */
     function render(policy) {
         clearNetworkError();
         scope.value = policy.local_only ? "local" : "any";
         savedNetworks = policy.networks;
         const suggestedNetworks = savedNetworks.length ? [] : policy.suggested_networks ?? [];
         networks.value = (savedNetworks.length ? savedNetworks : suggestedNetworks).join(", ");
+        savedScope = scope.value;
+        savedInput = networks.value;
         suggestion.hidden = !suggestedNetworks.length;
         showScope();
         save.textContent = "Save network access";
@@ -58,6 +66,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         try {
             const saved = await api(NETWORK_PATH, "PUT", body);
             render(saved);
+            status.toggleAttribute("data-durability-uncertain", Boolean(saved.durability_uncertain));
             status.textContent = saved.durability_uncertain
                 ? "The new network access is active. Storage could not confirm it will survive a restart."
                 : "Network access saved.";
@@ -78,7 +87,8 @@ export function bindNetwork(api, field, refreshDiscovery) {
         }
     };
 
-    return async () => {
+    /** Return the loaded policy or null and expose the replacement editor after a failed read. */
+    const load = async () => {
         form.hidden = false;
         try {
             const policy = await api(NETWORK_PATH);
@@ -87,7 +97,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         } catch {
             scope.value = "";
             savedNetworks = [];
-            networks.value = "";
+            networks.value = savedScope = savedInput = "";
             suggestion.hidden = true;
             showScope();
             save.textContent = "Replace network access";
@@ -97,4 +107,5 @@ export function bindNetwork(api, field, refreshDiscovery) {
             scope.disabled = false;
         }
     };
+    return {load, hasDraft};
 }

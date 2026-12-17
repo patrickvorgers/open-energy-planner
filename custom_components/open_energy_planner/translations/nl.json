@@ -1,0 +1,174 @@
+{
+  "entity": {
+    "sensor": {
+      "ev_status": {
+        "state": {
+          "energy_source_unavailable": "Energiedashboardbron niet beschikbaar",
+          "telemetry_unavailable": "Meetgegevens niet beschikbaar",
+          "disconnected": "Niet aangesloten",
+          "connection_unknown": "Verbindingsstatus onbekend",
+          "vehicle_unknown": "Voertuig onbekend",
+          "measurement_only": "Alleen meten",
+          "ready": "Gereed",
+          "soc_or_limits_unavailable": "Laadniveau of limieten niet beschikbaar",
+          "request_missing": "Geen geplande laadopdracht",
+          "request_finished": "Laadopdracht voor deze sessie voltooid"
+        }
+      },
+      "ev_control": {
+        "state": {
+          "read_only": "Alleen meten",
+          "on_off": "Aan/uit op vast vermogen",
+          "variable": "Variabel vermogen"
+        }
+      },
+      "status": {
+        "state": {
+          "active": "Actief",
+          "paused": "Gepauzeerd",
+          "waiting_for_new_plan": "Wacht op nieuw plan",
+          "not_ready": "Niet gereed",
+          "expired": "Verlopen",
+          "stale": "Verouderd"
+        }
+      },
+      "grid_mode": {
+        "state": {
+          "zero_grid": "Nul op de meter",
+          "inactive": "Inactief"
+        }
+      },
+      "battery_mode": {
+        "state": {
+          "fixed_power": "Vast vermogen",
+          "follow_grid_target": "Volgt netvermogensdoel"
+        }
+      },
+      "solar_enabled": {
+        "state": {
+          "on": "Aan",
+          "off": "Uit"
+        }
+      },
+      "setup_status": {
+        "state": {
+          "configured": "Geconfigureerd",
+          "setup_required": "Instellen vereist"
+        }
+      },
+      "permission": {
+        "state": {
+          "yes": "Ja",
+          "no": "Nee"
+        }
+      },
+      "reserve_status": {
+        "state": {
+          "measurement_unavailable": "Wacht op bruikbare metingen",
+          "reserve_satisfied": "Voldoende reserve",
+          "recovery_required": "Reserveherstel nodig",
+          "below_reserve": "Onder de reserve"
+        }
+      },
+      "consumer_forecast_status": {
+        "name": "Voorspellingsstatus",
+        "state": {
+          "training_history_required": "Wacht op trainingshistorie",
+          "forward_archive_required": "Wacht op oorspronkelijke voorspellingsgegevens",
+          "collecting_forward_accuracy": "Verzamelt gegevens over dagelijkse nauwkeurigheid",
+          "no_consistent_accuracy_benefit": "Basisvoorspelling behouden na dagvergelijking",
+          "accuracy_validated": "Dagelijkse nauwkeurigheid gevalideerd",
+          "comparison_evidence_unreadable": "Gegevens voor dagvergelijking niet beschikbaar",
+          "waiting_for_history": "Wacht op historische gegevens",
+          "active": "Actief",
+          "shadow_waiting_for_decision_evidence": "Wacht op gegevens voor modelkeuze",
+          "history_or_weather_not_ready": "Historische gegevens of weergegevens nog niet beschikbaar",
+          "energy_consumer_removed": "Energieapparaat verwijderd",
+          "existing_exclusions_unsupported": "Bestaande uitzonderingen niet ondersteund",
+          "consumer_overlaps_household_boundary": "Meter overlapt de grens van het huishoudelijke verbruik",
+          "energy_consumer_hierarchy_inconsistent": "Hiërarchie van energiemeters is inconsistent",
+          "household_boundary_missing": "Grens van het huishoudelijke verbruik ontbreekt",
+          "partial_history": "Een deel van de historie is niet beschikbaar"
+        }
+      },
+      "appliance_task_status": {
+        "name": "Taakstatus",
+        "state": {
+          "idle": "Inactief",
+          "pending": "In afwachting",
+          "scheduled": "Gepland",
+          "requested": "Aangevraagd",
+          "start_not_confirmed": "Start niet bevestigd",
+          "execution_observed": "Handmatige activiteit gedetecteerd. Annuleer de openstaande taak.",
+          "running": "Bezig",
+          "completed": "Voltooid",
+          "deadline_not_achievable": "Deadline niet haalbaar",
+          "forecast_not_ready": "Voorspelling nog niet gereed",
+          "cancelled": "Geannuleerd"
+        }
+      },
+      "appliance_start_request": {
+        "name": "Startverzoek",
+        "state": {
+          "idle": "Inactief",
+          "start": "Starten"
+        }
+      },
+      "appliance_planned_start": {
+        "name": "Geplande start"
+      },
+      "appliance_cycle_energy": {
+        "name": "Gemiddelde energie per cyclus"
+      }
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "Geavanceerde handmatige verbinding",
+        "description": "Annuleer dit venster voor de Home Assistant OS-app en start Open Energy Planner via Instellingen > Apps. Herstart Home Assistant Core eenmaal nadat je de bijbehorende OEP-integratie voor het eerst hebt geïnstalleerd of bijgewerkt. Supervisor maakt automatisch verbinding zonder app-URL of API-token. Gebruik de velden hieronder alleen voor een geavanceerde zelfstandige verbinding.",
+        "data": {
+          "url": "App-URL",
+          "token": "Lokaal API-token"
+        }
+      },
+      "pairing": {
+        "description": "Vergelijk verificatiecode {verification} met de code in de app en bevestig daar.",
+        "title": "Wacht op bevestiging in de app"
+      }
+    },
+    "error": {
+      "cannot_connect": "Verbinding mislukt. Controleer het app-adres, het token en of de versies overeenkomen."
+    },
+    "abort": {
+      "already_configured": "Deze app is al geconfigureerd.",
+      "invalid_discovery": "De gegevens of versie van de gevonden app worden niet ondersteund.",
+      "identity_changed": "De identiteit van de app is gewijzigd. Herstel de oorspronkelijke identiteit of koppel de app bewust opnieuw. De opgeslagen certificaatvingerafdruk is behouden.",
+      "pairing_failed": "De koppeling is verlopen of mislukt. Open de app, controleer de identiteit en het lokale netwerk en probeer de detectie opnieuw.",
+      "supervisor_connecting": "Start Open Energy Planner via Instellingen > Apps. De app maakt automatisch verbinding via Home Assistant Supervisor. Er is geen bevestiging, adres of token nodig."
+    },
+    "progress": {
+      "app_consent": "Open de app en keur deze Home Assistant alleen goed als de verificatiecode overeenkomt: {verification}. Je hoeft geen adres of API-token naar deze integratie te kopiëren."
+    }
+  },
+  "config_subentries": {
+    "planning_group": {
+      "entry_type": "Planningsgroep",
+      "initiate_flow": {
+        "user": "Planningsgroep toevoegen"
+      },
+      "step": {},
+      "abort": {
+        "managed_by_app": "Groepen volgen de apparaten die in de app zijn ingesteld. Voeg apparaten toe of verwijder ze via Instellingen > Installatie of Instellingen > Apparaten. Het groepslidmaatschap wordt automatisch bijgewerkt."
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Instellen in de app",
+        "description": "[Open Open Energy Planner]({url}). Stel de installatie in de app in. Virtuele apparaten worden automatisch bijgewerkt. Home Assistant OS gebruikt je bestaande Home Assistant-aanmelding."
+      }
+    }
+  }
+}

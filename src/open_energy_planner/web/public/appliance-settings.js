@@ -1,3 +1,4 @@
+import {message} from "./app-language.js";
 import {pickEnergySource} from "./energy-source-picker.js";
 import {confirmAction} from "./confirmation.js";
 import {bindSettingsActions} from "./settings-actions.js";
@@ -431,6 +432,6 @@ find("remove-appliance").onclick = async () => {
     inputs.enabled.checked = false; inputs.enabled.onchange(); editing = true; syncEditor(); saveState.update(); find("appliance-settings").requestSubmit();
 };
 
-find("discard-settings").textContent = "Cancel";
+find("discard-settings").textContent = message("Cancel");
 
 syncEditor();

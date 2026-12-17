@@ -1,4 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
+import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
 import {settingsSummary} from "./appliance-settings-detail.js";
 import {identity} from "./identity.js";
@@ -29,7 +30,7 @@ const integrationSelections = new Map();
 const integrationTypeSelections = new Map();
 const deviceSelections = new Map();
 const saveState = new SaveBar({form: "settings", bar: "ev-save-bar", save: "save", discard: "refresh", status: "dirty", read: () => draft, canSave: () => editing && !needsVehicleBasics()});
-find("refresh").textContent = "Cancel";
+find("refresh").textContent = message("Cancel");
 find("settings").hidden = true;
 function node(tag, text) { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; }
 /** Restore editor actions after SaveBar processes the same bubbling change event. */

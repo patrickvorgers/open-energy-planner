@@ -96,6 +96,7 @@ function bindConsent(api, field) {
     };
 }
 
+/** Return HTTPS initialization and a draft check for its network editor. */
 export function bindOAuth(api, field) {
     const checkConsent = bindConsent(api, field);
     const loadClients = bindAuthorizedClients(api, field);
@@ -105,14 +106,15 @@ export function bindOAuth(api, field) {
     const copyStatus = field("https-copy-status");
     const refresh = bindDiscovery(field);
     let installationProof;
-    const loadNetwork = bindNetwork(api, field, policy => refresh(installationProof, policy));
+    const {load: loadNetwork, hasDraft: hasNetworkDraft} = bindNetwork(api, field, policy => refresh(installationProof, policy));
 
     bindCopy(field("https-copy"), () => url.value, url, copyStatus, "HTTPS URL");
     bindCopy(field("https-prompt"), () => url.value && (
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
         ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
     ), prompt, copyStatus, "HTTPS setup prompt");
-    return async (proof, timezone) => {
+    /** Load each HTTPS panel independently once an installation proof is available. */
+    const discover = async (proof, timezone) => {
         if (!proof) return;
         installationProof = proof;
         const httpsPanel = field("https");
@@ -122,6 +124,7 @@ export function bindOAuth(api, field) {
             loadNetwork().then(policy => refresh(proof, policy)),
         ]);
     };
+    return {discover, hasNetworkDraft};
 }
 
 /** Present the live administrator policy and replace uncertain control state from the server. */
@@ -146,6 +149,7 @@ function bindSolverSharing(api, field) {
         try {
             const settings = await api(SOLVER_SHARING_PATH, "PUT", {enabled: toggle.checked});
             toggle.checked = settings.enabled;
+            status.toggleAttribute("data-durability-uncertain", Boolean(settings.durability_uncertain));
             status.textContent = settings.durability_uncertain
                 ? "The change is active. Storage could not confirm it will survive a restart."
                 : settings.enabled ? "Solver input sharing is on." : "Solver input sharing is off.";

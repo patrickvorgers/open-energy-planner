@@ -2,16 +2,20 @@
 import {bindSettingsActions} from "./settings-actions.js";
 import {bindCopy} from "./mcp-copy.js";
 import {bindOAuth} from "./mcp-oauth.js";
+import {confirmAction} from "./confirmation.js";
+import {message} from "./app-language.js";
 
 const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
 const connect = document.getElementById("connect");
 const accessStatus = document.getElementById("access-status");
+const languageWaitNotice = document.getElementById("access-language-wait");
 const READ_TIMEOUT_MS = 10000;
 let installationToken = "";
 let installationTimezone = null;
+let pendingAccessWrites = 0;
 
 /** Use the installation credential only on Open Energy Planner's same-origin administration routes. */
-async function api(path, method = "GET", body) {
+async function requestAccess(path, method, body) {
     const headers = installationToken ? {Authorization: "Bearer " + installationToken} : {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(new URL(path.replace(/^\//, ""), base), {
@@ -26,6 +30,47 @@ async function api(path, method = "GET", body) {
     return response.json();
 }
 
+/** Let Access writes settle before the language control can reload the document. */
+async function api(path, method = "GET", body) {
+    if (method === "GET") return requestAccess(path, method, body);
+    pendingAccessWrites++;
+    try { return await requestAccess(path, method, body); }
+    finally {
+        pendingAccessWrites--;
+        if (!pendingAccessWrites) languageWaitNotice.hidden = true;
+    }
+}
+
+/** Describe unsaved input, one-time access details and unconfirmed policy durability before reloading. */
+function accessReloadNotices(field, hasNetworkDraft) {
+    const notices = [];
+    if (hasNetworkDraft()) notices.push(message("Unsaved network settings will be discarded."));
+    if (!field("token-result").hidden) notices.push(message("Copy the new read token before switching languages. It is shown only once."));
+    if (!field("consent-return").hidden) notices.push(message("Return to your MCP client before switching languages to finish this connection request."));
+    if (["network-status", "solver-sharing-status"].some(name => field(name).hasAttribute("data-durability-uncertain"))) {
+        notices.push(message("A security setting is active, but OEP could not confirm that it will survive a restart."));
+    }
+    return notices;
+}
+
+/** Keep pending Access operations visible until the user finishes or chooses to reload. */
+function bindAccessLanguageGuard(field, hasNetworkDraft) {
+    document.addEventListener("oep-before-navigation", async event => {
+        if (event.detail.reason !== "language") return;
+        if (pendingAccessWrites) {
+            event.preventDefault();
+            languageWaitNotice.hidden = false;
+            return;
+        }
+        const notices = accessReloadNotices(field, hasNetworkDraft);
+        if (!notices.length) return;
+        event.preventDefault();
+        if (await confirmAction({title: "Switch language and reload Access?", message: notices.join(" "), confirmLabel: "Switch language"})) {
+            event.detail.navigate();
+        }
+    });
+}
+
 /** Keep all MCP credentials out of instructions intended for an AI assistant. */
 function bindMcpSettings() {
     const field = (name) => document.getElementById("mcp-" + name);
@@ -34,7 +79,8 @@ function bindMcpSettings() {
     let mappedPort = null;
     const url = field("url"), copyStatus = field("copy-status");
     const prompt = field("setup-prompt"), localHost = field("local-host");
-    const discoverOAuth = bindOAuth(api, field);
+    const {discover: discoverOAuth, hasNetworkDraft} = bindOAuth(api, field);
+    bindAccessLanguageGuard(field, hasNetworkDraft);
     const promptText = () => url.value && (
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " +
         url.value + ". Use Streamable HTTP. Show me where to enter the Open Energy Planner read token privately in the client's settings. Do not ask me to paste it into this chat."

@@ -6,12 +6,13 @@ import {money, configuredRate, when, dateLabel, localDate, localInstant, nextDat
 import {BATTERY_FLOW_GROUPS, batteryPlanSeries, batteryRouteValues, energyBalances, householdForecastEnergy, quarterBalanceSeries, balancePeriodEnergy, QUARTER_MILLISECONDS} from "./balance.js";
 import {createPlanningCosts} from "./planning-costs.js";
 import {planningQuarterReadouts} from "./planning-quarter.js";
+import {message} from "./app-language.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {gridModeStrip, GRID_MODE_STRIP_HEIGHT_PX, ZERO_GRID_LABEL} from "./grid-mode-strip.js";
 bindSettingsActions();
 const $ = (id) => document.getElementById(id);
 const savingsPage = createSavingsView($("savings-view"), api);
-const CONNECTED_MESSAGE = "Connected";
+const CONNECTED_MESSAGE = message("Connected");
 const PLAN_REFRESH_MILLISECONDS = 15000;
 const PLAN_READ_TIMEOUT_MILLISECONDS = 5000;
 const PLAN_PUBLICATION_FAILURE_THRESHOLD = 2;
@@ -102,10 +103,10 @@ const SOC_AXIS_MARGIN_PERCENTAGE_POINTS = 5;
 const SOC_TICK_STEP_PERCENTAGE_POINTS = 10;
 const PRICE_SERIES = {
     spot: {name: "Spot market rate", color: "#d9a300"},
-    buy: {name: "Import rate", color: "#d56788"},
-    sell: {name: "Export rate", color: "#399bc1"},
-    bonus: {name: "Export rate incl. bonus", color: "#9255b7"},
-    ere: {name: "Import rate incl. ERE", color: "#2452d6", borderDash: [4, 3]},
+    buy: {name: message("Import rate"), color: "#d56788"},
+    sell: {name: message("Export rate"), color: "#399bc1"},
+    bonus: {name: message("Export rate incl. bonus"), color: "#9255b7"},
+    ere: {name: message("Import rate incl. ERE"), color: "#2452d6", borderDash: [4, 3]},
 };
 const hiddenPriceSeries = new Set();
 let linkedInterval = null;
@@ -381,7 +382,7 @@ function appendCostRow(group, name, amount, format, symbol, {color} = {}) {
     value.className = "chart-tooltip-value";
     unit.className = "chart-tooltip-unit";
     const known = Number.isFinite(amount);
-    value.textContent = known ? format(amount) : "Unavailable";
+    value.textContent = known ? format(amount) : message("Unavailable");
     unit.textContent = known ? symbol : "";
 }
 
@@ -769,7 +770,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
         seriesHost = document.createElement("div");
         disclosure.name = "planning-chart-series";
         disclosure.open = Boolean(seriesOpen);
-        summary.textContent = "Chart series";
+        summary.textContent = message("Chart series");
         panel.className = "planning-series-options";
         seriesHost.className = "chart-legend";
         panel.append(seriesHost);
@@ -809,7 +810,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
         if (selectAll) {
             const eligible = legendEntries.filter(({label}) => !label.hidden);
             selectAll.disabled = !eligible.length;
-            selectAll.textContent = eligible.every(({input}) => input.checked) ? "Deselect all" : "Select all";
+            selectAll.textContent = eligible.every(({input}) => input.checked) ? message("Deselect all") : message("Select all");
         }
         chartKeys.forEach((item, index) => { item.hidden = !instance.isDatasetVisible(index); });
     }
@@ -1344,9 +1345,9 @@ function inspect() {
 /** Keep view labels and same-origin workspace navigation in sync. */
 function renderOverviewNavigation(selected) {
     const title = selected === "savings" ? "Savings" : "Planning";
-    $("page-title").textContent = title;
+    $("page-title").textContent = message(title);
     $("page-icon").src = base + `setup/icons/${selected}.svg`;
-    document.title = `Open Energy Planner: ${title}`;
+    document.title = `Open Energy Planner: ${message(title)}`;
     for (const name of ["planning", "savings"]) {
         $(`${name}-view`).hidden = name !== selected;
         document.querySelector(`[data-view="${name}"]`).setAttribute("aria-current", name === selected ? "page" : "false");
@@ -1640,7 +1641,7 @@ function resetPlanSelection(id) {
     renderedPlanId = null;
     planReadPending = false;
     simulationReadPending = false;
-    $("overview-status").textContent = id ? "Loading selected plan…" : CONNECTED_MESSAGE;
+    $("overview-status").textContent = id ? message("Loading selected plan…") : CONNECTED_MESSAGE;
     $("plan-description").textContent = id ? "Loading selected plan…" : "No plan selected.";
     inspectSteps = [];
     planningQuarters = new Map();
