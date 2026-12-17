@@ -10,6 +10,11 @@ from open_energy_planner.appliances.ev.model import EVWork
 from open_energy_planner.installation.model import BatteryState, InstallationProblem
 from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.planning import PlanningCoordinator, battery_dispatch_available
+from open_energy_planner.runtime.diagnostics.planning_notifications import (
+    PlanningStatus,
+    explain_planning_problem,
+    planning_notifications,
+)
 from open_energy_planner.solar.calculation.model import SolarInverter
 from open_energy_planner.synthetic import capture
 from tests.app.planning.test_planning_pipeline import NOW, ImmediateSolver, service
@@ -105,6 +110,55 @@ def test_publication_distinguishes_configuration_and_device_work(field, reason):
     assert (
         coordinator.publication_rejection({}, NOW, replace(original, **{field: "different"}))
         == reason
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed_revisions", "expected_details"),
+    [
+        ({"appliance_revision": "new"}, "appliance scheduling"),
+        ({"ev_revision": "new"}, "EV charging"),
+        ({"thermal_revision": "new"}, "heating"),
+        (
+            {"appliance_revision": "new", "ev_revision": "new", "thermal_revision": "new"},
+            "appliance scheduling, EV charging and heating",
+        ),
+        ({}, "scheduling your devices"),
+    ],
+)
+def test_publication_task_change_notice_names_only_confirmed_categories(
+    changed_revisions, expected_details
+):
+    """Report changed categories without leaking identities or asserting that a session ended."""
+    original = replace(
+        capture(NOW, 0.5),
+        ev_power_bounds=(("sensor.private_charge_point", 7000),),
+    )
+    current = replace(original, **changed_revisions)
+    if not changed_revisions:
+
+        class AlternateInstallation(InstallationProblem):
+            """Model a change in the accepted installation input type alone."""
+
+        current = replace(current, problem=AlternateInstallation(**vars(current.problem)))
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+    rejection = coordinator.publication_error({}, NOW, current)
+    assert str(rejection) == "planning_work_changed"
+    coordinator.invalidate(str(rejection), block_text=rejection.block_text)
+    state = PlanningStatus(
+        coordinator.status,
+        coordinator.reason,
+        coordinator.blocked_since,
+        coordinator.block_reason,
+        block_text=coordinator.block_text,
+    )
+    [notice] = planning_notifications(state, explain_planning_problem)
+    assert notice.key == "planning:planning_work_changed"
+    assert notice.text.title == "Waiting for an updated energy plan"
+    assert notice.text.message == (
+        f"Inputs for {expected_details} changed before the new energy plan was ready. "
+        "OEP discarded that result and will recalculate automatically."
     )
 
 

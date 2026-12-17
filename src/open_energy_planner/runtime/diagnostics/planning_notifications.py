@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+from enum import StrEnum
 
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
 from open_energy_planner.notifications.model import Lifecycle, NoticeText, Notification
@@ -14,6 +15,32 @@ _EV_STOP_EXPLANATIONS = {
     "ev_service_time_limit": "The EV charging calculation reached its time limit.",
     "ev_service_unproven": "The solver could not verify the EV charging schedule.",
 }
+
+
+class PlanningTask(StrEnum):
+    """Name the task categories whose snapshots can invalidate publication."""
+
+    APPLIANCE = "appliance scheduling"
+    EV = "EV charging"
+    HEATING = "heating"
+
+
+_TASK_CHANGE_RETRY = "OEP discarded that result and will recalculate automatically."
+
+
+def changed_planning_tasks_notice(tasks: tuple[PlanningTask, ...]) -> NoticeText:
+    """Explain which scheduling inputs changed without inferring an exact device or event."""
+    generic = _PLANNING_NOTICES["planning_work_changed"]
+    if not tasks:
+        return generic
+    affected = tasks[0] if len(tasks) == 1 else f"{', '.join(tasks[:-1])} and {tasks[-1]}"
+    return replace(
+        generic,
+        message=(
+            f"Inputs for {affected} changed before the new energy plan was ready. "
+            + _TASK_CHANGE_RETRY
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -69,6 +96,8 @@ def planning_notice(state: PlanningStatus, text: NoticeText) -> Notification:
 def _planning_notice_content(state, text, recovering):
     """Describe automatic retries independently of ongoing input blockers."""
     if isinstance(text, PlanningIntervalElapsed):
+        return text
+    if not recovering and state.cause == "planning_work_changed":
         return text
     return (
         NoticeText(
@@ -127,9 +156,11 @@ def planning_notifications(state: PlanningStatus, explain):
 
 
 def _notice_explanation(state, explain):
-    """Prefer the captured expiry deadline to a later generic refresh explanation."""
+    """Prefer captured publication evidence to a later generic refresh explanation."""
     captured = state.block_text
-    if captured is not None and captured.expired_at is not None:
+    if captured is not None and (
+        captured.expired_at is not None or state.cause == "planning_work_changed"
+    ):
         return captured
     return explain(state.cause) or captured or explain_planning_problem(state.cause)
 
@@ -163,9 +194,9 @@ _PLANNING_NOTICES = {
         "info",
     ),
     "planning_work_changed": NoticeText(
-        "Waiting for a plan with current device work",
-        "The appliance, charging or heating work no longer matches the calculation. "
-        "Planning retries automatically with the current inputs.",
+        "Waiting for an updated energy plan",
+        "Inputs for scheduling your devices changed before the new energy plan was ready. "
+        + _TASK_CHANGE_RETRY,
         "View planning",
         "/overview",
         "info",

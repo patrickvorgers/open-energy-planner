@@ -180,8 +180,8 @@ def test_expired_input_notice_shows_the_source_and_deadline(
         ),
         (
             "planning_work_changed",
-            "Waiting for a plan with current device work",
-            "appliance, charging or heating work no longer matches",
+            "Waiting for an updated energy plan",
+            "Inputs for scheduling your devices changed",
         ),
         (
             "battery_dispatch_unavailable",
@@ -253,6 +253,40 @@ def test_publication_notice_explains_retry_and_only_clears_after_publication(
     page.clock.fast_forward(16000)
     expect(popup).not_to_contain_text("Calculating a new energy plan")
     expect(popup).not_to_contain_text(title)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_task_change_popup_names_the_affected_category(app_page):
+    """Show changed EV scheduling inputs and the automatic retry in the real popup."""
+    from open_energy_planner.runtime.diagnostics.planning_notifications import (
+        PlanningTask,
+        changed_planning_tasks_notice,
+    )
+
+    page, url = app_page
+    state = PlanningStatus(
+        "not_ready",
+        "planning_work_changed",
+        datetime(2026, 11, 19, 9, tzinfo=UTC),
+        block_text=changed_planning_tasks_notice((PlanningTask.EV,)),
+    )
+    [notice] = planning_notifications(state, lambda _reason: None)
+    result = {
+        "notifications": [notice.document("planning", stale=False, fallback=True)],
+        "unavailable_sources": [],
+    }
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
+    page.goto(url + "/quality")
+    page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
+    popup = page.get_by_role("dialog", name="Notifications", exact=True)
+    expect(popup.get_by_role("link", name="Waiting for an updated energy plan")).to_be_visible()
+    expect(popup).to_contain_text(
+        "Inputs for EV charging changed before the new energy plan was ready."
+    )
+    expect(popup).to_contain_text("OEP discarded that result and will recalculate automatically.")
+    expect(popup).not_to_contain_text("while this condition remains")
+    width = page.viewport_size["width"]
+    popup.screenshot(path=f"results/ci/planning-task-change-{width}.png")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

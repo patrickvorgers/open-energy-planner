@@ -53,6 +53,13 @@ checks stay in `tests/documentation/`. Existing coordinator regression changes
 stay with `tests/app/planning/`. Forecast HTTP helpers come from
 `tests/app/forecast/support/`, and history setup comes from `tests/app/history/`.
 
+When scheduling revisions change between capture and publication, the planner
+discards the candidate and retries with current inputs. The notification names
+any confirmed categories among appliance scheduling, EV charging and heating.
+It uses general device-scheduling wording when the comparison only detects a
+change in model shape. The category describes input evidence. It does not infer a
+particular device, ended session or different retry schedule.
+
 The initial composition change and CI ownership declaration require `full` under
 the immutable PR base policy. After that reviewed boundary is merged, changes in
 `notifications/` select `unit-app`, `unit-frontend` and `browser`, plus normal `ci`

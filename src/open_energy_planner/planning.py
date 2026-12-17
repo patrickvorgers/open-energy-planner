@@ -41,6 +41,8 @@ from .optimization.performance import CalculationTiming
 from .runtime.diagnostics.input_expiry import PlanningIntervalElapsed, expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import (
+    PlanningTask,
+    changed_planning_tasks_notice,
     explain_planning_problem,
     planning_diagnostic,
 )
@@ -783,16 +785,17 @@ def _ev_dispatch_rejection(document, original_problem, original_ev, current):
     return None
 
 
-def _planning_work_changed(original, current, original_ev):
-    """Compare frozen dispatch work, including passive EV reserves when present."""
-    return (
-        original.appliance_revision != current.appliance_revision
-        or (
-            (original_ev or original.ev_power_bounds)
-            and original.ev_revision != current.ev_revision
+def _changed_planning_tasks(original, current):
+    """Identify changed scheduling revisions, including EV power reserved without commands."""
+    has_ev_inputs = getattr(original.problem, "ev_work", ()) or original.ev_power_bounds
+    return tuple(
+        task
+        for changed, task in (
+            (original.appliance_revision != current.appliance_revision, PlanningTask.APPLIANCE),
+            (has_ev_inputs and original.ev_revision != current.ev_revision, PlanningTask.EV),
+            (original.thermal_revision != current.thermal_revision, PlanningTask.HEATING),
         )
-        or original.thermal_revision != current.thermal_revision
-        or type(original.problem) is not type(current.problem)
+        if changed
     )
 
 
@@ -1014,7 +1017,9 @@ class PlanningCoordinator:
         ):
             return "configuration_changed"
         original_ev = getattr(original.problem, "ev_work", ())
-        if _planning_work_changed(original, current, original_ev):
+        if _changed_planning_tasks(original, current) or type(original.problem) is not type(
+            current.problem
+        ):
             return "planning_work_changed"
         reason = _publication_window_rejection(document, now, original, current)
         if reason is not None:
@@ -1030,6 +1035,8 @@ class PlanningCoordinator:
         if reason == "publication_inputs_expired":
             expired = self.active if not self.active.current_at(now) else current
             text = expired_input_notice(expired, now)
+        elif reason == "planning_work_changed":
+            text = changed_planning_tasks_notice(_changed_planning_tasks(self.active, current))
         return PublicationSuperseded(reason, block_text=text)
 
     async def _run(self):
