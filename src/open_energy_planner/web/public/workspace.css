@@ -519,27 +519,16 @@
 
 .connection-check > header h2 { margin: 0; }
 
-.workspace .app-utility-bar .language-trigger {
-    display:inline-flex; align-items:center; justify-content:center; gap:5px;
-    min-width:48px; min-height:44px; margin:0; padding:4px 8px; background:transparent; color:var(--oep-navy);
+.sidebar-version { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.workspace .sidebar-version .language-trigger {
+    display:inline-flex; align-items:center; justify-content:center; gap:5px; flex:none;
+    min-width:48px; min-height:44px; margin:0; padding:4px 8px; border:0;
+    background:transparent; color:var(--oep-navy);
 }
-.workspace .app-utility-bar .language-trigger:hover { background:#e5f1f8; }
-.language-trigger svg { width:17px; height:17px; }
-@media(min-width:641px) {
-    .app-utility-bar {
-        display:flex; flex:none; justify-content:flex-end; align-items:center;
-        min-height:50px; margin-inline-start:224px; padding:3px clamp(20px,3vw,48px);
-        border-bottom:1px solid var(--oep-line);
-    }
-    .app-utility-bar > strong, .app-utility-bar > [aria-controls="settings-navigation"] { display:none; }
-}
-@media(min-width:641px) and (max-width:1000px) { .app-utility-bar { margin-inline-start:190px; } }
-@media(max-width:640px) {
-    .app-utility-bar { justify-content:initial; gap:6px; }
-    .app-utility-bar > strong { min-width:0; margin-inline-end:auto; font-size:.875rem; }
-    .app-utility-bar > [aria-controls="settings-navigation"] { margin:0; }
-    .settings-mobilebar.app-utility-bar > .notification-center { margin-inline:0; }
-}
+.workspace .sidebar-version .language-trigger:hover,
+.workspace .sidebar-version .language-trigger:focus-visible { background:var(--oep-paper); }
+.workspace .sidebar-version .language-trigger:focus-visible { outline:2px solid var(--oep-blue); outline-offset:2px; }
+.language-trigger svg { width:16px; height:16px; }
 .workspace .language-dialog {
     box-sizing:border-box; width:min(410px,calc(100% - 28px)); max-height:calc(100% - 24px);
     padding:clamp(16px,4vw,24px); border:1px solid var(--oep-line); border-radius:14px;

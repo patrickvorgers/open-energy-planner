@@ -88,17 +88,17 @@ function storeLanguage(requested) {
 }
 
 /** Show one app-level language control and consult the active document before reloading. */
-export function bindLanguageControl(toolbar, guardNavigation, closeMenu) {
+export function bindLanguageControl(guardNavigation, closeMenu) {
+    const versionRow = document.querySelector(".sidebar-version");
     const template = document.getElementById("app-language-template");
-    if (!template || document.body.classList.contains("embedded-workspace")) return;
+    if (!template || !versionRow || document.body.classList.contains("embedded-workspace")) return;
     const {trigger, dialog, form} = prepareLanguageDialog(template);
     const error = form.querySelector(".language-error");
-    toolbar.classList.add("app-utility-bar");
-    toolbar.insertBefore(trigger, toolbar.lastElementChild);
+    versionRow.append(trigger);
     document.body.append(dialog);
 
     trigger.addEventListener("click", () => {
-        closeMenu();
+        closeMenu(true);
         form.elements.language.value = languagePreference();
         error.hidden = true;
         dialog.showModal();

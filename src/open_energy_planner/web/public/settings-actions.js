@@ -202,7 +202,7 @@ export function bindSettingsActions() {
     }
     refreshVersion();
     const controls = createMobileMenu();
-    bindLanguageControl(controls.mobileBar, guardNavigation, closeSettingsNavigation);
+    bindLanguageControl(guardNavigation, closeSettingsNavigation);
     import("./notifications.js").then(module => {
         notifications = module;
         module.bindNotifications(pendingToken);

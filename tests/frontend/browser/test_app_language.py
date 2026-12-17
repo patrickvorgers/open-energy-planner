@@ -9,9 +9,19 @@ from tests.frontend.browser.helpers import discover
 from tests.frontend.browser.test_unsaved_navigation import add_vehicle_draft
 
 
+def _show_language(container, name):
+    """Reveal the footer through the existing mobile navigation when needed."""
+    menu = container.get_by_role("button", name="Menu", exact=True)
+    if menu.is_visible() and menu.get_attribute("aria-expanded") == "false":
+        menu.click()
+    trigger = container.get_by_role("button", name=name, exact=True)
+    trigger.scroll_into_view_if_needed()
+    return trigger
+
+
 def _open_language(container, name):
-    """Use the code button in the shell or the standalone app."""
-    container.get_by_role("button", name=name, exact=True).click()
+    """Use the code button next to the software version."""
+    _show_language(container, name).click()
     dialog = container.locator(".language-dialog")
     expect(dialog).to_be_visible()
     return dialog
@@ -41,24 +51,45 @@ def test_language_follows_ha_and_can_be_overridden(app_page):
     expect(content.locator("html")).to_have_attribute("lang", "nl")
     expect(content.get_by_role("heading", name="Besparing", exact=True)).to_be_visible()
     expect(content.locator(".language-trigger")).to_have_count(0)
-    trigger = app.get_by_role("button", name="Taal: Nederlands", exact=True)
-    expect(trigger).to_have_text("NL")
     width = page.viewport_size["width"]
+    app_frame = app.locator("#workspace-content")
+    original_box = app_frame.bounding_box()
+    button_name = "Taal: Nederlands"
+    if width < 641:
+        expect(app.locator(".language-trigger")).to_be_hidden()
+    trigger = _show_language(app, button_name)
+    expect(trigger).to_have_text("NL")
+    version_row = app.locator(".sidebar-version")
+    expect(version_row.get_by_role("button", name=button_name, exact=True)).to_have_count(1)
+    expect(version_row).to_contain_text("Versie")
     button_box = trigger.bounding_box()
+    version_box = version_row.locator("div").bounding_box()
     assert 44 <= button_box["height"] <= 50
     assert 44 <= button_box["width"] <= 72
-    if width < 641:
-        menu_box = app.get_by_role("button", name="Menu", exact=True).bounding_box()
-        assert 0 < menu_box["x"] - (button_box["x"] + button_box["width"]) <= 12
-    else:
-        assert 0 < width - (button_box["x"] + button_box["width"]) <= 60
+    assert version_box["x"] + version_box["width"] < button_box["x"]
+    assert (
+        abs(
+            version_box["y"]
+            + version_box["height"] / 2
+            - button_box["y"]
+            - button_box["height"] / 2
+        )
+        <= 2
+    )
+    assert app_frame.bounding_box() == original_box
+    expect(trigger).to_have_css("background-color", "rgba(0, 0, 0, 0)")
     expect(
         content.get_by_role("heading", name="Geschatte batterijbesparing", exact=True)
     ).to_be_visible()
     expect(content.get_by_role("heading", name="Dagelijkse besparing", exact=True)).to_be_visible()
     screenshots = Path("results/ci")
     screenshots.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=screenshots / f"app-language-closed-{width}.png")
+    page.screenshot(path=screenshots / f"app-language-footer-{width}.png")
+
+    if width >= 641:
+        trigger.hover()
+        expect(trigger).to_have_css("background-color", "rgb(245, 251, 255)")
+        page.screenshot(path=screenshots / f"app-language-footer-hover-{width}.png")
 
     dialog = _open_language(app, "Taal: Nederlands")
     expect(dialog.get_by_role("radio", name="Home Assistant volgen (Nederlands)")).to_be_checked()
@@ -68,7 +99,7 @@ def test_language_follows_ha_and_can_be_overridden(app_page):
     expect(content.get_by_role("heading", name="Savings", exact=True)).to_be_visible()
     page.reload()
     expect(content.locator("html")).to_have_attribute("lang", "en")
-    expect(app.get_by_role("button", name="Language: English", exact=True)).to_have_text("EN")
+    expect(_show_language(app, "Language: English")).to_have_text("EN")
     dialog = _open_language(app, "Language: English")
     expect(dialog.get_by_role("radio", name="English", exact=True)).to_be_checked()
     dialog.get_by_role("radio", name="Follow Home Assistant (Dutch)", exact=True).check()
@@ -85,7 +116,8 @@ def test_standalone_language_preference_is_browser_local(app_page):
     dialog.get_by_role("radio", name="Nederlands", exact=True).check()
     page.keyboard.press("Escape")
     expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Language: English", exact=True)).to_be_focused()
+    focus_target = "Menu" if page.viewport_size["width"] < 641 else "Language: English"
+    expect(page.get_by_role("button", name=focus_target, exact=True)).to_be_focused()
     dialog = _open_language(page, "Language: English")
     dialog.get_by_role("radio", name="Nederlands", exact=True).check()
     dialog.get_by_role("button", name="Apply", exact=True).click()

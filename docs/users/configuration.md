@@ -4,10 +4,10 @@ Configure sources and limits before interpreting a plan or connecting physical a
 
 ## Choose the app language
 
-The app follows the language in your Home Assistant profile. Choose the **NL**
-or **EN** button at the top right of the app to change it. On a phone, the
-language button sits next to **Menu**. The language dialog offers
-**Nederlands**, **English** and **Follow Home Assistant**. The app remembers your choice in the current browser for your Home
+The app follows the language in your Home Assistant profile. Choose **NL** or
+**EN** beside the version at the bottom of the sidebar. On a phone, open
+**Menu** first. The language dialog offers **Nederlands**, **English** and
+**Follow Home Assistant**. The app remembers your choice in the current browser for your Home
 Assistant profile. The standalone app follows the browser language by default.
 Other languages fall back to English.
 
