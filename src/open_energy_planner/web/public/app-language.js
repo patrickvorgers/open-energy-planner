@@ -108,10 +108,10 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
         event.preventDefault();
         const requested = form.elements.language.value;
         dialog.close();
-        if (!choices.has(requested) || requested === languagePreference()) return;
+        if (!choices.has(requested) || (requested === preference && requested === languagePreference())) return;
         const apply = () => {
             try {
-                storeLanguage(requested);
+                if (requested !== languagePreference()) storeLanguage(requested);
             } catch {
                 error.textContent = message("The language preference could not be saved in this browser.");
                 error.hidden = false;

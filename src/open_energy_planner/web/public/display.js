@@ -49,7 +49,7 @@ function homeAssistantLocale() {
 function dateLanguage(locale, format) {
     const textual = format.weekday !== undefined || ["short", "long", "narrow"].includes(format.month) || ["medium", "long", "full"].includes(format.dateStyle);
     if (locale.date_format === "system" && !textual) return undefined;
-    const language = languageOverride() ?? locale.language;
+    const language = (textual ? languageOverride() : undefined) ?? locale.language;
     if (typeof language !== "string") return undefined;
     try { return Intl.getCanonicalLocales(language)[0]; }
     catch { return undefined; }

@@ -56,6 +56,8 @@ export const dutch = {
     "Save": "Opslaan",
     "Cancel": "Annuleren",
     "Discard changes": "Wijzigingen verwerpen",
+    "Discard charging request changes?": "Wijzigingen aan het laadverzoek verwerpen?",
+    "The charging request changes have not been saved. Leave this page and discard them?": "De wijzigingen aan het laadverzoek zijn nog niet opgeslagen. Wil je deze pagina verlaten en de wijzigingen verwerpen?",
     "Save changes": "Wijzigingen opslaan",
     "Refresh": "Vernieuwen",
     "Close": "Sluiten",

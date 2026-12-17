@@ -166,6 +166,7 @@ def test_language_storage_refusal_preserves_charging_request_draft(app_page):
     """A failed preference write keeps the pending request across an evidence refresh."""
     page, url = app_page
     configure_ev(page, url)
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
     page.goto(url + "/workspace?page=%2Fev")
     content = page.frame_locator("#workspace-content")
     card = content.locator("#vehicle-controls > article").first
@@ -179,16 +180,20 @@ def test_language_storage_refusal_preserves_charging_request_draft(app_page):
             return save.call(this, key, value);
         };
     }""")
-    dialog = _open_language(page, "Language: English")
-    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
-    dialog.get_by_role("button", name="Apply", exact=True).click()
-    content.get_by_role("alertdialog", name="Discard charging request changes?").get_by_role(
-        "button", name="Discard changes", exact=True
-    ).click()
-    expect(dialog.get_by_role("alert")).to_have_text(
-        "The language preference could not be saved in this browser."
+    dialog = _open_language(page, "Taal: Nederlands")
+    dialog.get_by_role("radio", name="English", exact=True).check()
+    dialog.get_by_role("button", name="Toepassen", exact=True).click()
+    confirmation = content.get_by_role(
+        "alertdialog", name="Wijzigingen aan het laadverzoek verwerpen?"
     )
-    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(confirmation).to_contain_text(
+        "De wijzigingen aan het laadverzoek zijn nog niet opgeslagen."
+    )
+    confirmation.get_by_role("button", name="Wijzigingen verwerpen", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text(
+        "De taalvoorkeur kon niet worden opgeslagen in deze browser."
+    )
+    dialog.get_by_role("button", name="Annuleren", exact=True).click()
     content.locator("#refresh-evidence").click()
     expect(content.locator("#refresh-evidence")).to_be_enabled()
     expect(target).to_have_value("65")
@@ -207,3 +212,20 @@ def test_editor_cancel_labels_stay_translated_after_initialization(app_page):
         page.goto(url + route)
         expect(page.locator("html")).to_have_attribute("lang", "nl")
         expect(page.locator(button)).to_have_text("Annuleren")
+
+
+def test_apply_switches_a_tab_that_loaded_before_another_tab_saved_language(app_page):
+    """Applying the saved Dutch choice updates a tab that still displays English."""
+    page, url = app_page
+    page.goto(url + "/activity")
+    other_tab = page.context.new_page()
+    other_tab.goto(url + "/activity")
+    dialog = _open_language(other_tab, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(other_tab.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+
+    dialog = _open_language(page, "Language: English")
+    expect(dialog.get_by_role("radio", name="Nederlands", exact=True)).to_be_checked()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(page.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
