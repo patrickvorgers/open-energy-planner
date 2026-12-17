@@ -140,6 +140,9 @@ def price_page(browser, request):
         elif filename in (
             "price-sources.js",
             "display.js",
+            "app-language.js",
+            "app-languages.js",
+            "dutch.js",
             "style.css",
             "workspace.css",
             "settings-layout.css",

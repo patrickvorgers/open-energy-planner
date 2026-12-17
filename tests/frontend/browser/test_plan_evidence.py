@@ -1784,14 +1784,15 @@ def test_percentage_display_preserves_precise_edits_and_saved_state(app_page, br
             return [0, 50, 12.3456, 12.35, null, NaN, Infinity].map(value => display.percentage(value));
         }""")
         decimal = "," if locale == "nl-NL" else "."
+        unavailable = "Niet beschikbaar" if locale == "nl-NL" else "Unavailable"
         assert formatted == [
             f"0{decimal}0%",
             f"50{decimal}0%",
             f"12{decimal}3%",
             f"12{decimal}4%",
-            "Unavailable",
-            "Unavailable",
-            "Unavailable",
+            unavailable,
+            unavailable,
+            unavailable,
         ]
         field = page.locator("#percentage-input")
         expect(field).to_have_value("12.3")
