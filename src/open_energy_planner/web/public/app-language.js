@@ -20,12 +20,14 @@ function homeAssistantContext() {
 const hass = homeAssistantContext();
 const preferenceKey = preferencePrefix + (hass.user?.id || "standalone");
 
+function storedLanguage() {
+    try { return localStorage.getItem(preferenceKey); }
+    catch { return undefined; }
+}
+
 function languagePreference() {
-    try {
-        const saved = localStorage.getItem(preferenceKey);
-        if (choices.has(saved)) return saved;
-    } catch { /* Storage can be unavailable in an embedded browser. */ }
-    return "auto";
+    const saved = storedLanguage();
+    return choices.has(saved) ? saved : "auto";
 }
 
 function resolveLanguage(preference, homeAssistantLanguage, browserLanguage) {
@@ -108,10 +110,12 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
         event.preventDefault();
         const requested = form.elements.language.value;
         dialog.close();
-        if (!choices.has(requested) || (requested === preference && requested === languagePreference())) return;
+        if (!choices.has(requested)) return;
+        const expectedStorage = requested === "auto" ? null : requested;
+        if (requested === preference && storedLanguage() === expectedStorage) return;
         const apply = () => {
             try {
-                if (requested !== languagePreference()) storeLanguage(requested);
+                if (storedLanguage() !== expectedStorage) storeLanguage(requested);
             } catch {
                 error.textContent = message("The language preference could not be saved in this browser.");
                 error.hidden = false;

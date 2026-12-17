@@ -229,3 +229,24 @@ def test_apply_switches_a_tab_that_loaded_before_another_tab_saved_language(app_
     expect(dialog.get_by_role("radio", name="Nederlands", exact=True)).to_be_checked()
     dialog.get_by_role("button", name="Apply", exact=True).click()
     expect(page.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+
+
+def test_auto_clears_an_override_after_a_transient_storage_read_failure(app_page):
+    """Only a successful storage read can confirm that no override is saved."""
+    page, url = app_page
+    page.goto(url + "/activity")
+    page.evaluate("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.reload()
+    expect(page.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+    page.evaluate("""() => {
+        const read = Storage.prototype.getItem;
+        Storage.prototype.getItem = function(key) {
+            if (key.startsWith('oep.app-language.')) throw new DOMException('Read unavailable');
+            return read.call(this, key);
+        };
+    }""")
+    dialog = _open_language(page, "Taal: Nederlands")
+    dialog.get_by_role("radio", name="Home Assistant volgen (Engels)").check()
+    dialog.get_by_role("button", name="Toepassen", exact=True).click()
+    expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    assert page.evaluate("localStorage.getItem('oep.app-language.standalone')") is None
