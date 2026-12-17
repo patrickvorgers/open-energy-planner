@@ -2,10 +2,15 @@
 
 from itertools import batched, groupby
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, type_coerce
 
 from open_energy_planner.prices.model import MAX_PRICE_POINTS, PriceKind
-from open_energy_planner.storage.adapters.lifecycle.schema import PUBLISHED_EVENTS, PUBLISHED_PRICES
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import intern_archive_ids
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    PRICE_VERSIONS,
+    PUBLISHED_EVENTS,
+    PUBLISHED_PRICES,
+)
 
 # Insert binds seven values per row. An update adds at most two values per source plus scope.
 # Grouping receipt/version values keeps both shapes below 999 bound parameters.
@@ -28,6 +33,14 @@ def retain(connection, series):
     for (area, currency), sources in groupby(series, _market_currency):
         scope = (PUBLISHED_PRICES.c.area == area) & (PUBLISHED_PRICES.c.currency == currency)
         publications = tuple(values for source in sources for values in _published_values(source))
+        versions, _ = intern_archive_ids(
+            connection,
+            PRICE_VERSIONS,
+            PRICE_VERSIONS.c.identity,
+            dict.fromkeys(row["version"] for row in publications),
+        )
+        for values in publications:
+            values["version"] = versions[values["version"]]
         current = _stored_prices(
             connection, scope, dict.fromkeys(row["start"] for row in publications)
         )
@@ -110,10 +123,15 @@ def _update_prices(connection, scope, rows):
         PUBLISHED_PRICES.update()
         .where(scope, start.in_([row["start"] for row in rows]))
         .values(
-            end=case({row["start"]: row["end"] for row in rows}, value=start),
-            price=case({row["start"]: row["price"] for row in rows}, value=start),
-            received_at=_source_value(start, rows, "received_at"),
-            version=_source_value(start, rows, "version"),
+            end=case(
+                *(
+                    (start == row["start"], type_coerce(row["end"], PUBLISHED_PRICES.c.end.type))
+                    for row in rows
+                )
+            ),
+            price=case(*((start == row["start"], row["price"]) for row in rows)),
+            received_at=_source_value(start, rows, PUBLISHED_PRICES.c.received_at),
+            version=_source_value(start, rows, PUBLISHED_PRICES.c.version),
         )
     )
 
@@ -122,10 +140,15 @@ def _source_value(start, rows, column):
     """Bind each distinct source value once, even across many interval starts."""
     keys_by_value = {}
     for row in rows:
-        keys_by_value.setdefault(row[column], []).append(row["start"])
+        keys_by_value.setdefault(row[column.name], []).append(row["start"])
     if len(keys_by_value) == 1:
         return next(iter(keys_by_value))
-    return case(*((start.in_(keys), value) for value, keys in keys_by_value.items()))
+    return case(
+        *(
+            (start.in_(keys), type_coerce(value, column.type))
+            for value, keys in keys_by_value.items()
+        )
+    )
 
 
 def _write_events(connection, events):

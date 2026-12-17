@@ -14,6 +14,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     DOCUMENT_LINKS,
     META,
+    PART_FIELDS,
     PLAN_CONTEXTS,
     SCHEMA,
     STATE,
@@ -241,6 +242,7 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
                     LINK_ROWS.c.owner_kind,
                     LINK_ROWS.c.owner_namespace,
                     LINK_ROWS.c.owner_name,
+                    LINK_ROWS.c.owner_digest,
                     LINK_ROWS.c.target_hash,
                 )
             ).all()
@@ -248,7 +250,9 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     expected_links = {("value", "", digest(ref), ref) for ref in references.values()}
     expected_links.add(("value", "", digest("f" * 64), "f" * 64))
     expected_links.add(("document", document_namespace, owner, stale))
-    assert links == expected_links
+    assert {
+        (kind, ns, name or digest, target) for kind, ns, name, digest, target in links
+    } == expected_links
 
 
 @pytest.mark.parametrize("view", ["projection", "context"])
@@ -520,7 +524,10 @@ def test_backend_control_projection_rejects_corrupt_leaf(archive):
             .join(PLANS, PLANS.c.record_ref == PARTS.c.owner)
             .where(
                 PLANS.c.plan_id == plan_key(document["plan_id"]),
-                PARTS.c.field == "forecast_quality_controlled",
+                PARTS.c.field
+                == select(PART_FIELDS.c.id)
+                .where(PART_FIELDS.c.identity == "forecast_quality_controlled")
+                .scalar_subquery(),
             )
         )
         connection.execute(

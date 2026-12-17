@@ -25,6 +25,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATIONS,
     FIELD_LENGTH,
     IDENTITY_LENGTH,
+    PART_FIELDS,
     PARTS,
     PLAN_CONTEXTS,
     PLAN_IDENTITIES,
@@ -180,17 +181,22 @@ def _record_query(ref, fields):
     """Build the selected archive record query, restricting parts to requested fields."""
     requested = PARTS.c.owner == RECORDS.c.id
     if fields is not None:
-        requested &= PARTS.c.field.in_(fields)
+        requested &= PARTS.c.field.in_(
+            select(PART_FIELDS.c.id).where(PART_FIELDS.c.identity.in_(fields))
+        )
     return (
         select(
-            PARTS,
+            PARTS.c.record_ref,
+            PART_FIELDS.c.identity.label("field"),
             RECORDS.c.digest.label("record_digest"),
             VALUES.c.payload,
             VALUES.c.encoding,
             VALUES.c.digest.label("value_digest"),
         )
         .select_from(
-            RECORDS.outerjoin(PARTS, requested).outerjoin(VALUES, VALUES.c.id == PARTS.c.value_ref)
+            RECORDS.outerjoin(PARTS, requested)
+            .outerjoin(PART_FIELDS, PART_FIELDS.c.id == PARTS.c.field)
+            .outerjoin(VALUES, VALUES.c.id == PARTS.c.value_ref)
         )
         .where(RECORDS.c.id == ref)
     )
@@ -383,15 +389,21 @@ class SqlPlanRepository:
             connection, RECORDS, RECORDS.c.digest, sorted(records)
         )
         missing_records = set(inserted_records)
+        new_parts = [row for row in parts if row["owner"] in missing_records]
+        field_ids, _ = intern_archive_ids(
+            connection,
+            PART_FIELDS,
+            PART_FIELDS.c.identity,
+            dict.fromkeys(row["field"] for row in new_parts),
+        )
         rows = [
             {
                 "owner": record_ids[row["owner"]],
-                "field": row["field"],
+                "field": field_ids[row["field"]],
                 "value_ref": value_ids.get(row["value_ref"]),
                 "record_ref": record_ids.get(row["record_ref"]),
             }
-            for row in parts
-            if row["owner"] in missing_records
+            for row in new_parts
         ]
         if rows:
             connection.execute(PARTS.insert(), rows)
@@ -654,12 +666,22 @@ class SqlPlanRepository:
                 .outerjoin(
                     snapshots,
                     (snapshots.c.owner == PLANS.c.record_ref)
-                    & (snapshots.c.field == "input_snapshot"),
+                    & (
+                        snapshots.c.field
+                        == select(PART_FIELDS.c.id)
+                        .where(PART_FIELDS.c.identity == "input_snapshot")
+                        .scalar_subquery()
+                    ),
                 )
                 .outerjoin(
                     contracts,
                     (contracts.c.owner == snapshots.c.record_ref)
-                    & (contracts.c.field == "contract_version"),
+                    & (
+                        contracts.c.field
+                        == select(PART_FIELDS.c.id)
+                        .where(PART_FIELDS.c.identity == "contract_version")
+                        .scalar_subquery()
+                    ),
                 )
                 .outerjoin(VALUES, VALUES.c.id == contracts.c.value_ref)
             )
@@ -736,7 +758,12 @@ class SqlPlanRepository:
                 .outerjoin(
                     PARTS,
                     (PARTS.c.owner == PLANS.c.record_ref)
-                    & (PARTS.c.field == "forecast_quality_controlled"),
+                    & (
+                        PARTS.c.field
+                        == select(PART_FIELDS.c.id)
+                        .where(PART_FIELDS.c.identity == "forecast_quality_controlled")
+                        .scalar_subquery()
+                    ),
                 )
                 .outerjoin(VALUES, VALUES.c.id == PARTS.c.value_ref)
             )

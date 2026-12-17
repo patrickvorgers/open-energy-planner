@@ -41,7 +41,7 @@ def seed_orphan_plan_values(engine, count, references):
             VALUES,
             VALUES.c.digest,
             identities,
-            new_fields=lambda _: {"payload": payload},
+            new_fields=lambda _: {"payload": payload.encode("utf-8")},
         )
         index_plan_values(connection, [(value_id, payload) for value_id in ids.values()])
     return identities

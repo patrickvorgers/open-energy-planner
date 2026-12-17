@@ -17,8 +17,10 @@ from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
     archive_id_seed,
     next_archive_id,
 )
+from open_energy_planner.storage.adapters.lifecycle.compact_types import UtcCalendarDay
 from open_energy_planner.storage.adapters.lifecycle.evidence import activation_history
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    PRICE_VERSIONS,
     PUBLISHED_PRICES,
     SAVINGS_DAYS,
     SAVINGS_UNCAPPED_DAYS,
@@ -479,7 +481,11 @@ class SettlementStore:
             return [
                 dict(row)
                 for row in connection.execute(
-                    select(PUBLISHED_PRICES)
+                    select(
+                        *(column for column in PUBLISHED_PRICES.c if column.name != "version"),
+                        PRICE_VERSIONS.c.identity.label("version"),
+                    )
+                    .select_from(PUBLISHED_PRICES.join(PRICE_VERSIONS))
                     .where(
                         PUBLISHED_PRICES.c.area == area,
                         PUBLISHED_PRICES.c.currency == currency,
@@ -503,7 +509,7 @@ class SettlementStore:
             & (SETTLEMENT_FRAMES.c.start < stamp(end))
         )
         monthly = end - start > timedelta(days=DAILY_CHART_WINDOW_DAYS)
-        day = func.substr(SETTLEMENT_FRAMES.c.start, 1, 7 if monthly else 10)
+        day = func.substr(UtcCalendarDay(SETTLEMENT_FRAMES.c.start), 1, 7 if monthly else 10)
         with self.engine.connect() as connection:
             totals = (
                 connection.execute(

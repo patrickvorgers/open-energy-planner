@@ -10,12 +10,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.prices.policy import LEAD_BUCKET_COUNT
 from open_energy_planner.prices.selection import ForecastScore
 from open_energy_planner.prices.storage.adapters.queries.selection import load_states
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import intern_archive_ids
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTUALS,
     COMPARISON_DECISIONS,
     COMPARISON_PAIRS,
     DECISIONS,
     PAIRS,
+    PRICE_VERSIONS,
     SCHEMA,
     SELECTION_TABLES,
 )
@@ -90,13 +92,27 @@ class SqlAlchemySelectionStore:
         try:
             self._initialize()
             with lifecycle_transaction(self.engine) as connection:
-                self._store_actuals(connection, area, actuals)
-                self._append_pairs(connection, area, pairs)
+                pairs, actuals = tuple(pairs), tuple(actuals)
+                versions, _ = intern_archive_ids(
+                    connection,
+                    PRICE_VERSIONS,
+                    PRICE_VERSIONS.c.identity,
+                    dict.fromkeys(
+                        [value.version for value in actuals]
+                        + [
+                            version
+                            for pair in pairs
+                            for version in (pair.primary_version, pair.alternative_version)
+                        ]
+                    ),
+                )
+                self._store_actuals(connection, area, actuals, versions)
+                self._append_pairs(connection, area, pairs, versions)
                 return self._assess_pending_buckets(connection, area, day, window_start, decide)
         except SQLAlchemyError:
             raise OSError("forecast_selection_storage_unavailable") from None
 
-    def _store_actuals(self, connection, area, actuals):
+    def _store_actuals(self, connection, area, actuals, versions):
         """Upsert published prices in bounded groups, keeping the final observation per target."""
         latest = {actual.target.isoformat(): actual for actual in actuals}
         scope = ACTUALS.c.area == area
@@ -115,7 +131,7 @@ class SqlAlchemySelectionStore:
                     "area": area,
                     "target": key,
                     "price": latest[key].price,
-                    "version": latest[key].version,
+                    "version": versions[latest[key].version],
                 }
                 for key in keys
                 if key not in existing
@@ -125,12 +141,12 @@ class SqlAlchemySelectionStore:
             if replacements := {
                 key: latest[key]
                 for key, evidence in existing.items()
-                if evidence != (latest[key].price, latest[key].version)
+                if evidence != (latest[key].price, versions[latest[key].version])
             }:
-                self._replace_actuals(connection, scope, replacements)
+                self._replace_actuals(connection, scope, replacements, versions)
 
     @staticmethod
-    def _replace_actuals(connection, scope, replacements):
+    def _replace_actuals(connection, scope, replacements, versions):
         """Apply different corrections to one bounded group in a single statement."""
         target = ACTUALS.c.target
         connection.execute(
@@ -138,15 +154,18 @@ class SqlAlchemySelectionStore:
             .where(scope, target.in_(list(replacements)))
             .values(
                 price=case(
-                    {key: actual.price for key, actual in replacements.items()}, value=target
+                    *((target == key, actual.price) for key, actual in replacements.items())
                 ),
                 version=case(
-                    {key: actual.version for key, actual in replacements.items()}, value=target
+                    *(
+                        (target == key, versions[actual.version])
+                        for key, actual in replacements.items()
+                    )
                 ),
             )
         )
 
-    def _append_pairs(self, connection, area, pairs):
+    def _append_pairs(self, connection, area, pairs, versions):
         """Retain the first receipt for each pair and reject targets with published truth."""
         first = {}
         for pair in pairs:
@@ -162,8 +181,8 @@ class SqlAlchemySelectionStore:
                     "target": key[2],
                     "primary_price": first[key].primary_price,
                     "alternative_price": first[key].alternative_price,
-                    "primary_version": first[key].primary_version,
-                    "alternative_version": first[key].alternative_version,
+                    "primary_version": versions[first[key].primary_version],
+                    "alternative_version": versions[first[key].alternative_version],
                 }
                 for key in self._unseen_pair_keys(connection, area, keys)
             ]

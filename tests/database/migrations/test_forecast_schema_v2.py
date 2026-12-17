@@ -1,15 +1,27 @@
-"""Verify legacy binary and text upgrades on supported archive backends."""
+"""Upgrade the exact released archive graph through normal application startup."""
 
 import gzip
+from contextlib import closing
 from hashlib import sha256
 
 import pytest
-from sqlalchemy import Column, Integer, LargeBinary, MetaData, String, Table, Text, select
+from sqlalchemy import inspect, select
 
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, FORECAST_BLOCKS
-from open_energy_planner.storage.adapters.lifecycle.schema_v2 import (
-    _convert_documents,
-    _convert_forecast_blocks,
+from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTUALS,
+    FORECAST_BLOCKS,
+    PRICE_VERSIONS,
+)
+from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
+    SCHEMA_PROGRESS,
+    SchemaPhase,
+)
+from open_energy_planner.storage.adapters.lifecycle.schema_versions import read_schema_version
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
+    SqlPlanRepository,
+    canonical,
+    digest,
 )
 from open_energy_planner.storage.adapters.payloads import (
     PayloadEncoding,
@@ -17,62 +29,140 @@ from open_energy_planner.storage.adapters.payloads import (
     unpack_binary_payload,
 )
 from tests.database.contracts.test_plan_archive_backends import archive_location
+from tests.database.support.archive_schema_v1 import SCHEMA as LEGACY
 
 __all__ = ["archive_location"]
 
+BLOCKS = [(18, b"[0]"), (27, b'["' + b"x" * 2048 + b'"]')]
+DOCUMENT = {"name": "café " * 2048}
+TIMES = ("2026-10-25T02:45:00+02:00", "2026-10-25T02:45:00+01:00")
+VERSIONS = ("a" * 64, "version-" + "é" * 11 + "x")
+PLAN = {"plan_id": "original-plan", "generated_at": TIMES[0], "input_snapshot": {"mode": "legacy"}}
 
-@pytest.mark.parametrize("repeat", [False, True])
-def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_location, repeat):
-    """Both raw and gzip rows retain their IDs and exact JSON through v2 and a restarted attempt."""
-    _, engine, _ = archive_location
-    originals = [(18, b"[0]"), (27, b'["' + b"x" * 2048 + b'"]')]
-    document = '{"name":"' + "café " * 2048 + '"}'
-    legacy = MetaData()
-    documents = Table(
-        DOCUMENTS.name,
-        legacy,
-        Column("id", Integer, primary_key=True),
-        Column("namespace", String(128), nullable=False),
-        Column("name", String(128), nullable=False),
-        Column("payload", Text, nullable=False),
+
+def _insert(connection, table, **row):
+    """Populate the released physical schema without invoking newer adapters."""
+    connection.execute(LEGACY.tables[f"oep_{table}"].insert().values(**row))
+
+
+def _seed(connection):
+    """Retain a nested plan, legacy compressed JSON, and both local winter-time quarters."""
+    LEGACY.create_all(connection)
+    _insert(connection, "archive_meta", id=1, version=1)
+    _insert(
+        connection,
+        "documents",
+        id=1,
+        namespace="demand",
+        name="original.json",
+        payload=encode_payload(canonical(DOCUMENT)),
     )
-    blocks = Table(
-        FORECAST_BLOCKS.name,
-        legacy,
-        Column("id", Integer, primary_key=True),
-        Column("digest", String(64), nullable=False),
-        Column("full_bucket", Integer),
-        Column("payload", LargeBinary, nullable=False),
-    )
-    with engine.begin() as connection:
-        legacy.create_all(connection)
-        connection.execute(
-            documents.insert().values(
-                id=1, namespace="demand", name="document.json", payload=encode_payload(document)
-            )
+    for identifier, original in BLOCKS:
+        payload = original if identifier == 18 else gzip.compress(original)
+        _insert(
+            connection,
+            "forecast_blocks",
+            id=identifier,
+            digest=sha256(original).hexdigest(),
+            payload=payload,
         )
-        for identifier, original in originals:
-            payload = original if identifier == 18 else gzip.compress(original)
-            connection.execute(
-                blocks.insert().values(
-                    id=identifier, digest=sha256(original).hexdigest(), payload=payload
-                )
-            )
+    _insert(connection, "archive_records", id=1, digest=digest(PLAN))
+    _insert(connection, "archive_records", id=2, digest=digest(PLAN["input_snapshot"]))
+    for identifier, (owner, key, value) in enumerate(
+        (
+            (1, "plan_id", PLAN["plan_id"]),
+            (1, "generated_at", PLAN["generated_at"]),
+            (2, "mode", "legacy"),
+        ),
+        start=1,
+    ):
+        _insert(
+            connection,
+            "archive_values",
+            id=identifier,
+            digest=digest(value),
+            payload=canonical(value),
+        )
+        _insert(connection, "archive_parts", owner=owner, field=key, value_ref=identifier)
+    _insert(connection, "archive_parts", owner=1, field="input_snapshot", record_ref=2)
+    _insert(connection, "plan_identities", id=1, plan_id=PLAN["plan_id"])
+    _insert(
+        connection,
+        "archive_plans",
+        plan_id=1,
+        record_ref=1,
+        generated_at=TIMES[0],
+        strategy="test",
+        solution_status="optimal",
+    )
+    for instant, version in zip(TIMES, VERSIONS, strict=True):
+        _insert(connection, "price_actuals", area="NL", target=instant, price=0.25, version=version)
+        _insert(
+            connection,
+            "price_pairs",
+            area="NL",
+            bucket=1,
+            target=instant,
+            cohort=instant,
+            primary_price=0.20,
+            alternative_price=0.30,
+            primary_version=version,
+            alternative_version=VERSIONS[0],
+        )
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_location, interrupt):
+    """Verify physical compaction, exact logical data and safe retry on all four backends."""
+    _, engine, root = archive_location
     with engine.begin() as connection:
-        _convert_forecast_blocks(connection)
-        _convert_documents(connection)
-    if repeat:
-        with engine.begin() as connection:
-            _convert_forecast_blocks(connection)
-            _convert_documents(connection)
-    with engine.connect() as connection:
-        rows = connection.execute(select(FORECAST_BLOCKS).order_by(FORECAST_BLOCKS.c.id)).all()
-        assert [
-            (row.id, unpack_binary_payload(row.encoding, row.payload)) for row in rows
-        ] == originals
-        assert [row.encoding for row in rows] == [PayloadEncoding.RAW, PayloadEncoding.ZLIB]
-        payload, encoding = connection.execute(
-            select(DOCUMENTS.c.payload, DOCUMENTS.c.encoding)
-        ).one()
-        assert encoding == PayloadEncoding.ZLIB
-        assert unpack_binary_payload(encoding, payload).decode("utf-8") == document
+        _seed(connection)
+
+    if interrupt:
+
+        def stop_conversion(phase, done, _total):
+            """Interrupt before replacing the old archive, after some rows have been verified."""
+            if phase == SchemaPhase.VERIFYING and done:
+                raise RuntimeError("interrupted verification")
+
+        token = SCHEMA_PROGRESS.set(stop_conversion)
+        try:
+            with pytest.raises(RuntimeError, match="interrupted verification"):
+                SqlPlanRepository(root, engine=engine)
+        finally:
+            SCHEMA_PROGRESS.reset(token)
+        with engine.connect() as connection:
+            assert read_schema_version(connection) == 1
+            legacy_documents = LEGACY.tables["oep_documents"]
+            assert connection.scalar(select(legacy_documents.c.payload)) == encode_payload(
+                canonical(DOCUMENT)
+            )
+
+    for _ in range(2):
+        with closing(SqlPlanRepository(root, engine=engine)) as repository:
+            assert repository.get_plan(PLAN["plan_id"]) == PLAN
+            assert repository.get_plan(PLAN["plan_id"], fields=("plan_id",)) == {
+                "plan_id": PLAN["plan_id"]
+            }
+            assert SqlDocuments(engine, "demand").read("original.json") == DOCUMENT
+
+        with engine.connect() as connection:
+            assert read_schema_version(connection) == 2
+            assert all(
+                not name.startswith("oep_v2_") for name in inspect(connection).get_table_names()
+            )
+            rows = connection.execute(select(FORECAST_BLOCKS).order_by(FORECAST_BLOCKS.c.id)).all()
+            assert [
+                (row.id, unpack_binary_payload(row.encoding, row.payload)) for row in rows
+            ] == BLOCKS
+            assert [row.encoding for row in rows] == [PayloadEncoding.RAW, PayloadEncoding.ZLIB]
+            assert connection.execute(
+                select(ACTUALS.c.target, PRICE_VERSIONS.c.identity)
+                .select_from(ACTUALS.join(PRICE_VERSIONS))
+                .order_by(ACTUALS.c.target)
+            ).all() == [
+                ("2026-10-25T00:45:00+00:00", VERSIONS[0]),
+                ("2026-10-25T01:45:00+00:00", VERSIONS[1]),
+            ]
+            if connection.dialect.name == "sqlite":
+                assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []

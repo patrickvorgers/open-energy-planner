@@ -414,7 +414,7 @@ def test_leaf_collection_rolls_back_links_and_keeps_shared_targets(settlement):
     finally:
         event.remove(engine, "before_cursor_execute", fail_link_removal)
 
-    links = select(LINK_ROWS.c.owner_name, LINK_ROWS.c.target_hash).where(
+    links = select(LINK_ROWS.c.owner_digest, LINK_ROWS.c.target_hash).where(
         LINK_ROWS.c.owner_kind == "value"
     )
     with engine.connect() as connection:

@@ -1,22 +1,28 @@
-"""Convert legacy archive data to the explicit binary encoding."""
+"""Convert the released v1 archive without editing the source graph before verification."""
 
 from dataclasses import dataclass
 from hashlib import sha256
+from re import compile as regex
 
-from sqlalchemy import MetaData, Table, bindparam, func, inspect, select, tuple_
+from sqlalchemy import MetaData, Table, func, inspect, select, text, tuple_
+from sqlalchemy.schema import CreateTable
 
 from ..payloads import (
-    PayloadEncoding,
     _inflate_single_member,
     decode_payload,
     pack_binary_payload,
     unpack_binary_payload,
 )
+from .archive_ids import intern_archive_ids
+from .compact_types import ArchiveDigest, ArchiveInstant
 from .schema import (
     ACTIVITIES,
     DOCUMENTS,
     FORECAST_BLOCKS,
+    META,
+    PART_FIELDS,
     PLAN_CONTEXTS,
+    PRICE_VERSIONS,
     SAVINGS_DAYS,
     SCHEMA,
     SETTLEMENT_EVALUATIONS,
@@ -27,221 +33,287 @@ from .schema import (
 )
 from .schema_progress import SchemaPhase, report_schema_progress
 
-CONVERSION_BATCH_ROWS = 128
-GZIP_HEADER = bytes.fromhex("1f8b")
+STAGE_PREFIX = "oep_v2_stage_"
+SOURCE_PREFIX = "oep_v2_source_"
+MARKER = "oep_v2_conversion"
+PAGE_SIZE = 128
+TABLES = tuple(SCHEMA.sorted_tables)
+DICTIONARIES = (PART_FIELDS, PRICE_VERSIONS)
+LEGACY_TABLES = tuple(table for table in TABLES if table not in DICTIONARIES)
 FORECAST_MANIFEST_PREFIX = "oep:forecast-blocks:"
-BINARY_COLUMN_SQL = {
-    "sqlite": "BLOB NOT NULL DEFAULT X''",
-    "postgresql": "BYTEA NOT NULL DEFAULT decode('', 'hex')",
-    "mysql": "LONGBLOB NOT NULL DEFAULT (X'')",
-    "mariadb": "LONGBLOB NOT NULL DEFAULT (X'')",
+GZIP_HEADER = bytes.fromhex("1f8b")
+PAYLOAD_COLUMNS = {
+    table.name: (("payload", "encoding"),)
+    for table in (
+        ACTIVITIES,
+        DOCUMENTS,
+        FORECAST_BLOCKS,
+        SAVINGS_DAYS,
+        SETTLEMENT_EVALUATIONS,
+        SETTLEMENT_FRAMES,
+        SETTLEMENT_STATE,
+        STATE,
+        VALUES,
+    )
 }
+PAYLOAD_COLUMNS[PLAN_CONTEXTS.name] = (("payload", "encoding"), ("controls", "controls_encoding"))
 
 
-def convert_v1_archive(connection):
-    """Convert retained data in key order and preserve its uncompressed identity.
+def _prefixed(name, prefix):
+    """Build a bounded migration-owned identifier from a trusted archive table name."""
+    return prefix + name.removeprefix("oep_")
 
-    DDL can commit independently on MySQL and MariaDB. The encoding column
-    is added idempotently and the data updates and version use the caller's
-    transaction. A restarted conversion may also read already encoded rows.
-    """
-    inspector = inspect(connection)
-    if not SCHEMA.tables.keys() <= set(inspector.get_table_names()):
-        raise OSError("Active archive schema is incomplete. Restore it before starting")
-    required = {
-        "oep_documents": {"id", "namespace", "name"},
-        "oep_forecast_blocks": {"id", "digest", "full_bucket", "payload"},
+
+def _ident(connection, name):
+    """Quote static archive identifiers using the connected backend's SQL rules."""
+    return connection.dialect.identifier_preparer.quote(name)
+
+
+def _physical_tables(connection):
+    """Read the presently visible names rather than reusing a pre-DDL inspection cache."""
+    return set(inspect(connection).get_table_names())
+
+
+def _stage_ddl(connection, table):
+    """Retarget trusted schema DDL to the staging graph, including foreign keys."""
+    sql = str(CreateTable(table).compile(dialect=connection.dialect))
+    replacements = {item.name: _prefixed(item.name, STAGE_PREFIX) for item in TABLES}
+    replacements.update(
+        {
+            constraint.name: "v2_" + constraint.name
+            for constraint in table.constraints
+            if constraint.name
+        }
+    )
+    tokens = regex(r"\b(?:" + "|".join(replacements) + r")\b")
+    return tokens.sub(lambda match: replacements[match[0]], sql)
+
+
+def _drop_owned_tables(connection, prefix):
+    """Remove only migration-owned tables in reverse dependency order."""
+    existing = _physical_tables(connection)
+    for table in reversed(TABLES):
+        name = _prefixed(table.name, prefix)
+        if name in existing:
+            connection.exec_driver_sql(f"DROP TABLE {_ident(connection, name)}")
+
+
+def _reserve(connection):
+    """Persist ownership before creating any objects that recovery may later remove."""
+    names = _physical_tables(connection)
+    if MARKER not in names:
+        if any(name.startswith((STAGE_PREFIX, SOURCE_PREFIX)) for name in names):
+            raise OSError("Unrecognized database update tables. Restore the backup before starting")
+        connection.exec_driver_sql(f"CREATE TABLE {MARKER} (id INTEGER NOT NULL PRIMARY KEY)")
+    marker = connection.scalar(text(f"SELECT id FROM {MARKER}"))
+    if marker is None:
+        connection.exec_driver_sql(f"INSERT INTO {MARKER} (id) VALUES (1)")
+    elif marker != 1:
+        raise OSError("Unrecognized database update state. Restore the backup before starting")
+
+
+def _original_schema(connection):
+    """Reflect the old physical column types so old values are read without new SQL adapters."""
+    return {
+        table.name: Table(table.name, MetaData(), autoload_with=connection, resolve_fks=False)
+        for table in LEGACY_TABLES
     }
-    for name, keys in required.items():
-        if not keys <= {column["name"] for column in inspector.get_columns(name)}:
-            raise OSError("Archive tables do not match the active schema")
-    _convert_forecast_blocks(connection)
-    _convert_documents(connection)
-    for conversion in ARCHIVE_PAYLOADS:
-        _convert_text(connection, conversion)
-    report_schema_progress(SchemaPhase.VERIFYING)
 
 
-def _convert_forecast_blocks(connection):
-    """Rewrite raw and gzip block bytes without rewriting their IDs or archive links."""
-    table = FORECAST_BLOCKS
-    columns = {column["name"] for column in inspect(connection).get_columns(table.name)}
-    if "encoding" not in columns:
-        connection.exec_driver_sql(
-            "ALTER TABLE oep_forecast_blocks ADD COLUMN encoding SMALLINT NOT NULL DEFAULT 0 "
-            "CHECK (encoding IN (0, 1))"
-        )
-    total = connection.scalar(select(func.count()).select_from(table))
-    report_schema_progress(SchemaPhase.CONVERTING, done=0, total=total)
-    statement = select(table).order_by(table.c.id).limit(CONVERSION_BATCH_ROWS)
-    update = (
-        table.update()
-        .where(table.c.id == bindparam("source_id"))
-        .values(payload=bindparam("converted_payload"), encoding=bindparam("converted_encoding"))
-    )
+def _rows(connection, table):
+    """Seek by primary key in bounded pages without keeping an open streaming cursor."""
+    keys = tuple(table.primary_key.columns)
+    index = tuple_(*keys) if len(keys) > 1 else keys[0]
+    query = select(table).order_by(*keys).limit(PAGE_SIZE)
     after = None
-    done = 0
-    while rows := connection.execute(
-        statement if after is None else statement.where(table.c.id > after)
-    ).all():
-        batch = [_convert_block(row) for row in rows]
-        connection.execute(update, batch)
-        after = rows[-1].id
-        done += len(rows)
-        report_schema_progress(SchemaPhase.CONVERTING, done=done, total=total)
-    if done != total:
-        raise ValueError("Database update record count changed")
-
-
-def _convert_block(row):
-    """Read bounds-checked v1 data, verify identity and choose the v2 representation."""
-    payload = bytes(row.payload)
-    if row.encoding == PayloadEncoding.RAW and payload.startswith(GZIP_HEADER):
-        original = _inflate_single_member(payload)
-    else:
-        original = unpack_binary_payload(row.encoding, payload)
-    if sha256(original).hexdigest() != row.digest:
-        raise ValueError("Invalid stored forecast block")
-    encoding, compressed = pack_binary_payload(original)
-    return {"source_id": row.id, "converted_payload": compressed, "converted_encoding": encoding}
-
-
-@dataclass(frozen=True)
-class _TextConversion:
-    """Identify one legacy text field and its portable binary staging columns."""
-
-    table: str
-    field: str = "payload"
-    nullable: bool = False
-
-    @property
-    def encoding(self):
-        """Use a separate format column for each binary field in a table."""
-        return "encoding" if self.field == "payload" else f"{self.field}_encoding"
-
-    @property
-    def staged(self):
-        """Keep new bytes separate until the source payload has been copied."""
-        return f"{self.field}_v2"
-
-    @property
-    def legacy(self):
-        """Keep the original column through independent verification after rename."""
-        return f"{self.field}_legacy"
-
-
-ARCHIVE_PAYLOADS = (
-    _TextConversion(STATE.name),
-    _TextConversion(VALUES.name),
-    _TextConversion(PLAN_CONTEXTS.name, nullable=True),
-    _TextConversion(PLAN_CONTEXTS.name, field="controls"),
-    _TextConversion(ACTIVITIES.name),
-    _TextConversion(SETTLEMENT_FRAMES.name),
-    _TextConversion(SETTLEMENT_EVALUATIONS.name),
-    _TextConversion(SETTLEMENT_STATE.name),
-    _TextConversion(SAVINGS_DAYS.name),
-)
-
-
-def _convert_documents(connection):
-    """Preserve both plain documents and exact shared-block manifests."""
-    _convert_text(connection, _TextConversion(DOCUMENTS.name))
-
-
-def _convert_text(connection, spec):
-    """Stage exact text bytes, verify them, and resume any interrupted column swap."""
-    name, field, encoding, staged, legacy = (
-        spec.table,
-        spec.field,
-        spec.encoding,
-        spec.staged,
-        spec.legacy,
-    )
-    columns = {column["name"]: column for column in inspect(connection).get_columns(name)}
-    if (
-        legacy not in columns
-        and staged not in columns
-        and encoding in columns
-        and columns[field]["type"].python_type is bytes
+    while (
+        page := connection.execute(query if after is None else query.where(index > after))
+        .mappings()
+        .all()
     ):
-        return
-    if encoding not in columns:
-        connection.exec_driver_sql(
-            f"ALTER TABLE {name} ADD COLUMN {encoding} SMALLINT NOT NULL DEFAULT 0 "
-            f"CHECK ({encoding} IN (0, 1))"
-        )
-    if legacy not in columns:
-        if staged not in columns:
-            definition = BINARY_COLUMN_SQL[connection.dialect.name]
-            if spec.nullable:
-                definition = definition.split()[0]
-            connection.exec_driver_sql(f"ALTER TABLE {name} ADD COLUMN {staged} {definition}")
-        _document_rows(connection, spec, field, staged, write=True)
-        connection.exec_driver_sql(f"ALTER TABLE {name} RENAME COLUMN {field} TO {legacy}")
-    if legacy not in columns or field not in columns:
-        connection.exec_driver_sql(f"ALTER TABLE {name} RENAME COLUMN {staged} TO {field}")
-    _document_rows(connection, spec, legacy, field, write=False)
-    connection.exec_driver_sql(f"ALTER TABLE {name} DROP COLUMN {legacy}")
+        yield page
+        boundary = tuple(page[-1][key.name] for key in keys)
+        after = boundary if len(keys) > 1 else boundary[0]
 
 
-def _legacy_document(value):
-    """Restore the bytes of a plain document or the exact persisted forecast manifest."""
+def _legacy_bytes(table, value, row):
+    """Decode the released formats and validate independent compact forecast block identities."""
     if value is None:
         return None
-    if value.startswith(FORECAST_MANIFEST_PREFIX):
+    if table == FORECAST_BLOCKS.name:
+        payload = bytes(value)
+        original = _inflate_single_member(payload) if payload.startswith(GZIP_HEADER) else payload
+        if sha256(original).hexdigest() != row["digest"]:
+            raise ValueError("Invalid stored forecast block")
+        return original
+    if table == DOCUMENTS.name and value.startswith(FORECAST_MANIFEST_PREFIX):
         manifest = decode_payload(value.removeprefix(FORECAST_MANIFEST_PREFIX))
         return (FORECAST_MANIFEST_PREFIX + manifest).encode("utf-8")
     return decode_payload(value).encode("utf-8")
 
 
-def _document_rows(connection, spec, source_name, target_name, *, write):
-    """Write or compare bounded key pages before dropping the legacy values."""
-    table = Table(spec.table, MetaData(), autoload_with=connection)
-    source, target = table.c[source_name], table.c[target_name]
-    keys = tuple(table.primary_key.columns)
-    index = tuple_(*keys) if len(keys) > 1 else keys[0]
-    bind_names = tuple(f"source_key_{index}" for index in range(len(keys)))
-    format_column = table.c[spec.encoding]
-    total = connection.scalar(select(func.count()).select_from(table))
-    phase = SchemaPhase.CONVERTING if write else SchemaPhase.VERIFYING
-    report_schema_progress(phase, done=0, total=total)
-    statement = (
-        select(*keys, source, target, format_column).order_by(*keys).limit(CONVERSION_BATCH_ROWS)
+@dataclass(frozen=True)
+class _Copy:
+    """Pair each old physical table with its typed destination."""
+
+    original: object
+    staged: object
+    reference_columns: dict[str, tuple[str, ...]]
+
+    def transfer(self, row, dialect, references, *, verify):
+        """Check exact value equivalence after applying each transparent storage adapter."""
+        result = dict(row)
+        if self.original.name == META.name and row["id"] == 1:
+            result["version"] = 2
+        for name, encoding in PAYLOAD_COLUMNS.get(self.original.name, ()):
+            payload = _legacy_bytes(self.original.name, row[name], row)
+            if verify:
+                result[name] = payload
+            else:
+                result[encoding], result[name] = (
+                    (0, None) if payload is None else pack_binary_payload(payload)
+                )
+        for name, ids in references.items():
+            result[name] = ids[row[name]]
+        for column in self.staged.c:
+            if isinstance(column.type, (ArchiveInstant, ArchiveDigest)):
+                binary = column.type.process_bind_param(result[column.name], dialect)
+                result[column.name] = column.type.process_result_value(binary, dialect)
+        return result
+
+
+def _reference_ids(connection, dictionary, columns, rows, *, verify):
+    """Match legacy text against the new dictionary before applying foreign keys."""
+    values = dict.fromkeys(row[name] for row in rows for name in columns)
+    key = dictionary.c.identity
+    if not verify:
+        ids, _ = intern_archive_ids(connection, dictionary, key, values)
+        return ids
+    ids = dict(connection.execute(select(key, dictionary.c.id).where(key.in_(values))).all())
+    if ids.keys() != values.keys():
+        raise ValueError("Database update reference verification failed")
+    return ids
+
+
+def _copy_archive(connection, copies, staged, *, verify):
+    """Copy or independently verify all rows before publishing the replacement catalogue."""
+    total = sum(
+        connection.scalar(select(func.count()).select_from(copy.original)) for copy in copies
     )
-    save = (
-        table.update()
-        .where(*(column == bindparam(name) for column, name in zip(keys, bind_names, strict=True)))
-        .values({target: bindparam("new_payload"), format_column: bindparam("new_encoding")})
-    )
-    after = None
+    phase = SchemaPhase.VERIFYING if verify else SchemaPhase.CONVERTING
     done = 0
-    while rows := connection.execute(
-        statement if after is None else statement.where(index > after)
-    ).all():
-        if write:
-            connection.execute(
-                save,
-                [
-                    _new_document(dict(zip(bind_names, row[:-3], strict=True)), row[-3])
-                    for row in rows
-                ],
-            )
-        elif any(
-            (None if new is None else unpack_binary_payload(encoding, new)) != _legacy_document(old)
-            for *_, old, new, encoding in rows
-        ):
-            raise ValueError("Database update document verification failed")
-        after = tuple(rows[-1][:-3]) if len(keys) > 1 else rows[-1][0]
-        done += len(rows)
-        report_schema_progress(phase, done=done, total=total)
-    if done != total:
-        raise ValueError("Database update record count changed")
+    report_schema_progress(phase, done=done, total=total)
+    for copy in copies:
+        count = 0
+        for rows in _rows(connection, copy.original):
+            references = {}
+            for table, columns in copy.reference_columns.items():
+                ids = _reference_ids(connection, staged[table], columns, rows, verify=verify)
+                references.update(dict.fromkeys(columns, ids))
+            converted = [
+                copy.transfer(row, connection.dialect, references, verify=verify) for row in rows
+            ]
+            if verify:
+                _verify_page(connection, copy, converted)
+            else:
+                connection.execute(copy.staged.insert(), converted)
+            count += len(rows)
+            done += len(rows)
+            report_schema_progress(phase, done=done, total=total)
+        if verify and count != connection.scalar(select(func.count()).select_from(copy.staged)):
+            raise ValueError("Database update record count changed")
 
 
-def _new_document(keys, old):
-    """Preserve original bytes or absence behind the new encoding field."""
-    original = _legacy_document(old)
-    if original is None:
-        return {**keys, "new_payload": None, "new_encoding": PayloadEncoding.RAW}
-    encoding, payload = pack_binary_payload(original)
-    return {**keys, "new_payload": payload, "new_encoding": encoding}
+def _verify_page(connection, copy, rows):
+    """Compare by converted primary key rather than assuming old and new storage order match."""
+    table = copy.staged
+    keys = tuple(table.primary_key.columns)
+    expected = {tuple(row[key.name] for key in keys): row for row in rows}
+    selector = (
+        tuple_(*keys).in_(expected) if len(keys) > 1 else keys[0].in_([key[0] for key in expected])
+    )
+    actual = {
+        tuple(row[key.name] for key in keys): dict(row)
+        for row in connection.execute(select(table).where(selector)).mappings()
+    }
+    for row in actual.values():
+        for name, encoding in PAYLOAD_COLUMNS.get(copy.original.name, ()):
+            code = row.pop(encoding)
+            if row[name] is not None:
+                row[name] = unpack_binary_payload(code, row[name])
+            elif code != 0:
+                raise ValueError("Database update encountered an invalid empty value")
+    if expected != actual:
+        raise ValueError("Database update verification failed")
+
+
+def _rename_graph(connection):
+    """Switch complete graphs atomically, retaining the old graph until the new one is visible."""
+    rename = []
+    for table in TABLES:
+        original = _ident(connection, table.name)
+        source = _ident(connection, _prefixed(table.name, SOURCE_PREFIX))
+        stage = _ident(connection, _prefixed(table.name, STAGE_PREFIX))
+        if table in LEGACY_TABLES:
+            rename.append((original, source))
+        rename.append((stage, original))
+    if connection.dialect.name in {"mysql", "mariadb"}:
+        connection.exec_driver_sql(
+            "RENAME TABLE " + ", ".join(f"{before} TO {after}" for before, after in rename)
+        )
+    else:
+        for before, after in rename:
+            connection.exec_driver_sql(f"ALTER TABLE {before} RENAME TO {after}")
+
+
+def finish_compact_upgrade(connection):
+    """Resume index creation and old-graph disposal after a committed MySQL-family swap."""
+    names = _physical_tables(connection)
+    if MARKER not in names:
+        return
+    if connection.scalar(text(f"SELECT id FROM {MARKER}")) != 1 or any(
+        name.startswith(STAGE_PREFIX) for name in names
+    ):
+        raise OSError("Incomplete database update. Restore the backup before starting")
+    report_schema_progress(SchemaPhase.INDEXING)
+    _drop_owned_tables(connection, SOURCE_PREFIX)
+    for table in TABLES:
+        for index in sorted(table.indexes, key=lambda item: item.name):
+            index.create(connection, checkfirst=True)
+    connection.exec_driver_sql(f"DROP TABLE {MARKER}")
+
+
+def convert_v1_archive(connection):
+    """Build and verify compact payloads and references in one shadow archive."""
+    names = _physical_tables(connection)
+    if not {table.name for table in LEGACY_TABLES} <= names:
+        raise OSError("Active archive schema is incomplete. Restore it before starting")
+    _reserve(connection)
+    if any(name.startswith(SOURCE_PREFIX) for name in names):
+        raise OSError("Unexpected previous database tables. Restore the backup before starting")
+    _drop_owned_tables(connection, STAGE_PREFIX)
+    old = _original_schema(connection)
+    staged = {}
+    for table in TABLES:
+        connection.exec_driver_sql(_stage_ddl(connection, table))
+        staged[table.name] = table.to_metadata(MetaData(), name=_prefixed(table.name, STAGE_PREFIX))
+    copies = [
+        _Copy(
+            old[table.name],
+            staged[table.name],
+            {
+                dictionary.name: columns
+                for dictionary in DICTIONARIES
+                if (
+                    columns := tuple(
+                        fk.parent.name for fk in table.foreign_keys if fk.column.table is dictionary
+                    )
+                )
+            },
+        )
+        for table in LEGACY_TABLES
+    ]
+    _copy_archive(connection, copies, staged, verify=False)
+    _copy_archive(connection, copies, staged, verify=True)
+    _rename_graph(connection)
+    finish_compact_upgrade(connection)

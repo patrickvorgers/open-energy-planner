@@ -14,10 +14,18 @@ Some OEP upgrades convert the database on first startup. **Updating the database
 shows the current stage and a processed-record count when that stage has a
 known total. You can close or refresh the browser tab while OEP works. Keep the
 app running until the update and its checks finish. OEP reopens automatically
-after the runtime starts. If it displays **Database update stopped**, read the
-OEP app log for the failure and check storage space and database connectivity
-before retrying startup. Keep the matching backup of the previous app and
-database available for recovery.
+after the runtime starts.
+
+The first update from database schema 1 to 2 builds a compact copy beside the
+existing data and verifies every record before switching to it. Allow temporary
+space for both copies and database journals. The conversion time depends on the
+size of the database and the speed of its storage. On SQLite, the completed
+update frees pages for reuse and the file can keep its previous size.
+
+If the screen displays **Database update stopped**, read the OEP app log for
+the failure and check storage space and database connectivity before retrying
+startup. Keep the matching backup of the previous app and database available
+for recovery.
 
 ### Plan history and daily Savings
 
@@ -34,7 +42,7 @@ Kept plans preserve their exact original contents. Thinning removes complete ver
 
 [Finalized daily Savings](savings.md#provisional-and-finalized-days) remain independent of full old plans. Temporary measurements and detailed calculation context expire only after their daily report and continuation are safely stored. Configuration, contracts and source/model archives have their own ownership. This policy does not change Home Assistant Recorder retention.
 
-Large stored JSON is compressed without rounding or changing its meaning. Background maintenance handles existing records in small restartable batches. SQLite can reuse freed pages without reducing its displayed file size. A smaller live dataset therefore does not guarantee an immediate smaller database file. No blocking automatic file compaction is performed.
+Stored JSON keeps its exact original values. OEP uses zlib compression when it reduces the size of the stored data.
 
 Keep a consistent backup before upgrading or downgrading. Older app versions cannot read the new compressed representation. Restoring the complete matching app/database backup is the rollback route. Expired original plan versions and temporary quarters cannot be recovered from compact daily totals.
 

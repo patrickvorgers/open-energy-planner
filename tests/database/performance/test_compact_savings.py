@@ -16,6 +16,7 @@ from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
 )
 from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    PART_FIELDS,
     PARTS,
     PLAN_IDENTITIES,
     PLANS,
@@ -235,8 +236,14 @@ def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement)
         connection.execute(RECORDS.insert().values(id=root_id, digest=root))
         plan_id = next_archive_id(connection, PLAN_IDENTITIES)
         connection.execute(PLAN_IDENTITIES.insert().values(id=plan_id, plan_id=document["plan_id"]))
+        field_ids, _ = intern_archive_ids(connection, PART_FIELDS, PART_FIELDS.c.identity, document)
         parts = [
-            {"owner": root_id, "field": field, "value_ref": ids[digest(value)], "record_ref": None}
+            {
+                "owner": root_id,
+                "field": field_ids[field],
+                "value_ref": ids[digest(value)],
+                "record_ref": None,
+            }
             for field, value in document.items()
         ]
         for offset in range(0, len(parts), 256):

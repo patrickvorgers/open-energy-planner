@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .schema import META, SCHEMA
 from .schema_progress import SchemaPhase, report_schema_progress
-from .schema_v2 import convert_v1_archive
+from .schema_v2 import MARKER, convert_v1_archive, finish_compact_upgrade
 
 SCHEMA_VERSION = 2
 SCHEMA_META_ID = 1
@@ -46,6 +46,11 @@ def _apply_conversions(connection, version):
             "Unsupported archive schema version. Prepare the archive before starting this build"
         )
     report_schema_progress(SchemaPhase.PREPARING)
+    if (
+        connection.dialect.name == "sqlite"
+        and not connection.connection.driver_connection.in_transaction
+    ):
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
     for source in range(version, SCHEMA_VERSION):
         SCHEMA_CONVERSIONS[source](connection)
         connection.execute(
@@ -81,3 +86,5 @@ def prepare_archive_schema(connection, *, required):
     if not SCHEMA.tables.keys() <= existing_tables:
         raise OSError("Active archive schema is incomplete. Restore it before starting")
     validate_archive_columns(connection, existing_tables)
+    if MARKER in existing_tables:
+        finish_compact_upgrade(connection)
