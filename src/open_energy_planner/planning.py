@@ -799,6 +799,13 @@ def _changed_planning_tasks(original, current):
     )
 
 
+def _planning_work_changed(original, current):
+    """Treat a new problem type conservatively even without a task-specific change."""
+    return type(original.problem) is not type(current.problem) or bool(
+        _changed_planning_tasks(original, current)
+    )
+
+
 def _publication_window_rejection(document, now, original, current):
     """Bind a candidate to its exact snapshot before testing unexpired dispatch."""
     if document["input_snapshot_id"] != original.snapshot_id:
@@ -1017,9 +1024,7 @@ class PlanningCoordinator:
         ):
             return "configuration_changed"
         original_ev = getattr(original.problem, "ev_work", ())
-        if _changed_planning_tasks(original, current) or type(original.problem) is not type(
-            current.problem
-        ):
+        if _planning_work_changed(original, current):
             return "planning_work_changed"
         reason = _publication_window_rejection(document, now, original, current)
         if reason is not None:
