@@ -7,6 +7,7 @@ from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -89,6 +90,71 @@ def test_real_worker_validates_48_hour_plan_and_preserves_input_and_costs():
         assert Plan.parse(document, "demo-1").strategy == "minimize cost"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("strategy", "expected_cost"), [("minimize cost", -0.28), ("minimize consumption", 0)]
+)
+@pytest.mark.parametrize(
+    ("start", "charge_at", "export_at", "local_times"),
+    [
+        pytest.param(
+            datetime(2026, 3, 28, 23, tzinfo=UTC),
+            datetime(2026, 3, 29, 0, 45, tzinfo=UTC),
+            datetime(2026, 3, 29, 1, tzinfo=UTC),
+            ((1, 45, 0), (3, 0, 0)),
+            id="spring-gap",
+        ),
+        pytest.param(
+            datetime(2026, 10, 24, 22, tzinfo=UTC),
+            datetime(2026, 10, 25, 0, tzinfo=UTC),
+            datetime(2026, 10, 25, 1, tzinfo=UTC),
+            ((2, 0, 0), (2, 0, 1)),
+            id="autumn-repeat",
+        ),
+    ],
+)
+def test_dst_48_hour_worker_plan_preserves_distinct_tariff_quarters(
+    start, charge_at, export_at, local_times, strategy, expected_cost
+):
+    """Price a unique 1 kWh shift at 0.28 EUR while minimum import keeps the battery idle."""
+    reference = capture(start)
+    intervals = tuple(
+        replace(
+            interval,
+            buy_price=0.12 if interval.start == charge_at else 1,
+            sell_price=0.40 if interval.start == export_at else 0,
+        )
+        for interval in reference.problem.intervals
+    )
+    snapshot = replace(
+        reference, strategy=strategy, problem=replace(reference.problem, intervals=intervals)
+    )
+    outcome = asyncio.run(service(ProcessSolver(), clock=lambda: start).calculate(snapshot))
+
+    assert outcome.reason == "validated"
+    document = outcome.document
+    assert document["independent_costs"]["cash_cost"] == pytest.approx(expected_cost, abs=1e-6)
+    assert document["independent_costs"]["objective"] == pytest.approx(expected_cost, abs=1e-6)
+    received = Plan.parse(document, "demo-1")
+    assert received.strategy == strategy
+    assert len(received.steps) == 192
+    assert received.steps[0].start == start
+    assert received.steps[-1].end == start + timedelta(hours=48)
+
+    commands = [
+        (step.start, raw["devices"]["battery"]["power_w"])
+        for step, raw in zip(received.steps, document["steps"], strict=True)
+        if raw["devices"]["battery"]["power_w"]
+    ]
+    expected_commands = [(charge_at, -4000), (export_at, 4000)] if expected_cost else []
+    assert commands == expected_commands
+    tariff_quarters = [
+        step.start for step in received.steps if step.start in (charge_at, export_at)
+    ]
+    in_amsterdam = [at.astimezone(ZoneInfo("Europe/Amsterdam")) for at in tariff_quarters]
+    assert tuple((at.hour, at.minute, at.fold) for at in in_amsterdam) == local_times
 
 
 def test_solver_generation_after_first_interval_start_is_a_valid_document():

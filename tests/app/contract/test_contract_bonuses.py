@@ -32,7 +32,7 @@ from open_energy_planner.home_assistant.observations import InputsUnavailable, S
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
-from open_energy_planner.optimization.domain import Battery, Interval
+from open_energy_planner.optimization.domain import Battery, Interval, Status
 from open_energy_planner.planning import CommandMapper
 from open_energy_planner.prices.model import PriceKind, PricePoint
 from open_energy_planner.storage.counters import CounterStore
@@ -524,6 +524,56 @@ def test_contract_year_boundary_and_future_reset_keep_measured_initial_volume(tm
     assert prepared.initial_kwh == 99.6
     assert prepared.periods[47] == seed.period_start.isoformat()
     assert prepared.periods[48] == datetime(2026, 10, 21, tzinfo=UTC).isoformat()
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(("used", "before_reset_credit"), [(99.6, 0.4), (100, 0)])
+def test_48_hour_local_year_rollover_reprices_both_runs_without_spending_measured_quota(
+    tmp_path, used, before_reset_credit
+):
+    """Credit only the remaining old quota, then credit one full kWh in the new contract year."""
+    reset = datetime(2026, 10, 20, 22, tzinfo=UTC)
+    prior_period = datetime(2025, 10, 20, 22, tzinfo=UTC)
+    current = rule(reset_month=10, reset_day=21, timezone="Europe/Amsterdam")
+    current = replace(current, effective_from=prior_period)
+    config, report, book = measured_inputs(used=used)
+    book = replace(book, seeds=(replace(book.seeds[0], period_start=prior_period),))
+    counter_store = make_store(tmp_path, CounterStore)
+    counter_store.save(book)
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index),
+            0.25,
+            999,
+            999,
+            pv_kwh=1 if index in (39, 40) else 0,
+        )
+        for index in range(192)
+    )
+    source = input_source(
+        tmp_path,
+        rules=replace(contract(sell="0.10"), bonuses=(current,)),
+        series=price_series((0,) * 192),
+        future=Future(steps),
+    )
+    source.counters = lambda: counter_store.current
+
+    for _ in range(2):
+        basis = source.current(config, NOW, report=report)
+        snapshot = SnapshotAssembler().build(config, report, basis, NOW)
+        prepared = snapshot.problem.export_bonuses[0]
+        assert prepared.initial_kwh == pytest.approx(used)
+        assert prepared.periods[39:41] == (prior_period.isoformat(), reset.isoformat())
+        result = HighsSolver().solve(snapshot.problem)
+        assert result.status == Status.OPTIMAL, result.stop_reason
+        costs = validate(snapshot.problem, result.plan)
+        [credit] = result.plan.export_bonus_results
+        assert credit.quota_kwh[39:41] == pytest.approx((before_reset_credit, 1), abs=1e-6)
+        assert sum(credit.quota_kwh) == pytest.approx(before_reset_credit + 1, abs=1e-6)
+        assert costs.export_income == pytest.approx(0.20, abs=1e-6)
+        assert costs.bonus_income == pytest.approx((before_reset_credit + 1) * 0.04, abs=1e-6)
+        assert len(CommandMapper().build(snapshot, result, costs, NOW)["steps"]) == 192
+        assert counter_store.current == book
 
 
 def test_failed_counter_pointer_write_preserves_active_revision(tmp_path, monkeypatch):
