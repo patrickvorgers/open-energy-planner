@@ -133,10 +133,14 @@ client of the same readiness operation. All paths share one authoritative task.
 2. Select the appliance in **Settings > Appliances** and save. Both sensor bindings remain Energy-owned.
 3. Explicitly allow shifting complete cycles and save. Forecast quality remains read-only analysis.
 4. Run the appliance normally. OEP detects complete cycles from fine power/energy history. One complete cycle admits a provisional profile. Hourly history supplies an initial estimate and available fine history refines it. Until then, optionally enter only duration and kWh as a manual fallback. No start/end entry or detection thresholds are required.
-5. Create a Home Assistant automation for the virtual appliance. Claim the exact
-   task and attempt before the immediate physical start action. Use reliable physical
-   observations to report actual start and completion. Follow the [execution
-   authority and recovery contract](#execution-authority-and-recovery).
+5. In Home Assistant, trigger the appliance automation on
+   `open_energy_planner_appliance_request` and filter the event by the virtual
+   appliance's `device_id`. Call `open_energy_planner.appliance_claim` with that
+   `device_id` and the `task_id` and `attempt_id` from `trigger.event.data`. Start
+   immediately only if the response authorizes that exact attempt and its deadline
+   is still in the future. Follow the [execution authority and recovery
+   contract](#execution-authority-and-recovery) for reporting actual start and
+   completion.
 6. From a user automation, call **Appliance ready** with the device, a stable request
    ID and an absolute finish-before deadline including timezone. Ready time defaults
    to now. The app also offers the same explicit readiness action in Appliances.
@@ -275,9 +279,11 @@ sequenceDiagram
 The optional automation failure path sends a cancellation action only for the exact
 unknown attempt, then requires a positive cancellation trigger before **Not started**.
 Without that trigger it remains unknown. User-selected actions may contain queues
-outside HA. OEP cannot revoke them by clearing an entity. Automation runs are parallel
-so status feedback is not blocked behind a waiting physical action. The app remains
-the single transition authority.
+outside HA. OEP cannot revoke them by clearing an entity. Home Assistant's
+default `single` mode can drop feedback triggers while a start action is running.
+Set `mode: parallel` if one automation handles both execution and feedback, or
+use separate automations so start and completion feedback can run independently.
+The app remains the single transition authority.
 
 ## User-visible evidence
 
