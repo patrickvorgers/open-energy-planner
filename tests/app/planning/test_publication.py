@@ -4,15 +4,21 @@ import asyncio
 import logging
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork
 from open_energy_planner.appliances.thermal.model import ThermalWork
+from open_energy_planner.demand.calculation.composition import LoadComponent
 from open_energy_planner.installation.model import BatteryState, InstallationProblem
 from open_energy_planner.optimization.domain import Battery, Interval
-from open_energy_planner.planning import PlanningCoordinator, battery_dispatch_available
+from open_energy_planner.planning import (
+    PlanningCoordinator,
+    PlanningOutcome,
+    battery_dispatch_available,
+)
 from open_energy_planner.runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     explain_planning_problem,
@@ -241,6 +247,73 @@ def test_publication_task_change_notice_and_log_name_changed_devices(caplog):
     )
     [notice] = planning_notifications(state, explain_planning_problem)
     assert notice.text.message == expected
+
+
+def test_publication_task_change_ignores_forecast_only_load_component_changes():
+    """Do not name an appliance whose load component only has a refreshed forecast version."""
+    original = replace(
+        capture(NOW, 0.5),
+        appliance_revision="appliance-before",
+        load_components=(LoadComponent("sensor.washer_energy", "forecast-before", (), ()),),
+    )
+    current = replace(
+        original,
+        appliance_revision="appliance-after",
+        load_components=(LoadComponent("sensor.washer_energy", "forecast-after", (), ()),),
+    )
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+    rejection = coordinator.publication_error({}, NOW, current)
+    assert rejection.block_text.message == (
+        "Inputs for appliance scheduling changed before the new energy plan was ready. "
+        "The result was discarded and will be recalculated automatically."
+    )
+
+
+def test_superseded_activity_retains_changed_task_details_without_replacing_latest():
+    """Record the changed devices in the skipped attempt while a newer snapshot stays authoritative."""
+    from open_energy_planner.activities.events import Outcome
+
+    original, current = _changed_work_snapshots()
+    expected = (
+        "Inputs for appliance scheduling (sensor.washer_energy), EV charging "
+        "(sensor.ev_charger_energy) and heating (sensor.boiler_energy) changed before the new "
+        "energy plan was ready. The result was discarded and will be recalculated automatically."
+    )
+    activities = []
+
+    async def start(*args, **kwargs):
+        """Return one activity identity for the discarded round."""
+        return "attempt"
+
+    async def finish(identity, state, detail, **kwargs):
+        """Retain the finished activity outcome and explanation."""
+        activities.append((identity, state, detail))
+
+    async def scenario():
+        """Discard one calculation when a changed-work snapshot already waits in the queue."""
+
+        async def calculate(snapshot):
+            """Return a candidate that will be rejected against the newer frozen inputs."""
+            return PlanningOutcome({}, "validated")
+
+        coordinator = PlanningCoordinator(
+            SimpleNamespace(calculate=calculate, clock=lambda: NOW), None, clock=lambda: NOW
+        )
+        coordinator.latest = current
+        coordinator.events = SimpleNamespace(start=start, finish=finish)
+        await coordinator._run_round(original)
+        assert coordinator.latest is current
+        assert (coordinator.status, coordinator.reason) == ("calculating", None)
+
+    asyncio.run(scenario())
+    assert activities == [
+        (
+            "attempt",
+            Outcome.SKIPPED,
+            f"{expected} No plan was activated. Existing commands retain their original validity.",
+        )
+    ]
 
 
 def test_publication_task_change_names_charging_limits_and_work_fallback():

@@ -54,7 +54,9 @@ stay with `tests/app/planning/`. Forecast HTTP helpers come from
 `tests/app/forecast/support/`, and history setup comes from `tests/app/history/`.
 
 When scheduling revisions change between capture and publication, the planner
-discards the candidate and retries with current inputs. The notification, activity
+discards the candidate and retries with current inputs. If the candidate has no
+EV work or EV power bounds, an EV revision change alone is coalesced into the
+next eligible round instead of discarding the candidate. The notification, activity
 log and application log name any confirmed categories among appliance scheduling,
 EV charging and heating. They also name the configured device entities proven by
 the compared snapshots, such as changed appliance tasks, EV point evidence, charging

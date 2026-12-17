@@ -800,15 +800,8 @@ def _changed_mapping_keys(before, after):
     ]
 
 
-def _changed_load_component_entities(original, current):
-    """Identify configured load components whose frozen contribution changed."""
-    before = {row.entity_id: row for row in original.load_components if row.entity_id}
-    after = {row.entity_id: row for row in current.load_components if row.entity_id}
-    return _changed_mapping_keys(before, after)
-
-
 def _appliance_change_labels(original, current):
-    """Name changed appliance tasks and their configured load components."""
+    """Name changed appliance tasks from confirmed scheduling state."""
     before = {work.task_id: work for work in getattr(original.problem, "appliances", ())}
     after = {work.task_id: work for work in getattr(current.problem, "appliances", ())}
     changed = [
@@ -817,7 +810,6 @@ def _appliance_change_labels(original, current):
         for work in (before.get(task_id), after.get(task_id))
         if work is not None
     ]
-    changed.extend(_changed_load_component_entities(original, current))
     return _unique_device_labels(changed)
 
 
@@ -908,6 +900,13 @@ def _planning_work_changed(original, current):
     return type(original.problem) is not type(current.problem) or bool(
         _changed_planning_tasks(original, current)
     )
+
+
+def _discard_detail(error, reason):
+    """Keep the changed-work explanation for logs and skipped activity records."""
+    if reason == "planning_work_changed" and error.block_text is not None:
+        return error.block_text.message
+    return None
 
 
 def _publication_window_rejection(document, now, original, current):
@@ -1164,6 +1163,7 @@ class PlanningCoordinator:
         outcome = None
         calculation_reason = "planning_error"
         superseded = False
+        discard_detail = None
         activity = None
         _LOGGER.debug(
             "Planning calculation started. Snapshot: %s. Strategy: %s. Intervals: %d.",
@@ -1183,6 +1183,7 @@ class PlanningCoordinator:
         except PublicationSuperseded as error:
             superseded = True
             calculation_reason = str(error) or "inputs_changed"
+            discard_detail = _discard_detail(error, calculation_reason)
             self._discard_superseded_round(snapshot, error)
         except asyncio.CancelledError:
             calculation_reason = "interrupted"
@@ -1195,7 +1196,9 @@ class PlanningCoordinator:
         finally:
             self.first_round_finished = True
             self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
-            await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
+            await self._finish_round_activity(
+                activity, outcome, calculation_reason, superseded, discard_detail
+            )
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest
 
@@ -1224,11 +1227,8 @@ class PlanningCoordinator:
     def _discard_superseded_round(self, snapshot, error):
         """Clear authority only if the discarded candidate still owns the latest input."""
         reason = str(error) or "inputs_changed"
-        detail = (
-            f" {error.block_text.message}"
-            if reason == "planning_work_changed" and error.block_text is not None
-            else ""
-        )
+        detail = _discard_detail(error, reason)
+        detail = f" {detail}" if detail else ""
         _LOGGER.info(
             "Plan discarded before publication (%s).%s No partial plan was activated. %s",
             reason,
@@ -1280,7 +1280,9 @@ class PlanningCoordinator:
             outcome.document.get("valid_until"),
         )
 
-    async def _finish_round_activity(self, activity, outcome, calculation_reason, superseded):
+    async def _finish_round_activity(
+        self, activity, outcome, calculation_reason, superseded, discard_detail=None
+    ):
         """Finish active progress reporting in publication, interruption and shutdown precedence."""
         if not activity:
             return
@@ -1288,22 +1290,24 @@ class PlanningCoordinator:
         from .activities.events import Outcome
 
         published = calculation_reason == "published"
+        detail = "No plan was activated. Existing commands retain their original validity."
         if published:
             state = Outcome.COMPLETED
+            detail = "A validated plan was published."
         elif calculation_reason == "interrupted":
             state = Outcome.INTERRUPTED
         elif self.closed:
             state = Outcome.CANCELLED
         elif superseded:
             state = Outcome.SKIPPED
+            if discard_detail:
+                detail = f"{discard_detail} {detail}"
         else:
             state = Outcome.FAILED
         await self.events.finish(
             activity,
             state,
-            "A validated plan was published."
-            if published
-            else "No plan was activated. Existing commands retain their original validity.",
+            detail,
             usable=published,
             context={
                 "plan_id": outcome.document.get("plan_id"),

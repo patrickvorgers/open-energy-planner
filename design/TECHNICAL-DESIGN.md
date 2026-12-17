@@ -1217,8 +1217,8 @@ Do not require the entire 48-hour forecast to remain exact or invent a SoC perce
 threshold. EV capacity checks likewise integrate only remaining useful charge from
 the latest measurement through command expiry. A rising SoC must not be compared
 with the entire original charging horizon. Missing sessions used by the candidate
-still block publication. If the candidate contains no EV work, an EV revision
-change is coalesced into the next eligible round. This includes a request that
+still block publication. If the candidate contains no EV work or EV power bounds,
+an EV revision change is coalesced into the next eligible round. This includes a request that
 expires after the planning cut-off for its departure has already passed. Cycle
 profile learning and observation progress do not change the planning revision and
 never discard a candidate. When changed scheduling work does reject publication,
