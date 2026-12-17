@@ -1,5 +1,8 @@
 """Convert the released v1 archive without editing the source graph before verification."""
 
+import base64
+import binascii
+import zlib
 from dataclasses import dataclass
 from hashlib import sha256
 from re import compile as regex
@@ -8,8 +11,8 @@ from sqlalchemy import Double, MetaData, Table, func, inspect, select, text, tup
 from sqlalchemy.schema import CreateTable
 
 from ..payloads import (
+    MAX_COMPRESSED_JSON_BYTES,
     _inflate_single_member,
-    decode_payload,
     pack_binary_payload,
     unpack_binary_payload,
 )
@@ -41,7 +44,9 @@ TABLES = tuple(SCHEMA.sorted_tables)
 DICTIONARIES = (PART_FIELDS, PRICE_VERSIONS)
 LEGACY_TABLES = tuple(table for table in TABLES if table not in DICTIONARIES)
 FORECAST_MANIFEST_PREFIX = "oep:forecast-blocks:"
-GZIP_HEADER = bytes.fromhex("1f8b")
+LEGACY_GZIP_HEADER = bytes.fromhex("1f8b")
+LEGACY_GZIP_PREFIX = "oep:gzip:1:"
+LEGACY_GZIP_WINDOW_BITS = 31
 PAYLOAD_COLUMNS = {
     table.name: (("payload", "encoding"),)
     for table in (
@@ -142,20 +147,69 @@ def _rows(connection, table):
         after = boundary if len(keys) > 1 else boundary[0]
 
 
+def _legacy_text(value):
+    """Read the released gzip envelope only while upgrading schema 1."""
+    if not value.startswith("oep:gzip:"):
+        return value
+    try:
+        if not value.startswith(LEGACY_GZIP_PREFIX) or len(value) > MAX_COMPRESSED_JSON_BYTES:
+            raise ValueError
+        compressed = base64.b64decode(value[len(LEGACY_GZIP_PREFIX) :], validate=True)
+        return _inflate_single_member(compressed, wbits=LEGACY_GZIP_WINDOW_BITS).decode("utf-8")
+    except (ValueError, UnicodeError, binascii.Error, zlib.error):
+        raise ValueError("Invalid compressed schema-1 archive document") from None
+
+
+def _legacy_block(value, digest):
+    """Decode and validate a released raw or gzip forecast block."""
+    payload = bytes(value)
+    original = (
+        _inflate_single_member(payload, wbits=LEGACY_GZIP_WINDOW_BITS)
+        if payload.startswith(LEGACY_GZIP_HEADER)
+        else payload
+    )
+    if sha256(original).hexdigest() != digest:
+        raise ValueError("Invalid stored forecast block")
+    return original
+
+
 def _legacy_bytes(table, value, row):
-    """Decode the released formats and validate independent compact forecast block identities."""
+    """Decode the released format without rewriting original document content."""
     if value is None:
         return None
     if table == FORECAST_BLOCKS.name:
-        payload = bytes(value)
-        original = _inflate_single_member(payload) if payload.startswith(GZIP_HEADER) else payload
-        if sha256(original).hexdigest() != row["digest"]:
-            raise ValueError("Invalid stored forecast block")
-        return original
+        return _legacy_block(value, row["digest"])
     if table == DOCUMENTS.name and value.startswith(FORECAST_MANIFEST_PREFIX):
-        manifest = decode_payload(value.removeprefix(FORECAST_MANIFEST_PREFIX))
+        manifest = _legacy_text(value.removeprefix(FORECAST_MANIFEST_PREFIX))
         return (FORECAST_MANIFEST_PREFIX + manifest).encode("utf-8")
-    return decode_payload(value).encode("utf-8")
+    return _legacy_text(value).encode("utf-8")
+
+
+def _normalize_compact_keys(table, row, dialect):
+    """Use the same public representation for bound and independently read SQL keys."""
+    for column in table.c:
+        if isinstance(column.type, (ArchiveInstant, ArchiveDigest)):
+            binary = column.type.process_bind_param(row[column.name], dialect)
+            row[column.name] = column.type.process_result_value(binary, dialect)
+
+
+def _legacy_payloads(table, row):
+    """Resolve the original payloads once for each row and conversion phase."""
+    return [
+        (name, encoding, _legacy_bytes(table, row[name], row))
+        for name, encoding in PAYLOAD_COLUMNS.get(table, ())
+    ]
+
+
+def _encode_conversion_payloads(table, row):
+    """Stage encoded bytes and a separate encoding marker for each field."""
+    for name, encoding, payload in _legacy_payloads(table, row):
+        row[encoding], row[name] = (0, None) if payload is None else pack_binary_payload(payload)
+
+
+def _decode_conversion_source(table, row):
+    """Prepare just the original logical bytes for independent comparison."""
+    row.update((name, payload) for name, _, payload in _legacy_payloads(table, row))
 
 
 @dataclass(frozen=True)
@@ -166,25 +220,14 @@ class _Copy:
     staged: object
     reference_columns: dict[str, tuple[str, ...]]
 
-    def transfer(self, row, dialect, references, *, verify):
-        """Check exact value equivalence after applying each transparent storage adapter."""
+    def transfer(self, row, dialect, references, payloads):
+        """Adapt logical data to the staged schema while preserving source evidence."""
         result = dict(row)
         if self.original.name == META.name and row["id"] == 1:
             result["version"] = 2
-        for name, encoding in PAYLOAD_COLUMNS.get(self.original.name, ()):
-            payload = _legacy_bytes(self.original.name, row[name], row)
-            if verify:
-                result[name] = payload
-            else:
-                result[encoding], result[name] = (
-                    (0, None) if payload is None else pack_binary_payload(payload)
-                )
-        for name, ids in references.items():
-            result[name] = ids[row[name]]
-        for column in self.staged.c:
-            if isinstance(column.type, (ArchiveInstant, ArchiveDigest)):
-                binary = column.type.process_bind_param(result[column.name], dialect)
-                result[column.name] = column.type.process_result_value(binary, dialect)
+        payloads(self.original.name, result)
+        result.update((name, ids[row[name]]) for name, ids in references.items())
+        _normalize_compact_keys(self.staged, result, dialect)
         return result
 
 
@@ -207,6 +250,7 @@ def _copy_archive(connection, copies, staged, *, verify):
         connection.scalar(select(func.count()).select_from(copy.original)) for copy in copies
     )
     phase = SchemaPhase.VERIFYING if verify else SchemaPhase.CONVERTING
+    payloads = _decode_conversion_source if verify else _encode_conversion_payloads
     done = 0
     report_schema_progress(phase, done=done, total=total)
     for copy in copies:
@@ -217,7 +261,7 @@ def _copy_archive(connection, copies, staged, *, verify):
                 ids = _reference_ids(connection, staged[table], columns, rows, verify=verify)
                 references.update(dict.fromkeys(columns, ids))
             converted = [
-                copy.transfer(row, connection.dialect, references, verify=verify) for row in rows
+                copy.transfer(row, connection.dialect, references, payloads) for row in rows
             ]
             if verify:
                 _verify_page(connection, copy, converted)
@@ -228,6 +272,16 @@ def _copy_archive(connection, copies, staged, *, verify):
             report_schema_progress(phase, done=done, total=total)
         if verify and count != connection.scalar(select(func.count()).select_from(copy.staged)):
             raise ValueError("Database update record count changed")
+
+
+def _decode_staged_payloads(table, row):
+    """Read back via the current codec and check the encoding of absent values."""
+    for name, encoding in PAYLOAD_COLUMNS.get(table, ()):
+        code = row.pop(encoding)
+        if row[name] is not None:
+            row[name] = unpack_binary_payload(code, row[name])
+        elif code != 0:
+            raise ValueError("Database update encountered an invalid empty value")
 
 
 def _verify_page(connection, copy, rows):
@@ -243,12 +297,7 @@ def _verify_page(connection, copy, rows):
         for row in connection.execute(select(table).where(selector)).mappings()
     }
     for row in actual.values():
-        for name, encoding in PAYLOAD_COLUMNS.get(copy.original.name, ()):
-            code = row.pop(encoding)
-            if row[name] is not None:
-                row[name] = unpack_binary_payload(code, row[name])
-            elif code != 0:
-                raise ValueError("Database update encountered an invalid empty value")
+        _decode_staged_payloads(copy.original.name, row)
     if expected != actual:
         fields = sorted(
             {

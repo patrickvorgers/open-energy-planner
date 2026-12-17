@@ -12,8 +12,9 @@ Connection credentials and private bootstrap/recovery files remain outside the d
 
 Some OEP upgrades convert the database on first startup. **Updating the database**
 shows the current stage and a processed-record count when that stage has a
-known total. You can close or refresh the browser tab while OEP works. Keep the
-app running until the update and its checks finish. OEP reopens automatically
+known total. When app language settings are available, the screen follows the
+same preference during startup. You can close or refresh the browser tab while
+OEP works. Keep the app running until the update and its checks finish. OEP reopens automatically
 after the runtime starts.
 
 The first update from database schema 1 to 2 builds a compact copy beside the

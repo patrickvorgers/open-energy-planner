@@ -1,5 +1,6 @@
 """Upgrade the exact released archive graph through normal application startup."""
 
+import base64
 import gzip
 from contextlib import closing
 from hashlib import sha256
@@ -17,6 +18,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
     SCHEMA_PROGRESS,
     SchemaPhase,
 )
+from open_energy_planner.storage.adapters.lifecycle.schema_v2 import _legacy_text
 from open_energy_planner.storage.adapters.lifecycle.schema_versions import read_schema_version
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
@@ -25,7 +27,6 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 )
 from open_energy_planner.storage.adapters.payloads import (
     PayloadEncoding,
-    encode_payload,
     unpack_binary_payload,
 )
 from tests.database.contracts.test_plan_archive_backends import archive_location
@@ -38,6 +39,12 @@ DOCUMENT = {"name": "café " * 2048}
 TIMES = ("2026-10-25T02:45:00+02:00", "2026-10-25T02:45:00+01:00")
 VERSIONS = ("a" * 64, "version-" + "é" * 11 + "x")
 PLAN = {"plan_id": "original-plan", "generated_at": TIMES[0], "input_snapshot": {"mode": "legacy"}}
+
+
+def _legacy_document():
+    """Build the released gzip envelope independently of the converter."""
+    compressed = gzip.compress(canonical(DOCUMENT).encode(), compresslevel=1, mtime=0)
+    return "oep:gzip:1:" + base64.b64encode(compressed).decode("ascii")
 
 
 def _insert(connection, table, **row):
@@ -55,7 +62,7 @@ def _seed(connection):
         id=1,
         namespace="demand",
         name="original.json",
-        payload=encode_payload(canonical(DOCUMENT)),
+        payload=_legacy_document(),
     )
     for identifier, original in BLOCKS:
         payload = original if identifier == 18 else gzip.compress(original)
@@ -139,9 +146,7 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
             assert read_schema_version(connection) == (2 if switched else 1)
             if not switched:
                 legacy_documents = LEGACY.tables["oep_documents"]
-                assert connection.scalar(select(legacy_documents.c.payload)) == encode_payload(
-                    canonical(DOCUMENT)
-                )
+                assert connection.scalar(select(legacy_documents.c.payload)) == _legacy_document()
 
     for _ in range(2):
         with closing(SqlPlanRepository(root, engine=engine)) as repository:
@@ -171,3 +176,25 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
             ]
             if connection.dialect.name == "sqlite":
                 assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+
+
+@pytest.mark.parametrize("kind", ["base64", "version", "truncated", "checksum", "trailing"])
+def test_legacy_envelope_rejects_corruption_without_showing_content(kind):
+    """The one-way converter still validates historical gzip envelopes before data moves."""
+    compressed = gzip.compress(b'{"private-marker":"private-retained-value"}')
+    if kind == "truncated":
+        compressed = compressed[:-3]
+    elif kind == "checksum":
+        compressed = compressed[:-8] + b"badcrc!!"
+    elif kind == "trailing":
+        compressed += gzip.compress(b"second member")
+    encoded = "oep:gzip:1:" + base64.b64encode(compressed).decode("ascii")
+    if kind == "base64":
+        encoded += "private-retained-value!"
+    elif kind == "version":
+        encoded = encoded.replace("gzip:1:", "gzip:2:")
+    with pytest.raises(
+        ValueError, match="^Invalid compressed schema-1 archive document$"
+    ) as caught:
+        _legacy_text(encoded)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__

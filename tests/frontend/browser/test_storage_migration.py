@@ -284,3 +284,66 @@ def test_retry_confirmation_preserves_cancel_and_rejects_newer_recovery_state(ap
     confirmation.get_by_role("button", name="Retry migration", exact=True).click()
     expect(confirmation).to_have_count(0)
     assert attempts == [{"overwrite": True}]
+
+
+@pytest.mark.parametrize("app_site", ["maintenance_interrupted"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": 1440, "height": 900}, {"width": 390, "height": 844}],
+    indirect=True,
+)
+@pytest.mark.parametrize("requested_language", ["en", "nl"])
+def test_startup_conversion_phase_count_and_recovery(app_page, requested_language):
+    """The actual startup screen updates its count and exposes recovery without overflow."""
+    page, url = app_page
+    state = {"state": "running", "phase": "converting", "done": 42, "total": 94}
+    page.route("**/schema-upgrade/status", lambda route: route.fulfill(json=state))
+    page.add_init_script(
+        f'localStorage.setItem("oep.app-language.standalone", "{requested_language}");'
+    )
+    page.goto(url + "/schema-upgrade")
+    shared = page.locator('meta[name="oep-language-module"]').get_attribute("content")
+    translated = shared and requested_language == "nl"
+    expect(page.locator("html")).to_have_attribute("lang", "nl" if translated else "en")
+    expect(
+        page.get_by_role(
+            "heading", name=("Database wordt bijgewerkt" if translated else "Updating the database")
+        )
+    ).to_be_visible()
+    suffix = "-nl" if translated else ""
+    phase = page.locator("#upgrade-phase")
+    count = page.locator("#upgrade-count")
+    meter = page.locator("#upgrade-meter")
+    expect(phase).to_have_text(
+        "Opgeslagen gegevens converteren" if translated else "Converting stored data"
+    )
+    expect(count).to_have_text(
+        "42 van 94 records verwerkt" if translated else "42 of 94 records processed"
+    )
+    expect(meter).to_have_attribute("value", "42")
+    capture(page, "schema-conversion" + suffix)
+
+    state.update(phase="verifying", done=74)
+    expect(phase).to_have_text(
+        "Geconverteerde gegevens controleren" if translated else "Checking converted data"
+    )
+    expect(count).to_have_text(
+        "74 van 94 records verwerkt" if translated else "74 of 94 records processed"
+    )
+    capture(page, "schema-verification" + suffix)
+
+    state.update(phase="indexing", done=None, total=None)
+    expect(phase).to_have_text("Indexen opbouwen" if translated else "Building indexes")
+    expect(count).to_be_hidden()
+    assert meter.get_attribute("value") is None
+
+    state["state"] = "failed"
+    expect(
+        page.get_by_role(
+            "heading", name=("Database-update gestopt" if translated else "Database update stopped")
+        )
+    ).to_be_visible()
+    expect(meter).to_be_hidden()
+    expect(page.locator("#upgrade-error")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    capture(page, "schema-recovery" + suffix)

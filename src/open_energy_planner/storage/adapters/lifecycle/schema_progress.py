@@ -23,10 +23,9 @@ def report_schema_progress(
     phase: SchemaPhase, *, done: int | None = None, total: int | None = None
 ) -> None:
     """Publish a fixed phase and optional consistent counts without exposing stored data."""
-    if (done is None) != (total is None) or (
-        done is not None
-        and (type(done) is not int or type(total) is not int or not 0 <= done <= total)
-    ):
+    counts = (done, total)
+    numbered = all(type(count) is int for count in counts) and 0 <= done <= total
+    if counts != (None, None) and not numbered:
         raise ValueError("Invalid database conversion progress")
     if reporter := SCHEMA_PROGRESS.get():
         reporter(SchemaPhase(phase), done, total)

@@ -18,7 +18,7 @@ from tests.database.support.history_datasets import (
 )
 
 
-def _sample_price_rows(targets, window_start, area, identities, versions):
+def _sample_price_rows(targets, window_start, scope, versions):
     """Use oversized old forecasts and small recent errors for each independent lead bucket."""
     from datetime import timedelta
 
@@ -26,7 +26,12 @@ def _sample_price_rows(targets, window_start, area, identities, versions):
     actuals = []
     for target in targets:
         actuals.append(
-            {"area": area, "target": target.isoformat(), "price": 0.0, "version": versions[2]}
+            {
+                "area": scope["area"],
+                "target": target.isoformat(),
+                "price": 0.0,
+                "version": versions[2],
+            }
         )
         cohort_errors = (
             ((0.01, -0.005), (0.03, -0.015))
@@ -37,7 +42,7 @@ def _sample_price_rows(targets, window_start, area, identities, versions):
             primary_error, alternative_error = cohort_errors[cohort]
             pairs.append(
                 {
-                    "area": area,
+                    **scope,
                     "bucket": bucket,
                     "cohort": (target - timedelta(hours=6 + 24 * bucket + cohort)).isoformat(),
                     "target": target.isoformat(),
@@ -45,7 +50,6 @@ def _sample_price_rows(targets, window_start, area, identities, versions):
                     "alternative_price": alternative_error,
                     "primary_version": versions[0],
                     "alternative_version": versions[1],
-                    **identities,
                 }
             )
     return pairs, actuals
@@ -78,7 +82,10 @@ def test_compact_price_history_keeps_latest_buckets_and_excludes_old_errors(
     ]
     with adapter.engine.begin() as connection:
         pairs, actuals = _sample_price_rows(
-            targets, WINDOW_START, area, adapter.identities, price_fixture_ids(connection)
+            targets,
+            WINDOW_START,
+            {"area": area, **adapter.identities},
+            price_fixture_ids(connection),
         )
         connection.execute(adapter.pairs.insert(), pairs)
         connection.execute(ACTUALS.insert(), actuals)

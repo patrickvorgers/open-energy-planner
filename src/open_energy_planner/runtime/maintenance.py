@@ -267,7 +267,15 @@ class MaintenanceHost:
     def status(self):
         """Project durable phases and truthful progress without credentials or raw exceptions."""
         journal = self.journal or {}
-        progress = self.progress or {}
+        status_url = None if self.bootstrap_error else self._status_url(journal)
+        sources = (
+            {
+                "source": connection_description(journal.get("source_url")),
+                "destination": connection_description(journal.get("target_url")),
+            }
+            if journal
+            else {"source": None, "destination": None}
+        )
         return {
             "phase": MigrationPhase.FAILED
             if self.bootstrap_error
@@ -275,15 +283,12 @@ class MaintenanceHost:
             "released": journal.get("released", False),
             "error": self._status_error(journal),
             "running": self.accepting,
-            "backend": "Unknown" if self.bootstrap_error else describe(self._status_url(journal)),
-            "source": connection_description(journal.get("source_url")) if journal else None,
-            "destination": connection_description(journal.get("target_url")) if journal else None,
-            "connection": None
-            if self.bootstrap_error
-            else connection_description(self._status_url(journal)),
+            "backend": "Unknown" if self.bootstrap_error else describe(status_url),
+            **sources,
+            "connection": None if self.bootstrap_error else connection_description(status_url),
             **({"schema_update": self.schema_progress["state"]} if self.schema_progress else {}),
             **self._recovery_actions(journal),
-            **progress,
+            **(self.progress or {}),
         }
 
     def update_schema_progress(self, phase, done, total):
@@ -420,24 +425,30 @@ class MaintenanceHost:
             if self.schema_progress is not None:
                 self.schema_progress = {"state": "ready"}
         except Exception as error:
-            if self.schema_progress is not None:
-                self.schema_progress = {"state": "failed"}
-                logging.getLogger(__name__).error(
-                    "Database update stopped (%s). Planning remains paused.\n%s",
-                    type(error).__name__,
-                    failure_trace(error),
-                )
-                return
-            if self.journal is None:
+            if not self._record_boot_failure(error):
                 raise
+
+    def _record_boot_failure(self, error):
+        """Keep failed schema updates on their recovery page and other failures on their existing route."""
+        if self.schema_progress is not None:
+            self.schema_progress = {"state": "failed"}
             logging.getLogger(__name__).error(
-                "Database runtime boot failed (%s)\n%s",
+                "Database update stopped (%s). Planning remains paused.\n%s",
                 type(error).__name__,
                 failure_trace(error),
             )
-            self.record_failure(
-                "The app could not start. Check database availability and retry startup."
-            )
+            return True
+        if self.journal is None:
+            return False
+        logging.getLogger(__name__).error(
+            "Database runtime boot failed (%s)\n%s",
+            type(error).__name__,
+            failure_trace(error),
+        )
+        self.record_failure(
+            "The app could not start. Check database availability and retry startup."
+        )
+        return True
 
     def _record_interrupted_boot(self):
         """Persist the recovery phase before the gateway exposes an interrupted copy."""
@@ -616,27 +627,31 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
         raise ValueError("A local API token of at least 24 characters is required")
     host = MaintenanceHost(directory, token, factory, options)
 
+    def maintenance_authorized(request):
+        """Accept HA ingress or the authenticated local maintenance token."""
+        if prefix(request):
+            return True
+        authorization = request.headers.get("Authorization", "").encode("utf-8", "replace")
+        return hmac.compare_digest(authorization, f"Bearer {token}".encode())
+
+    def needs_schema_page(request):
+        """Redirect public navigation while leaving the upgrade page and its assets reachable."""
+        page_request = request.path != "/schema-upgrade" and not request.path.startswith("/setup/")
+        return page_request and is_public(request)
+
     @web.middleware
     async def gateway(request, handler):
         """Keep maintenance APIs local and sanitize trust headers before loopback forwarding."""
         maintenance_route = request.path.startswith("/v1/storage/migration")
         if maintenance_route:
-            if not prefix(request) and not hmac.compare_digest(
-                request.headers.get("Authorization", "").encode("utf-8", "replace"),
-                f"Bearer {token}".encode(),
-            ):
+            if not maintenance_authorized(request):
                 raise web.HTTPUnauthorized()
             return await handler(request)
         if request.path == "/schema-upgrade/status":
             return await handler(request)
         if host.accepting:
             return await host.proxy_runtime(request)
-        if (
-            host.schema_progress
-            and is_public(request)
-            and request.path != "/schema-upgrade"
-            and not request.path.startswith("/setup/")
-        ):
+        if host.schema_progress and needs_schema_page(request):
             raise web.HTTPFound((prefix(request) or "") + "/schema-upgrade")
         return await _route_during_recovery(request, handler)
 
