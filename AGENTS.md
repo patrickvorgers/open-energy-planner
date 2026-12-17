@@ -1,6 +1,6 @@
 # AI development agreements
 
-These instructions apply to the entire repository. Read the requirements and relevant technical design before changing behaviour. Use the release procedure to verify publication readiness. Keep implementation progress distinct from product-release readiness.
+These instructions apply to the entire repository. Read the requirements, release scope and relevant technical design before changing behaviour. Keep implementation progress distinct from product-release readiness.
 
 ## Language and architecture
 
