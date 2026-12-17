@@ -1,5 +1,6 @@
 """Durable application authority for appliance tasks, attempts, feedback and cycle evidence."""
 
+from collections import deque
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -453,13 +454,10 @@ class ApplianceService:
         if not observe(settings, evidence, now):
             return
         run = settings["observed_run"]
-        may_intercept = not evidence.pause_resumed or _task_matches_resumed_run(task, run)
-        profile_task = task if may_intercept or _task_matches_confirmed_start(task, run) else None
-        self._observed_profile(settings, profile_task, run, previous_run)
+        self._observed_profile(settings, task, run, previous_run)
         self._recognize_observed_profile(settings, run, evidence.rows, evidence.raw_power)
 
-        if may_intercept:
-            self._intercept_unconfirmed_task(task)
+        self._intercept_unconfirmed_task(task)
 
     @staticmethod
     def _intercept_unconfirmed_task(task):
@@ -620,30 +618,27 @@ class ApplianceService:
         """Stage original frames and admit conserved runs before one atomic commit."""
         body = archive.source
         extra = []
-        for cycle in result["runs"]:
-            key, record = self._stage_raw_cycle(archive, cycle, result)
-            if record is None:
-                continue
-            records = self._admit_raw_cycle(data, records, record)
+        pending = deque(result["runs"])
+        while pending:
+            cycle = pending.popleft()
+            identity, followed = archive.cycle_identity(cycle)
+            key = "appliance-raw-" + identity + ".json"
+            if self.documents.exists(key):
+                record = self.documents.read(key)
+                if not record["training_usable"]:
+                    result["status"] = record.get("rejection", "unverified")
+            else:
+                record = archive.record(cycle, identity, followed)
+                if cycle["profile"] is not None and not followed:
+                    result["status"] = "not_observed"
+                records = self._admit_raw_cycle(data, records, record)
+                extra.append((key, record))
             if record.get("rejection") == "complexity_limited":
                 result["status"] = "complexity_limited"
-            extra.append((key, record))
+                pending.extendleft(reversed(cycle.get("ordinary_parts", ())))
         if extra:
             extra.insert(0, (archive.frame, body))
         return records, extra
-
-    def _stage_raw_cycle(self, archive, cycle, result):
-        """Keep prior records authoritative and retain any reason training was refused."""
-        identity, followed = archive.cycle_identity(cycle)
-        if cycle["profile"] is not None and not followed:
-            result["status"] = "not_observed"
-        key = "appliance-raw-" + identity + ".json"
-        if not self.documents.exists(key):
-            return key, archive.record(cycle, identity, followed)
-        retained = self.documents.read(key)
-        if not retained["training_usable"]:
-            result["status"] = retained.get("rejection", "unverified")
-        return key, None
 
     def _filter_raw_observations(self, result, coverage):
         """Require continuous reports before interpreting recent running or completed motion."""
@@ -656,9 +651,9 @@ class ApplianceService:
         ):
             result["running"] = None
             result["status"] = "not_observed"
-        result["cycles"] = [
+        result["observed_cycles"] = [
             cycle
-            for cycle in result["cycles"]
+            for cycle in result["observed_cycles"]
             if covers_cycle(coverage, instant(cycle["started_at"]), instant(cycle["completed_at"]))
         ]
 
@@ -752,7 +747,7 @@ class ApplianceService:
         )
         cycles = [
             (instant(cycle["started_at"]), instant(cycle["completed_at"]), ())
-            for cycle in result["cycles"]
+            for cycle in result["observed_cycles"]
         ]
         evidence = HistoryObservation(
             pair,
@@ -761,7 +756,6 @@ class ApplianceService:
             {"running": result["running"], "quiet": result["quiet"]},
             observed_until=observed_until,
             raw_power=result["power_curve"],
-            pause_resumed=result["pause_resumed"],
         )
         self.observe_history(data, evidence, now, processing_started=processing_started)
         self.commit(data, extra=extra)
@@ -918,7 +912,6 @@ class ApplianceService:
         task = {
             **request,
             "id": str(uuid4()),
-            "accepted_at": now.isoformat(),
             "status": "pending",
             "profile": additional if program == CycleProgram.ADDITIONAL else settings["profile"],
             **({"additional_profile": additional} if additional and program is None else {}),
@@ -1512,24 +1505,6 @@ class ApplianceView:
         if self.issue or observed_run(self.state, self.options, entity):
             return None
         return start_authority.published_request(task, authority)
-
-
-def _task_matches_resumed_run(task, run):
-    """Match resumed activity only to work accepted and ready at the original start."""
-    if task is None or task.get("accepted_at") is None:
-        return False
-    ready = instant(task["ready_at"])
-    accepted = instant(task["accepted_at"])
-    return max(ready, accepted) <= instant(run["started_at"])
-
-
-def _task_matches_confirmed_start(task, run):
-    """Use a frozen profile when authenticated start feedback identifies the measured run."""
-    attempt = task.get("attempt") if task else None
-    if not attempt or attempt["status"] != "started":
-        return False
-    started = attempt.get("started_at")
-    return started is not None and instant(started) == instant(run["started_at"])
 
 
 def _available_deadline(deadline, now):

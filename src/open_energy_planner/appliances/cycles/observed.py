@@ -22,7 +22,6 @@ class HistoryObservation:
     activity: dict
     observed_until: datetime | None = None
     raw_power: tuple | list = ()
-    pause_resumed: bool = False
 
 
 def _new_recent_observation(previous, observed_until, now):

@@ -90,7 +90,6 @@ class CycleScan:
     started: datetime | None
     active_seconds: float
     quiet: bool
-    resumed_at: datetime | None
 
 
 def _usable_run(started, last_active, active, minimum):
@@ -117,15 +116,12 @@ class _RunBoundary:
     active_seconds: float = 0.0
     started: datetime | None = None
     last_active: datetime | None = None
-    pause_pending: bool = False
-    resumed_at: datetime | None = None
     pause_splits: list = field(default_factory=list)
 
     def reset(self):
         """Discard the candidate after an unknown power interval."""
         self.quiet_seconds = self.active_seconds = 0.0
-        self.started = self.last_active = self.resumed_at = None
-        self.pause_pending = False
+        self.started = self.last_active = None
         self.pause_splits.clear()
 
     def is_quiet(self, quiet_minimum):
@@ -143,9 +139,7 @@ class _RunBoundary:
 
     def defer_close(self, decision, resume_at):
         """Remember the ordinary boundary before a confirmed resumption."""
-        self.pause_pending = decision is PauseDecision.WAIT
-        if not self.pause_pending:
-            self.resumed_at = resume_at
+        if decision is PauseDecision.CONTINUE:
             self.pause_splits.append((self.last_active, self.active_seconds, resume_at))
 
     def ordinary_runs(self, *, closed):
@@ -256,9 +250,11 @@ def _evaluated_runs(timeline, boundary_group, detection):
     minimum, synthetic, coverage = detection
     run = _evaluate_run(timeline, combined, minimum, synthetic)
     whole = [run] if run is not None else []
-    if not alternatives or _conserved_and_followed(run, coverage):
+    if not alternatives:
         return whole
     ordinary = _ordinary_profiles(timeline, alternatives, minimum, synthetic)
+    if _conserved_and_followed(run, coverage):
+        return [{**run, "ordinary_parts": ordinary}]
     if run is None or run["profile"] is None:
         return ordinary
     return ordinary if any(_conserved_and_followed(part, coverage) for part in ordinary) else whole
@@ -277,10 +273,9 @@ def _detect_completed_cycles(timeline, pause_history, *, synthetic, coverage):
     return CycleScan(
         [run for run in runs if run["profile"] is not None],
         runs,
-        None if boundary.pause_pending else boundary.started,
+        boundary.started,
         boundary.active_seconds,
         boundary.is_quiet(quiet_minimum),
-        boundary.resumed_at,
     )
 
 
@@ -292,16 +287,14 @@ def _fresh_report(body, field, end):
     )
 
 
-def _current_energy_end(body, timeline, window, resumed_at):
-    """Require fresh reports and a recent counter anchor covering any resumption."""
+def _current_energy_end(body, timeline, window):
+    """Require fresh reports and a recent counter anchor."""
     first, end = window
     if not all(
         _fresh_report(body, field, end) for field in ("power_reported_at", "energy_reported_at")
     ):
         return None
     energy_until = timeline.counters[-1][0] if timeline.counters else first
-    if resumed_at is not None and energy_until <= resumed_at:
-        return None
     return energy_until if end - energy_until <= timedelta(seconds=2 * SAMPLE_SECONDS) else None
 
 
@@ -311,7 +304,7 @@ def _running_observation(body, scan, timeline, window):
     active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
     if started is None or scan.active_seconds < active_minimum:
         return None
-    energy_until = _current_energy_end(body, timeline, window, scan.resumed_at)
+    energy_until = _current_energy_end(body, timeline, window)
     if energy_until is None or energy_until < started:
         return None
     measured = timeline.integrate(started, energy_until)
@@ -413,16 +406,21 @@ def analyze(body, *, pause_history=None, coverage=None):
     if _fresh_report(body, "power_reported_at", end):
         power_end = end
     timeline = RecorderTimeline(_power_segments(powers, first, power_end), counters)
-    scan = _detect_completed_cycles(
-        timeline, pause_history, synthetic=body["synthetic"], coverage=coverage
+    measured = _detect_completed_cycles(timeline, None, synthetic=body["synthetic"], coverage=None)
+    scan = (
+        _detect_completed_cycles(
+            timeline, pause_history, synthetic=body["synthetic"], coverage=coverage
+        )
+        if pause_history is not None
+        else measured
     )
-    running = _running_observation(body, scan, timeline, (first, end))
+    running = _running_observation(body, measured, timeline, (first, end))
     return {
         "cycles": scan.cycles,
         "runs": scan.runs,
         "running": running,
-        "pause_resumed": scan.resumed_at is not None,
-        "quiet": scan.quiet,
+        "observed_cycles": measured.cycles,
+        "quiet": measured.quiet,
         "observed_until": power_end.isoformat(),
         "status": _capture_status(body, scan, running),
         "power_curve": [{"at": at.isoformat(), "power_w": value} for at, value in powers],

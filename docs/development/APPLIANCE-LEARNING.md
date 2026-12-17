@@ -224,23 +224,18 @@ the same sensor pair. Their reference curves must agree on an internal quiet
 spell near the same point. Ambiguous prefixes keep the ordinary boundary. The
 app waits at most ten minutes past the latest matching expected resumption. It
 keeps one cycle if the next five minutes stay active, match that resumption and are
-distinguishable from a new cycle's opening power. A pending pause cannot create
-a running observation that withdraws a scheduled task. After a confirmed
-resumption, the latest counter sample must cover some resumed activity before
-the app can treat the appliance as running. A resumed run that began before
-the task was accepted or ready does not consume that task. A resumed run also
-leaves tasks without a recorded acceptance time in place. Authenticated start
-feedback can still preserve a task's frozen program when its recorded start
-matches the measured run. Only references completed before
-the candidate started can influence its boundary. If the pause expires or the
+distinguishable from a new cycle's opening power. This recognition is limited
+to cycle profile learning. Current activity, task timing and start authorization
+keep the ordinary measured cycle boundaries. Only references completed before
+the candidate started can influence learning. If the pause expires or the
 power indicates another start, the earlier cycle ends at its last active
 measurement. The app checks each bracketed part at its original boundaries
-if a combined cycle crosses a power gap, fails counter conservation or lacks
-continuous live reporting. If a join grows beyond twelve hours, the app checks
-its closed parts while the last part is still open, before earlier evidence can
-leave the capture window. The active tail retains its resumption time until it
-closes. Each learned part requires independent counter conservation and live
-coverage. A valid combined cycle is learned as one cycle. Hourly estimates do not supply
+if a combined cycle crosses a power gap, fails counter conservation, lacks
+continuous live reporting or exceeds the learning budget. If a join grows
+beyond twelve hours, the app checks its closed parts while the last part is
+still open, before earlier evidence can leave the capture window. Each learned
+part requires independent counter conservation and live coverage. A combined
+cycle that fits the learning budget is learned as one cycle. Hourly estimates do not supply
 pause evidence.
 
 The app durably records bounded observation periods for the current sensor pair.

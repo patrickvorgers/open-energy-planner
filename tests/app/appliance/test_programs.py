@@ -1,14 +1,13 @@
 """Exercise opt-in and measured program selection through the normal appliance service."""
 
 import asyncio
-from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from open_energy_planner.appliances.cycles.model import CycleProfile, restore_profile
-from open_energy_planner.appliances.cycles.observed import HistoryObservation, work
+from open_energy_planner.appliances.cycles.observed import work
 from open_energy_planner.appliances.cycles.programs import average_program, profile_bins
 from tests.app.appliance.support import ENTITY, NOW, POWER
 
@@ -300,47 +299,3 @@ def test_running_cycle_defaults_then_uses_measured_power(
     assert remaining.deadline == start + timedelta(minutes=duration_minutes)
     assert "additional_profile" not in matched
     assert restore_profile(service.document()["devices"][0]["profile"]).duration_seconds == 90 * 60
-
-
-@pytest.mark.parametrize("offset", [0, 60])
-def test_confirmed_legacy_resumption_keeps_only_the_matching_frozen_program(service, offset):
-    """Retain a legacy task's selected program only when its confirmed start matches."""
-    learn_synthetic_programs(service)
-    service.configure_additional_profile(ENTITY, True, service.revision)
-    service.configure(ENTITY, True)
-    ready = NOW - timedelta(hours=2)
-    accepted = service.submit(
-        ENTITY, "legacy-program", ready, NOW + timedelta(hours=4), ready, program="additional"
-    )
-    plan = {
-        "plan_id": "legacy-program-plan",
-        "valid_until": NOW.isoformat(),
-        "appliance_schedule": [{"task_id": accepted["id"], "start": ready.isoformat()}],
-    }
-    service.accept_plan(plan)
-    service.tick(ready, True, plan)
-    attempt_id = service.state["tasks"][ENTITY]["attempt"]["id"]
-    service.feedback(ENTITY, accepted["id"], attempt_id, "started", ready, ready)
-    data = deepcopy(service.state)
-    task = data["tasks"][ENTITY]
-    task.pop("accepted_at")
-    before = deepcopy(task)
-    measured = ready + timedelta(seconds=offset)
-    running = {
-        "started_at": measured.isoformat(),
-        "observed_until": NOW.isoformat(),
-        "energy_kwh": 0.6,
-        "status": "observed",
-    }
-    evidence = HistoryObservation(
-        (ENTITY, POWER), [], [], {"running": running}, NOW, pause_resumed=True
-    )
-    service.observe_history(data, evidence, NOW)
-    observed = data["devices"][ENTITY]["observed_run"]
-    assert task == before
-    if offset == 0:
-        assert observed["program"] == "additional"
-        assert observed["profile"] == accepted["profile"]
-    else:
-        assert observed.get("program") != "additional"
-        assert observed["profile"] == data["devices"][ENTITY]["profile"]

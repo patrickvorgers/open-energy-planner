@@ -6,6 +6,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.service import ApplianceService
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from tests.app.appliance.raw_support import follow_raw_trace, raw_captures, raw_trace
 from tests.app.appliance.support import ENTITY, NOW
 
@@ -204,32 +205,6 @@ def test_duplicate_recorder_captures_reuse_chronological_pause_selection(service
     ]
 
 
-@pytest.mark.parametrize("anchor_minute", [64, 65])
-def test_resumed_run_requires_a_counter_after_the_resume(service, anchor_minute):
-    """A recent counter from before new activity cannot intercept a pending task."""
-    start = NOW - timedelta(hours=4)
-    for days in (2, 1):
-        follow_raw_trace(service, trace(start - timedelta(days=days)))
-    service.configure(ENTITY, True)
-    task = service.submit(ENTITY, "separate-task", start, start + timedelta(hours=5), start)
-    body = trace(start, gap=35)
-    body["energy_states"].pop(3)
-    body["energy_states"][3:3] = [
-        {"at": (start + timedelta(minutes=minute)).isoformat(), "state": state, "unit": "kWh"}
-        for minute, state in ((anchor_minute, "10.5"), (75, "10.55"))
-    ]
-    for frame in raw_captures(body):
-        captured = instant(frame["end"])
-        if captured < start + timedelta(minutes=60):
-            frame["energy_reported_at"] = None
-        service.learn_raw_history(frame, captured)
-        if captured == start + timedelta(minutes=70):
-            assert service.state["tasks"][ENTITY] == task
-        if captured == start + timedelta(minutes=75):
-            assert service.state["tasks"][ENTITY]["status"] == "execution_observed"
-            break
-
-
 @pytest.mark.parametrize("gap_minute", [67, 72])
 def test_power_gap_preserves_the_original_bracketed_run(service, gap_minute):
     """Retain the complete first part even when the resumption cannot be learned."""
@@ -264,42 +239,6 @@ def test_counter_reset_preserves_both_independently_conserved_parts(service):
         (start + timedelta(minutes=65), start + timedelta(minutes=80)),
     ]
     assert [energy for _, _, energy in actual] == pytest.approx([0.5, 0.075])
-
-
-@pytest.mark.parametrize("readiness", ["current", "backdated", "legacy"])
-def test_resumption_from_before_readiness_cannot_withdraw_the_next_task(service, readiness):
-    """Late evidence for a short resumption belongs to the earlier physical cycle."""
-    start = NOW - timedelta(hours=4)
-    for days in (2, 1):
-        follow_raw_trace(service, trace(start - timedelta(days=days)))
-    service.configure(ENTITY, True)
-    ready = start + timedelta(minutes=70)
-    body = trace(start, gap=35, resumed_minutes=10)
-    body["energy_states"].insert(4, {"at": ready.isoformat(), "state": "10.525", "unit": "kWh"})
-    for frame in raw_captures(body):
-        captured = instant(frame["end"])
-        if captured < ready:
-            frame["energy_reported_at"] = None
-        if captured == ready:
-            task = service.submit(
-                ENTITY,
-                "next-load",
-                ready if readiness == "current" else start,
-                ready + timedelta(hours=4),
-                ready,
-            )
-            if readiness == "legacy":
-                from copy import deepcopy
-
-                data = deepcopy(service.state)
-                data["tasks"][ENTITY].pop("accepted_at")
-                service.commit(data)
-                task = data["tasks"][ENTITY]
-        service.learn_raw_history(frame, captured)
-        if captured == ready:
-            assert service.observed(ENTITY)["started_at"] == start.isoformat()
-            assert service.state["tasks"][ENTITY] == task
-            break
 
 
 def test_report_outage_in_pause_keeps_the_independently_followed_first_part(service):
@@ -341,28 +280,85 @@ def test_overlong_continuation_archives_first_part_before_rolling_window_moves(s
     assert learned_runs(service, start) == [first_part]
 
 
-def test_split_overlong_resumption_cannot_withdraw_a_later_task(service):
-    """The still-running tail keeps resumption provenance after the joined run is split."""
-    start = NOW - timedelta(hours=15)
+@pytest.mark.parametrize("resumed_minutes", [5, 10])
+def test_short_learned_resumption_cannot_change_live_task_evidence(service, resumed_minutes):
+    """Keep live readiness and start authority governed by ordinary measured activity."""
+    start = NOW - timedelta(hours=4)
     for days in (2, 1):
         follow_raw_trace(service, trace(start - timedelta(days=days)))
     service.configure(ENTITY, True)
-    ready = start + timedelta(hours=12, minutes=5)
-    body = trace(start, gap=35, resumed_minutes=680)
-    body["energy_states"].insert(4, {"at": ready.isoformat(), "state": "13.8", "unit": "kWh"})
+    ready = start + timedelta(minutes=60)
+    body = trace(start, gap=35, resumed_minutes=resumed_minutes)
     for frame in raw_captures(body):
         captured = instant(frame["end"])
         if captured < ready:
             frame["energy_reported_at"] = None
         if captured == ready:
-            task = service.submit(
-                ENTITY, "after-long-tail", ready, ready + timedelta(hours=4), ready
-            )
+            task = service.submit(ENTITY, "next-load", ready, ready + timedelta(hours=4), ready)
         service.learn_raw_history(frame, captured)
-        if captured == ready:
-            assert (
-                service.observed(ENTITY)["started_at"]
-                == (start + timedelta(minutes=65)).isoformat()
-            )
+        if captured >= ready:
+            assert service.observed(ENTITY) is None
             assert service.state["tasks"][ENTITY] == task
+    assert [last - first for first, last, _ in learned_runs(service, start)] == [
+        timedelta(minutes=65 + resumed_minutes)
+    ]
+
+
+def test_joined_profile_refusal_still_learns_an_ordinary_part(service, monkeypatch):
+    """Recover a continuously followed, conserved part that fits the learning budget."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    initial_candidate = service._raw_profile_candidate
+
+    def phase_budget(data, entity, settings, records):
+        """Refuse the denser combined candidate while keeping normal profile admission."""
+        if any(
+            instant(record["started_at"]) == start
+            and instant(record["completed_at"]) == start + timedelta(minutes=80)
+            for record in records.values()
+        ):
+            return None
+        return initial_candidate(data, entity, settings, records)
+
+    monkeypatch.setattr(service, "_raw_profile_candidate", phase_budget)
+    body = trace(start, gap=35)
+    service = follow_raw_trace(service, body)
+    assert learned_runs(service, start)[0] == (start, start + timedelta(minutes=30), 0.5)
+    frame = list(raw_captures(body))[-1]
+    service.learn_raw_history(frame, instant(frame["end"]))
+    assert len(learned_runs(service, start)) == 2
+
+
+def test_short_learned_resumption_cannot_retime_a_claimed_successor(service):
+    """Keep the original start lease and planned start when a short return is learned."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service.configure(ENTITY, True)
+    ready = start + timedelta(minutes=60)
+    body = trace(start, gap=35, resumed_minutes=10)
+    for frame in raw_captures(body):
+        captured = instant(frame["end"])
+        if captured < ready:
+            frame["energy_reported_at"] = None
+        if captured == ready:
+            task = service.submit(ENTITY, "claimed-load", ready, ready + timedelta(hours=4), ready)
+            plan = {
+                "plan_id": "successor-plan",
+                "valid_until": (ready + timedelta(hours=4)).isoformat(),
+                "appliance_schedule": [{"task_id": task["id"], "start": ready.isoformat()}],
+            }
+            service.accept_plan(plan)
+            service.tick(ready, True, plan)
+            attempt_id = service.state["tasks"][ENTITY]["attempt"]["id"]
+            assert service.claim(ENTITY, task["id"], attempt_id, StartAuthority(ready, True, plan))[
+                "authorized"
+            ]
+        service.learn_raw_history(frame, captured)
+        if captured == start + timedelta(minutes=75):
+            claimed = service.state["tasks"][ENTITY]
+            assert claimed["attempt"]["status"] == "claimed"
+            assert service._task_work(ENTITY, claimed, captured).fixed_start == ready
+            assert service.observed(ENTITY) is None
             break

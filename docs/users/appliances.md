@@ -500,8 +500,9 @@ if earlier complete runs with a matching power pattern show a pause at that
 point. If the appliance stays quiet or appears to start a new program, the
 previous cycle ends at its last active reading. If live reports stop or the
 energy meter resets, OEP can still learn an earlier part when its power and
-energy readings agree and OEP followed it continuously. A resumed cycle that
-started before you marked the next load ready leaves that request in place. Hourly history can still supply a
+energy readings agree and OEP followed it continuously. Pause recognition
+helps OEP learn the cycle's profile. Live activity and scheduled starts use the
+ordinary measured cycle boundaries. Hourly history can still supply a
 first profile, but its resolution cannot establish these pauses.
 
 Old Recorder history alone cannot prove that identical reports kept arriving.
