@@ -199,6 +199,7 @@ class MaintenanceHost:
             phase=MigrationPhase.PREPARING,
             error=None,
         )
+        self.schema_progress = None
         self.accepting = False
         self.preflight = None
         self.task = asyncio.create_task(self.transfer())

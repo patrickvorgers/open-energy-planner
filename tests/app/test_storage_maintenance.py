@@ -971,5 +971,40 @@ def test_schema_update_progress_is_reachable_before_runtime_start(tmp_path, monk
             assert "private-schema-test-sentinel" not in await status.text()
             response = await client.get("/v1/snapshot", headers=HEADERS)
             assert response.status == (503 if fail else 200)
+            if not fail:
+                await _assert_transfer_recovery_after_schema_update(client, app, monkeypatch)
 
     asyncio.run(scenario())
+
+
+async def _assert_transfer_recovery_after_schema_update(client, app, monkeypatch):
+    """Keep the normal recovery page reachable after a completed schema upgrade."""
+    from open_energy_planner.runtime import maintenance
+
+    def fail_copy(*_args, **_kwargs):
+        """Stop the copy before connecting to the synthetic destination."""
+        raise OSError("Synthetic copy failure")
+
+    monkeypatch.setattr(maintenance, "migrate_archive", fail_copy)
+    monkeypatch.setattr(
+        maintenance,
+        "check_destination",
+        lambda *_args: {"backend": "PostgreSQL", "contains_oep_data": False},
+    )
+    checked = await client.post(
+        "/v1/storage/migration/check", headers=HEADERS, json={"url": SECRET_URL}
+    )
+    assert checked.status == 200
+    response = await client.post(
+        "/v1/storage/migration/start",
+        headers=HEADERS,
+        json={"check_id": (await checked.json())["check_id"], "overwrite": True},
+    )
+    assert response.status == 202
+    await app[MAINTENANCE].task
+    response = await client.get("/data-storage", allow_redirects=False)
+    assert response.status == 200
+    recovery = await client.get("/v1/storage/migration", headers=HEADERS)
+    status = await recovery.json()
+    assert status["phase"] == "failed"
+    assert status["can_retry"] and status["can_restore"]
