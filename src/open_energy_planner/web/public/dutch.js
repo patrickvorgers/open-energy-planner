@@ -1,6 +1,10 @@
 /** Dutch translations for app-owned messages. English is the source and fallback. */
 export const dutch = {
     "Language": "Taal",
+    "App language": "App-taal",
+    "Apply": "Toepassen",
+    "Dutch": "Nederlands",
+    "English": "Engels",
     "Menu": "Menu",
     "Primary navigation": "Hoofdnavigatie",
     "Software version": "Softwareversie",

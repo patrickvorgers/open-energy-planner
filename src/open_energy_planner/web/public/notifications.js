@@ -156,7 +156,10 @@ function bindCenterPlacement() {
     const mobileViewport = window.matchMedia("(max-width: 640px)");
     const placeCenter = () => {
         popup.hidePopover();
-        if (mobileViewport.matches) document.querySelector(".settings-mobilebar").insertBefore(center, document.querySelector('[aria-controls="settings-navigation"]'));
+        if (mobileViewport.matches) {
+            const bar = document.querySelector(".settings-mobilebar");
+            bar.insertBefore(center, bar.querySelector(".language-trigger") || bar.querySelector('[aria-controls="settings-navigation"]'));
+        }
         else document.querySelector(".sidebar").insertBefore(center, document.querySelector(".sidebar nav"));
     };
     mobileViewport.addEventListener("change", placeCenter);

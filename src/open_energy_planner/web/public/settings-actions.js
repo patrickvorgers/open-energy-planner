@@ -174,7 +174,6 @@ function hideIntegrationVersion(status, detail) {
  */
 export function bindSettingsActions() {
     localizePage();
-    bindLanguageControl(guardNavigation, closeSettingsNavigation);
     let lastSession;
     let pendingToken = "";
     // A quick standalone connection can precede the optional module's submit listener.
@@ -203,6 +202,7 @@ export function bindSettingsActions() {
     }
     refreshVersion();
     const controls = createMobileMenu();
+    bindLanguageControl(controls.mobileBar, guardNavigation, closeSettingsNavigation);
     import("./notifications.js").then(module => {
         notifications = module;
         module.bindNotifications(pendingToken);

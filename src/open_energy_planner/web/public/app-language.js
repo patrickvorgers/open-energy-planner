@@ -62,33 +62,66 @@ export function localizePage() {
     if (document.title.startsWith(prefix)) document.title = prefix + message(document.title.slice(prefix.length));
 }
 
-/** The workspace owns navigation consent for the page whose draft would be unloaded. */
-export function bindLanguageControl(guardNavigation, closeMenu) {
-    const control = document.getElementById("app-language");
-    if (!control) return;
-    control.value = languagePreference();
-    control.addEventListener("change", () => {
-        const requested = control.value;
-        control.value = languagePreference();
-        control.setCustomValidity("");
-        if (!choices.has(requested) || requested === control.value) return;
+function languageName(code) {
+    return message(code === "nl" ? "Dutch" : "English");
+}
+
+function prepareLanguageDialog(template) {
+    const trigger = template.content.querySelector("button").cloneNode(true);
+    const dialog = template.content.querySelector("dialog").cloneNode(true);
+    const form = dialog.querySelector("form");
+    trigger.querySelector("span").textContent = language.toUpperCase();
+    trigger.setAttribute("aria-label", message("Language") + ": " + languageName(language));
+    dialog.querySelector("h2").textContent = message("Language");
+    form.querySelector("legend").textContent = message("App language");
+    form.querySelector(".language-cancel").textContent = message("Cancel");
+    form.querySelector('[type="submit"]').textContent = message("Apply");
+    const inherited = resolveLanguage("auto", hass.locale?.language, globalThis.navigator?.language);
+    form.querySelector("#language-follow").textContent =
+        message("Follow Home Assistant") + " (" + languageName(inherited) + ")";
+    return {trigger, dialog, form};
+}
+
+function storeLanguage(requested) {
+    if (requested === "auto") localStorage.removeItem(preferenceKey);
+    else localStorage.setItem(preferenceKey, requested);
+}
+
+/** Show one app-level language control and consult the active document before reloading. */
+export function bindLanguageControl(toolbar, guardNavigation, closeMenu) {
+    const template = document.getElementById("app-language-template");
+    if (!template || document.body.classList.contains("embedded-workspace")) return;
+    const {trigger, dialog, form} = prepareLanguageDialog(template);
+    const error = form.querySelector(".language-error");
+    toolbar.classList.add("app-utility-bar");
+    toolbar.insertBefore(trigger, toolbar.lastElementChild);
+    document.body.append(dialog);
+
+    trigger.addEventListener("click", () => {
+        closeMenu();
+        form.elements.language.value = languagePreference();
+        error.hidden = true;
+        dialog.showModal();
+    });
+    form.querySelector(".language-cancel").addEventListener("click", () => dialog.close());
+    form.addEventListener("submit", event => {
+        event.preventDefault();
+        const requested = form.elements.language.value;
+        dialog.close();
+        if (!choices.has(requested) || requested === languagePreference()) return;
         const apply = () => {
             try {
-                if (requested === "auto") localStorage.removeItem(preferenceKey);
-                else localStorage.setItem(preferenceKey, requested);
+                storeLanguage(requested);
             } catch {
-                control.setCustomValidity(message("The language preference could not be saved in this browser."));
-                control.reportValidity();
+                error.textContent = message("The language preference could not be saved in this browser.");
+                error.hidden = false;
+                dialog.showModal();
                 return false;
             }
             location.reload();
             return true;
         };
         const frame = document.getElementById("workspace-content");
-        if (guardNavigation(apply, frame?.contentDocument || document)) {
-            control.closest("details").open = false;
-            closeMenu();
-        }
-        else apply();
+        if (!guardNavigation(apply, frame?.contentDocument || document)) apply();
     });
 }
