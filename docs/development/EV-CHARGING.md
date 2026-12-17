@@ -340,10 +340,17 @@ validation still rejects inconsistent candidates before publication.
 Local unknown identity, unplugging, reached measured target, pause or expiry
 withdraw them even during an app outage. Unplugging alone does not bypass
 the normal replanning cadence for redistributing the freed capacity. Configure the
-automation to charge only while permission is `on` and requested power is a
-known, valid, positive value from the same virtual charging point. Run the stop
-action for all other cases, including `off`, unknown or unavailable states,
-and zero power. Use immediate, idempotent actions without queued starts.
+automation to run when either virtual entity changes, when Home Assistant
+starts, and periodically. Re-read both live entities on every run. Use the
+integration's current guarded permission and power from the same virtual
+charging point. Charge only when both values are available and current,
+permission is `on`, and the requested watts are finite and positive. Run the
+stop action for all other cases, including `off`, unknown, unavailable, stale
+or unverifiable inputs, and zero power. The integration checks the accepted
+plan and vehicle observations on the Home Assistant side and withdraws the
+request at expiry or loss of local evidence. Avoid cached or restored values
+while the integration initializes. Use immediate, idempotent actions without
+queued starts.
 Relevant capacities and limits have separate native sensors. A five-percentage-point
 vehicle SoC deviation from the published trajectory requests a round at the next
 five-minute clock boundary. Newly usable charging work for a physical connection
