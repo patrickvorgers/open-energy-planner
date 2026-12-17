@@ -340,11 +340,14 @@ validation still rejects inconsistent candidates before publication.
 Local unknown identity, unplugging, reached measured target, pause or expiry
 withdraw them even during an app outage. Unplugging alone does not bypass
 the normal replanning cadence for redistributing the freed capacity. Configure the
-automation to stop when permission or requested power is unavailable. Choose immediate idempotent actions, never queued
-delayed starts. Relevant capacities and limits have separate native sensors.
-Use the permission and power entities from the same virtual charging point. A five-percentage-point vehicle SoC deviation from the published trajectory
-requests a round at the next five-minute clock boundary. Newly usable charging
-work for a physical connection follows the same cadence.
+automation to charge only while permission is `on` and requested power is a
+known, valid, positive value from the same virtual charging point. Run the stop
+action for all other cases, including `off`, unknown or unavailable states,
+and zero power. Use immediate, idempotent actions without queued starts.
+Relevant capacities and limits have separate native sensors. A five-percentage-point
+vehicle SoC deviation from the published trajectory requests a round at the next
+five-minute clock boundary. Newly usable charging work for a physical connection
+follows the same cadence.
 
 The balance chart includes EV AC consumption and predicted vehicle SoC. Charging
 losses are already in AC intake, not added as stationary converter losses. For new versioned Planning
