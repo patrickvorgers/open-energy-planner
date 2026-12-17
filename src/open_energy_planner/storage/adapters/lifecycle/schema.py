@@ -11,17 +11,17 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    SmallInteger,
     String,
     Table,
-    Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.mysql import LONGBLOB, LONGTEXT, VARCHAR
+from sqlalchemy.dialects.mysql import LONGBLOB, VARCHAR
 
-HASH_LENGTH = 64
+from .compact_types import ArchiveDigest, ArchiveInstant, PriceIdentity
+
 IDENTITY_LENGTH = 128
 FIELD_LENGTH = 128
-TIMESTAMP_LENGTH = 40
 AREA_LENGTH = 32
 SOURCE_ID_LENGTH = 128
 VERSION_LENGTH = 64
@@ -52,19 +52,21 @@ def text_key(length):
 ACTIVITIES = archive_table(
     "oep_activities",
     Column("id", text_key(IDENTITY_LENGTH), primary_key=True),
-    Column("started_at", String(TIMESTAMP_LENGTH), nullable=False),
+    Column("started_at", ArchiveInstant(fixed=False), nullable=False),
     Column("owner", text_key(IDENTITY_LENGTH), nullable=False),
     Column("kind", String(FIELD_LENGTH), nullable=False),
     Column("state", String(FIELD_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 Index("oep_activity_chronology", ACTIVITIES.c.started_at, ACTIVITIES.c.id)
 
 
 STORAGE_SAMPLES = archive_table(
     "oep_storage_samples",
-    Column("day", String(TIMESTAMP_LENGTH), primary_key=True),
-    Column("observed_at", String(TIMESTAMP_LENGTH), nullable=False),
+    Column("day", String(10), primary_key=True),
+    Column("observed_at", ArchiveInstant(), nullable=False),
     Column("timezone", String(IDENTITY_LENGTH), nullable=False),
     Column("backend", String(AREA_LENGTH), nullable=False),
     Column("database_bytes", BigInteger),
@@ -80,18 +82,25 @@ META = archive_table(
 VALUES = archive_table(
     "oep_archive_values",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
-    Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("digest", ArchiveDigest(), nullable=False, unique=True),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 RECORDS = archive_table(
     "oep_archive_records",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
-    Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
+    Column("digest", ArchiveDigest(), nullable=False, unique=True),
+)
+PART_FIELDS = archive_table(
+    "oep_archive_part_fields",
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("identity", text_key(FIELD_LENGTH), nullable=False, unique=True),
 )
 PARTS = archive_table(
     "oep_archive_parts",
     Column("owner", ARCHIVE_ID, ForeignKey(RECORDS.c.id), primary_key=True),
-    Column("field", text_key(FIELD_LENGTH), primary_key=True),
+    Column("field", ARCHIVE_ID, ForeignKey(PART_FIELDS.c.id), primary_key=True),
     Column("value_ref", ARCHIVE_ID, ForeignKey(VALUES.c.id)),
     Column("record_ref", ARCHIVE_ID, ForeignKey(RECORDS.c.id)),
     CheckConstraint(
@@ -108,7 +117,7 @@ PLANS = archive_table(
     "oep_archive_plans",
     Column("plan_id", ARCHIVE_ID, ForeignKey(PLAN_IDENTITIES.c.id), primary_key=True),
     Column("record_ref", ARCHIVE_ID, ForeignKey(RECORDS.c.id), nullable=False),
-    Column("generated_at", String(TIMESTAMP_LENGTH), nullable=False),
+    Column("generated_at", ArchiveInstant(), nullable=False),
     Column("strategy", String(IDENTITY_LENGTH), nullable=False),
     Column("solution_status", String(IDENTITY_LENGTH), nullable=False),
 )
@@ -119,19 +128,32 @@ Index("oep_part_value_reference", PARTS.c.value_ref)
 STATE = archive_table(
     "oep_archive_state",
     Column("id", Integer, primary_key=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
     Column("plan_id", ARCHIVE_ID, ForeignKey(PLANS.c.plan_id)),
 )
 PLAN_CONTEXTS = archive_table(
     "oep_plan_contexts",
     Column("plan_id", ARCHIVE_ID, ForeignKey(PLAN_IDENTITIES.c.id), primary_key=True),
-    Column("generated_at", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("controls", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
-    Column("controls_hash", text_key(HASH_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb")),
-    Column("payload_hash", text_key(HASH_LENGTH)),
+    Column("generated_at", ArchiveInstant(), nullable=False),
+    Column("controls", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("controls_encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("controls_encoding IN (0, 1)"),
+    Column("controls_hash", ArchiveDigest(), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb")),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
+    Column("payload_hash", ArchiveDigest()),
 )
 Index("oep_plan_context_chronology", PLAN_CONTEXTS.c.generated_at, PLAN_CONTEXTS.c.plan_id)
+
+
+PRICE_VERSIONS = archive_table(
+    "oep_price_versions",
+    Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
+    Column("identity", PriceIdentity(), nullable=False, unique=True),
+)
 
 
 def price_pair_columns():
@@ -139,12 +161,12 @@ def price_pair_columns():
     return (
         Column("area", String(AREA_LENGTH), primary_key=True),
         Column("bucket", Integer, primary_key=True),
-        Column("cohort", String(TIMESTAMP_LENGTH), primary_key=True),
-        Column("target", String(TIMESTAMP_LENGTH), primary_key=True),
+        Column("cohort", ArchiveInstant(fixed=False), primary_key=True),
+        Column("target", ArchiveInstant(fixed=False), primary_key=True),
         Column("primary_price", Double, nullable=False),
         Column("alternative_price", Double, nullable=False),
-        Column("primary_version", String(VERSION_LENGTH), nullable=False),
-        Column("alternative_version", String(VERSION_LENGTH), nullable=False),
+        Column("primary_version", ARCHIVE_ID, ForeignKey(PRICE_VERSIONS.c.id), nullable=False),
+        Column("alternative_version", ARCHIVE_ID, ForeignKey(PRICE_VERSIONS.c.id), nullable=False),
     )
 
 
@@ -153,9 +175,9 @@ PRICE_PAIR_TARGETS = Index("oep_price_pair_targets", PAIRS.c.area, PAIRS.c.bucke
 ACTUALS = archive_table(
     "oep_price_actuals",
     Column("area", String(AREA_LENGTH), primary_key=True),
-    Column("target", String(TIMESTAMP_LENGTH), primary_key=True),
+    Column("target", ArchiveInstant(fixed=False), primary_key=True),
     Column("price", Double, nullable=False),
-    Column("version", String(VERSION_LENGTH), nullable=False),
+    Column("version", ARCHIVE_ID, ForeignKey(PRICE_VERSIONS.c.id), nullable=False),
 )
 
 
@@ -164,7 +186,7 @@ def price_decision_columns():
     return (
         Column("area", String(AREA_LENGTH), primary_key=True),
         Column("bucket", Integer, primary_key=True),
-        Column("day", String(TIMESTAMP_LENGTH), primary_key=True),
+        Column("day", String(10), primary_key=True),
         Column("preferred", String(SOURCE_ID_LENGTH), nullable=False),
         Column("challenger", String(SOURCE_ID_LENGTH)),
         Column("streak", Integer, nullable=False),
@@ -206,14 +228,23 @@ Index(
     COMPARISON_DECISIONS.c.bucket,
     COMPARISON_DECISIONS.c.day,
 )
-SELECTION_TABLES = (PAIRS, ACTUALS, DECISIONS, COMPARISON_PAIRS, COMPARISON_DECISIONS)
+SELECTION_TABLES = (
+    PRICE_VERSIONS,
+    PAIRS,
+    ACTUALS,
+    DECISIONS,
+    COMPARISON_PAIRS,
+    COMPARISON_DECISIONS,
+)
 
 DOCUMENTS = archive_table(
     "oep_documents",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
     Column("namespace", text_key(IDENTITY_LENGTH), nullable=False),
     Column("name", text_key(IDENTITY_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)", name="oep_document_encoding"),
     UniqueConstraint("namespace", "name"),
 )
 
@@ -222,8 +253,8 @@ DOCUMENT_METADATA = archive_table(
     Column(
         "document_id", ARCHIVE_ID, ForeignKey(DOCUMENTS.c.id, ondelete="CASCADE"), primary_key=True
     ),
-    Column("created_at", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("identity", text_key(HASH_LENGTH)),
+    Column("created_at", ArchiveInstant(), nullable=False),
+    Column("identity", ArchiveDigest()),
     Column("kind", String(AREA_LENGTH)),
 )
 Index(
@@ -247,7 +278,7 @@ DOCUMENT_LINK_OWNERS = archive_table(
 DOCUMENT_LINK_TARGETS = archive_table(
     "oep_document_link_targets",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
-    Column("target_hash", text_key(HASH_LENGTH), nullable=False, unique=True),
+    Column("target_hash", ArchiveDigest(), nullable=False, unique=True),
 )
 DOCUMENT_LINKS = archive_table(
     "oep_document_links",
@@ -260,9 +291,11 @@ Index("oep_document_incoming", DOCUMENT_LINKS.c.target_id, DOCUMENT_LINKS.c.owne
 FORECAST_BLOCKS = archive_table(
     "oep_forecast_blocks",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
-    Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
+    Column("digest", ArchiveDigest(), nullable=False, unique=True),
     Column("full_bucket", BigInteger, index=True),
     Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)", name="oep_forecast_block_encoding"),
 )
 
 FORECAST_BLOCK_LINKS = archive_table(
@@ -281,10 +314,10 @@ Index("oep_forecast_block_owners", FORECAST_BLOCK_LINKS.c.block_id)
 ACTIVATIONS = archive_table(
     "oep_plan_activations",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
-    Column("activated_at", String(TIMESTAMP_LENGTH), nullable=False, unique=True),
+    Column("activated_at", ArchiveInstant(), nullable=False, unique=True),
     Column("plan_id", ARCHIVE_ID, ForeignKey(PLANS.c.plan_id)),
     Column("enabled", Integer, nullable=False, server_default="1"),
-    Column("context_hash", text_key(HASH_LENGTH), nullable=False, server_default=""),
+    Column("context_hash", ArchiveDigest(), nullable=False, default=""),
 )
 ACTIVATION_CONTEXTS = archive_table(
     "oep_activation_contexts",
@@ -299,15 +332,19 @@ ACTIVATION_CONTEXTS = archive_table(
 SETTLEMENT_FRAMES = archive_table(
     "oep_settlement_frames",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
-    Column("start", String(TIMESTAMP_LENGTH), nullable=False, unique=True),
-    Column("end", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("start", ArchiveInstant(), nullable=False, unique=True),
+    Column("end", ArchiveInstant(), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 SETTLEMENT_EVALUATIONS = archive_table(
     "oep_settlement_evaluations",
-    Column("revision", text_key(HASH_LENGTH), primary_key=True),
+    Column("revision", ArchiveDigest(), primary_key=True),
     Column("frame_id", ARCHIVE_ID, ForeignKey(SETTLEMENT_FRAMES.c.id), primary_key=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
     *(
         Column(f"{scenario}_{key}", Double, nullable=False)
         for scenario in ("actual", "reference")
@@ -331,21 +368,25 @@ SETTLEMENT_EVALUATIONS = archive_table(
 Index("oep_settlement_evaluation_frame", SETTLEMENT_EVALUATIONS.c.frame_id)
 SETTLEMENT_STATE = archive_table(
     "oep_settlement_state",
-    Column("revision", text_key(HASH_LENGTH), primary_key=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("revision", ArchiveDigest(), primary_key=True),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 SAVINGS_DAYS = archive_table(
     "oep_savings_days",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
-    Column("start", String(TIMESTAMP_LENGTH), nullable=False, unique=True),
-    Column("end", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("day", String(TIMESTAMP_LENGTH), nullable=False),
+    Column("start", ArchiveInstant(), nullable=False, unique=True),
+    Column("end", ArchiveInstant(), nullable=False),
+    Column("day", String(10), nullable=False),
     Column("timezone", String(IDENTITY_LENGTH), nullable=False),
     Column("currency", String(AREA_LENGTH), nullable=False),
     Column("market_area", String(AREA_LENGTH), nullable=False),
-    Column("finalized_at", String(TIMESTAMP_LENGTH)),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
-    Column("payload_hash", text_key(HASH_LENGTH), nullable=False),
+    Column("finalized_at", ArchiveInstant()),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
+    Column("payload_hash", ArchiveDigest(), nullable=False),
     *(
         Column(f"{scenario}_{key}", Double)
         for scenario in ("actual", "reference", "without_battery")
@@ -374,8 +415,8 @@ Index("oep_savings_day_finalization", SAVINGS_DAYS.c.finalized_at, SAVINGS_DAYS.
 SAVINGS_CASH_DAYS = archive_table(
     "oep_savings_cash_days",
     Column("day_id", ARCHIVE_ID, ForeignKey(SAVINGS_DAYS.c.id), primary_key=True),
-    Column("end", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("day", String(TIMESTAMP_LENGTH), nullable=False),
+    Column("end", ArchiveInstant(), nullable=False),
+    Column("day", String(10), nullable=False),
     Column("currency", String(AREA_LENGTH), nullable=False),
     Column("policy", String(VERSION_LENGTH), nullable=False),
     Column("actual_cost", Double),
@@ -392,8 +433,8 @@ SAVINGS_UNCAPPED_DAYS = archive_table(
         ForeignKey(SAVINGS_DAYS.c.id, ondelete="CASCADE"),
         primary_key=True,
     ),
-    Column("end", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("day", String(TIMESTAMP_LENGTH), nullable=False),
+    Column("end", ArchiveInstant(), nullable=False),
+    Column("day", String(10), nullable=False),
     Column("currency", String(AREA_LENGTH), nullable=False),
     Column("actual_cost", Double),
     Column("without_battery_cost", Double),
@@ -411,10 +452,10 @@ PUBLISHED_PRICES = archive_table(
     "oep_published_prices",
     Column("area", String(AREA_LENGTH), primary_key=True),
     Column("currency", String(AREA_LENGTH), primary_key=True),
-    Column("start", String(TIMESTAMP_LENGTH), primary_key=True),
-    Column("end", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("received_at", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("version", text_key(HASH_LENGTH), nullable=False),
+    Column("start", ArchiveInstant(), primary_key=True),
+    Column("end", ArchiveInstant(), nullable=False),
+    Column("received_at", ArchiveInstant(), nullable=False),
+    Column("version", ARCHIVE_ID, ForeignKey(PRICE_VERSIONS.c.id), nullable=False),
     Column("price", Double, nullable=False),
 )
 
@@ -423,8 +464,8 @@ PUBLISHED_EVENTS = archive_table(
     Column("sequence", Integer, primary_key=True, autoincrement=False),
     Column("area", String(AREA_LENGTH), nullable=False),
     Column("currency", String(AREA_LENGTH), nullable=False),
-    Column("start", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("version", text_key(HASH_LENGTH), nullable=False),
+    Column("start", ArchiveInstant(), nullable=False),
+    Column("version", ARCHIVE_ID, ForeignKey(PRICE_VERSIONS.c.id), nullable=False),
 )
 Index(
     "oep_published_event_area",

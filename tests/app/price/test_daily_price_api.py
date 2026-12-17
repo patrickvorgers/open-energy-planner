@@ -10,7 +10,6 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
-from sqlalchemy import select
 
 from open_energy_planner.app import create_app
 from open_energy_planner.contracts.planning_basis import ContractBasisSource
@@ -34,6 +33,7 @@ from tests.ha_contract.support.metadata import setup_metadata
 from tests.ha_contract.test_observation_inputs import configuration
 
 TOKEN = "local-daily-price-test-0123456789abcdef"
+from tests.database.support.history_datasets import price_version_rows
 
 
 def _series_period(series):
@@ -432,7 +432,7 @@ def assert_committed_publication(engine, source):
     """Verify native settled prices and their ordered replay events before any cache replay."""
     with engine.connect() as connection:
         prices = connection.execute(
-            select(PUBLISHED_PRICES)
+            price_version_rows(PUBLISHED_PRICES)
             .where(
                 PUBLISHED_PRICES.c.area == source.market_area,
                 PUBLISHED_PRICES.c.currency == source.currency,
@@ -440,7 +440,7 @@ def assert_committed_publication(engine, source):
             .order_by(PUBLISHED_PRICES.c.start)
         ).all()
         events = connection.execute(
-            select(PUBLISHED_EVENTS)
+            price_version_rows(PUBLISHED_EVENTS)
             .where(
                 PUBLISHED_EVENTS.c.area == source.market_area,
                 PUBLISHED_EVENTS.c.currency == source.currency,

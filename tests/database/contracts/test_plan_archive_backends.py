@@ -14,6 +14,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     DOCUMENT_LINKS,
     META,
+    PART_FIELDS,
     PLAN_CONTEXTS,
     SCHEMA,
     STATE,
@@ -241,6 +242,7 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
                     LINK_ROWS.c.owner_kind,
                     LINK_ROWS.c.owner_namespace,
                     LINK_ROWS.c.owner_name,
+                    LINK_ROWS.c.owner_digest,
                     LINK_ROWS.c.target_hash,
                 )
             ).all()
@@ -248,7 +250,9 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     expected_links = {("value", "", digest(ref), ref) for ref in references.values()}
     expected_links.add(("value", "", digest("f" * 64), "f" * 64))
     expected_links.add(("document", document_namespace, owner, stale))
-    assert links == expected_links
+    assert {
+        (kind, ns, name or digest, target) for kind, ns, name, digest, target in links
+    } == expected_links
 
 
 @pytest.mark.parametrize("view", ["projection", "context"])
@@ -325,14 +329,14 @@ def test_plan_projection_omits_unselected_payloads_and_rechecks_selected_content
         connection.execute(
             VALUES.update()
             .where(VALUES.c.digest == digest(original["solar_evidence"]))
-            .values(payload="not JSON")
+            .values(payload=b"not JSON", encoding=0)
         )
     assert repository.get_plan("plan-a", **options) == expected
     with pytest.raises(ValueError):
         repository.get_plan("plan-a")
     with engine.begin() as connection:
         connection.execute(
-            VALUES.update().where(VALUES.c.digest == digest(5.0)).values(payload="6.0")
+            VALUES.update().where(VALUES.c.digest == digest(5.0)).values(payload=b"6.0", encoding=0)
         )
     with pytest.raises(ValueError, match="hash mismatch"):
         repository.get_plan("plan-a", **options)
@@ -391,7 +395,7 @@ def test_contract_projection_reads_one_query_and_verifies_only_selected_leaves(a
         connection.execute(
             VALUES.update()
             .where(VALUES.c.digest == digest("contract-a"))
-            .values(payload='"altered"')
+            .values(payload=b'"altered"', encoding=0)
         )
     with pytest.raises(ValueError, match="hash mismatch"):
         repository.contract_versions(("plan-a",))
@@ -440,10 +444,10 @@ def test_backend_compression_preserves_original_hash_and_shared_blocks(archive):
     serialized = json.dumps(intervals, sort_keys=True, separators=(",", ":"), allow_nan=False)
     expected_digest = sha256(serialized.encode()).hexdigest()
     with engine.connect() as connection:
-        encoded = connection.scalar(
-            select(VALUES.c.payload).where(VALUES.c.digest == expected_digest)
-        )
-        assert encoded.startswith("oep:gzip:1:")
+        encoded, encoding = connection.execute(
+            select(VALUES.c.payload, VALUES.c.encoding).where(VALUES.c.digest == expected_digest)
+        ).one()
+        assert encoding == 1
         assert len(encoded) < len(serialized) / 4
     second = {**original, "plan_id": "compressed-second"}
     repository.state["plan"] = second
@@ -520,10 +524,15 @@ def test_backend_control_projection_rejects_corrupt_leaf(archive):
             .join(PLANS, PLANS.c.record_ref == PARTS.c.owner)
             .where(
                 PLANS.c.plan_id == plan_key(document["plan_id"]),
-                PARTS.c.field == "forecast_quality_controlled",
+                PARTS.c.field
+                == select(PART_FIELDS.c.id)
+                .where(PART_FIELDS.c.identity == "forecast_quality_controlled")
+                .scalar_subquery(),
             )
         )
-        connection.execute(VALUES.update().where(VALUES.c.id == reference).values(payload="[]"))
+        connection.execute(
+            VALUES.update().where(VALUES.c.id == reference).values(payload=b"[]", encoding=0)
+        )
     with pytest.raises(ValueError, match="control hash mismatch"):
         repository.controlled_entities([document["plan_id"]])
 
@@ -611,7 +620,7 @@ def test_control_projection_checks_retained_context_after_full_plan_removal(arch
         connection.execute(
             PLAN_CONTEXTS.update()
             .where(PLAN_CONTEXTS.c.plan_id == plan_key("thinned"))
-            .values(controls="[]")
+            .values(controls=b"[]", controls_encoding=0)
         )
     with pytest.raises(ValueError, match="control hash mismatch"):
         repository.controlled_entities(["thinned", "current"])
@@ -672,10 +681,10 @@ def test_backend_large_input_and_corrupt_block_detection(archive):
     assert repository.get_plan("plan-a") == expected
     with engine.begin() as connection:
         ref = connection.scalar(
-            select(VALUES.c.digest).where(VALUES.c.payload == '"forecast-unchanged"')
+            select(VALUES.c.digest).where(VALUES.c.payload == b'"forecast-unchanged"')
         )
         connection.execute(
-            VALUES.update().where(VALUES.c.digest == ref).values(payload='"altered"')
+            VALUES.update().where(VALUES.c.digest == ref).values(payload=b'"altered"', encoding=0)
         )
     with pytest.raises(ValueError, match="hash mismatch"):
         repository.get_plan("plan-a")

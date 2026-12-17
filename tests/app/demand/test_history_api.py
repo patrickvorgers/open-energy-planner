@@ -15,7 +15,7 @@ from open_energy_planner.demand import api as demand_api
 from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
-from open_energy_planner.storage.adapters.payloads import decode_payload
+from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 from tests.app.demand.history_support import history_report
 from tests.app.demand.test_demand import channel
 from tests.app.demand.test_demand_app import definition, history_body
@@ -50,10 +50,14 @@ async def configure_history(client):
 def _demand_payloads(directory):
     """Read the original payloads of every committed demand document in one query."""
     with closing(SqlPlanRepository(directory)) as archive, archive.engine.connect() as connection:
-        payloads = connection.scalars(
-            select(DOCUMENTS.c.payload).where(DOCUMENTS.c.namespace == "demand")
+        payloads = connection.execute(
+            select(DOCUMENTS.c.payload, DOCUMENTS.c.encoding).where(
+                DOCUMENTS.c.namespace == "demand"
+            )
         ).all()
-    return [decode_payload(payload) for payload in payloads]
+    return [
+        unpack_binary_payload(encoding, payload).decode("utf-8") for payload, encoding in payloads
+    ]
 
 
 @pytest.mark.parametrize(

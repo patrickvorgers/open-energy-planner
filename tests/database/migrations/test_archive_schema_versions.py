@@ -11,6 +11,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRep
 from tests.database.contracts.test_plan_archive_backends import archive_location
 
 __all__ = ["archive_location"]
+BASELINE = schema_versions.SCHEMA_VERSION
 
 
 def version(connection):
@@ -22,11 +23,11 @@ def test_new_archive_marks_current_version_and_reopens(settlement):
     """A fresh archive records the common SQL version and preserves its full active state."""
     _runtime, _store, _documents, engine, source = settlement
     with engine.connect() as connection:
-        assert version(connection) == 1
+        assert version(connection) == BASELINE
     assert SqlPlanRepository(".", engine=engine).state == source.state
 
 
-@pytest.mark.parametrize("unsupported", [0, 2])
+@pytest.mark.parametrize("unsupported", [0, BASELINE + 1])
 def test_unregistered_versions_reject_without_repairing_old_tables(settlement, unsupported):
     """Invalid and future markers leave the archive intact on an incompatible start."""
     _runtime, _store, _documents, engine, source = settlement
@@ -64,13 +65,13 @@ def test_lost_version_marker_without_binding_cannot_relabel_live_data(settlement
 
 def _write_conversion_evidence(connection):
     """Write observable synthetic data using only the connection passed to the step."""
-    assert version(connection) == 1
+    assert version(connection) == BASELINE
     connection.execute(
         DOCUMENTS.insert().values(
             id=next_archive_id(connection, DOCUMENTS),
             namespace="test",
             name="step.json",
-            payload='{"step":2}',
+            payload=b'{"step":2}',
         )
     )
 
@@ -78,58 +79,62 @@ def _write_conversion_evidence(connection):
 def test_registered_path_advances_in_order_and_runs_once(settlement, monkeypatch):
     """Each step sees the preceding version and the completed path survives reopening."""
     _runtime, _store, _documents, engine, source = settlement
-    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", BASELINE + 2)
 
     def verify_first_step(connection):
         """Confirm the first step and its marker are visible in the same transaction."""
-        assert version(connection) == 2
+        assert version(connection) == BASELINE + 1
         assert (
             connection.scalar(select(DOCUMENTS.c.payload).where(DOCUMENTS.c.namespace == "test"))
-            == '{"step":2}'
+            == b'{"step":2}'
         )
 
     monkeypatch.setattr(
-        schema_versions, "SCHEMA_CONVERSIONS", {1: _write_conversion_evidence, 2: verify_first_step}
+        schema_versions,
+        "SCHEMA_CONVERSIONS",
+        {BASELINE: _write_conversion_evidence, BASELINE + 1: verify_first_step},
     )
     for _restart in range(2):
         assert SqlPlanRepository(".", engine=engine).state == source.state
     with engine.connect() as connection:
-        assert version(connection) == 3
+        assert version(connection) == BASELINE + 2
 
 
 def test_missing_step_blocks_before_first_conversion(settlement, monkeypatch):
     """A gap is detected before invoking an earlier conversion that cannot reach the target."""
     _runtime, _store, _documents, engine, _source = settlement
-    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", BASELINE + 2)
 
     def unexpected_step(_connection):
         """Fail the test if any step was attempted for an incomplete path."""
         pytest.fail("A partial conversion path was attempted")
 
-    monkeypatch.setattr(schema_versions, "SCHEMA_CONVERSIONS", {1: unexpected_step})
+    monkeypatch.setattr(schema_versions, "SCHEMA_CONVERSIONS", {BASELINE: unexpected_step})
     with pytest.raises(ValueError, match="Unsupported archive schema version"):
         SqlPlanRepository(".", engine=engine)
     with engine.connect() as connection:
-        assert version(connection) == 1
+        assert version(connection) == BASELINE
 
 
 def test_failed_step_rolls_back_version_and_earlier_writes(settlement, monkeypatch):
     """A later DML failure cannot commit an intermediate version or the first step's writes."""
     _runtime, _store, _documents, engine, _source = settlement
-    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", 3)
+    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", BASELINE + 2)
 
     def fail_step(connection):
         """Reject the second step after the first staged its changes."""
-        assert version(connection) == 2
+        assert version(connection) == BASELINE + 1
         raise ValueError("Synthetic conversion failure")
 
     monkeypatch.setattr(
-        schema_versions, "SCHEMA_CONVERSIONS", {1: _write_conversion_evidence, 2: fail_step}
+        schema_versions,
+        "SCHEMA_CONVERSIONS",
+        {BASELINE: _write_conversion_evidence, BASELINE + 1: fail_step},
     )
     with pytest.raises(ValueError, match="Synthetic conversion failure"):
         SqlPlanRepository(".", engine=engine)
     with engine.connect() as connection:
-        assert version(connection) == 1
+        assert version(connection) == BASELINE
         assert (
             connection.scalar(select(DOCUMENTS.c.payload).where(DOCUMENTS.c.namespace == "test"))
             is None

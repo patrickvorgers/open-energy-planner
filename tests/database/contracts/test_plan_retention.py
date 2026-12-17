@@ -139,7 +139,7 @@ def test_corrupt_context_aborts_thinning_transaction(settlement):
         connection.execute(
             PLAN_CONTEXTS.update()
             .where(PLAN_CONTEXTS.c.plan_id == plan_key("corrupt-2"))
-            .values(payload="{}")
+            .values(payload=b"{}", encoding=0)
         )
     with pytest.raises(ValueError, match="Historical calculation context hash mismatch"):
         thin(docs, START + timedelta(days=2), "UTC")
@@ -229,7 +229,7 @@ def test_regular_retention_leaves_existing_plain_json_untouched(settlement):
                 id=next_archive_id(connection, DOCUMENTS),
                 namespace="savings",
                 name="old-large.json",
-                payload=payload,
+                payload=payload.encode("utf-8"),
             )
         )
     thin(docs, END + timedelta(days=5), "UTC")
@@ -237,7 +237,7 @@ def test_regular_retention_leaves_existing_plain_json_untouched(settlement):
         stored = connection.scalar(
             select(DOCUMENTS.c.payload).where(DOCUMENTS.c.name == "old-large.json")
         )
-    assert stored == payload
+    assert stored == payload.encode("utf-8")
     assert docs.read("old-large.json")["history"] == ["synthetic-unchanged"] * 1500
 
 

@@ -152,9 +152,11 @@ planning model. They are stacked on the left on wide screens, with **Detected
 cycles** on the right. On smaller screens, cycle history follows the charts.
 No recent complete cycle does not mean the existing model has been lost.
 The profile status distinguishes historical and manual estimates from a followed
-profile. A short note explains any relevant limitation. Open **Learning
-and usable history** for model cycle counts, processing progress, import coverage,
-recency weights and explanations of the underlying measurements.
+profile. A short note explains any relevant limitation. The profile summary shows
+its cycle count and any active hourly history scan, with the percentage examined
+once the target window is known. A usable profile can appear while older cycles
+are still being discovered. Open **Learning and usable history** for detailed
+progress, usable coverage, recency weights and the underlying measurements.
 These details start collapsed and stay open during refreshes for the same appliance.
 Profile limitations and uncertain measured activity remain visible outside them.
 

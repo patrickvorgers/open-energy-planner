@@ -133,8 +133,12 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
         with documents.transaction():
             connection = documents.pending.connection
             if damage in ("payload", "compression"):
-                payload = "{}" if damage == "payload" else "oep:gzip:1:invalid"
-                connection.execute(DOCUMENTS.update().where(document_key).values(payload=payload))
+                payload, encoding = (b"{}", 0) if damage == "payload" else (b"invalid", 1)
+                connection.execute(
+                    DOCUMENTS.update()
+                    .where(document_key)
+                    .values(payload=payload, encoding=encoding)
+                )
             elif damage == "metadata":
                 connection.execute(DOCUMENT_METADATA.delete().where(metadata_key))
             else:

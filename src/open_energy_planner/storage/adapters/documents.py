@@ -36,7 +36,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     IDENTITY_LENGTH,
 )
 from open_energy_planner.storage.adapters.lifecycle.transactions import lifecycle_transaction
-from open_energy_planner.storage.adapters.payloads import encode_payload
+from open_energy_planner.storage.adapters.payloads import pack_binary_payload, unpack_binary_payload
 
 DOCUMENT_NAMESPACES = (
     "contracts",
@@ -51,6 +51,16 @@ DOCUMENT_NAMESPACES = (
     "planning",
 )
 ARCHIVE_BATCH_ROWS = 128
+
+
+def _decode_document(payload, encoding):
+    """Recover the exact serialized document or compact forecast manifest."""
+    return unpack_binary_payload(encoding, payload).decode("utf-8")
+
+
+def _decode_named_documents(rows):
+    """Restore serialized documents for a bounded page in one pass."""
+    return ((name, _decode_document(payload, encoding)) for name, payload, encoding in rows)
 
 
 def _serialize(value):
@@ -141,10 +151,12 @@ class SqlDocuments:
         key = self._key(name)
         try:
             with self._read_scope(archive_has_blocks(self.namespace, name)) as connection:
-                payload = connection.scalar(select(DOCUMENTS.c.payload).where(key))
-                if payload is None:
+                row = connection.execute(
+                    select(DOCUMENTS.c.payload, DOCUMENTS.c.encoding).where(key)
+                ).first()
+                if row is None:
                     raise FileNotFoundError("Archived document is missing")
-                return unpack_document(connection, payload)
+                return unpack_document(connection, _decode_document(row.payload, row.encoding))
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
 
@@ -159,11 +171,11 @@ class SqlDocuments:
         try:
             with self._read_scope(forecast) as connection:
                 rows = connection.execute(
-                    select(DOCUMENTS.c.name, DOCUMENTS.c.payload).where(
+                    select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENTS.c.encoding).where(
                         DOCUMENTS.c.namespace == self.namespace, DOCUMENTS.c.name.in_(names)
                     )
                 ).all()
-                return unpack_documents(connection, rows)
+                return unpack_documents(connection, _decode_named_documents(rows))
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
 
@@ -184,7 +196,8 @@ class SqlDocuments:
                     share_weather_runs=archive_shares_weather_runs(self.namespace, name),
                 )
             else:
-                payload = encode_payload(serialized)
+                payload = serialized
+            encoding, encoded = pack_binary_payload(payload.encode("utf-8"))
             existing = connection.execute(
                 select(DOCUMENTS.c.id, DOCUMENT_METADATA.c.document_id)
                 .select_from(DOCUMENTS.outerjoin(DOCUMENT_METADATA))
@@ -194,7 +207,11 @@ class SqlDocuments:
                 document_id = next_archive_id(connection, DOCUMENTS)
                 connection.execute(
                     DOCUMENTS.insert().values(
-                        id=document_id, namespace=self.namespace, name=name, payload=payload
+                        id=document_id,
+                        namespace=self.namespace,
+                        name=name,
+                        payload=encoded,
+                        encoding=encoding,
                     )
                 )
                 metadata_exists = False
@@ -202,7 +219,9 @@ class SqlDocuments:
                 document_id, indexed_id = existing
                 metadata_exists = indexed_id is not None
                 connection.execute(
-                    DOCUMENTS.update().where(DOCUMENTS.c.id == document_id).values(payload=payload)
+                    DOCUMENTS.update()
+                    .where(DOCUMENTS.c.id == document_id)
+                    .values(payload=encoded, encoding=encoding)
                 )
             if forecast:
                 replace_forecast_links(connection, document_id, block_ids)
@@ -230,7 +249,7 @@ class SqlDocuments:
                 self._restore_indexed_forecasts(existing)
                 for name, value in batch:
                     serialized = _serialize(value)
-                    expected = encode_payload(serialized), reference_hashes(json.loads(serialized))
+                    expected = serialized, reference_hashes(json.loads(serialized))
                     if existing.get(name) != expected:
                         self.write(name, value)
 
@@ -239,10 +258,10 @@ class SqlDocuments:
         forecasts = tuple(
             (name, payload)
             for name, (payload, _links) in existing.items()
-            if payload.startswith(FORECAST_PAYLOAD_PREFIX)
+            if payload is not None and payload.startswith(FORECAST_PAYLOAD_PREFIX)
         )
         for name, restored in iter_unpacked_documents(self.pending.connection, forecasts):
-            existing[name] = encode_payload(_serialize(restored)), existing[name][1]
+            existing[name] = _serialize(restored), existing[name][1]
 
     def _indexed_payloads(self, names):
         """Read payload and exact reference index state together in the writer transaction."""
@@ -253,13 +272,25 @@ class SqlDocuments:
             .outerjoin(DOCUMENT_LINK_TARGETS)
         )
         rows = self.pending.connection.execute(
-            select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENT_LINK_TARGETS.c.target_hash)
+            select(
+                DOCUMENTS.c.name,
+                DOCUMENTS.c.payload,
+                DOCUMENTS.c.encoding,
+                DOCUMENT_LINK_TARGETS.c.target_hash,
+            )
             .select_from(documents)
             .where(DOCUMENTS.c.namespace == self.namespace, DOCUMENTS.c.name.in_(names))
         )
         indexed = {}
-        for name, payload, reference in rows:
-            _, links = indexed.setdefault(name, (payload, set()))
+        for name, payload, encoding, reference in rows:
+            if name not in indexed:
+                try:
+                    decoded = _decode_document(payload, encoding)
+                except (UnicodeError, ValueError):
+                    # Only reconciliation with authoritative expected content may repair it.
+                    decoded = None
+                indexed[name] = (decoded, set())
+            _, links = indexed[name]
             if reference is not None:
                 links.add(reference)
         return indexed
@@ -271,7 +302,7 @@ class SqlDocuments:
         try:
             with self._read_scope(self.namespace in {"demand", "solar"}) as connection:
                 row = connection.execute(
-                    select(DOCUMENTS.c.name, DOCUMENTS.c.payload)
+                    select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENTS.c.encoding)
                     .where(
                         DOCUMENTS.c.namespace == self.namespace,
                         DOCUMENTS.c.name >= prefix,
@@ -281,7 +312,11 @@ class SqlDocuments:
                     .order_by(DOCUMENTS.c.name)
                     .limit(1)
                 ).first()
-                return (row.name, unpack_document(connection, row.payload)) if row else None
+                if row is None:
+                    return None
+                return row.name, unpack_document(
+                    connection, _decode_document(row.payload, row.encoding)
+                )
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
 
@@ -303,7 +338,7 @@ class SqlDocuments:
         while True:
             with self._read_scope(forecast=True) as connection:
                 rows = connection.execute(
-                    select(DOCUMENTS.c.name, DOCUMENTS.c.payload)
+                    select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENTS.c.encoding)
                     .where(
                         DOCUMENTS.c.namespace == self.namespace,
                         DOCUMENTS.c.name.startswith(prefix, autoescape=True),
@@ -312,7 +347,7 @@ class SqlDocuments:
                     .order_by(DOCUMENTS.c.name)
                     .limit(ARCHIVE_BATCH_ROWS)
                 ).all()
-                values = unpack_documents(connection, rows).values()
+                values = unpack_documents(connection, _decode_named_documents(rows)).values()
             yield from values
             if len(rows) < ARCHIVE_BATCH_ROWS:
                 return
@@ -327,14 +362,14 @@ class SqlDocuments:
                 return
             with self._read_scope() as connection:
                 rows = connection.execute(
-                    select(DOCUMENTS.c.payload)
+                    select(DOCUMENTS.c.payload, DOCUMENTS.c.encoding)
                     .where(
                         DOCUMENTS.c.namespace == self.namespace,
                         DOCUMENTS.c.name.startswith(prefix, autoescape=True),
                     )
                     .execution_options(yield_per=ARCHIVE_BATCH_ROWS)
                 )
-                for (payload,) in rows:
-                    yield unpack_document(connection, payload)
+                for payload, encoding in rows:
+                    yield unpack_document(connection, _decode_document(payload, encoding))
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None

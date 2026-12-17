@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
@@ -16,18 +16,19 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     PUBLISHED_PRICES,
     SCHEMA,
 )
+from tests.database.support.history_datasets import price_version_rows
 
 
 def snapshot(engine, area):
     """Read committed settled rows and the original ordered replay events for one market."""
     with engine.connect() as connection:
         prices = connection.execute(
-            select(PUBLISHED_PRICES)
+            price_version_rows(PUBLISHED_PRICES)
             .where(PUBLISHED_PRICES.c.area == area)
             .order_by(PUBLISHED_PRICES.c.start)
         ).all()
         events = connection.execute(
-            select(PUBLISHED_EVENTS)
+            price_version_rows(PUBLISHED_EVENTS)
             .where(PUBLISHED_EVENTS.c.area == area)
             .order_by(PUBLISHED_EVENTS.c.sequence)
         ).all()

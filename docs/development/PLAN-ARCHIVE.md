@@ -79,7 +79,7 @@ Publication also stores an independently hash-checked calculation context in `oe
 
 Unreachable shared record/leaf blocks are collected in bounded parent-before-child batches. A block referenced by any retained plan survives. Old detail payloads and captured quarters expire only behind a verified finalized daily Savings checkpoint. The context already active at that boundary, subsequent activations and active plan remain protected. See [daily settlement](SAVINGS.md).
 
-`adapters/payloads.py` encodes profitable JSON of at least 4096 UTF-8 bytes using gzip level 1 and base64 in the existing text column, prefixed `oep:gzip:1:`. Content hashes always cover decoded canonical JSON. The bounded decoder checks the version, base64, gzip checksum/end marker, trailing data and expanded size of at most 64 MiB. Existing plain JSON remains readable and retains its exact stored bytes.
+The shared payload codec stores exact UTF-8 or a smaller zlib level 6 stream. An adjacent encoding column distinguishes the formats. Records below 128 bytes stay in UTF-8. Content hashes cover the original canonical JSON. The bounded decoder verifies checksum, stream completion, trailing data and the expanded-size limit before use.
 
 No background `VACUUM` or backend-wide compaction is performed. Deleted SQLite pages become reusable space. Other archive owners are not subjected to plan retention. Before rollback, restore a consistent matching backup. Old binaries do not understand the compression envelope. Restore is also the only way to recover intentionally expired originals. Cross-backend migration transfers and verifies the compressed records, compact contexts and finalized days through the complete shared schema.
 

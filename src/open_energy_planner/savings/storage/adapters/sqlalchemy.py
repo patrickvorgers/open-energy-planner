@@ -17,8 +17,10 @@ from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
     archive_id_seed,
     next_archive_id,
 )
+from open_energy_planner.storage.adapters.lifecycle.compact_types import UtcCalendarDay
 from open_energy_planner.storage.adapters.lifecycle.evidence import activation_history
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    PRICE_VERSIONS,
     PUBLISHED_PRICES,
     SAVINGS_DAYS,
     SAVINGS_UNCAPPED_DAYS,
@@ -30,7 +32,10 @@ from open_energy_planner.storage.adapters.lifecycle.transactions import (
     archive_snapshot,
     lifecycle_transaction,
 )
-from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
+from open_energy_planner.storage.adapters.payloads import (
+    binary_payload_fields,
+    unpack_binary_payload,
+)
 
 MAX_DETAIL_INTERVALS = 96
 DAILY_CHART_WINDOW_DAYS = 366
@@ -69,7 +74,7 @@ def _daily_report_values(report):
         "currency": report["currency"],
         "market_area": report["market_area"],
         "finalized_at": report["finalized_at"],
-        "payload": encode_payload(canonical(report)),
+        **binary_payload_fields(canonical(report)),
         "payload_hash": digest(report),
         "savings": report.get("savings"),
         "avoided_import_kwh": report.get("avoided_import_kwh"),
@@ -149,10 +154,11 @@ def _prepare_frame_batch(stamped, retained, context):
         document = canonical({"frame": frame.record(), "context": context})
         previous = retained.get(start)
         if previous is None:
-            payload = encode_payload(document)
-            inserts.append({"start": start, "end": stamp(frame.end), "payload": payload})
-            retained[start] = payload
-        elif decode_payload(previous) != document:
+            inserts.append(
+                {"start": start, "end": stamp(frame.end), **binary_payload_fields(document)}
+            )
+            retained[start] = document
+        elif previous != document:
             raise ValueError("Settlement evidence is immutable")
     return inserts
 
@@ -192,13 +198,15 @@ class SettlementStore:
     def _day_report(row):
         """Fail closed on corrupt compact evidence instead of reconstructing a different historical day."""
         try:
-            report = json.loads(decode_payload(row["payload"]))
+            report = json.loads(unpack_binary_payload(row["encoding"], row["payload"]))
             if (
                 digest(report) != row["payload_hash"]
                 or any(
                     report[key] != row[key]
-                    for key in ("day", "timezone", "currency", "market_area", "finalized_at")
+                    for key in ("day", "timezone", "currency", "market_area")
                 )
+                or (None if report["finalized_at"] is None else stamp(report["finalized_at"]))
+                != row["finalized_at"]
                 or stamp(report["start"]) != row["start"]
                 or stamp(report["end"]) != row["end"]
             ):
@@ -360,19 +368,28 @@ class SettlementStore:
             first_id = None
             for batch in batched(frames, MAX_BATCH_INTERVALS):
                 stamped = [(stamp(frame.start), frame) for frame in batch]
-                stored = select(SETTLEMENT_FRAMES.c.start, SETTLEMENT_FRAMES.c.payload).where(
-                    SETTLEMENT_FRAMES.c.start.in_({start for start, _ in stamped})
-                )
+                stored = select(
+                    SETTLEMENT_FRAMES.c.start,
+                    SETTLEMENT_FRAMES.c.payload,
+                    SETTLEMENT_FRAMES.c.encoding,
+                ).where(SETTLEMENT_FRAMES.c.start.in_({start for start, _ in stamped}))
                 if first_id is None:
                     # Include the next private key in the first batch's one indexed read.
                     seeded = stored.add_columns(null()).union_all(
-                        select(null(), null(), archive_id_seed(SETTLEMENT_FRAMES))
+                        select(null(), null(), null(), archive_id_seed(SETTLEMENT_FRAMES))
                     )
                     rows = connection.execute(seeded).all()
-                    first_id = next(seed for start, _, seed in rows if start is None)
-                    retained = {start: payload for start, payload, _ in rows if start is not None}
+                    first_id = next(seed for start, _, _, seed in rows if start is None)
+                    retained = {
+                        start: unpack_binary_payload(encoding, payload).decode("utf-8")
+                        for start, payload, encoding, _ in rows
+                        if start is not None
+                    }
                 else:
-                    retained = dict(connection.execute(stored).all())
+                    retained = {
+                        start: unpack_binary_payload(encoding, payload).decode("utf-8")
+                        for start, payload, encoding in connection.execute(stored)
+                    }
                 inserts = _prepare_frame_batch(stamped, retained, context)
                 if inserts:
                     for frame_id, row in enumerate(inserts, first_id):
@@ -388,7 +405,10 @@ class SettlementStore:
         if end is not None:
             query = query.where(SETTLEMENT_FRAMES.c.start < stamp(end))
         with self.engine.connect() as connection:
-            return [json.loads(decode_payload(row.payload)) for row in connection.execute(query)]
+            return [
+                json.loads(unpack_binary_payload(row.encoding, row.payload))
+                for row in connection.execute(query)
+            ]
 
     def first_activation(self):
         """Start comparisons only after an actual plan publication, never from a historical forecast."""
@@ -437,9 +457,9 @@ class SettlementStore:
         try:
             with self.engine.connect() as connection:
                 return [
-                    json.loads(decode_payload(payload))
-                    for payload in connection.scalars(
-                        select(SETTLEMENT_EVALUATIONS.c.payload)
+                    json.loads(unpack_binary_payload(encoding, payload))
+                    for payload, encoding in connection.execute(
+                        select(SETTLEMENT_EVALUATIONS.c.payload, SETTLEMENT_EVALUATIONS.c.encoding)
                         .select_from(SETTLEMENT_FRAMES.join(SETTLEMENT_EVALUATIONS))
                         .where(
                             SETTLEMENT_EVALUATIONS.c.revision == revision,
@@ -463,7 +483,11 @@ class SettlementStore:
             return [
                 dict(row)
                 for row in connection.execute(
-                    select(PUBLISHED_PRICES)
+                    select(
+                        *(column for column in PUBLISHED_PRICES.c if column.name != "version"),
+                        PRICE_VERSIONS.c.identity.label("version"),
+                    )
+                    .select_from(PUBLISHED_PRICES.join(PRICE_VERSIONS))
                     .where(
                         PUBLISHED_PRICES.c.area == area,
                         PUBLISHED_PRICES.c.currency == currency,
@@ -487,7 +511,7 @@ class SettlementStore:
             & (SETTLEMENT_FRAMES.c.start < stamp(end))
         )
         monthly = end - start > timedelta(days=DAILY_CHART_WINDOW_DAYS)
-        day = func.substr(SETTLEMENT_FRAMES.c.start, 1, 7 if monthly else 10)
+        day = func.substr(UtcCalendarDay(SETTLEMENT_FRAMES.c.start), 1, 7 if monthly else 10)
         with self.engine.connect() as connection:
             totals = (
                 connection.execute(

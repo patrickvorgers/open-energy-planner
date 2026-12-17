@@ -4,8 +4,14 @@ from datetime import UTC, datetime, timedelta
 from itertools import product
 from json import JSONEncoder
 
-from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
+from sqlalchemy import select
+
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
+    intern_archive_ids,
+    next_archive_id,
+)
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    PRICE_VERSIONS,
     SETTLEMENT_EVALUATIONS,
     SETTLEMENT_FRAMES,
 )
@@ -38,7 +44,26 @@ def retained_decisions(area):
             }
 
 
-def retained_pairs(area):
+def price_version_rows(table):
+    """Select published test rows with the original logical version behind the foreign key."""
+    return select(
+        *(column for column in table.c if column is not table.c.version),
+        PRICE_VERSIONS.c.identity.label("version"),
+    ).select_from(table.join(PRICE_VERSIONS))
+
+
+def price_fixture_ids(connection):
+    """Allocate the three original fixture versions behind their physical foreign keys."""
+    ids, _ = intern_archive_ids(
+        connection,
+        PRICE_VERSIONS,
+        PRICE_VERSIONS.c.identity,
+        [letter * 64 for letter in "abc"],
+    )
+    return tuple(ids[letter * 64] for letter in "abc")
+
+
+def retained_pairs(area, versions=("a" * 64, "b" * 64)):
     """Two cohorts give recent hourly MAEs 0.02 and 0.01. Older extreme errors must never enter the window."""
     recent = ((0.01, -0.005), (0.03, -0.015))
     older = ((999.0, 888.0), (999.0, 888.0))
@@ -53,19 +78,19 @@ def retained_pairs(area):
                 "target": target.isoformat(),
                 "primary_price": primary,
                 "alternative_price": alternative,
-                "primary_version": "a" * 64,
-                "alternative_version": "b" * 64,
+                "primary_version": versions[0],
+                "alternative_version": versions[1],
             }
 
 
-def retained_actuals(area):
+def retained_actuals(area, version="c" * 64):
     """Supply a zero-price actual for every retained hour without consulting forecast scoring."""
     for hour in range(int((END - START).total_seconds() / 3600)):
         yield {
             "area": area,
             "target": (START + timedelta(hours=hour)).isoformat(),
             "price": 0.0,
-            "version": "c" * 64,
+            "version": version,
         }
 
 
@@ -107,10 +132,12 @@ def settlement_batches(sample, revision, first, last):
                 {
                     "start": start_key,
                     "end": end.isoformat(timespec="microseconds"),
-                    "payload": "{}",
+                    "payload": b"{}",
                 }
             )
-            evaluations.append({**shared, "start": start_key, "payload": encoder.encode(record)})
+            evaluations.append(
+                {**shared, "start": start_key, "payload": encoder.encode(record).encode("utf-8")}
+            )
         yield frames, evaluations
 
 

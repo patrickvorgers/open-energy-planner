@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import StatementError
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.installation.location import SiteLocation
@@ -329,8 +330,8 @@ def test_invalid_energy_bindings_do_not_abort_later_measured_quarters(settlement
     assert "PRIVATE-BINDING-SENTINEL" not in runtime.issue
 
 
-def test_malformed_price_only_invalidates_its_original_frame_overlap(settlement):
-    """A bad second-quarter price preserves .60 actual cost over the valid first and third quarters."""
+def test_invalid_price_is_rejected_and_missing_quarter_only_invalidates_its_overlap(settlement):
+    """Reject an invalid instant at the archive boundary and preserve cost in the valid quarters."""
     runtime, store, _docs, engine, _plans = settlement
     third = END + timedelta(minutes=15)
     store.put_frames((frame(start=third),), {"bindings": bindings(), "seeds": [], "location": None})
@@ -353,11 +354,16 @@ def test_malformed_price_only_invalidates_its_original_frame_overlap(settlement)
                 ),
             ),
         )
-        connection.execute(
-            PUBLISHED_PRICES.update()
-            .where(PUBLISHED_PRICES.c.start == stamp(END))
-            .values(start="2026-10-22T10:15:PRIVATE")
+        with pytest.raises(StatementError, match="Invalid isoformat string"):
+            connection.execute(
+                PUBLISHED_PRICES.update()
+                .where(PUBLISHED_PRICES.c.start == stamp(END))
+                .values(start="2026-10-22T10:15:PRIVATE")
+            )
+        deleted = connection.execute(
+            PUBLISHED_PRICES.delete().where(PUBLISHED_PRICES.c.start == stamp(END))
         )
+        assert deleted.rowcount == 1
     report = DailySavings(runtime).calculate(
         DailyCalculation("2026-10-22", "UTC", contract(), END + timedelta(days=1), START)
     )
@@ -367,11 +373,11 @@ def test_malformed_price_only_invalidates_its_original_frame_overlap(settlement)
     assert {
         "start": END.isoformat(),
         "end": third.isoformat(),
-        "reason": "Required prices or physical evidence are unavailable.",
+        "reason": "Published electricity prices are missing for this measurement interval.",
     } in actual["missing"]
     # The valid meter-only middle quarter advances stock. Accepted costs are .20 then .30.
     assert report["energy"]["grid_import"] == {"kwh": 3, "coverage_seconds": 2700}
-    assert "PRIVATE" not in str(report) and "PRIVATE" not in runtime.issue
+    assert "PRIVATE" not in str(report) and "PRIVATE" not in (runtime.issue or "")
 
 
 @pytest.mark.parametrize("missing", ["contract", "location"])
@@ -642,7 +648,7 @@ def test_final_day_survives_restart_and_rejects_corrections(settlement):
     assert store.day(finalized=True) == report
     assert report["scenarios"]["actual"]["status"] == "partial"
     with engine.connect() as connection:
-        assert connection.scalar(select(SAVINGS_DAYS.c.finalized_at)) == now.isoformat()
+        assert datetime.fromisoformat(connection.scalar(select(SAVINGS_DAYS.c.finalized_at))) == now
     changed = {**report, "savings": 123}
     with pytest.raises(ValueError, match="Final daily savings are immutable"):
         store.put_day(changed, docs, "2026-10-23")

@@ -303,7 +303,7 @@ def test_corrupt_contract_leaf_does_not_block_other_plan_values(settlement):
         connection.execute(
             VALUES.update()
             .where(VALUES.c.digest == digest("broken-original-contract"))
-            .values(payload='"corrupt"')
+            .values(payload=b'"corrupt"', encoding=0)
         )
     values.process(contract(buy="0.5"), None, END + timedelta(hours=1))
     assert values.latest("broken-plan")["valuation"] == accepted

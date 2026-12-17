@@ -9,9 +9,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .lifecycle.schema import ACTIVITIES
 from .lifecycle.transactions import lifecycle_transaction
-from .payloads import decode_payload, encode_payload
+from .payloads import binary_payload_fields, unpack_binary_payload
 
-# Each interruption uses three bind values. Stay below the smallest supported
+# Each interruption uses five bind values. Stay below the smallest supported
 # SQLite parameter limit while keeping the same statement shape across backends.
 RESTART_UPDATE_BATCH_SIZE = 128
 
@@ -26,7 +26,7 @@ class ActivityStore:
     def write(self, row, now):
         """Atomically upsert an execution and expire old history."""
         values = {key: row[key] for key in ("id", "started_at", "owner", "kind", "state")}
-        values["payload"] = encode_payload(json.dumps(row, allow_nan=False))
+        values.update(binary_payload_fields(json.dumps(row, allow_nan=False)))
         try:
             with lifecycle_transaction(self.engine) as connection:
                 connection.execute(
@@ -53,7 +53,7 @@ class ActivityStore:
         Ordering is descending by start and identity, including equal starts once.
         OSError hides backend failures. Invalid stored JSON raises ValueError.
         """
-        query = select(ACTIVITIES.c.payload).where(
+        query = select(ACTIVITIES.c.payload, ACTIVITIES.c.encoding).where(
             ACTIVITIES.c.started_at >= start.isoformat(), ACTIVITIES.c.started_at < end.isoformat()
         )
         if kind:
@@ -67,7 +67,10 @@ class ActivityStore:
         query = query.order_by(ACTIVITIES.c.started_at.desc(), ACTIVITIES.c.id.desc()).limit(limit)
         try:
             with self.engine.connect() as connection:
-                return [json.loads(decode_payload(row)) for row in connection.scalars(query)]
+                return [
+                    json.loads(unpack_binary_payload(encoding, payload))
+                    for payload, encoding in connection.execute(query)
+                ]
         except SQLAlchemyError:
             raise OSError("Activity history could not be read") from None
 
@@ -104,23 +107,30 @@ class ActivityStore:
 
     def _interrupt_running(self, connection, now):
         """Interrupt retained unfinished rows in bounded batches within the recovery transaction."""
-        running = select(ACTIVITIES.c.payload).where(ACTIVITIES.c.state == "running")
+        running = select(ACTIVITIES.c.payload, ACTIVITIES.c.encoding).where(
+            ACTIVITIES.c.state == "running"
+        )
         finished_at = now.isoformat()
         replacements = []
-        for payload in connection.scalars(running):
-            row = json.loads(decode_payload(payload))
+        for payload, encoding in connection.execute(running):
+            row = json.loads(unpack_binary_payload(encoding, payload))
             row.update(
                 state="interrupted",
                 finished_at=finished_at,
                 detail="Restarted before a definitive outcome was recorded.",
             )
-            replacements.append((row["id"], encode_payload(json.dumps(row))))
+            replacements.append((row["id"], binary_payload_fields(json.dumps(row))))
         for entries in batched(replacements, RESTART_UPDATE_BATCH_SIZE):
-            payloads = dict(entries)
+            payloads = {identity: fields["payload"] for identity, fields in entries}
+            encodings = {identity: fields["encoding"] for identity, fields in entries}
             interrupt = (
                 ACTIVITIES.update()
                 .where(ACTIVITIES.c.id.in_(payloads))
-                .values(state="interrupted", payload=case(payloads, value=ACTIVITIES.c.id))
+                .values(
+                    state="interrupted",
+                    payload=case(payloads, value=ACTIVITIES.c.id),
+                    encoding=case(encodings, value=ACTIVITIES.c.id),
+                )
             )
             connection.execute(interrupt)
 
@@ -134,12 +144,12 @@ class ActivityStore:
             )
             self._interrupt_running(connection, now)
             latest, sequence = {}, 0
-            for payload in connection.scalars(
-                select(ACTIVITIES.c.payload)
+            for payload, encoding in connection.execute(
+                select(ACTIVITIES.c.payload, ACTIVITIES.c.encoding)
                 .where(ACTIVITIES.c.state.in_(("completed", "failed")))
                 .execution_options(yield_per=128)
             ):
-                row = json.loads(decode_payload(payload))
+                row = json.loads(unpack_binary_payload(encoding, payload))
                 sequence = max(sequence, row.get("finished_sequence", 0))
                 key = row["owner"], row["kind"]
                 order = (

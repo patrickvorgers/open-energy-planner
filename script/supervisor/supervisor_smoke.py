@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from open_energy_planner.storage.adapters.payloads import decode_payload
+from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 from script.provisioning.acceptance import verify_device_examples
 from script.supervisor.provision_supervisor import (
     APP_READY_TIMEOUT_SECONDS,
@@ -170,12 +170,12 @@ def pending_model_forecasts():
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
             connection.execute("PRAGMA query_only=ON")
             rows = connection.execute(
-                "SELECT payload FROM oep_documents WHERE namespace = ? AND name LIKE ? ORDER BY name",
+                "SELECT encoding, payload FROM oep_documents WHERE namespace = ? AND name LIKE ? ORDER BY name",
                 ("demand", "accuracy-pending-%"),
             ).fetchall()
     except sqlite3.Error:
         raise RuntimeError("Pending forecast captures are not ready.") from None
-    return [json.loads(decode_payload(row[0]))["capture"]["forecasts"] for row in rows]
+    return [json.loads(unpack_binary_payload(*row))["capture"]["forecasts"] for row in rows]
 
 
 def _forecast_ready(forecast, model, *, archived=False):
