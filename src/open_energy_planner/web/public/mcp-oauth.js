@@ -105,14 +105,14 @@ export function bindOAuth(api, field) {
     const copyStatus = field("https-copy-status");
     const refresh = bindDiscovery(field);
     let installationProof;
-    const loadNetwork = bindNetwork(api, field, policy => refresh(installationProof, policy));
+    const {load: loadNetwork, hasDraft: hasNetworkDraft} = bindNetwork(api, field, policy => refresh(installationProof, policy));
 
     bindCopy(field("https-copy"), () => url.value, url, copyStatus, "HTTPS URL");
     bindCopy(field("https-prompt"), () => url.value && (
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
         ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
     ), prompt, copyStatus, "HTTPS setup prompt");
-    return async (proof, timezone) => {
+    const discover = async (proof, timezone) => {
         if (!proof) return;
         installationProof = proof;
         const httpsPanel = field("https");
@@ -122,6 +122,7 @@ export function bindOAuth(api, field) {
             loadNetwork().then(policy => refresh(proof, policy)),
         ]);
     };
+    return {discover, hasNetworkDraft};
 }
 
 /** Present the live administrator policy and replace uncertain control state from the server. */

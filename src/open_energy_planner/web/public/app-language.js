@@ -141,6 +141,6 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
             location.reload();
             return true;
         };
-        if (!guardNavigation(apply, content)) apply();
+        if (!guardNavigation(apply, content, "language")) apply();
     });
 }

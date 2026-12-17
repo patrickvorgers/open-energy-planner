@@ -10,6 +10,9 @@ export function bindNetwork(api, field, refreshDiscovery) {
     const save = field("network-save");
     const status = field("network-status");
     let savedNetworks = [];
+    let savedScope = "";
+    let savedInput = "";
+    const hasDraft = () => scope.value !== savedScope || (scope.value === "local" && networks.value !== savedInput);
 
     function showScope() {
         row.hidden = scope.value !== "local";
@@ -31,6 +34,8 @@ export function bindNetwork(api, field, refreshDiscovery) {
         savedNetworks = policy.networks;
         const suggestedNetworks = savedNetworks.length ? [] : policy.suggested_networks ?? [];
         networks.value = (savedNetworks.length ? savedNetworks : suggestedNetworks).join(", ");
+        savedScope = scope.value;
+        savedInput = networks.value;
         suggestion.hidden = !suggestedNetworks.length;
         showScope();
         save.textContent = "Save network access";
@@ -78,7 +83,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         }
     };
 
-    return async () => {
+    const load = async () => {
         form.hidden = false;
         try {
             const policy = await api(NETWORK_PATH);
@@ -87,7 +92,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         } catch {
             scope.value = "";
             savedNetworks = [];
-            networks.value = "";
+            networks.value = savedScope = savedInput = "";
             suggestion.hidden = true;
             showScope();
             save.textContent = "Replace network access";
@@ -97,4 +102,5 @@ export function bindNetwork(api, field, refreshDiscovery) {
             scope.disabled = false;
         }
     };
+    return {load, hasDraft};
 }

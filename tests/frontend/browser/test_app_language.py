@@ -336,3 +336,92 @@ def test_language_choice_applies_when_workspace_content_is_inaccessible(app_page
     dialog.get_by_role("button", name="Apply", exact=True).click()
     expect(content.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
     expect(page).to_have_url(url + "/workspace?page=%2Factivity")
+
+
+def _open_access_workspace(app_page):
+    """Use real ingress authentication and the real desktop/mobile workspace shell."""
+    page, url = app_page
+    page.goto(url + "/workspace?page=%2Faccess")
+    content = page.frame_locator("#workspace-content")
+    expect(content.get_by_role("region", name="MCP access", exact=True)).to_be_visible()
+    return page, content
+
+
+def _begin_access_language_change(page, content):
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    warning = content.get_by_role("alertdialog", name="Switch language and reload Access?")
+    expect(warning).to_be_visible()
+    return warning
+
+
+def _enable_https_access_fixture(page, url):
+    def with_proof(route):
+        response = route.fetch()
+        assert response.ok
+        route.fulfill(response=response, json={**response.json(), "https_proof": "synthetic-proof"})
+
+    page.route(url + "/v1/mcp-access", with_proof)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_asks_before_discarding_mcp_network_draft(app_page):
+    """Keep the typed subnet on cancel and reload only on explicit consent."""
+    page, url = app_page
+    _enable_https_access_fixture(page, url)
+    page, content = _open_access_workspace(app_page)
+    scope = content.get_by_label("HTTPS network access")
+    scope.select_option("local")
+    networks = content.get_by_label("Allowed local networks")
+    networks.fill("192.168.11.0/24")
+
+    warning = _begin_access_language_change(page, content)
+    expect(warning).to_contain_text("Unsaved network settings will be discarded.")
+    warning.get_by_role("button", name="Cancel", exact=True).click()
+    expect(networks).to_have_value("192.168.11.0/24")
+    warning = _begin_access_language_change(page, content)
+    warning.get_by_role("button", name="Switch language", exact=True).click()
+    expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_protects_the_once_visible_mcp_token(app_page):
+    """Cancel the language change without losing the one-time token display."""
+    page, content = _open_access_workspace(app_page)
+    content.get_by_role("button", name="Enable and create token").click()
+    token = content.get_by_label("New read token")
+    expect(token).to_be_visible()
+    issued = token.input_value()
+    warning = _begin_access_language_change(page, content)
+    expect(warning).to_contain_text("Copy the new read token before switching languages.")
+    warning.get_by_role("button", name="Cancel", exact=True).click()
+    assert issued and token.input_value() == issued
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
+    """Keep the OAuth return URL available after canceling the language change."""
+    page, url = app_page
+    _enable_https_access_fixture(page, url)
+    handle = "n" * 43
+    callback = "http://127.0.0.1:4625/callback"
+    page.evaluate(
+        "handle => sessionStorage.setItem('open-energy-planner:mcp-consent', handle)", handle
+    )
+
+    def consent(route):
+        if route.request.method == "POST":
+            route.fulfill(json={"redirect": callback + "?code=synthetic-code"})
+        else:
+            route.fulfill(json={"client_name": "Example AI client", "redirect_uri": callback})
+
+    page.route(url + "/v1/mcp-oauth/consent*", consent)
+    page, content = _open_access_workspace(app_page)
+    content.get_by_role("button", name="Allow read-only access").click()
+    back = content.get_by_role("link", name="Return to client")
+    expect(back).to_be_visible()
+    warning = _begin_access_language_change(page, content)
+    expect(warning).to_contain_text("Return to your MCP client before switching languages")
+    warning.get_by_role("button", name="Cancel", exact=True).click()
+    expect(back).to_have_attribute("href", callback + "?code=synthetic-code")
