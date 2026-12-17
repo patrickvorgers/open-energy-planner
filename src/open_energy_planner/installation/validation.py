@@ -124,11 +124,9 @@ class _BatteryTrajectories:
         self.calibration_active = {}
         self.wear = 0
 
-    def _checked_remaining_charge(self, unit, flow, duration_hours, calibration_charge):
-        """Check terminal energy bounds and update the previous state for this battery."""
-        battery = unit.battery
+    def _require_finite_energy(self, flow):
+        """Reject nonfinite or negative battery terminal energy."""
         tolerance = self.tolerance
-        previous = self.stored[unit.device_id]
         _require(
             all(
                 isfinite(value) and value >= -tolerance
@@ -136,29 +134,30 @@ class _BatteryTrajectories:
             ),
             "Finite battery energy",
         )
-        charge_cap = (
-            max(direction_caps(unit, flow.end_kwh, tolerance, charging=True), default=0)
-            if unit.charge_soc_limits
-            else battery.charge_limit_w
-        )
-        discharge_cap = (
-            max(direction_caps(unit, flow.end_kwh, tolerance, charging=False), default=0)
-            if unit.discharge_soc_limits
-            else battery.discharge_limit_w
-        )
+
+    def _direction_cap(self, unit, endpoint, *, charging):
+        """Return the active directional power cap for this terminal energy."""
+        battery = unit.battery
+        limits = unit.charge_soc_limits if charging else unit.discharge_soc_limits
+        if not limits:
+            return battery.charge_limit_w if charging else battery.discharge_limit_w
+        return max(direction_caps(unit, endpoint, self.tolerance, charging=charging), default=0)
+
+    def _require_terminal_bounds(self, unit, flow, duration_hours):
+        """Check terminal power limits and exclusive battery direction."""
+        charge_cap = self._direction_cap(unit, flow.end_kwh, charging=True)
+        discharge_cap = self._direction_cap(unit, flow.end_kwh, charging=False)
+        tolerance = self.tolerance
         _require(
             flow.charge_kwh <= charge_cap * duration_hours / WATTS_PER_KW + tolerance
             and flow.discharge_kwh <= discharge_cap * duration_hours / WATTS_PER_KW + tolerance
             and min(flow.charge_kwh, flow.discharge_kwh) <= tolerance,
             "Battery terminal bounds",
         )
-        _require(
-            min(battery.minimum_kwh, previous) - tolerance
-            <= flow.end_kwh
-            <= battery.capacity_kwh + tolerance,
-            "Battery reserve",
-        )
-        maximum_kwh = battery.capacity_kwh if calibration_charge else battery.charging_limit_kwh
+
+    def _require_ceiling(self, flow, previous, maximum_kwh):
+        """Allow measured excess to discharge only and block charging above the ceiling."""
+        tolerance = self.tolerance
         if previous > maximum_kwh + tolerance:
             _require(
                 flow.charge_kwh <= tolerance and flow.end_kwh <= previous + tolerance,
@@ -169,6 +168,21 @@ class _BatteryTrajectories:
                 flow.end_kwh <= maximum_kwh + tolerance,
                 "Battery maximum state of charge",
             )
+
+    def _checked_remaining_charge(self, unit, flow, duration_hours, calibration_charge):
+        """Check terminal energy bounds and update the previous state for this battery."""
+        battery = unit.battery
+        previous = self.stored[unit.device_id]
+        self._require_finite_energy(flow)
+        self._require_terminal_bounds(unit, flow, duration_hours)
+        _require(
+            min(battery.minimum_kwh, previous) - self.tolerance
+            <= flow.end_kwh
+            <= battery.capacity_kwh + self.tolerance,
+            "Battery reserve",
+        )
+        maximum_kwh = battery.capacity_kwh if calibration_charge else battery.charging_limit_kwh
+        self._require_ceiling(flow, previous, maximum_kwh)
         _require(
             self.close(
                 flow.end_kwh,
@@ -250,16 +264,25 @@ class _BatteryTrajectories:
         return commands
 
 
-def _storage_acceptance_saturated(unit, flow, duration_hours, close, calibration_active):
+@dataclass(frozen=True)
+class _ClippedStorage:
+    """One clipped inverter's attached battery and active charge ceiling."""
+
+    unit: object
+    flow: object
+    maximum_kwh: float
+
+
+def _storage_acceptance_saturated(connection, duration_hours, close):
     """Clipping needs either a battery at its active ceiling or its full charge acceptance."""
-    maximum_kwh = (
-        unit.battery.capacity_kwh if calibration_active else unit.battery.charging_limit_kwh
-    )
-    if flow.end_kwh >= maximum_kwh or close(flow.end_kwh, maximum_kwh):
+    flow = connection.flow
+    if flow.end_kwh >= connection.maximum_kwh or close(flow.end_kwh, connection.maximum_kwh):
         return True
     return any(
         close(flow.charge_kwh, watts * duration_hours / WATTS_PER_KW)
-        for watts in direction_caps(unit, flow.end_kwh, WHOLE_WATT_TOLERANCE, charging=True)
+        for watts in direction_caps(
+            connection.unit, flow.end_kwh, WHOLE_WATT_TOLERANCE, charging=True
+        )
     )
 
 
@@ -280,10 +303,14 @@ def _validate_converter_bounds(flow, ac_input, ac_output, tolerance):
 def _validate_clipped_storage(batteries, duration_hours, close, calibration_active):
     """Require every attached battery to demonstrate saturated storage acceptance."""
     for unit, flow in batteries:
+        maximum_kwh = (
+            unit.battery.capacity_kwh
+            if calibration_active.get(unit.device_id, False)
+            else unit.battery.charging_limit_kwh
+        )
+        connection = _ClippedStorage(unit, flow, maximum_kwh)
         _require(
-            _storage_acceptance_saturated(
-                unit, flow, duration_hours, close, calibration_active.get(unit.device_id, False)
-            ),
+            _storage_acceptance_saturated(connection, duration_hours, close),
             "Clipping requires saturated storage acceptance",
         )
 

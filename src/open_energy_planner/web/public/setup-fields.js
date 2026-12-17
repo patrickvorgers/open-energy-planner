@@ -38,21 +38,35 @@ export function setupSensorChoices(entities, kind, selected) {
     return choices;
 }
 
+function configureInputType(input, options) {
+    if (options.choices) {
+        appendOptions(input, options.choices);
+        return;
+    }
+    input.type = options.type || "text";
+}
+
+function configureInputValue(input, value) {
+    if (input.type === "checkbox") input.checked = Boolean(value);
+    else input.value = value ?? "";
+}
+
+function configureNumberInput(input, key, value, options) {
+    if (input.type !== "number") return;
+    input.step = "any";
+    input.min = options.min ?? "0";
+    input.max = options.max ?? "10000000";
+    if (key === "minimum_soc" || key === "maximum_soc") percentageInput(input, value);
+}
+
 function fieldInput(title, key, value, options) {
     const input = document.createElement(options.choices ? "select" : "input");
     input.dataset.key = key;
     input.setAttribute("aria-label", title);
-    if (options.choices) appendOptions(input, options.choices);
-    else input.type = options.type || "text";
-    if (input.type === "checkbox") input.checked = Boolean(value);
-    else input.value = value ?? "";
-    if (input.type === "number") {
-        input.step = "any";
-        input.min = options.min ?? "0";
-        input.max = options.max ?? "10000000";
-        if (key === "minimum_soc" || key === "maximum_soc") percentageInput(input, value);
-    }
-    if (options.required) input.required = true;
+    configureInputType(input, options);
+    configureInputValue(input, value);
+    configureNumberInput(input, key, value, options);
+    input.required = Boolean(options.required);
     return input;
 }
 
