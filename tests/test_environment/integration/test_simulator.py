@@ -86,8 +86,10 @@ def test_provisioned_dishwasher_action_updates_the_live_grid_meter(tmp_path):
                 {"entity_id": entity + "_task", "attributes": {"source_entity": entity}}
                 for entity in owned
             ]
-            blueprint = dict(_appliance_automations(rows, states, journal))["automation:dishwasher"]
-            action = blueprint["use_blueprint"]["input"]["start_action"][0]["action"]
+            automation = dict(_appliance_automations(rows, states, journal))[
+                "automation:dishwasher"
+            ]
+            action = automation["actions"][0]["choose"][0]["sequence"][-1]["sequence"][0]["action"]
             domain, service = action.split(".")
             assert (domain, service) == ("oep_test_fixture", "dishwasher_start")
 

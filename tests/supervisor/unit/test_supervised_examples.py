@@ -1,4 +1,4 @@
-"""Verify blueprint bindings and one-time sidebar setup through HA's public API boundaries."""
+"""Verify automation bindings and one-time sidebar setup through HA's public API boundaries."""
 
 import asyncio
 import traceback
@@ -141,37 +141,32 @@ def test_native_supervisor_command_uses_authenticated_bounded_websocket(failure)
         ]
 
 
-def test_first_start_adds_six_simulator_blueprints_and_sidebar(tmp_path, monkeypatch):
+def test_first_start_adds_six_simulator_automations_and_sidebar(tmp_path, monkeypatch):
     """Three cycle, two charging and one boiler automation bind solely to synthetic equipment."""
     journal = examples.ExampleJournal(tmp_path / "examples.json")
     boundary = HomeAssistantBoundary(journal)
     run(boundary, journal, monkeypatch)
     assert boundary.sidebar and len(boundary.definitions) == 6
-    dishwasher = boundary.definitions["oep_lab_dishwasher"]["use_blueprint"]
-    assert dishwasher["path"] == "open_energy_planner/appliance.yaml"
-    assert dishwasher["input"]["appliance"] == "virtual-dishwasher"
-    assert dishwasher["input"]["start_action"] == [{"action": "oep_test_fixture.dishwasher_start"}]
-    assert dishwasher["input"]["cancelled_trigger"] == [
-        {"trigger": "state", "entity_id": "sensor.oep_test_dishwasher_status", "to": "cancelled"}
+    dishwasher = boundary.definitions["oep_lab_dishwasher"]
+    assert dishwasher["triggers"][0]["event_data"] == {"device_id": "virtual-dishwasher"}
+    assert dishwasher["actions"][0]["choose"][0]["sequence"][-1]["sequence"] == [
+        {"action": "oep_test_fixture.dishwasher_start"}
     ]
-    point = boundary.definitions["oep_lab_wallbox_a"]["use_blueprint"]
-    assert point["path"] == "open_energy_planner/ev.yaml"
-    assert point["input"]["permission"] == "binary_sensor.renamed_wallbox_a_charging"
-    assert point["input"]["power"] == "sensor.renamed_wallbox_a_power"
-    assert point["input"]["charge_action"] == [
-        {
-            "action": "oep_test_fixture.ev_power",
-            "data": {"point": 0, "power_w": "{{ requested_power_w }}"},
-        }
+
+    point = boundary.definitions["oep_lab_wallbox_a"]
+    assert point["variables"] == {
+        "permission_entity": "binary_sensor.renamed_wallbox_a_charging",
+        "power_entity": "sensor.renamed_wallbox_a_power",
+    }
+    assert point["actions"][1]["default"] == [
+        {"action": "oep_test_fixture.ev_power", "data": {"point": 0, "power_w": 0}}
     ]
-    boiler = boundary.definitions["oep_lab_boiler"]["use_blueprint"]
-    assert boiler["input"]["stop_action"] == [
+
+    boiler = boundary.definitions["oep_lab_boiler"]
+    assert boiler["actions"][0]["default"] == [
         {"action": "oep_test_fixture.boiler_heater", "data": {"enabled": False}}
     ]
-    assert all(
-        not any(field in definition for field in ("initial_state", "triggers", "actions"))
-        for definition in boundary.definitions.values()
-    )
+    assert all("initial_state" not in definition for definition in boundary.definitions.values())
 
 
 def test_existing_and_deleted_automations_and_hidden_sidebar_are_retained(tmp_path, monkeypatch):

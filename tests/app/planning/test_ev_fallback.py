@@ -468,3 +468,150 @@ def test_wait_notice_distinguishes_an_active_plan_from_a_blocker():
     (notice,) = planning_notifications(blocked, lambda _reason: None)
     assert notice.blocks == ("planning",)
     assert "retries automatically" in notice.text.message
+
+
+@pytest.mark.planner_scenario
+def test_new_session_arriving_during_warm_timeout_publishes_only_fresh_commands(monkeypatch):
+    """Reject the old cold fallback and deliver only the current EV session to the HA parser.
+
+    See the session and timeout sequence in design/PLANNER-SCENARIOS.md X05.
+    """
+    original = _charge_snapshot_with_usable_battery()
+    car = replace(original.problem.ev_work[0], session_id="replacement-session")
+    revised = replace(
+        original,
+        snapshot_id="next-ev-snapshot",
+        ev_revision="replacement-ev-revision",
+        ev_evidence=_session_energy_evidence(car),
+        problem=replace(original.problem, ev_work=(car,)),
+    )
+    entered, finish = Event(), Event()
+    process = worker.ProcessSolver()
+    actual_run = process._run
+    events, fallback_statuses = [], []
+
+    def dispatch(inputs, strategy, **options):
+        """Force only the old primary to time out at its real worker boundary."""
+        session = inputs.ev_work[0].session_id if inputs.ev_work else None
+        events.append(
+            (
+                session,
+                options.get("solver_time_limit_s", process.solver_time_limit_s),
+                options.get("battery_directions", ()),
+            )
+        )
+        if session == original.problem.ev_work[0].session_id:
+            entered.set()
+            assert finish.wait(10)
+            return SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+        result = actual_run(inputs, strategy, **options)
+        if session is None:
+            fallback_statuses.append(result.status)
+        return result
+
+    async def run_rounds():
+        """Queue the replacement while the warm attempt is open and drain the live coordinator."""
+        first = await PlanningService(worker.ProcessSolver(), clock=lambda: START).calculate(
+            original
+        )
+        assert first.document and not first.document.get("ev_control_deferred")
+        documents = []
+
+        async def publish(document):
+            documents.append(document)
+
+        service = PlanningService(
+            process, clock=lambda: START, published_plan=lambda: first.document
+        )
+        coordinator = PlanningCoordinator(service, publish)
+        monkeypatch.setattr(process, "_run", dispatch)
+        monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
+        coordinator.submit(original)
+        try:
+            assert await asyncio.to_thread(entered.wait, 10)
+            coordinator.submit(revised)
+        finally:
+            finish.set()
+        await coordinator.wait()
+        assert coordinator.status == "ready"
+        [document] = documents
+        assert document["input_snapshot_id"] == revised.snapshot_id
+        assert not document.get("ev_control_deferred")
+        parsed = Plan.parse(document, "demo-1")
+        sessions = {
+            device.session_id
+            for step in parsed.steps
+            for device in step.command.devices
+            if device.kind == "ev"
+        }
+        assert sessions == {"replacement-session"}
+
+    asyncio.run(run_rounds())
+    previous_session = original.problem.ev_work[0].session_id
+    [(budget, hints)] = [
+        (budget, hints) for session, budget, hints in events if session == previous_session
+    ]
+    assert budget == 120
+    assert (0, "battery", 0) in hints
+    assert all(identity == "battery" and direction == 0 for _, identity, direction in hints)
+    assert (None, 30, ()) in events
+    assert Status.OPTIMAL in fallback_statuses
+    assert ("replacement-session", 120, ()) in events
+
+
+def _charge_snapshot_with_usable_battery():
+    """Give the first accepted plan a unique real discharge direction and exact EV quarters."""
+    from datetime import timedelta
+
+    from open_energy_planner.appliances.ev.model import refine
+
+    original = snapshot()
+    [battery] = original.problem.batteries
+    battery = replace(
+        battery, battery=replace(battery.battery, initial_kwh=0.5, discharge_limit_w=2000)
+    )
+    car = replace(
+        original.problem.ev_work[0],
+        minimum_w=0,
+        maximum_w=2000,
+        control="variable",
+        efficiency_stages=((2000, 100),),
+    )
+    intervals = tuple(
+        Interval(
+            START + timedelta(minutes=15 * index),
+            0.25,
+            0.8 if index == 0 else 0.1,
+            0,
+            load_kwh=0.5 if index == 0 else 0.25,
+        )
+        for index in range(8)
+    )
+    problem = refine(replace(original.problem, intervals=intervals, batteries=(battery,)), (car,))
+    household = tuple(LoadStep(interval.start, 0.25, interval.load_kwh) for interval in intervals)
+    uncontrolled = tuple(LoadStep(interval.start, 0.25, 0.5) for interval in intervals)
+    removed = tuple(LoadStep(interval.start, 0.25, 0) for interval in intervals)
+    return replace(
+        original,
+        problem=problem,
+        source="home_assistant",
+        ev_evidence=_session_energy_evidence(car),
+        load_components=(
+            LoadComponent(None, "household", household, household),
+            LoadComponent("sensor.charger", "charger", uncontrolled, removed),
+        ),
+    )
+
+
+def _session_energy_evidence(car):
+    """Bind the controlled load to the exact session that can replace the measured charger."""
+    return (
+        {
+            "work": {
+                "point_id": car.point_id,
+                "vehicle_id": car.vehicle_id,
+                "session_id": car.session_id,
+            },
+            "energy_entity": "sensor.charger",
+        },
+    )

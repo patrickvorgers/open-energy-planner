@@ -404,7 +404,7 @@ Hourly price forecasts can legitimately retain four equal quarter rates.
 
 ## Individual-consumer forecasting
 
-Phase 1 is forecast-only. Discover individual consumption from HA Energy `device_consumption`, including `included_in_stat` upstream relationships. Users select disjoint meters in **Settings > Appliances** and mark temperature sensitivity. There are no task requests, physical commands, readiness helpers or blueprint inputs in this phase. Phase 2 adds shiftable cycles and the separately specified mandatory feedback/blueprint chain. A simulated dishwasher is its future acceptance fixture, not a phase-1 control feature.
+Phase 1 is forecast-only. Discover individual consumption from HA Energy `device_consumption`, including `included_in_stat` upstream relationships. Users select disjoint meters in **Settings > Appliances** and mark temperature sensitivity. There are no task requests, physical commands, readiness helpers or automation inputs in this phase. Phase 2 adds shiftable cycles and the separately specified mandatory claim-and-feedback automation flow. A simulated dishwasher is its future acceptance fixture, not a phase-1 control feature.
 
 Individual-consumer forecasting reuses NumPy Ridge, weekday/hour fallback, Recorder hourly cumulative sums and Open-Meteo temperature history/forecasts. With fewer than seven complete days covering all hours, a component is unavailable: keep the existing whole-house forecast. Ridge needs the existing 28-day training threshold and complete recent-load windows. A weather-sensitive choice uses temperature features only with complete training/prediction weather. Otherwise its historical profile remains explicit. No zero-degree or zero-consumption substitution is used.
 

@@ -212,7 +212,7 @@ def test_interrupted_start_resumes_without_duplicate_profiles_or_identities(tmp_
     ],
 )
 def test_concurrent_user_save_is_not_claimed_by_provisioning(tmp_path, section, path):
-    """An explicit version rejection preserves the user's winning configuration without blueprint ownership."""
+    """An explicit version rejection preserves the user's winning configuration without automation ownership."""
     boundary = ProductBoundary()
     journal_path = tmp_path / "examples.json"
     rejected = False
@@ -251,7 +251,7 @@ def test_concurrent_user_save_is_not_claimed_by_provisioning(tmp_path, section, 
     "section,path", [("ev", "/v1/ev/configuration"), ("thermal", "/v1/thermal/configuration")]
 )
 def test_ambiguous_write_does_not_claim_unrelated_user_identities(tmp_path, section, path):
-    """An unknown response followed by unrelated user settings cannot authorize bootstrap blueprint identities."""
+    """An unknown response followed by unrelated user settings cannot authorize bootstrap automation identities."""
     boundary = ProductBoundary()
     journal_path = tmp_path / "examples.json"
     boundary.fail_after = path
@@ -275,7 +275,7 @@ def test_ambiguous_write_does_not_claim_unrelated_user_identities(tmp_path, sect
         ("thermal", "stores", "heater_w", 1000),
     ],
 )
-def test_ambiguous_write_retains_intervening_edits_without_blueprint_ownership(
+def test_ambiguous_write_retains_intervening_edits_without_automation_ownership(
     tmp_path, section, category, field, value
 ):
     """Keeping bootstrap UUIDs does not authorize new automations after source, limit or intent edits."""

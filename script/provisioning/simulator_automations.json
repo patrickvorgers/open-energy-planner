@@ -1,0 +1,180 @@
+{
+  "appliance": {
+    "mode": "parallel",
+    "max": 8,
+    "variables": {
+      "oep_device": "$appliance",
+      "start_triggers": "$started_trigger",
+      "complete_triggers": "$completed_trigger"
+    },
+    "triggers": [
+      {
+        "trigger": "event",
+        "event_type": "open_energy_planner_appliance_request",
+        "event_data": {
+          "device_id": "$appliance"
+        }
+      },
+      {
+        "triggers": "$started_trigger"
+      },
+      {
+        "triggers": "$completed_trigger"
+      },
+      {
+        "triggers": "$cancelled_trigger"
+      },
+      {
+        "trigger": "event",
+        "event_type": "open_energy_planner_appliance_expired",
+        "event_data": {
+          "device_id": "$appliance"
+        }
+      }
+    ],
+    "actions": [
+      {
+        "choose": [
+          {
+            "conditions": "{{ trigger.idx | int == 0 }}",
+            "sequence": [
+              {
+                "action": "open_energy_planner.appliance_claim",
+                "data": {
+                  "device_id": "$appliance",
+                  "task_id": "{{ trigger.event.data.task_id }}",
+                  "attempt_id": "{{ trigger.event.data.attempt_id }}"
+                },
+                "response_variable": "execution"
+              },
+              {
+                "condition": "template",
+                "value_template": "{{ execution is mapping\n   and execution.result is mapping\n   and execution.result.authorized is sameas true\n   and execution.result.task_id == trigger.event.data.task_id\n   and execution.result.attempt_id == trigger.event.data.attempt_id\n   and as_timestamp(execution.result.expires_at | default(none), 0)\n       > as_timestamp(now()) }}"
+              },
+              {
+                "sequence": "$start_action"
+              }
+            ]
+          },
+          {
+            "conditions": "{{ trigger.platform == 'event' and trigger.event.event_type == 'open_energy_planner_appliance_expired' }}",
+            "sequence": [
+              {
+                "action": "open_energy_planner.appliance_context",
+                "data": {
+                  "device_id": "$appliance"
+                },
+                "response_variable": "execution"
+              },
+              {
+                "condition": "template",
+                "value_template": "{{ execution.task_id == trigger.event.data.task_id and execution.attempt_id == trigger.event.data.attempt_id and execution.status == 'unknown' }}"
+              },
+              {
+                "sequence": "$cancel_action"
+              }
+            ]
+          }
+        ],
+        "default": [
+          {
+            "action": "open_energy_planner.appliance_context",
+            "data": {
+              "device_id": "$appliance"
+            },
+            "response_variable": "execution"
+          },
+          {
+            "variables": {
+              "outcome": "{{ 'started' if trigger.idx | int <= start_triggers | length else 'completed' if trigger.idx | int <= (start_triggers | length + complete_triggers | length) else 'not_started' }}",
+              "observed_at": "{{ trigger.to_state.last_changed.isoformat() if trigger.to_state is defined else trigger.event.time_fired.isoformat() if trigger.event is defined else now().isoformat() }}"
+            }
+          },
+          {
+            "action": "open_energy_planner.appliance_feedback",
+            "data": {
+              "device_id": "$appliance",
+              "task_id": "{{ execution.task_id }}",
+              "attempt_id": "{{ execution.attempt_id }}",
+              "event": "{{ outcome }}",
+              "at": "{{ observed_at }}",
+              "cancelled": "{{ outcome == 'not_started' }}"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "ev": {
+    "mode": "restart",
+    "variables": {
+      "permission_entity": "$permission",
+      "power_entity": "$power"
+    },
+    "triggers": [
+      {
+        "trigger": "state",
+        "entity_id": "$permission"
+      },
+      {
+        "trigger": "state",
+        "entity_id": "$power"
+      },
+      {
+        "trigger": "homeassistant",
+        "event": "start"
+      },
+      {
+        "trigger": "time_pattern",
+        "minutes": "/1"
+      }
+    ],
+    "actions": [
+      {
+        "variables": {
+          "requested_power_w": "{{ states(power_entity) | float(0) }}"
+        }
+      },
+      {
+        "choose": [
+          {
+            "conditions": "{{ device_id(permission_entity) is not none and device_id(permission_entity) == device_id(power_entity) and is_state(permission_entity, 'on') and requested_power_w > 0 }}",
+            "sequence": "$charge_action"
+          }
+        ],
+        "default": "$stop_action"
+      }
+    ]
+  },
+  "thermal": {
+    "mode": "restart",
+    "variables": {
+      "permission_entity": "$permission"
+    },
+    "triggers": [
+      {
+        "trigger": "state",
+        "entity_id": "$permission"
+      },
+      {
+        "trigger": "homeassistant",
+        "event": "start"
+      },
+      {
+        "trigger": "event",
+        "event_type": "automation_reloaded"
+      }
+    ],
+    "actions": [
+      {
+        "choose": [
+          {
+            "conditions": "{{ is_state(permission_entity, 'on') }}",
+            "sequence": "$heat_action"
+          }
+        ],
+        "default": "$stop_action"
+      }
+    ]
+  }
+}
