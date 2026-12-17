@@ -287,7 +287,9 @@ def test_task_change_popup_names_the_affected_device(app_page):
         "Inputs for EV charging (sensor.ev_charger_energy) changed before the new energy plan "
         "was ready."
     )
-    expect(popup).to_contain_text("OEP discarded that result and will recalculate automatically.")
+    expect(popup).to_contain_text(
+        "The result was discarded and will be recalculated automatically."
+    )
     expect(popup).not_to_contain_text("while this condition remains")
     width = page.viewport_size["width"]
     popup.screenshot(path=f"results/ci/planning-task-change-{width}.png")

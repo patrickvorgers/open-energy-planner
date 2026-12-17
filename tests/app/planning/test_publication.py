@@ -162,7 +162,7 @@ def test_publication_task_change_notice_names_confirmed_categories(
     assert notice.text.title == "Waiting for an updated energy plan"
     assert notice.text.message == (
         f"Inputs for {expected_details} changed before the new energy plan was ready. "
-        "OEP discarded that result and will recalculate automatically."
+        "The result was discarded and will be recalculated automatically."
     )
 
 
@@ -220,7 +220,7 @@ def test_publication_task_change_notice_and_log_name_changed_devices(caplog):
     expected = (
         "Inputs for appliance scheduling (sensor.washer_energy), EV charging "
         "(sensor.ev_charger_energy) and heating (sensor.boiler_energy) changed before the new "
-        "energy plan was ready. OEP discarded that result and will recalculate automatically."
+        "energy plan was ready. The result was discarded and will be recalculated automatically."
     )
     assert rejection.block_text.message == expected
     assert planning_diagnostic("planning_work_changed", rejection.block_text) == expected

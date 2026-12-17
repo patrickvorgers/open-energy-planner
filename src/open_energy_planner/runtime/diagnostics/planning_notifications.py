@@ -33,7 +33,7 @@ class PlanningTaskChange:
     devices: tuple[str, ...] = ()
 
 
-_TASK_CHANGE_RETRY = "OEP discarded that result and will recalculate automatically."
+_TASK_CHANGE_RETRY = "The result was discarded and will be recalculated automatically."
 
 
 def _task_change_fragment(change):
