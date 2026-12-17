@@ -347,10 +347,14 @@ def _open_access_workspace(app_page):
     return page, content
 
 
-def _begin_access_language_change(page, content):
+def _apply_dutch(page):
     dialog = _open_language(page, "Language: English")
     dialog.get_by_role("radio", name="Nederlands", exact=True).check()
     dialog.get_by_role("button", name="Apply", exact=True).click()
+
+
+def _begin_access_language_change(page, content):
+    _apply_dutch(page)
     warning = content.get_by_role("alertdialog", name="Switch language and reload Access?")
     expect(warning).to_be_visible()
     return warning
@@ -396,7 +400,8 @@ def test_language_switch_protects_the_once_visible_mcp_token(app_page):
     warning = _begin_access_language_change(page, content)
     expect(warning).to_contain_text("Copy the new read token before switching languages.")
     warning.get_by_role("button", name="Cancel", exact=True).click()
-    assert issued and token.input_value() == issued
+    if not issued or token.input_value() != issued:
+        pytest.fail("Cancel did not preserve the one-time read token.", pytrace=False)
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -425,3 +430,33 @@ def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
     expect(warning).to_contain_text("Return to your MCP client before switching languages")
     warning.get_by_role("button", name="Cancel", exact=True).click()
     expect(back).to_have_attribute("href", callback + "?code=synthetic-code")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_waits_for_mcp_disconnect_result(app_page):
+    """Keep feedback for an unsuccessful disconnect visible before allowing a reload."""
+    page, url = app_page
+    _enable_https_access_fixture(page, url)
+    pending = []
+
+    def consent(route):
+        if route.request.method == "DELETE":
+            pending.append(route)
+        else:
+            route.fulfill(json={"has_grants": True, "clients": ["Example AI client"]})
+
+    page.route(url + "/v1/mcp-oauth/consent", consent)
+    page, content = _open_access_workspace(app_page)
+    content.get_by_role("button", name="Disconnect all OAuth clients").click()
+    _apply_dutch(page)
+    status = content.locator("#access-status")
+    expect(status).to_contain_text("Wait for the access settings change")
+    assert len(pending) == 1
+
+    pending[0].fulfill(status=503)
+    expect(status).to_be_empty()
+    expect(content.locator("#mcp-clients-status")).to_have_text(
+        "Could not disconnect OAuth clients. Try again."
+    )
+    _apply_dutch(page)
+    expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()

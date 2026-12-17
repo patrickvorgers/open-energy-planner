@@ -11,9 +11,11 @@ const accessStatus = document.getElementById("access-status");
 const READ_TIMEOUT_MS = 10000;
 let installationToken = "";
 let installationTimezone = null;
+let pendingAccessWrites = 0;
+let languageWaitNotice;
 
 /** Use the installation credential only on Open Energy Planner's same-origin administration routes. */
-async function api(path, method = "GET", body) {
+async function requestAccess(path, method, body) {
     const headers = installationToken ? {Authorization: "Bearer " + installationToken} : {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(new URL(path.replace(/^\//, ""), base), {
@@ -28,6 +30,20 @@ async function api(path, method = "GET", body) {
     return response.json();
 }
 
+/** Let Access writes settle before the language control can reload the document. */
+async function api(path, method = "GET", body) {
+    if (method === "GET") return requestAccess(path, method, body);
+    pendingAccessWrites++;
+    try { return await requestAccess(path, method, body); }
+    finally {
+        pendingAccessWrites--;
+        if (!pendingAccessWrites) {
+            languageWaitNotice?.remove();
+            languageWaitNotice = undefined;
+        }
+    }
+}
+
 function accessReloadNotices(field, hasNetworkDraft) {
     const notices = [];
     if (hasNetworkDraft()) notices.push(message("Unsaved network settings will be discarded."));
@@ -37,16 +53,13 @@ function accessReloadNotices(field, hasNetworkDraft) {
 }
 
 /** Keep pending Access operations visible until the user finishes or chooses to reload. */
-function bindAccessLanguageGuard(field, hasNetworkDraft, isUpdatingToken) {
-    const network = field("network");
-    const consentActions = field("consent-actions");
+function bindAccessLanguageGuard(field, hasNetworkDraft) {
     document.addEventListener("oep-before-navigation", async event => {
         if (event.detail.reason !== "language") return;
-        const isSaving = network.elements.namedItem("network-controls").disabled;
-        const isDeciding = !consentActions.hidden && field("consent-approve").disabled;
-        if ([isUpdatingToken(), isSaving, isDeciding].includes(true)) {
+        if (pendingAccessWrites) {
             event.preventDefault();
-            accessStatus.textContent = message("Wait for the access settings change to finish before switching languages.");
+            languageWaitNotice ??= document.createTextNode(message("Wait for the access settings change to finish before switching languages."));
+            accessStatus.append(languageWaitNotice);
             return;
         }
         const notices = accessReloadNotices(field, hasNetworkDraft);
@@ -67,7 +80,7 @@ function bindMcpSettings() {
     const url = field("url"), copyStatus = field("copy-status");
     const prompt = field("setup-prompt"), localHost = field("local-host");
     const {discover: discoverOAuth, hasNetworkDraft} = bindOAuth(api, field);
-    bindAccessLanguageGuard(field, hasNetworkDraft, () => busy);
+    bindAccessLanguageGuard(field, hasNetworkDraft);
     const promptText = () => url.value && (
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " +
         url.value + ". Use Streamable HTTP. Show me where to enter the Open Energy Planner read token privately in the client's settings. Do not ask me to paste it into this chat."
