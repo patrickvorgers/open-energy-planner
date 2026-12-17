@@ -57,7 +57,7 @@ S01–S04 and their companions are specified in PLANNER-SCENARIOS.md. The follow
 | P03 | Battery without PV | Valid import/storage/discharge routes without a solar dependency | BAT, MODEL |
 | P04 | Two identical batteries | Aggregate optimal cost and all limits. Accept interchangeable dispatch unless tie-break is specified | DEV-12 |
 | P05 | Two batteries with distinct efficiencies/limits | Independently derive marginal dispatch. Do not impose an unagreed cross-battery prohibition | BAT, AC/DC |
-| P06 | Initial SoC exactly at minimum/maximum | No reserve discharge or overcharge. Legal movement away from bound | BAT |
+| P06 | Initial SoC exactly at minimum/maximum, including a configured ceiling below capacity | No reserve discharge or overcharge above the ceiling. Legal movement away from bound. See X14 | BAT, BAT-13 |
 | P07 | Initial SoC below reserve, mandatory recovery enabled | Earliest feasible recovery within all limits precedes either optimization strategy. No discharge or price-driven delay. See R01 for a complete numerical example | BAT-05/06 |
 | P08 | Same below-reserve input, mandatory recovery disabled | No forced immediate top-up. Do not declare measured initial state impossible solely because reserve is higher | BAT reserve policy |
 | P09 | Unreachable mandatory recovery/deadline | Correct infeasible/invalid-input distinction. No automatic relaxation of hard requirements | SOLVER |

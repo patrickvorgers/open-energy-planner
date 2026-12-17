@@ -285,3 +285,50 @@ def test_export_bonus_counts_meter_energy_after_both_converter_paths(
     assert bonus.counters_kwh == pytest.approx((exported,), abs=1e-6)
     assert costs.export_income == pytest.approx(exported * 0.1, abs=1e-6)
     assert costs.bonus_income == pytest.approx(0.03, abs=1e-6)
+
+
+@pytest.mark.planner_scenario
+def test_maximum_soc_caps_profitable_charging(solver):
+    """An 80% ceiling charges 0.8 kWh at EUR 0.10 and buys 0.2 kWh at EUR 0.50.
+
+    The independent cash cost is 0.8*0.10 + 0.2*0.50 = 0.18 EUR rather than 0.10 EUR
+    for the full 1 kWh capacity. Check the exact quarter flows and whole-watt commands
+    from design/PLANNER-SCENARIOS.md X14.
+    """
+    steps = intervals((0.10, 0.20, 0.50), (0.05, 0.05, 0.05))
+    steps = tuple(replace(step, load_kwh=value) for step, value in zip(steps, (0, 0, 1)))
+    problem = installation(steps, battery=Battery(1, 0, maximum_kwh=0.8))
+    result = solver.solve(problem)
+    assert result.status == Status.OPTIMAL
+    costs = validate(problem, result.plan)
+    assert costs.cash_cost == pytest.approx(0.18, abs=1e-6)
+    flows = result.plan.flows
+    assert [flow.grid_import for flow in flows] == pytest.approx([0.8, 0, 0.2], abs=1e-6)
+    assert [flow.batteries[0].end_kwh for flow in flows] == pytest.approx([0.8, 0.8, 0], abs=1e-6)
+    assert [
+        (flow.batteries[0].discharge_kwh - flow.batteries[0].charge_kwh) * 1000 / step.duration_h
+        for step, flow in zip(problem.intervals, flows, strict=True)
+    ] == pytest.approx([-3200, 0, 3200], abs=1e-6)
+
+
+@pytest.mark.planner_scenario
+def test_measured_stock_above_maximum_soc_discharges_then_recharges_to_the_ceiling(solver):
+    """A battery at 0.9 kWh with an 80% ceiling may discharge to 0.7 and recharge only to 0.8.
+
+    Quarter 1 discharges 0.2 kWh into demand, quarter 2 buys 0.1 kWh at EUR 0.10,
+    and quarter 3 discharges 0.8 kWh. The independent cash cost is 0.1*0.10 = 0.01 EUR.
+    """
+    steps = intervals((1.0, 0.10, 0.50), (0.05, 0.05, 0.05))
+    steps = tuple(replace(step, load_kwh=value) for step, value in zip(steps, (0.2, 0, 0.8)))
+    problem = installation(steps, battery=Battery(1, 0.9, maximum_kwh=0.8))
+    result = solver.solve(problem)
+    assert result.status == Status.OPTIMAL
+    costs = validate(problem, result.plan)
+    assert costs.cash_cost == pytest.approx(0.01, abs=1e-6)
+    flows = result.plan.flows
+    assert [flow.grid_import for flow in flows] == pytest.approx([0, 0.1, 0], abs=1e-6)
+    assert [flow.batteries[0].end_kwh for flow in flows] == pytest.approx([0.7, 0.8, 0], abs=1e-6)
+    assert [
+        (flow.batteries[0].discharge_kwh - flow.batteries[0].charge_kwh) * 1000 / step.duration_h
+        for step, flow in zip(problem.intervals, flows, strict=True)
+    ] == pytest.approx([800, -400, 3200], abs=1e-6)
