@@ -1,15 +1,30 @@
 """Prove bounded publication progress and independently calculated battery availability gates."""
 
 import asyncio
+import logging
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
+from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork
+from open_energy_planner.appliances.thermal.model import ThermalWork
+from open_energy_planner.demand.calculation.composition import LoadComponent
 from open_energy_planner.installation.model import BatteryState, InstallationProblem
 from open_energy_planner.optimization.domain import Battery, Interval
-from open_energy_planner.planning import PlanningCoordinator, battery_dispatch_available
+from open_energy_planner.planning import (
+    PlanningCoordinator,
+    PlanningOutcome,
+    battery_dispatch_available,
+)
+from open_energy_planner.runtime.diagnostics.planning_notifications import (
+    PlanningStatus,
+    explain_planning_problem,
+    planning_diagnostic,
+    planning_notifications,
+)
 from open_energy_planner.solar.calculation.model import SolarInverter
 from open_energy_planner.synthetic import capture
 from tests.app.planning.test_planning_pipeline import NOW, ImmediateSolver, service
@@ -105,6 +120,227 @@ def test_publication_distinguishes_configuration_and_device_work(field, reason):
     assert (
         coordinator.publication_rejection({}, NOW, replace(original, **{field: "different"}))
         == reason
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed_revisions", "expected_details"),
+    [
+        ({"appliance_revision": "new"}, "appliance scheduling"),
+        ({"ev_revision": "new"}, "EV charging"),
+        ({"thermal_revision": "new"}, "heating"),
+        (
+            {"appliance_revision": "new", "ev_revision": "new", "thermal_revision": "new"},
+            "appliance scheduling, EV charging and heating",
+        ),
+        ({}, "scheduling your devices"),
+    ],
+)
+def test_publication_task_change_notice_names_confirmed_categories(
+    changed_revisions, expected_details
+):
+    """Report changed categories without inventing identities when the snapshots show no changed work."""
+    original = replace(
+        capture(NOW, 0.5),
+        ev_power_bounds=(("sensor.private_charge_point", 7000),),
+    )
+    current = replace(original, **changed_revisions)
+    if not changed_revisions:
+
+        class AlternateInstallation(InstallationProblem):
+            """Model a change in the accepted installation input type alone."""
+
+        current = replace(current, problem=AlternateInstallation(**vars(current.problem)))
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+    rejection = coordinator.publication_error({}, NOW, current)
+    assert str(rejection) == "planning_work_changed"
+    coordinator.invalidate(str(rejection), block_text=rejection.block_text)
+    state = PlanningStatus(
+        coordinator.status,
+        coordinator.reason,
+        coordinator.blocked_since,
+        coordinator.block_reason,
+        block_text=coordinator.block_text,
+    )
+    [notice] = planning_notifications(state, explain_planning_problem)
+    assert notice.key == "planning:planning_work_changed"
+    assert notice.text.title == "Waiting for an updated energy plan"
+    assert notice.text.message == (
+        f"Inputs for {expected_details} changed before the new energy plan was ready. "
+        "The result was discarded and will be recalculated automatically."
+    )
+
+
+def _changed_work_snapshots():
+    """Freeze one synthetic plan and a successor with changed appliance, EV and heating work."""
+    original = capture(NOW, 0.5)
+    intervals = len(original.problem.intervals)
+    appliance = ApplianceWork(
+        "task-washer",
+        "sensor.washer_energy",
+        NOW,
+        NOW + timedelta(hours=4),
+        CycleProfile((1000,)),
+    )
+    vehicle = EVWork(
+        "session", "point", "car", NOW, NOW + timedelta(hours=1), 10, 50, 100, 0, 4000, "variable"
+    )
+    boiler = ThermalWork("boiler", NOW, 40, 40, 80, 20, 0.1, 0, 2000, 1, (0,) * intervals, 40)
+    ev_evidence = ({"work": {"point_id": "point"}, "energy_entity": "sensor.ev_charger_energy"},)
+    thermal_evidence = (
+        {"configuration": {"id": "boiler", "energy_entity": "sensor.boiler_energy"}},
+    )
+    original = replace(
+        original,
+        appliance_revision="appliance-before",
+        ev_revision="ev-before",
+        thermal_revision="thermal-before",
+        ev_evidence=ev_evidence,
+        thermal_evidence=thermal_evidence,
+        problem=replace(original.problem, appliances=(appliance,), ev_work=(vehicle,)),
+    )
+    changed_boiler = replace(boiler, initial_c=45)
+    current = replace(
+        original,
+        appliance_revision="appliance-after",
+        ev_revision="ev-after",
+        thermal_revision="thermal-after",
+        problem=replace(
+            original.problem,
+            appliances=(replace(appliance, deadline=NOW + timedelta(hours=5)),),
+            ev_work=(replace(vehicle, target_soc=90),),
+            thermal_work=(changed_boiler,),
+        ),
+    )
+    return original, current
+
+
+def test_publication_task_change_notice_and_log_name_changed_devices(caplog):
+    """Name the concrete tasks and configured devices proven by the compared snapshots."""
+    original, current = _changed_work_snapshots()
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+    rejection = coordinator.publication_error({}, NOW, current)
+    assert str(rejection) == "planning_work_changed"
+    expected = (
+        "Inputs for appliance scheduling (sensor.washer_energy), EV charging "
+        "(sensor.ev_charger_energy) and heating (sensor.boiler_energy) changed before the new "
+        "energy plan was ready. The result was discarded and will be recalculated automatically."
+    )
+    assert rejection.block_text.message == expected
+    assert planning_diagnostic("planning_work_changed", rejection.block_text) == expected
+    with caplog.at_level(logging.INFO, logger="open_energy_planner"):
+        coordinator.invalidate(str(rejection), block_text=rejection.block_text)
+        coordinator._discard_superseded_round(original, rejection)
+    assert expected in caplog.text
+    assert (
+        f"Plan discarded before publication (planning_work_changed). {expected} "
+        "No partial plan was activated."
+    ) in caplog.text
+    state = PlanningStatus(
+        coordinator.status,
+        coordinator.reason,
+        coordinator.blocked_since,
+        coordinator.block_reason,
+        block_text=coordinator.block_text,
+    )
+    [notice] = planning_notifications(state, explain_planning_problem)
+    assert notice.text.message == expected
+
+
+def test_publication_task_change_ignores_forecast_only_load_component_changes():
+    """Do not name an appliance whose load component only has a refreshed forecast version."""
+    original = replace(
+        capture(NOW, 0.5),
+        appliance_revision="appliance-before",
+        load_components=(LoadComponent("sensor.washer_energy", "forecast-before", (), ()),),
+    )
+    current = replace(
+        original,
+        appliance_revision="appliance-after",
+        load_components=(LoadComponent("sensor.washer_energy", "forecast-after", (), ()),),
+    )
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+    rejection = coordinator.publication_error({}, NOW, current)
+    assert rejection.block_text.message == (
+        "Inputs for appliance scheduling changed before the new energy plan was ready. "
+        "The result was discarded and will be recalculated automatically."
+    )
+
+
+def test_superseded_activity_retains_changed_task_details_without_replacing_latest():
+    """Record the changed devices in the skipped attempt while a newer snapshot stays authoritative."""
+    from open_energy_planner.activities.events import Outcome
+
+    original, current = _changed_work_snapshots()
+    expected = (
+        "Inputs for appliance scheduling (sensor.washer_energy), EV charging "
+        "(sensor.ev_charger_energy) and heating (sensor.boiler_energy) changed before the new "
+        "energy plan was ready. The result was discarded and will be recalculated automatically."
+    )
+    activities = []
+
+    async def start(*args, **kwargs):
+        """Return one activity identity for the discarded round."""
+        return "attempt"
+
+    async def finish(identity, state, detail, **kwargs):
+        """Retain the finished activity outcome and explanation."""
+        activities.append((identity, state, detail))
+
+    async def scenario():
+        """Discard one calculation when a changed-work snapshot already waits in the queue."""
+
+        async def calculate(snapshot):
+            """Return a candidate that will be rejected against the newer frozen inputs."""
+            return PlanningOutcome({}, "validated")
+
+        coordinator = PlanningCoordinator(
+            SimpleNamespace(calculate=calculate, clock=lambda: NOW), None, clock=lambda: NOW
+        )
+        coordinator.latest = current
+        coordinator.events = SimpleNamespace(start=start, finish=finish)
+        await coordinator._run_round(original)
+        assert coordinator.latest is current
+        assert (coordinator.status, coordinator.reason) == ("calculating", None)
+
+    asyncio.run(scenario())
+    assert activities == [
+        (
+            "attempt",
+            Outcome.SKIPPED,
+            f"{expected} No plan was activated. Existing commands retain their original validity.",
+        )
+    ]
+
+
+def test_publication_task_change_names_charging_limits_and_work_fallback():
+    """Name changed charging limits and configured work identities without matching evidence."""
+    original = capture(NOW, 0.5)
+    intervals = len(original.problem.intervals)
+    boiler = ThermalWork("boiler", NOW, 40, 40, 80, 20, 0.1, 0, 2000, 1, (0,) * intervals, 40)
+    original = replace(
+        original,
+        ev_revision="ev-before",
+        thermal_revision="thermal-before",
+        ev_power_bounds=(("sensor.wallbox", 7000),),
+        problem=replace(original.problem, thermal_work=(boiler,)),
+    )
+    current = replace(
+        original,
+        ev_revision="ev-after",
+        thermal_revision="thermal-after",
+        ev_power_bounds=(("sensor.wallbox", 5000),),
+        problem=replace(original.problem, thermal_work=(replace(boiler, initial_c=45),)),
+    )
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+    rejection = coordinator.publication_error({}, NOW, current)
+    assert rejection.block_text.message == (
+        "Inputs for EV charging (sensor.wallbox) and heating (boiler) changed before the new "
+        "energy plan was ready. The result was discarded and will be recalculated automatically."
     )
 
 

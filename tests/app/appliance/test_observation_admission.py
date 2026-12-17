@@ -9,7 +9,14 @@ import pytest
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.observed import HistoryObservation
 from tests.app.appliance.raw_support import raw_trace, start_observing
-from tests.app.appliance.support import ENTITY, NOW, POWER, readings, running_readings
+from tests.app.appliance.support import (
+    ENTITY,
+    NOW,
+    POWER,
+    explicit_three_kwh,
+    readings,
+    running_readings,
+)
 
 
 @pytest.mark.parametrize("age,accepted", [(-1, False), (0, True), (600, True), (601, False)])
@@ -39,6 +46,19 @@ def test_shared_observer_controls_task_interception_at_actual_age(service, age, 
     if not accepted:
         assert data["tasks"][ENTITY] == original
         assert "observed_run" not in data["devices"][ENTITY]
+
+
+def test_cycle_learning_changes_public_revision_but_not_planning_revision(service):
+    """Learned profile evidence updates the read model without invalidating a running calculation."""
+    service.learn_history(ENTITY, POWER, readings(cycles=1), False, NOW)
+    planning_before = service.planning_revision
+    public_before = service.revision
+    explicit_three_kwh(service, cycle_id="second-learned-cycle")
+    assert service.revision != public_before
+    assert service.planning_revision == planning_before
+
+    service.set_manual_profile(ENTITY, 90, 1.0, service.revision)
+    assert service.planning_revision != planning_before
 
 
 def test_same_observed_cycle_progress_keeps_the_planning_revision(service):

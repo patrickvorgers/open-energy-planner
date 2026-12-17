@@ -41,6 +41,9 @@ from .optimization.performance import CalculationTiming
 from .runtime.diagnostics.input_expiry import PlanningIntervalElapsed, expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import (
+    PlanningTask,
+    PlanningTaskChange,
+    changed_planning_tasks_notice,
     explain_planning_problem,
     planning_diagnostic,
 )
@@ -783,17 +786,137 @@ def _ev_dispatch_rejection(document, original_problem, original_ev, current):
     return None
 
 
-def _planning_work_changed(original, current, original_ev):
-    """Compare frozen dispatch work, including passive EV reserves when present."""
-    return (
-        original.appliance_revision != current.appliance_revision
-        or (
-            (original_ev or original.ev_power_bounds)
-            and original.ev_revision != current.ev_revision
-        )
-        or original.thermal_revision != current.thermal_revision
-        or type(original.problem) is not type(current.problem)
+def _unique_device_labels(values):
+    """Keep configured device identities in first-seen order without duplicates."""
+    return tuple(dict.fromkeys(value for value in values if value))
+
+
+def _changed_mapping_keys(before, after):
+    """Keep changed, added or removed mapping keys in deterministic order."""
+    return [
+        key
+        for key in sorted(before.keys() | after.keys())
+        if before.get(key) != after.get(key) or (key in before) != (key in after)
+    ]
+
+
+def _appliance_change_labels(original, current):
+    """Name changed appliance tasks from confirmed scheduling state."""
+    before = {work.task_id: work for work in getattr(original.problem, "appliances", ())}
+    after = {work.task_id: work for work in getattr(current.problem, "appliances", ())}
+    changed = [
+        work.entity_id
+        for task_id in _changed_mapping_keys(before, after)
+        for work in (before.get(task_id), after.get(task_id))
+        if work is not None
+    ]
+    return _unique_device_labels(changed)
+
+
+def _ev_point_labels(original, current, point_ids):
+    """Resolve changed charging point identities from matching frozen evidence."""
+    evidence = {
+        row.get("work", {}).get("point_id"): row["energy_entity"]
+        for snapshot in (current, original)
+        for row in snapshot.ev_evidence
+        if row.get("energy_entity") and row.get("work", {}).get("point_id")
+    }
+    return [evidence.get(point_id, point_id) for point_id in sorted(point_ids)]
+
+
+def _changed_ev_points(original, current, before, after):
+    """Collect charging points whose sessions or connected vehicles changed."""
+    changed_points = {
+        work.point_id
+        for session_id in _changed_mapping_keys(before, after)
+        for work in (before.get(session_id), after.get(session_id))
+        if work is not None
+    }
+    before_connections = {row["point_id"]: row.get("vehicle_id") for row in original.ev_connections}
+    after_connections = {row["point_id"]: row.get("vehicle_id") for row in current.ev_connections}
+    changed_points.update(_changed_mapping_keys(before_connections, after_connections))
+    return changed_points
+
+
+def _ev_change_labels(original, current):
+    """Name changed EV sessions, charging limits and connected vehicles."""
+    before = {work.session_id: work for work in getattr(original.problem, "ev_work", ())}
+    after = {work.session_id: work for work in getattr(current.problem, "ev_work", ())}
+    limits = _changed_mapping_keys(dict(original.ev_power_bounds), dict(current.ev_power_bounds))
+    changed_points = _changed_ev_points(original, current, before, after)
+    return _unique_device_labels((*limits, *_ev_point_labels(original, current, changed_points)))
+
+
+def _thermal_evidence_labels(snapshot):
+    """Map configured heating identities to their evidence entity in one snapshot."""
+    labels = {}
+    for row in snapshot.thermal_evidence:
+        configuration = row.get("configuration", {})
+        identity = configuration.get("id")
+        label = configuration.get("energy_entity") or configuration.get("climate_entity")
+        if identity and label:
+            labels[identity] = label
+    return labels
+
+
+def _thermal_change_labels(original, current):
+    """Name changed heating stores and rooms from work and frozen configuration evidence."""
+    before = {work.device_id: work for work in getattr(original.problem, "thermal_work", ())}
+    after = {work.device_id: work for work in getattr(current.problem, "thermal_work", ())}
+    changed = _changed_mapping_keys(before, after)
+    evidence = _thermal_evidence_labels(original) | _thermal_evidence_labels(current)
+    return _unique_device_labels(evidence.get(device_id, device_id) for device_id in changed)
+
+
+def _changed_planning_tasks(original, current):
+    """Identify changed scheduling revisions and concrete configured devices when known."""
+    has_ev_inputs = getattr(original.problem, "ev_work", ()) or original.ev_power_bounds
+    checks = (
+        (
+            original.appliance_revision != current.appliance_revision,
+            PlanningTask.APPLIANCE,
+            _appliance_change_labels,
+        ),
+        (
+            has_ev_inputs and original.ev_revision != current.ev_revision,
+            PlanningTask.EV,
+            _ev_change_labels,
+        ),
+        (
+            original.thermal_revision != current.thermal_revision,
+            PlanningTask.HEATING,
+            _thermal_change_labels,
+        ),
     )
+    return tuple(
+        PlanningTaskChange(task, label_devices(original, current))
+        for changed, task, label_devices in checks
+        if changed
+    )
+
+
+def _planning_work_changed(original, current):
+    """Treat a new problem type conservatively even without a task-specific change."""
+    return type(original.problem) is not type(current.problem) or bool(
+        _changed_planning_tasks(original, current)
+    )
+
+
+def _discard_detail(error, reason):
+    """Keep the changed-work explanation for logs and skipped activity records."""
+    if reason == "planning_work_changed" and error.block_text is not None:
+        return error.block_text.message
+    return None
+
+
+@dataclass(frozen=True)
+class _RoundActivityResult:
+    """Carry one finished attempt's outcome and changed-work explanation to activity reporting."""
+
+    outcome: PlanningOutcome
+    calculation_reason: str
+    superseded: bool
+    discard_detail: str | None = None
 
 
 def _publication_window_rejection(document, now, original, current):
@@ -1014,7 +1137,7 @@ class PlanningCoordinator:
         ):
             return "configuration_changed"
         original_ev = getattr(original.problem, "ev_work", ())
-        if _planning_work_changed(original, current, original_ev):
+        if _planning_work_changed(original, current):
             return "planning_work_changed"
         reason = _publication_window_rejection(document, now, original, current)
         if reason is not None:
@@ -1030,6 +1153,8 @@ class PlanningCoordinator:
         if reason == "publication_inputs_expired":
             expired = self.active if not self.active.current_at(now) else current
             text = expired_input_notice(expired, now)
+        elif reason == "planning_work_changed":
+            text = changed_planning_tasks_notice(_changed_planning_tasks(self.active, current))
         return PublicationSuperseded(reason, block_text=text)
 
     async def _run(self):
@@ -1048,6 +1173,7 @@ class PlanningCoordinator:
         outcome = None
         calculation_reason = "planning_error"
         superseded = False
+        discard_detail = None
         activity = None
         _LOGGER.debug(
             "Planning calculation started. Snapshot: %s. Strategy: %s. Intervals: %d.",
@@ -1067,6 +1193,7 @@ class PlanningCoordinator:
         except PublicationSuperseded as error:
             superseded = True
             calculation_reason = str(error) or "inputs_changed"
+            discard_detail = _discard_detail(error, calculation_reason)
             self._discard_superseded_round(snapshot, error)
         except asyncio.CancelledError:
             calculation_reason = "interrupted"
@@ -1079,7 +1206,8 @@ class PlanningCoordinator:
         finally:
             self.first_round_finished = True
             self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
-            await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
+            result = _RoundActivityResult(outcome, calculation_reason, superseded, discard_detail)
+            await self._finish_round_activity(activity, result)
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest
 
@@ -1107,9 +1235,13 @@ class PlanningCoordinator:
 
     def _discard_superseded_round(self, snapshot, error):
         """Clear authority only if the discarded candidate still owns the latest input."""
+        reason = str(error) or "inputs_changed"
+        detail = _discard_detail(error, reason)
+        detail = f" {detail}" if detail else ""
         _LOGGER.info(
-            "Plan discarded before publication (%s). No partial plan was activated. %s",
-            str(error) or "inputs_changed",
+            "Plan discarded before publication (%s).%s No partial plan was activated. %s",
+            reason,
+            detail,
             "Rechecking the latest inputs."
             if snapshot is not self.latest and self.latest is not None
             else "Waiting for the next valid input refresh.",
@@ -1157,30 +1289,33 @@ class PlanningCoordinator:
             outcome.document.get("valid_until"),
         )
 
-    async def _finish_round_activity(self, activity, outcome, calculation_reason, superseded):
+    async def _finish_round_activity(self, activity, result):
         """Finish active progress reporting in publication, interruption and shutdown precedence."""
         if not activity:
             return
 
         from .activities.events import Outcome
 
-        published = calculation_reason == "published"
+        outcome = result.outcome
+        published = result.calculation_reason == "published"
+        detail = "No plan was activated. Existing commands retain their original validity."
         if published:
             state = Outcome.COMPLETED
-        elif calculation_reason == "interrupted":
+            detail = "A validated plan was published."
+        elif result.calculation_reason == "interrupted":
             state = Outcome.INTERRUPTED
         elif self.closed:
             state = Outcome.CANCELLED
-        elif superseded:
+        elif result.superseded:
             state = Outcome.SKIPPED
+            if result.discard_detail:
+                detail = f"{result.discard_detail} {detail}"
         else:
             state = Outcome.FAILED
         await self.events.finish(
             activity,
             state,
-            "A validated plan was published."
-            if published
-            else "No plan was activated. Existing commands retain their original validity.",
+            detail,
             usable=published,
             context={
                 "plan_id": outcome.document.get("plan_id"),

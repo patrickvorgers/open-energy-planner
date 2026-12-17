@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+from enum import StrEnum
 
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
 from open_energy_planner.notifications.model import Lifecycle, NoticeText, Notification
@@ -14,6 +15,50 @@ _EV_STOP_EXPLANATIONS = {
     "ev_service_time_limit": "The EV charging calculation reached its time limit.",
     "ev_service_unproven": "The solver could not verify the EV charging schedule.",
 }
+
+
+class PlanningTask(StrEnum):
+    """Name the task categories whose snapshots can invalidate publication."""
+
+    APPLIANCE = "appliance scheduling"
+    EV = "EV charging"
+    HEATING = "heating"
+
+
+@dataclass(frozen=True)
+class PlanningTaskChange:
+    """Name one changed task category and its configured device identities when known."""
+
+    task: PlanningTask
+    devices: tuple[str, ...] = ()
+
+
+_TASK_CHANGE_RETRY = "The result was discarded and will be recalculated automatically."
+
+
+def _task_change_fragment(change):
+    """Format one changed category with its concrete configured devices when known."""
+    if not change.devices:
+        return str(change.task)
+    return f"{change.task} ({', '.join(change.devices)})"
+
+
+def changed_planning_tasks_notice(changes: tuple[PlanningTaskChange, ...]) -> NoticeText:
+    """Explain changed scheduling inputs and the configured devices that invalidated publication."""
+    generic = _PLANNING_NOTICES["planning_work_changed"]
+    if not changes:
+        return generic
+    fragments = [_task_change_fragment(change) for change in changes]
+    affected = (
+        fragments[0] if len(fragments) == 1 else f"{', '.join(fragments[:-1])} and {fragments[-1]}"
+    )
+    return replace(
+        generic,
+        message=(
+            f"Inputs for {affected} changed before the new energy plan was ready. "
+            + _TASK_CHANGE_RETRY
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -69,6 +114,8 @@ def planning_notice(state: PlanningStatus, text: NoticeText) -> Notification:
 def _planning_notice_content(state, text, recovering):
     """Describe automatic retries independently of ongoing input blockers."""
     if isinstance(text, PlanningIntervalElapsed):
+        return text
+    if not recovering and state.cause == "planning_work_changed":
         return text
     return (
         NoticeText(
@@ -127,9 +174,11 @@ def planning_notifications(state: PlanningStatus, explain):
 
 
 def _notice_explanation(state, explain):
-    """Prefer the captured expiry deadline to a later generic refresh explanation."""
+    """Prefer captured publication evidence to a later generic refresh explanation."""
     captured = state.block_text
-    if captured is not None and captured.expired_at is not None:
+    if captured is not None and (
+        captured.expired_at is not None or state.cause == "planning_work_changed"
+    ):
         return captured
     return explain(state.cause) or captured or explain_planning_problem(state.cause)
 
@@ -163,9 +212,9 @@ _PLANNING_NOTICES = {
         "info",
     ),
     "planning_work_changed": NoticeText(
-        "Waiting for a plan with current device work",
-        "The appliance, charging or heating work no longer matches the calculation. "
-        "Planning retries automatically with the current inputs.",
+        "Waiting for an updated energy plan",
+        "Inputs for scheduling your devices changed before the new energy plan was ready. "
+        + _TASK_CHANGE_RETRY,
         "View planning",
         "/overview",
         "info",
@@ -402,9 +451,11 @@ def explain_planning_problem(reason: str, _detail: str | None = None) -> NoticeT
 
 
 def planning_diagnostic(reason: str, notice: NoticeText) -> str:
-    """Use a fixed deadline message or a known reason label for logs and Activity."""
+    """Use captured work details, a fixed deadline message or a known reason label for logs and Activity."""
     if isinstance(notice, PlanningIntervalElapsed):
         return "A planning interval ended before publication. Planning retries automatically."
     if notice.expired_at is not None:
         return "A planning deadline elapsed. See Notifications for details."
+    if reason == "planning_work_changed":
+        return notice.message
     return _PLANNING_NOTICES.get(reason, _UNKNOWN_PLANNING_NOTICE).title
