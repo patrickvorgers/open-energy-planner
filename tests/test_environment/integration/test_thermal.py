@@ -1,4 +1,4 @@
-"""Independent thermal laboratory conservation, persistence and blueprint execution proofs."""
+"""Independent thermal laboratory conservation, persistence and automation execution proofs."""
 
 import asyncio
 from datetime import timedelta
@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
+from script.provisioning.automations import simulator_automation
 from test_environment.oep_test_fixture.thermal import BoilerSimulation, async_setup, live_extra
 from tests.custom_component.support.chain import running_chain
 
@@ -124,8 +125,8 @@ async def _setup_boiler_with_retained_energy(hass, entry):
     return tank
 
 
-async def _load_fixture_blueprint(hass, permission):
-    """Bind the actual thermal blueprint to the simulated heater and a local permission sensor."""
+async def _load_fixture_automation(hass, permission):
+    """Bind the actual thermal automation to the simulated heater and a local permission sensor."""
     hass.states.async_set(permission, "off")
     assert await async_setup_component(
         hass,
@@ -135,24 +136,22 @@ async def _load_fixture_blueprint(hass, permission):
                 {
                     "id": "thermal_fixture_chain",
                     "alias": "Thermal fixture chain",
-                    "use_blueprint": {
-                        "path": "open_energy_planner/thermal.yaml",
-                        "input": {
-                            "permission": permission,
-                            "heat_action": [
-                                {
-                                    "action": "oep_test_fixture.boiler_heater",
-                                    "data": {"enabled": True},
-                                }
-                            ],
-                            "stop_action": [
-                                {
-                                    "action": "oep_test_fixture.boiler_heater",
-                                    "data": {"enabled": False},
-                                }
-                            ],
-                        },
-                    },
+                    **simulator_automation(
+                        "thermal",
+                        permission=permission,
+                        heat_action=[
+                            {
+                                "action": "oep_test_fixture.boiler_heater",
+                                "data": {"enabled": True},
+                            }
+                        ],
+                        stop_action=[
+                            {
+                                "action": "oep_test_fixture.boiler_heater",
+                                "data": {"enabled": False},
+                            }
+                        ],
+                    ),
                 }
             ]
         },
@@ -160,15 +159,15 @@ async def _load_fixture_blueprint(hass, permission):
     await hass.async_block_till_done()
 
 
-def test_blueprint_executes_only_laboratory_actions_and_stops_on_lost_permission():
-    """The real HA blueprint enables the simulated heater and stops on off, unknown and unavailable."""
+def test_automation_executes_only_laboratory_actions_and_stops_on_lost_permission():
+    """The real HA automation enables the simulated heater and stops on off, unknown and unavailable."""
 
     async def scenario():
         """Exercise permission transitions and reload against the real fixture automation."""
         async with running_chain(live=True, recorder=True) as (hass, entry, _url, _root):
             tank = await _setup_boiler_with_retained_energy(hass, entry)
             permission = "binary_sensor.test_boiler_permission"
-            await _load_fixture_blueprint(hass, permission)
+            await _load_fixture_automation(hass, permission)
             for withdrawn in ("off", "unknown", "unavailable"):
                 hass.states.async_set(permission, "on")
                 await hass.async_block_till_done()

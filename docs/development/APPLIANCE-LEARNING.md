@@ -56,8 +56,9 @@ one profile. A per-device opt-in enables the bounded program recognition below.
 Long internal pauses can resemble separate cycles. Continuous loads, anti-crease
 runs, coarse sensors and changing standby behavior may remain unsuitable for
 automatic learning. This statistical detector is not execution confirmation.
-Actual started/completed feedback and safe start/cancellation actions remain
-independent in the existing HA execution blueprint.
+For physical start, cancellation and feedback, configure your own Home Assistant
+automation using the [appliance execution contract](SHIFTABLE-APPLIANCES.md#execution-authority-and-recovery).
+The development simulator uses a separate automation for simulated equipment only.
 
 Until learning is ready, the user may enter only duration in minutes and total
 energy in kWh. Both fields are required together. The manual profile spreads
@@ -391,8 +392,9 @@ reconstructs any retained energy-only explicit completions without inventing a
 power source for them. A pure explicit profile survives power relinking. Archive
 caches are invalidated only after successful withdrawal, so a failed write retains
 the previous state and cache and can be retried.
-The legacy completed-cycle API remains for existing clients. Its energy-only records retain their original source identity and points. Distinct explicit completions contribute once using the existing arithmetic-mean contract alongside the recency-weighted automatic aggregate. Empty history uploads, restart and later learning reconstruct the same contributions. Power-source relinking excludes old automatic pair evidence without inventing power provenance for energy-only records. Changing the energy source excludes its explicit records. The supplied
-blueprint no longer submits cycles through it, avoiding duplicate learning.
+The legacy completed-cycle API remains for existing clients. Its energy-only records retain their original source identity and points. Distinct explicit completions contribute once using the existing arithmetic-mean contract alongside the recency-weighted automatic aggregate. Empty history uploads, restart and later learning reconstruct the same contributions. Power-source relinking excludes old automatic pair evidence without inventing power provenance for energy-only records. Changing the energy source excludes its explicit records. Use the user-configured
+execution automation to report physical outcomes. Let Recorder supply automatic
+cycle learning so the same cycle is counted once.
 
 ## Development examples and proof
 
