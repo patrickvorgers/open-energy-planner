@@ -314,7 +314,14 @@ base and progress in an **OEP review** PR comment. It applies this order:
    attributes every effective objection to an earlier revision and a time before
    the review request. Ready and merge still require formal clearance.
 6. A genuine terminal Kody `timed_out` check or failed check titled
-   `Code Review Failed`, or a Kody pause after an eligible Greptile fallback, permits one final `@codex review` request with an
+   `Code Review Failed` permits one final `@codex review` request. The authenticated
+   terminal `neutral` result titled `Code Review Completed with Warnings` also
+   qualifies when Kody explicitly reports that the generalist could not verify
+   findings, did not post them, and did not finish. CI recognizes only the matching
+   stock warning from that check's publication window. Any other new feedback or
+   submitted review still requires inspection. This outcome leaves the completed
+   review prerequisite in effect. A Kody pause after an eligible Greptile fallback
+   can also permit the final request. Each request carries an
    `oep-codex-head` marker. All Codex paths share the same single-request limit
    and use the already authorized GitHub Codex
    connection, not an OpenAI API key or another local reviewer.
