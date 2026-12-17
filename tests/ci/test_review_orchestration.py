@@ -576,6 +576,105 @@ def test_kody_technical_failure_requests_one_final_codex_review():
     ]
 
 
+def _incomplete_kody_attempt(client):
+    """Emit the real Kody warning after an explicit request and two earlier thread replies."""
+    client.run(explicit=True)
+    client.reply(LIMITED)
+    client.run()
+    client.greptile_timeout()
+    submitted = datetime.fromisoformat(client.state()["sent"])
+    client.reviews = [
+        {
+            "id": number,
+            "commit_id": HEAD,
+            "state": "COMMENTED",
+            "body": "",
+            "submitted_at": (submitted - timedelta(seconds=1)).isoformat(),
+            "user": {"login": "kody-ai[bot]", "type": "Bot", "id": 148880201},
+        }
+        for number in (10, 11)
+    ]
+    client.kody_result("neutral", "Code Review Completed with Warnings")
+    check = client.checks[-1]
+    started = submitted + timedelta(seconds=1)
+    completed = started + timedelta(seconds=2)
+    check.update(started_at=started.isoformat(), completed_at=completed.isoformat())
+    check["output"].update(
+        annotations_count=0,
+        text=None,
+        summary='- Agent "generalist" could not verify 2 finding(s) — they were not posted and the review did not complete',
+    )
+    receipt = f"<!-- kody-codereview-completed-{int(completed.timestamp()) * 1000}-fixture -->"
+    client.now = started
+    notice = client.comment(
+        review.KODY_WARNING_NOTICE + receipt + "\n<!-- kody-codereview -->\n&#8203;",
+        "kody-ai[bot]",
+    )
+    notice["updated_at"] = completed.isoformat()
+    notice["user"]["id"] = 148880201
+    notice["performed_via_github_app"] = {"id": 413034}
+    return check, notice
+
+
+def test_incomplete_kody_warning_requests_one_codex_review():
+    """The stock notice is technical evidence; completion still needs a substantive review."""
+    client = GitHubEvidence()
+    _incomplete_kody_attempt(client)
+    client.run(minutes=5)
+    client.run(minutes=6)
+    assert client.state()["phase"] == "codex"
+    assert client.provider_commands().count("@codex review") == 1
+    client.published_result("codex")
+    client.run(minutes=7)
+    assert client.state()["phase"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "check_app",
+        "summary",
+        "annotations",
+        "notice_app",
+        "notice_body",
+        "notice_edited",
+        "fresh_review",
+        "open_thread",
+        "running",
+        "other_feedback",
+    ],
+)
+def test_incomplete_kody_warning_keeps_other_review_evidence_blocking(change):
+    """Only authentic terminal metadata and the stock notice permit the technical route."""
+    client = GitHubEvidence()
+    check, notice = _incomplete_kody_attempt(client)
+    if change == "check_app":
+        check["app"]["id"] = 1
+    elif change == "summary":
+        check["output"]["summary"] = "Some checks failed"
+    elif change == "annotations":
+        check["output"]["annotations_count"] = 1
+    elif change == "notice_app":
+        notice["performed_via_github_app"]["id"] = 1
+    elif change == "notice_body":
+        notice["body"] = notice["body"].replace("Keep up", "A finding was posted. Keep up")
+    elif change == "notice_edited":
+        notice["updated_at"] = (
+            datetime.fromisoformat(check["completed_at"]) + timedelta(seconds=1)
+        ).isoformat()
+    elif change == "fresh_review":
+        client.reviews[0]["submitted_at"] = check["started_at"]
+    elif change == "open_thread":
+        client.unresolved = True
+    elif change == "running":
+        check["status"] = "in_progress"
+    else:
+        client.comment("Review finding outside the diff", "kody-ai[bot]")
+    client.run(minutes=121)
+    assert client.state()["phase"] == "blocked"
+    assert "@codex review" not in client.provider_commands()
+
+
 @pytest.mark.parametrize(
     "answer,initial_phase",
     [
