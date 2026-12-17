@@ -622,25 +622,30 @@ class ApplianceService:
             records, record, key = self._retain_raw_cycle(data, records, archive, cycle)
             if key is not None:
                 extra.append((key, record))
-            if not record["training_usable"] and (record["profile"] or key is None):
-                result["status"] = record.get("rejection", "unverified")
+            result["status"] = _raw_record_status(record, archived=key is None) or result["status"]
             parts = (
                 cycle.get("ordinary_parts", ())
                 if record.get("rejection") == "complexity_limited"
                 else ()
             )
-            admitted = []
-            for part in parts:
-                records, ordinary, key = self._retain_raw_cycle(data, records, archive, part)
-                if key is not None:
-                    extra.append((key, ordinary))
-                if ordinary["training_usable"]:
-                    admitted.append(part)
+            records, admitted, writes = self._retain_ordinary_parts(data, records, archive, parts)
+            extra.extend(writes)
             visible.extend(admitted or [cycle])
         result["runs"] = visible
         if extra:
             extra.insert(0, (archive.frame, body))
         return records, extra
+
+    def _retain_ordinary_parts(self, data, records, archive, parts):
+        """Keep independently admitted ordinary boundaries and their staged writes."""
+        admitted, writes = [], []
+        for part in parts:
+            records, record, key = self._retain_raw_cycle(data, records, archive, part)
+            if key is not None:
+                writes.append((key, record))
+            if record["training_usable"]:
+                admitted.append(part)
+        return records, admitted, writes
 
     def _retain_raw_cycle(self, data, records, archive, cycle):
         """Return the record and a write key only for a newly evaluated identity."""
@@ -1516,6 +1521,15 @@ class ApplianceView:
         if self.issue or observed_run(self.state, self.options, entity):
             return None
         return start_authority.published_request(task, authority)
+
+
+def _raw_record_status(record, *, archived):
+    """Report refusal without overriding stronger evidence for a new unprofiled candidate."""
+    if record["training_usable"]:
+        return None
+    if archived or record.get("profile") is not None:
+        return record.get("rejection", "unverified")
+    return None
 
 
 def _available_deadline(deadline, now):
