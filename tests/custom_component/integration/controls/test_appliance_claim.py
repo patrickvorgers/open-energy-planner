@@ -261,6 +261,29 @@ def test_appliance_context_reads_latest_attempt_of_requested_device(monkeypatch)
     asyncio.run(scenario())
 
 
+async def _install_claim_automation(hass, device_id):
+    """Load the simulator automation with synthetic start and feedback events."""
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "alias": "Claim lease acceptance",
+                    **simulator_automation(
+                        "appliance",
+                        appliance=device_id,
+                        start_action=[{"action": "appliance_fixture.start"}],
+                        started_trigger=[{"trigger": "event", "event_type": "fixture_started"}],
+                        completed_trigger=[{"trigger": "event", "event_type": "fixture_completed"}],
+                    ),
+                }
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+
+
 @pytest.mark.parametrize(
     "reply_case",
     [
@@ -304,29 +327,7 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
                 starts.append("started")
 
             hass.services.async_register("appliance_fixture", "start", physical_start)
-            assert await async_setup_component(
-                hass,
-                "automation",
-                {
-                    "automation": [
-                        {
-                            "alias": "Claim lease acceptance",
-                            **simulator_automation(
-                                "appliance",
-                                appliance=device.id,
-                                start_action=[{"action": "appliance_fixture.start"}],
-                                started_trigger=[
-                                    {"trigger": "event", "event_type": "fixture_started"}
-                                ],
-                                completed_trigger=[
-                                    {"trigger": "event", "event_type": "fixture_completed"}
-                                ],
-                            ),
-                        }
-                    ]
-                },
-            )
-            await hass.async_block_till_done()
+            await _install_claim_automation(hass, device.id)
             clock = [dt_util.utcnow()]
             response = {
                 "authorized": True,
