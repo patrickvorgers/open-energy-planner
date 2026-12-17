@@ -1,6 +1,7 @@
 import {batterySocBands} from "./installation-power-stages.js";
 import {InstallationDiagram} from "./installation-diagram.js";
 import {configuredRate, moneyWithCurrency, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
+import {message} from "./app-language.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {azimuthLabel} from "./solar-geometry.js";
 
@@ -502,7 +503,7 @@ export class InstallationLayout {
     }
 
     #syncNavigation(wizardArea, locked) {
-        find("installation-heading").textContent = this.wizard ? "Set up Open Energy Planner" : "Installation settings";
+        find("installation-heading").textContent = message(this.wizard ? "Set up Open Energy Planner" : "Installation settings");
         document.body.classList.toggle("installation-readonly", !this.editing);
         find("installation-toolbar").hidden = wizardArea;
         find("installation-area").closest("label").hidden = this.wizard;

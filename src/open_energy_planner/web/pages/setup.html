@@ -5,10 +5,10 @@
 <link rel="stylesheet" href="/setup/style.css"><link rel="stylesheet" href="/setup/workspace.css"><link rel="stylesheet" href="/setup/settings-layout.css"><link rel="stylesheet" href="/setup/installation-layout.css">
 <script type="module" src="/setup/setup.js"></script></head>
 <body class="workspace settings-workspace installation-workspace"><!-- OEP_NAVIGATION -->
-<main class="workspace-main"><header class="page-header"><div><h1 class="page-heading"><img class="page-icon" src="/setup/icons/settings.svg" alt="" width="32" height="32"><span id="installation-heading">Installation settings</span></h1></div></header>
+<main class="workspace-main"><header class="page-header"><div><h1 class="page-heading"><img class="page-icon" src="/setup/icons/settings.svg" alt="" width="32" height="32"><span id="installation-heading" data-i18n>Installation settings</span></h1></div></header>
             <form id="connect">
                 <label
-                    >Installation API token<input
+                    ><span data-i18n>Installation API token</span><input
                         id="token"
                         aria-label="Installation API token"
                         aria-describedby="token-help"
@@ -19,7 +19,7 @@
                     >Sign in with the app administration token. Automatic HA
                     pairing creates its own credential. Do not copy this token
                     into the integration. It is held only until this page closes.</small
-                ><button>Connect</button>
+                ><button data-i18n>Connect</button>
             </form>
             <p id="status" role="status" aria-label="Installation status" aria-live="polite"></p>
             <section id="energy-setup-help" class="chart-card" aria-labelledby="energy-setup-heading" hidden>
@@ -42,9 +42,9 @@
 <div id="installation-shell" hidden>
 <ol id="installation-steps" aria-label="Installation setup"></ol>
 <section class="settings-toolbar" id="installation-toolbar">
-<label>Installation area<select id="installation-area"><option value="0">Overview</option><option value="1">Solar production</option><option value="2">Batteries</option><option value="4">Planning strategy</option><option value="5">Price sources</option><option value="-1">Home Assistant</option></select></label>
+<label>Installation area<select id="installation-area"><option value="0">Overview</option><option value="1">Solar production</option><option value="2">Batteries</option><option value="4" data-i18n>Planning strategy</option><option value="5">Price sources</option><option value="-1">Home Assistant</option></select></label>
 <div class="settings-actions"><button type="button" id="installation-return" class="secondary" hidden>Back to setup</button><button type="button" id="edit-installation" class="secondary">Edit installation</button>
-<div id="installation-save-bar"><span id="installation-save-state"></span><button id="save" type="button" form="wizard">Save installation</button><button id="discard-installation" type="button" form="wizard" class="secondary">Cancel</button></div></div></section>
+<div id="installation-save-bar"><span id="installation-save-state"></span><button id="save" type="button" form="wizard">Save installation</button><button id="discard-installation" type="button" form="wizard" class="secondary" data-i18n>Cancel</button></div></div></section>
 <div class="settings-layout"><div>
 <div id="installation-connection-tabs" class="section-tabs" role="tablist" aria-label="Overview" hidden>
     <button id="installation-connection-diagram-tab" type="button" role="tab" aria-selected="true" aria-controls="installation-diagram">Installation diagram</button>
@@ -67,7 +67,7 @@
             </section>
 
 
-<button id="reload" type="button" class="secondary">Refresh Home Assistant data</button><button id="installation-strategy-shortcut" type="button" class="secondary">Planning strategy</button><button id="installation-sources-shortcut" type="button" class="secondary">Price sources</button></section>
+<button id="reload" type="button" class="secondary">Refresh Home Assistant data</button><button id="installation-strategy-shortcut" type="button" class="secondary" data-i18n>Planning strategy</button><button id="installation-sources-shortcut" type="button" class="secondary">Price sources</button></section>
 <section class="chart-card connection-check" id="connection-check" aria-labelledby="connection-check-heading" hidden>
 <header><div><h2 id="connection-check-heading">Home Assistant connection check</h2><p class="muted">Reads meters, current targets and measured feedback. Sends no commands.</p></div><button id="run-connection-check" type="button">Run connection check</button></header>
 <p id="connection-check-status" role="status"></p><div id="connection-check-rows"></div>
@@ -127,13 +127,13 @@
                 </section>
 
 <section class="installation-editor chart-card" data-step="4">            <section id="strategy-settings" hidden>
-                <h2>Planning strategy</h2>
+                <h2 data-i18n>Planning strategy</h2>
                 <dl id="installation-strategy-value" class="settings-summary"></dl>
                 <label for="strategy">Optimization goal</label>
                 <select id="strategy" data-strategy-setting form="wizard" aria-describedby="strategy-help" disabled>
                     <option value="" disabled selected>Loading planning preference…</option>
-                    <option value="minimize cost">Minimize cost</option>
-                    <option value="minimize consumption">Minimize consumption</option>
+                    <option value="minimize cost" data-i18n>Minimize cost</option>
+                    <option value="minimize consumption" data-i18n>Minimize consumption</option>
                 </select>
                 <p id="strategy-explanation" class="installation-note"></p>
                 <details><summary>Compare optimization goals</summary><small id="strategy-help">Minimize cost chooses the lowest expected economic cost. Minimize consumption first reduces grid import plus the grid energy needed to replace depleted starting battery stock. It then chooses the lowest cost among equivalent plans. Export does not offset import. Mandatory reserve recovery comes first for both strategies.</small></details>

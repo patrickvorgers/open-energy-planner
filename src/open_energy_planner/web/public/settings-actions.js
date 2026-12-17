@@ -1,3 +1,6 @@
+import {bindLanguageControl, localizePage, message} from "./app-language.js";
+import {guardNavigation} from "./save-bar.js";
+
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
 
@@ -86,7 +89,7 @@ function createMobileMenu() {
     const sidebar = document.querySelector(".sidebar");
     const mobileBar = document.createElement("div"), name = document.createElement("strong"), toggle = document.createElement("button");
     mobileBar.className = "settings-mobilebar"; name.textContent = "Open Energy Planner";
-    toggle.type = "button"; toggle.className = "secondary"; toggle.textContent = "Menu";
+    toggle.type = "button"; toggle.className = "secondary"; toggle.textContent = message("Menu");
     sidebar.id = "settings-navigation"; toggle.setAttribute("aria-controls", sidebar.id); toggle.setAttribute("aria-expanded", "false");
     mobileBar.append(name, toggle); document.body.prepend(mobileBar);
     return {sidebar, mobileBar, toggle};
@@ -144,14 +147,14 @@ function renderIntegrationVersion(status, detail, info) {
     const mismatch = info?.status === "mismatch";
     const integration = info?.integration;
     const version = integration
-        ? (integration.version || "Unknown") + ": Build: " + (integration.build || "Development")
+        ? (integration.version || message("Unknown")) + ": " + message("Build") + ": " + (integration.build || message("Development"))
         : null;
     status.hidden = !mismatch;
     if (detail) {
         detail.hidden = !mismatch || !integration;
-        detail.textContent = version ? "Integration version: " + version : "";
+        detail.textContent = version ? message("Integration version: ") + version : "";
     }
-    status.title = version ? "Last observed integration: " + version : "No recent integration contact";
+    status.title = version ? message("Last observed integration: ") + version : message("No recent integration contact");
 }
 
 /** Clear only the warning when a current version read cannot be completed. */
@@ -170,6 +173,7 @@ function hideIntegrationVersion(status, detail) {
  * Leave page-specific editing and persistence to their existing owners.
  */
 export function bindSettingsActions() {
+    localizePage();
     let lastSession;
     let pendingToken = "";
     // A quick standalone connection can precede the optional module's submit listener.
@@ -198,6 +202,7 @@ export function bindSettingsActions() {
     }
     refreshVersion();
     const controls = createMobileMenu();
+    bindLanguageControl(guardNavigation, closeSettingsNavigation);
     import("./notifications.js").then(module => {
         notifications = module;
         module.bindNotifications(pendingToken);
@@ -209,7 +214,7 @@ export function bindSettingsActions() {
         document.removeEventListener("submit", captureConnection, true);
         const status = document.createElement("p");
         status.setAttribute("role", "status");
-        status.textContent = "Notifications could not be loaded. Reload this page to retry.";
+        status.textContent = message("Notifications could not be loaded. Reload this page to retry.");
         controls.sidebar.append(status);
         document.oepNotificationState = {payload: {notifications: []}, warning: status.textContent};
         try {

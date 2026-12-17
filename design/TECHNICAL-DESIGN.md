@@ -1258,6 +1258,21 @@ regression tests capture native query plans and warmed timing evidence. See
 
 [EMS visualization](../docs/development/EMS-VISUALIZATION.md) records the chart selection, local Chart.js dependency, navigation, accessibility, units, missing-coverage rules and scheduling ownership. Original plan content and financial evaluations remain authoritative. Browser exploration never changes control state. Command lifetime is separate from input admission age, with a central next-quarter-plus-five-minute deadline and immediate hard revocation.
 
+The app resolves language from the same-origin Home Assistant profile or the
+browser when the profile is unavailable. The app-only override is stored per
+profile in browser storage. An explicit language switch uses the existing draft
+navigation guard. The app translates owned presentation strings at their
+rendering boundary. To add an app language, add its message catalogue and
+register its lowercase locale code, translatable display name and native name in
+[app-languages.js](../src/open_energy_planner/web/public/app-languages.js).
+The picker, locale resolution and message lookup use this registry. Locale
+resolution tries the full locale, then its primary language, then English.
+Templates mark translatable strings with `data-i18n`. JavaScript calls
+`message(english)`, using the English source string as the catalogue key and
+fallback. The integration uses Home Assistant's native JSON catalogues under
+`custom_components/open_energy_planner/translations/`. Translation leaves wire
+values and persisted planning data intact.
+
 ### Active notification center
 
 Home Assistant sensor timestamps are provenance, not implicit heartbeats. The

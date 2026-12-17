@@ -278,10 +278,12 @@ def test_confirmation_preserves_focus_deliberately_moved_after_close(app_page):
         const {confirmAction} = await import('/setup/confirmation.js');
         window.focusConfirmation = confirmAction({title:'Cancel task?', message:'Synthetic task.', confirmLabel:'Cancel task'});
     }""")
-    expect(page.get_by_role("alertdialog")).to_be_visible()
-    page.evaluate("""() => {
-        document.querySelector('dialog').close('cancel');
+    confirmation = page.get_by_role("alertdialog", name="Cancel task?", exact=True)
+    expect(confirmation).to_be_visible()
+    confirmation.evaluate("""dialog => {
+        dialog.close('cancel');
         document.querySelector('#connect button').focus();
     }""")
-    page.wait_for_function("async () => await window.focusConfirmation === false")
+    expect(confirmation).to_have_count(0)
+    assert page.evaluate("() => window.focusConfirmation") is False
     expect(page.get_by_role("button", name="Connect", exact=True)).to_be_focused()

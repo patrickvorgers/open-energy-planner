@@ -1,3 +1,4 @@
+import {message} from "./app-language.js";
 import {money, when, dateLabel, localDate, localInstant, optionLabel, useHomeAssistantTimezone} from "./display.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {SaveBar} from "./save-bar.js";
@@ -961,7 +962,7 @@ function syncEditorActions(locked) {
     if (editing && !locked) find("reload-contract").disabled = false;
 }
 
-find("reload-contract").textContent = "Cancel";
+find("reload-contract").textContent = message("Cancel");
 
 /** Delete a draft rule directly because read-only fieldsets cannot dispatch button clicks. */
 function removeRule(collection, inputs, title) {

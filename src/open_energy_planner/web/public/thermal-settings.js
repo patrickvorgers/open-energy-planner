@@ -1,4 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
+import {message} from "./app-language.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
 import {bindSettingsActions} from "./settings-actions.js";
@@ -18,7 +19,7 @@ const api = applianceSettingsApi(base, () => token);
 let selectedId = null, editOriginId = null, editing = false, conflict = false, requestGeneration = 0;
 bindSettingsActions();
 const saveState = new SaveBar({form: "thermal-settings", bar: "thermal-save-bar", save: "save-thermal", discard: "cancel-thermal", status: "thermal-save-state", read: () => draft, canSave: () => editing && !conflict && validDraft()});
-find("cancel-thermal").textContent = "Cancel";
+find("cancel-thermal").textContent = message("Cancel");
 
 /** Locate the selected editor in the full retained configuration draft. */
 function selected() { return [...draft.stores, ...(draft.applications || [])].find(store => store.id === selectedId); }

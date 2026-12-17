@@ -372,6 +372,7 @@ def test_stacked_calculation_tooltip_combines_sections_and_rounds_seconds(
         locale=locale,
         timezone_id="UTC",
     ) as context:
+        context.add_init_script('localStorage.setItem("oep.app-language.standalone", "en");')
         page = context.new_page()
         page.route("**/v1/planning-performance**", respond)
         page.goto(url + "/planning-performance")

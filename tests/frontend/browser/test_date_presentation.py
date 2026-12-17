@@ -60,7 +60,7 @@ def test_home_assistant_preferences_reach_nested_content_and_refresh(app_page):
         url,
     )
     frame = page.frame_locator("#date-shell")
-    frame.get_by_role("heading", name="Contract settings", exact=True).wait_for()
+    frame.get_by_role("heading", name="Contractinstellingen", exact=True).wait_for()
     frame.locator("body").evaluate(
         """(body, url) => {
             const child = document.createElement('iframe');
@@ -69,7 +69,9 @@ def test_home_assistant_preferences_reach_nested_content_and_refresh(app_page):
         url,
     )
     content = frame.frame_locator("#date-content")
-    content.get_by_role("heading", name="Contract settings", exact=True).wait_for(state="attached")
+    content.get_by_role("heading", name="Contractinstellingen", exact=True).wait_for(
+        state="attached"
+    )
     result = content.locator("body").evaluate(
         """async () => {
             const display = await import('/setup/display.js');
@@ -103,29 +105,39 @@ def test_cross_origin_host_cannot_change_date_preferences(app_page):
     expect(content.locator("#date")).to_have_text("6/1/2026")
 
 
-def test_system_date_format_keeps_home_assistant_text_language(app_page):
-    """System numeric dates follow an English browser while month and weekday names stay Dutch."""
+@pytest.mark.parametrize(
+    ("override", "date_format"), [(False, "system"), (True, "system"), (True, "MDY")]
+)
+def test_system_date_format_keeps_home_assistant_text_language(app_page, override, date_format):
+    """A Dutch text locale preserves the numeric date and time convention in System or MDY."""
     page, url = app_page
+    if override:
+        page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
     page.goto(url + "/contract")
-    result = page.evaluate("""async () => {
+    result = page.evaluate(
+        """async ({language, dateFormat}) => {
         const host = document.createElement('home-assistant');
-        host.hass = {locale:{language:'nl',date_format:'system'}};
+        host.hass = {locale:{language,date_format:dateFormat}};
         host.hidden = true; document.body.append(host);
         const {dateLabel, when, useHomeAssistantTimezone} = await import('/setup/display.js');
         useHomeAssistantTimezone('Europe/Amsterdam');
         const instant = '2026-05-31T22:30:59Z';
         return {
             numeric: dateLabel(instant), short: when(instant,{dateStyle:'short'}),
+            time: when(instant, {timeStyle:'short'}),
             weekday: when(instant,{weekday:'long'}),
             shortMonth: when(instant,{day:'numeric',month:'short'}),
             longMonth: when(instant,{day:'numeric',month:'long',year:'numeric'}),
             medium: when(instant,{dateStyle:'medium'}),
             long: when(instant,{dateStyle:'long'}), full: when(instant,{dateStyle:'full'}),
         };
-    }""")
+    }""",
+        {"language": "en-US" if override else "nl", "dateFormat": date_format},
+    )
     assert result == {
         "numeric": "6/1/2026",
         "short": "6/1/26",
+        "time": "12:30 AM",
         "weekday": "maandag",
         "shortMonth": "1 jun",
         "longMonth": "1 juni 2026",

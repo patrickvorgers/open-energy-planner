@@ -1,0 +1,632 @@
+"""Exercise the language setting through the real workspace and ingress pages."""
+
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+from tests.frontend.browser.ev_request_fixture import configure_ev
+from tests.frontend.browser.helpers import discover, open_primary_navigation
+from tests.frontend.browser.test_unsaved_navigation import add_vehicle_draft
+
+
+def _show_language(container, name):
+    """Reveal the footer through the existing mobile navigation when needed."""
+    menu = container.get_by_role("button", name="Menu", exact=True)
+    if menu.is_visible() and menu.get_attribute("aria-expanded") == "false":
+        menu.click()
+    trigger = container.get_by_role("button", name=name, exact=True)
+    trigger.scroll_into_view_if_needed()
+    return trigger
+
+
+def _open_language(container, name):
+    """Use the code button next to the software version."""
+    _show_language(container, name).click()
+    dialog = container.locator(".language-dialog")
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def _open_dutch_ha_workspace(page, url):
+    """Host a real workspace in an English browser with a Dutch HA profile."""
+    fixture_url = f"{url}/ha-language-fixture"
+    page.route(
+        fixture_url,
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body=(
+                "<home-assistant></home-assistant><script>"
+                "document.querySelector('home-assistant').hass={user:{id:'demo-nl'},"
+                "locale:{language:'nl-NL',date_format:'DMY'}};</script>"
+                f'<iframe id="ha-app" src="{url}/workspace?page=%2Foverview%23savings" '
+                'style="position:absolute;inset:0;width:100%;height:100%;border:0"></iframe>'
+            ),
+        ),
+    )
+    page.goto(fixture_url)
+    app = page.frame_locator("#ha-app")
+    content = app.frame_locator("#workspace-content")
+    return app, content
+
+
+def _verify_sidebar_placement(page, app, content):
+    """Verify version alignment, content area and interaction styling in both layouts."""
+    width = page.viewport_size["width"]
+    app_frame = app.locator("#workspace-content")
+    original_box = app_frame.bounding_box()
+    button_name = "Taal: Nederlands"
+    if width < 641:
+        expect(app.locator(".language-trigger")).to_be_hidden()
+    trigger = _show_language(app, button_name)
+    expect(trigger).to_have_text("NL")
+    version_row = app.locator(".sidebar-version")
+    expect(version_row.get_by_role("button", name=button_name, exact=True)).to_have_count(1)
+    expect(version_row).to_contain_text("Versie")
+    button_box = trigger.bounding_box()
+    version_box = version_row.locator("div").bounding_box()
+    assert 44 <= button_box["height"] <= 50
+    assert 44 <= button_box["width"] <= 72
+    assert version_box["x"] + version_box["width"] < button_box["x"]
+    assert (
+        abs(
+            version_box["y"]
+            + version_box["height"] / 2
+            - button_box["y"]
+            - button_box["height"] / 2
+        )
+        <= 2
+    )
+    assert app_frame.bounding_box() == original_box
+    expect(trigger).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+    expect(
+        content.get_by_role("heading", name="Geschatte batterijbesparing", exact=True)
+    ).to_be_visible()
+    expect(content.get_by_role("heading", name="Dagelijkse besparing", exact=True)).to_be_visible()
+    screenshots = Path("results/ci")
+    screenshots.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=screenshots / f"app-language-footer-{width}.png")
+
+    if width >= 641:
+        trigger.hover()
+        expect(trigger).to_have_css("background-color", "rgb(245, 251, 255)")
+        page.screenshot(path=screenshots / f"app-language-footer-hover-{width}.png")
+
+
+@pytest.mark.parametrize("app_site", ["activity_ingress"], indirect=True)
+def test_language_follows_ha_and_can_be_overridden(app_page):
+    """The language code follows HA, accepts an override, and restores Auto on request."""
+    page, url = app_page
+    app, content = _open_dutch_ha_workspace(page, url)
+    expect(content.locator("html")).to_have_attribute("lang", "nl")
+    expect(content.get_by_role("heading", name="Besparing", exact=True)).to_be_visible()
+    expect(content.locator(".language-trigger")).to_have_count(0)
+    _verify_sidebar_placement(page, app, content)
+    dialog = _open_language(app, "Taal: Nederlands")
+    expect(dialog.get_by_role("radio", name="Home Assistant volgen (Nederlands)")).to_be_checked()
+    dialog.get_by_role("radio", name="English", exact=True).check()
+    dialog.get_by_role("button", name="Toepassen", exact=True).click()
+    expect(content.get_by_role("heading", name="Savings", exact=True)).to_be_visible()
+    page.reload()
+    expect(content.locator("html")).to_have_attribute("lang", "en")
+    expect(_show_language(app, "Language: English")).to_have_text("EN")
+    dialog = _open_language(app, "Language: English")
+    expect(dialog.get_by_role("radio", name="English", exact=True)).to_be_checked()
+    dialog.get_by_role("radio", name="Follow Home Assistant (Dutch)", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(content.get_by_role("heading", name="Besparing", exact=True)).to_be_visible()
+
+
+def test_standalone_language_preference_is_browser_local(app_page):
+    """An English standalone browser can cancel a change and apply Dutch without leaving Activity."""
+    page, url = app_page
+    page.goto(url + "/activity")
+    dialog = _open_language(page, "Language: English")
+    expect(dialog.get_by_role("radio", name="Follow Home Assistant (English)")).to_be_checked()
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    focus_target = "Menu" if page.viewport_size["width"] < 641 else "Language: English"
+    expect(page.get_by_role("button", name=focus_target, exact=True)).to_be_focused()
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(page).to_have_url(url + "/activity")
+    expect(page.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_asks_before_discarding_a_workspace_draft(app_page):
+    """Cancel retains both the draft and the previous language in the real EV editor."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/workspace?page=%2Fappliance-settings%2Fev")
+    content = page.frame_locator("#workspace-content")
+    expect(content.locator("#settings")).to_be_visible()
+    capacity = add_vehicle_draft(content)
+
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    confirmation = content.get_by_role("alertdialog", name="Leave without saving?", exact=True)
+    confirmation.get_by_role("button", name="Cancel", exact=True).click()
+    expect(capacity).to_have_value("74")
+
+    dialog = _open_language(page, "Language: English")
+    expect(dialog.get_by_role("radio", name="Follow Home Assistant (English)")).to_be_checked()
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    confirmation.get_by_role("button", name="Discard and leave", exact=True).click()
+    expect(content.locator("html")).to_have_attribute("lang", "nl")
+    expect(content.get_by_role("heading", name="Apparaatinstellingen", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_storage_refusal_preserves_charging_request_draft(app_page):
+    """A failed preference write keeps the pending request across an evidence refresh."""
+    page, url = app_page
+    configure_ev(page, url)
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.goto(url + "/workspace?page=%2Fev")
+    content = page.frame_locator("#workspace-content")
+    card = content.locator("#vehicle-controls > article").first
+    card.get_by_role("button", name="Plan charging request", exact=True).click()
+    target = card.get_by_label("Target state of charge (%)", exact=True)
+    target.fill("65")
+    page.evaluate("""() => {
+        const save = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+            if (key.startsWith('oep.app-language.')) throw new DOMException('Storage unavailable');
+            return save.call(this, key, value);
+        };
+    }""")
+    dialog = _open_language(page, "Taal: Nederlands")
+    dialog.get_by_role("radio", name="English", exact=True).check()
+    dialog.get_by_role("button", name="Toepassen", exact=True).click()
+    confirmation = content.get_by_role(
+        "alertdialog", name="Wijzigingen aan het laadverzoek verwerpen?"
+    )
+    expect(confirmation).to_contain_text(
+        "De wijzigingen aan het laadverzoek zijn nog niet opgeslagen."
+    )
+    confirmation.get_by_role("button", name="Wijzigingen verwerpen", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text(
+        "De taalvoorkeur kon niet worden opgeslagen in deze browser."
+    )
+    dialog.get_by_role("button", name="Annuleren", exact=True).click()
+    content.locator("#refresh-evidence").click()
+    expect(content.locator("#refresh-evidence")).to_be_enabled()
+    expect(target).to_have_value("65")
+
+
+def test_editor_cancel_labels_stay_translated_after_initialization(app_page):
+    """Settings editors keep their Cancel action in the active app language."""
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    for route, button in (
+        ("/appliance-settings", "#discard-settings"),
+        ("/appliance-settings/ev", "#refresh"),
+        ("/appliance-settings/thermal", "#cancel-thermal"),
+        ("/contract", "#reload-contract"),
+    ):
+        page.goto(url + route)
+        expect(page.locator("html")).to_have_attribute("lang", "nl")
+        expect(page.locator(button)).to_have_text("Annuleren")
+
+
+def test_apply_switches_a_tab_that_loaded_before_another_tab_saved_language(app_page):
+    """Applying the saved Dutch choice updates a tab that still displays English."""
+    page, url = app_page
+    page.goto(url + "/activity")
+    other_tab = page.context.new_page()
+    other_tab.goto(url + "/activity")
+    dialog = _open_language(other_tab, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(other_tab.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+
+    dialog = _open_language(page, "Language: English")
+    expect(dialog.get_by_role("radio", name="Nederlands", exact=True)).to_be_checked()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(page.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+
+
+def test_auto_clears_an_override_after_a_transient_storage_read_failure(app_page):
+    """Only a successful storage read can confirm that no override is saved."""
+    page, url = app_page
+    page.goto(url + "/activity")
+    page.evaluate("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.reload()
+    expect(page.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+    _fail_preference_reads(page)
+    dialog = _open_language(page, "Taal: Nederlands")
+    dialog.get_by_role("radio", name="Home Assistant volgen (Engels)").check()
+    dialog.get_by_role("button", name="Toepassen", exact=True).click()
+    expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    assert page.evaluate("localStorage.getItem('oep.app-language.standalone')") is None
+
+
+def _fail_preference_reads(page):
+    """Make only the language preference unreadable until the current page reloads."""
+    page.evaluate("""() => {
+        const read = Storage.prototype.getItem;
+        Storage.prototype.getItem = function(key) {
+            if (key.startsWith('oep.app-language.')) throw new DOMException('Read unavailable');
+            return read.call(this, key);
+        };
+    }""")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_applying_current_language_after_read_failure_keeps_workspace_draft(app_page):
+    """An unchanged selection needs no navigation consent, even when storage cannot be read."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/workspace?page=%2Fappliance-settings%2Fev")
+    content = page.frame_locator("#workspace-content")
+    expect(content.locator("#settings")).to_be_visible()
+    capacity = add_vehicle_draft(content)
+    _fail_preference_reads(page)
+
+    dialog = _open_language(page, "Language: English")
+    expect(dialog.get_by_role("radio", name="Follow Home Assistant (English)")).to_be_checked()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(dialog).to_be_hidden()
+    expect(content.get_by_role("alertdialog", name="Leave without saving?")).to_have_count(0)
+    expect(capacity).to_have_value("74")
+
+
+def _delay_next_activity_load(page):
+    """Hold one image so the active document renders before its load event."""
+
+    def insert_image(route):
+        response = route.fetch()
+        html = response.text().replace("</body>", '<img alt="" src="/deferred-test-image"></body>')
+        route.fulfill(response=response, body=html)
+
+    pending = []
+    page.route("**/deferred-test-image", pending.append)
+    page.route("**/activity?embedded=1", insert_image, times=1)
+    return pending
+
+
+def test_workspace_applies_current_shell_language_to_differently_localized_content(app_page):
+    """Auto resets both the original shell and content loaded after another tab chose Dutch."""
+    page, url = app_page
+    page.goto(url + "/workspace?page=%2Foverview%23savings")
+    content = page.frame_locator("#workspace-content")
+    expect(content.get_by_role("heading", name="Savings", exact=True)).to_be_visible()
+
+    other_tab = page.context.new_page()
+    other_tab.goto(url + "/activity")
+    dialog = _open_language(other_tab, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(other_tab.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+
+    pending = _delay_next_activity_load(page)
+    open_primary_navigation(page)
+    page.get_by_role("link", name="Activity", exact=True).click()
+    expect(content.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+    assert pending
+    expect(page).to_have_url(url + "/workspace?page=%2Foverview%23savings")
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Follow Home Assistant (English)", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(content.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    expect(page).to_have_url(url + "/workspace?page=%2Factivity")
+
+
+def test_language_choice_applies_when_workspace_content_is_inaccessible(app_page):
+    """Apply can reload the workspace even when its iframe has no readable document."""
+    page, url = app_page
+    page.goto(url + "/workspace?page=%2Factivity")
+    content = page.frame_locator("#workspace-content")
+    expect(content.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    unavailable = url + "/oep-language-frame"
+    page.route(unavailable, lambda route: route.abort())
+    with page.expect_event("requestfailed", predicate=lambda request: request.url == unavailable):
+        page.locator("#workspace-content").evaluate(
+            "(frame, url) => { frame.src = url; }", unavailable
+        )
+    page.wait_for_function("document.getElementById('workspace-content').contentDocument === null")
+
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(content.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+    expect(page).to_have_url(url + "/workspace?page=%2Factivity")
+
+
+def _open_access_workspace(app_page):
+    """Use real ingress authentication and the real desktop/mobile workspace shell."""
+    page, url = app_page
+    page.goto(url + "/workspace?page=%2Faccess")
+    content = page.frame_locator("#workspace-content")
+    expect(content.get_by_role("region", name="MCP access", exact=True)).to_be_visible()
+    return page, content
+
+
+def _apply_dutch(page):
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+
+
+def _begin_access_language_change(page, content):
+    _apply_dutch(page)
+    warning = content.get_by_role("alertdialog", name="Switch language and reload Access?")
+    expect(warning).to_be_visible()
+    return warning
+
+
+def _enable_https_access_fixture(page, url):
+    """Reuse the real initial Access document without a live response in the route callback."""
+    path = url + "/v1/mcp-access"
+    response = page.request.get(path)
+    assert response.ok
+    initial = {**response.json(), "https_proof": "synthetic-proof"}
+    page.route(
+        path,
+        lambda route: (
+            route.fulfill(json=initial) if route.request.method == "GET" else route.fallback()
+        ),
+    )
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_asks_before_discarding_mcp_network_draft(app_page):
+    """Keep the typed subnet on cancel and reload only on explicit consent."""
+    page, url = app_page
+    _enable_https_access_fixture(page, url)
+    page, content = _open_access_workspace(app_page)
+    scope = content.get_by_label("HTTPS network access")
+    scope.select_option("local")
+    networks = content.get_by_label("Allowed local networks")
+    networks.fill("192.168.11.0/24")
+
+    warning = _begin_access_language_change(page, content)
+    expect(warning).to_contain_text("Unsaved network settings will be discarded.")
+    warning.get_by_role("button", name="Cancel", exact=True).click()
+    expect(networks).to_have_value("192.168.11.0/24")
+    warning = _begin_access_language_change(page, content)
+    warning.get_by_role("button", name="Switch language", exact=True).click()
+    expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_protects_the_once_visible_mcp_token(app_page):
+    """Cancel the language change without losing the one-time token display."""
+    page, content = _open_access_workspace(app_page)
+    content.get_by_role("button", name="Enable and create token").click()
+    token = content.get_by_label("New read token")
+    expect(token).to_be_visible()
+    issued = token.input_value()
+    warning = _begin_access_language_change(page, content)
+    expect(warning).to_contain_text("Copy the new read token before switching languages.")
+    warning.get_by_role("button", name="Cancel", exact=True).click()
+    if not issued or token.input_value() != issued:
+        pytest.fail("Cancel did not preserve the one-time read token.", pytrace=False)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
+    """Keep the OAuth return URL available after canceling the language change."""
+    page, url = app_page
+    _enable_https_access_fixture(page, url)
+    handle = "n" * 43
+    callback = "http://127.0.0.1:4625/callback"
+    page.evaluate(
+        "handle => sessionStorage.setItem('open-energy-planner:mcp-consent', handle)", handle
+    )
+
+    def consent(route):
+        if route.request.method == "POST":
+            route.fulfill(json={"redirect": callback + "?code=synthetic-code"})
+        else:
+            route.fulfill(json={"client_name": "Example AI client", "redirect_uri": callback})
+
+    page.route(url + "/v1/mcp-oauth/consent*", consent)
+    page, content = _open_access_workspace(app_page)
+    content.get_by_role("button", name="Allow read-only access").click()
+    back = content.get_by_role("link", name="Return to client")
+    expect(back).to_be_visible()
+    warning = _begin_access_language_change(page, content)
+    expect(warning).to_contain_text("Return to your MCP client before switching languages")
+    warning.get_by_role("button", name="Cancel", exact=True).click()
+    expect(back).to_have_attribute("href", callback + "?code=synthetic-code")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+@pytest.mark.parametrize("policy", ["network", "solver-sharing"])
+@pytest.mark.parametrize(
+    ("language", "labels"),
+    [
+        (
+            "en",
+            (
+                "Language: English",
+                "Nederlands",
+                "Apply",
+                "Switch language and reload Access?",
+                "OEP could not confirm that it will survive a restart.",
+                "Cancel",
+            ),
+        ),
+        (
+            "nl",
+            (
+                "Taal: Nederlands",
+                "English",
+                "Toepassen",
+                "Taal wijzigen en Toegang herladen?",
+                "OEP kon niet bevestigen dat die na een herstart behouden blijft.",
+                "Annuleren",
+            ),
+        ),
+    ],
+    ids=["english", "dutch"],
+)
+def test_language_switch_preserves_uncertain_access_policy_warning(
+    app_page, policy, language, labels
+):
+    """Warn in the current language when an active policy might not survive a restart."""
+    page, url = app_page
+    page.add_init_script(f"localStorage.setItem('oep.app-language.standalone', '{language}')")
+    _enable_https_access_fixture(page, url)
+    status_id = "#mcp-" + policy + "-status"
+    if policy == "solver-sharing":
+        initial = {"enabled": True}
+    else:
+        initial = {"local_only": False, "networks": []}
+
+    def respond(route):
+        if route.request.method == "PUT":
+            route.fulfill(json={**route.request.post_data_json, "durability_uncertain": True})
+        else:
+            route.fulfill(json=initial)
+
+    page.route(url + "/v1/mcp-oauth/" + policy, respond)
+    page, content = _open_access_workspace(app_page)
+    if policy == "solver-sharing":
+        toggle = content.get_by_role("switch", name="Share exact solver inputs via MCP")
+        expect(toggle).to_be_checked()
+        toggle.uncheck()
+    else:
+        content.get_by_label("HTTPS network access").select_option("local")
+        content.get_by_label("Allowed local networks").fill("192.168.11.0/24")
+        content.get_by_role("button", name="Save network access").click()
+    status = content.locator(status_id)
+    expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
+
+    trigger, target, apply, title, message, cancel = labels
+    dialog = _open_language(page, trigger)
+    dialog.get_by_role("radio", name=target, exact=True).check()
+    dialog.get_by_role("button", name=apply, exact=True).click()
+    warning = content.get_by_role("alertdialog", name=title)
+    expect(warning).to_contain_text(message)
+    warning.get_by_role("button", name=cancel, exact=True).click()
+    expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
+    expect(content.locator("html")).to_have_attribute("lang", language)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_waits_for_mcp_disconnect_result(app_page):
+    """Keep feedback for an unsuccessful disconnect visible before allowing a reload."""
+    page, url = app_page
+    _enable_https_access_fixture(page, url)
+    pending = {}
+    sharing = url + "/v1/mcp-oauth/solver-sharing"
+
+    def hold(route):
+        pending[route.request.method] = route
+        route.request.frame.evaluate(
+            "(method) => { document.documentElement.dataset['pending' + method.toLowerCase()] = 'yes'; }",
+            route.request.method,
+        )
+
+    def consent(route):
+        if route.request.method == "DELETE":
+            hold(route)
+        else:
+            route.fulfill(json={"has_grants": True, "clients": ["Example AI client"]})
+
+    page.route(sharing, hold, times=1)
+    page.route(url + "/v1/mcp-oauth/consent", consent)
+    page, content = _open_access_workspace(app_page)
+    content.get_by_role("button", name="Disconnect all OAuth clients").click()
+    expect(content.locator("html")).to_have_attribute("data-pendingdelete", "yes")
+    _apply_dutch(page)
+    status = content.locator("#access-language-wait")
+    expect(status).to_be_visible()
+
+    expect(content.locator("html")).to_have_attribute("data-pendingget", "yes")
+    pending["GET"].fulfill(json={"enabled": False})
+    expect(content.locator("#connect")).to_be_hidden()
+    expect(status).to_be_visible()
+    pending["DELETE"].fulfill(status=503)
+    expect(status).to_be_hidden()
+    expect(content.locator("#mcp-clients-status")).to_have_text(
+        "Could not disconnect OAuth clients. Try again."
+    )
+    _apply_dutch(page)
+    expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_waits_for_saved_ev_request_cancellation(app_page):
+    """Keep the saved request and visible error when a draft-free cancellation fails."""
+    page, url = app_page
+    configure_ev(page, url)
+    page.goto(url + "/workspace?page=%2Fev")
+    content = page.frame_locator("#workspace-content")
+    card = content.locator("#vehicle-controls > article").first
+    plan = card.get_by_role("button", name="Plan charging request", exact=True)
+    plan.click()
+    target = card.get_by_label("Target state of charge (%)", exact=True)
+    target.fill("65")
+    plan.click()
+    expect(card).to_contain_text("Planned charging request: Target: 65.0%")
+    expect(target).to_have_count(0)
+
+    pending = []
+
+    def hold_cancel(route):
+        pending.append(route)
+        route.request.frame.evaluate("document.documentElement.dataset.pendingEvCancel = 'yes'")
+
+    page.route(url + "/v1/ev/cancel", hold_cancel, times=1)
+    cancel = card.get_by_role("button", name="Cancel charging request", exact=True)
+    cancel.click()
+    content.get_by_role("alertdialog", name="Cancel charging request?").get_by_role(
+        "button", name="Cancel charging request", exact=True
+    ).click()
+    expect(content.locator("html")).to_have_attribute("data-pending-ev-cancel", "yes")
+    _apply_dutch(page)
+    wait = content.locator("#ev-language-wait")
+    expect(wait).to_contain_text("Wait for the charging request change")
+    expect(wait).to_be_visible()
+    expect(content.locator("html")).to_have_attribute("lang", "en")
+
+    pending[0].fulfill(status=503)
+    expect(wait).to_be_hidden()
+    expect(card.get_by_role("status")).to_contain_text("outcome could not be confirmed")
+    expect(card).to_contain_text("Planned charging request: Target: 65.0%")
+    _apply_dutch(page)
+    expect(content.get_by_role("heading", name="Auto laden", exact=True)).to_be_visible()
+
+
+def test_registered_app_language_is_inherited_and_selectable(app_page):
+    """A catalogue registration drives locale matching, language options and English fallback."""
+    page, url = app_page
+
+    def add_french(route):
+        response = route.fetch()
+        registry = """
+        appLanguages.fr = {
+            name: "French", nativeName: "Français", messages: {"Activity": "Activité"}
+        };
+        """
+        route.fulfill(response=response, body=response.text() + registry)
+
+    page.route("**/app-languages.js", add_french)
+    page.route(
+        url + "/language-host",
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body=(
+                "<home-assistant></home-assistant><script>"
+                "document.querySelector('home-assistant').hass={locale:{language:'fr-CA'}};"
+                f'</script><iframe id="ha-app" src="{url}/activity" '
+                'style="position:absolute;inset:0;width:100%;height:100%;border:0"></iframe>'
+            ),
+        ),
+    )
+    page.goto(url + "/language-host")
+    app = page.frame_locator("#ha-app")
+    expect(app.get_by_role("heading", name="Activité", exact=True)).to_be_visible()
+    dialog = _open_language(app, "Language: French")
+    expect(dialog.get_by_role("radio", name="Follow Home Assistant (French)")).to_be_checked()
+    expect(dialog.get_by_role("radio", name="Français", exact=True)).to_have_attribute(
+        "value", "fr"
+    )

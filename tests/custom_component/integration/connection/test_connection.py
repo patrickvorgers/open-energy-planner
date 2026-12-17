@@ -461,3 +461,23 @@ def test_manual_form_explains_automatic_ha_os_connection_without_changing_fallba
             hass.config_entries.flow.async_abort(result["flow_id"])
 
     asyncio.run(scenario())
+
+
+def test_dutch_translations_are_loaded_from_the_integration():
+    """Home Assistant can render the Dutch configuration form and sensor states."""
+    from homeassistant.helpers.translation import async_get_translations
+
+    async def scenario():
+        """Read both native translation categories from a running test integration."""
+        async with running_chain(fixture_devices=False) as (hass, _entry, _url, _root):
+            config = await async_get_translations(hass, "nl", "config", {DOMAIN})
+            entity = await async_get_translations(hass, "nl", "entity", {DOMAIN})
+            assert (
+                config[f"component.{DOMAIN}.config.step.user.title"]
+                == "Geavanceerde handmatige verbinding"
+            )
+            assert entity[f"component.{DOMAIN}.entity.sensor.grid_mode.state.zero_grid"] == (
+                "Nul op de meter"
+            )
+
+    asyncio.run(scenario())

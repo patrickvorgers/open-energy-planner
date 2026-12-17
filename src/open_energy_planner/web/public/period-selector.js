@@ -1,4 +1,5 @@
 /** Shared Energy-style calendar selection. Page owners retain their data and date limits. */
+import {message} from "./app-language.js";
 import {dateLabel, localDate, when} from "./display.js";
 
 const DAY_MILLISECONDS = 86400000;
@@ -25,14 +26,14 @@ function withinBounds(first, last, minimum, maximum) {
 function make(tag, className, text) {
     const element = document.createElement(tag);
     element.className = className;
-    if (text) element.textContent = text;
+    if (text) element.textContent = message(text);
     return element;
 }
 /** Buttons keep their visible caption separate from the full accessible label. */
 function button(text, name, action) {
     const element = make("button", "secondary", text);
     element.type = "button";
-    element.setAttribute("aria-label", name);
+    element.setAttribute("aria-label", message(name));
     element.onclick = action;
     return element;
 }
@@ -40,12 +41,12 @@ function button(text, name, action) {
 function buildDialog(dayOnly, describedBy, moveMonth, editDate) {
     const unit = dayOnly ? "day" : "period";
     const dialog = make("dialog", "period-dialog");
-    dialog.setAttribute("aria-label", "Choose " + unit);
+    dialog.setAttribute("aria-label", message("Choose " + unit));
     const heading = make("header", "period-dialog-heading");
     heading.append(make("h2", "", "Select " + unit), button("×", "Close date selector", () => dialog.close()));
     const layout = make("div", "period-dialog-layout"), shortcuts = make("div", "period-shortcuts");
     shortcuts.setAttribute("role", "group");
-    shortcuts.setAttribute("aria-label", "Standard " + unit + "s");
+    shortcuts.setAttribute("aria-label", message("Standard " + unit + "s"));
     const calendar = make("div", "period-calendar"), monthHeading = make("div", "period-month"), monthTitle = make("strong");
     const previousMonth = button("‹", "Previous month", () => moveMonth(-1)), nextMonth = button("›", "Next month", () => moveMonth(1));
     monthHeading.append(previousMonth, monthTitle, nextMonth);
@@ -56,7 +57,7 @@ function buildDialog(dayOnly, describedBy, moveMonth, editDate) {
     }
     const days = make("div", "period-days");
     days.setAttribute("role", "group");
-    days.setAttribute("aria-label", "Calendar dates");
+    days.setAttribute("aria-label", message("Calendar dates"));
     const instruction = make("p", "period-instruction", dayOnly ? "Choose one whole day." : "Choose a start date and an end date.");
     const form = make("form", "period-custom"), from = make("input"), to = make("input"), error = make("p", "period-error");
     error.setAttribute("role", "alert");
@@ -126,10 +127,10 @@ function periodLength(dayOnly, preset, start, end) {
 
 /** Assemble the date navigation and trigger before the selection state is published. */
 function buildPeriodControl(host, {unit, label, describedBy}, {navigate, open}) {
-    const choose = "Choose " + unit;
+    const choose = message("Choose " + unit);
     const control = make("div", "period-control");
     control.setAttribute("role", "group");
-    control.setAttribute("aria-label", label);
+    control.setAttribute("aria-label", message(label));
     const previous = button("‹", "Previous " + unit, () => navigate(-1));
     const next = button("›", "Next " + unit, () => navigate(1));
     const trigger = button(choose, choose, open);
@@ -233,7 +234,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
         if (disabled) return;
         openingPreset = preset; committed = false;
         draftEdited = false;
-        instruction.textContent = dayOnly ? "Choose one whole day." : "Choose a start date and an end date.";
+        instruction.textContent = message(dayOnly ? "Choose one whole day." : "Choose a start date and an end date.");
         from.value = start || maximum || localDate(); to.value = end || from.value; month = (end || from.value).slice(0, 7); anchor = null; error.textContent = "";
         draw(); dialog.showModal();
     }
@@ -259,12 +260,12 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
             anchor = value;
             from.value = value;
             to.value = value;
-            instruction.textContent = "Now choose the end date.";
+            instruction.textContent = message("Now choose the end date.");
         } else {
             from.value = value < anchor ? value : anchor;
             to.value = value > anchor ? value : anchor;
             anchor = null;
-            instruction.textContent = "Select Apply period to show these dates.";
+            instruction.textContent = message("Select Apply period to show these dates.");
         }
         draw();
     }
@@ -311,7 +312,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     form.onsubmit = event => {
         event.preventDefault();
         const first = from.value, last = dayOnly ? first : to.value;
-        if (!allowed(first, last)) {error.textContent = "Choose available dates in increasing order."; return;}
+        if (!allowed(first, last)) {error.textContent = message("Choose available dates in increasing order."); return;}
         preset = "custom"; commit(first, last); dialog.close();
     };
     dialog.addEventListener("click", event => {if (event.target !== dialog) return; const bounds = dialog.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();});

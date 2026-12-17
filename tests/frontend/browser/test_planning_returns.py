@@ -11,7 +11,7 @@ from tests.frontend.browser.helpers import SAVINGS_BROWSER_TIME_ZONE, TOKEN
 
 @pytest.fixture
 def financial_page(app_page, request):
-    """Use Dutch formatting by default and an explicit alternative locale when requested."""
+    """Use English UI copy with Dutch or English number formatting."""
     original, url = app_page
     with original.context.browser.new_context(
         viewport=original.viewport_size,
@@ -19,6 +19,7 @@ def financial_page(app_page, request):
         timezone_id=SAVINGS_BROWSER_TIME_ZONE,
         locale=getattr(request, "param", "nl-NL"),
     ) as context:
+        context.add_init_script('localStorage.setItem("oep.app-language.standalone", "en");')
         page = context.new_page()
         headers = {"Authorization": "Bearer " + TOKEN}
         plans = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()
