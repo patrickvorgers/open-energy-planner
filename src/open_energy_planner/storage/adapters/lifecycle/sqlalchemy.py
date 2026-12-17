@@ -40,6 +40,7 @@ from open_energy_planner.storage.adapters.payloads import (
 )
 
 from .archive_ids import intern_archive_ids, next_archive_id
+from .schema_storage import finish_storage_release
 from .schema_versions import prepare_archive_schema
 from .transactions import archive_snapshot, lifecycle_transaction
 
@@ -285,6 +286,7 @@ class SqlPlanRepository:
             required = bool(recorded)
             prepare_archive_schema(connection, required=required)
             self._load_active_state(connection, required=required)
+        finish_storage_release(self.engine)
 
     def _load_active_state(self, connection, *, required):
         """Load the retained plan with the original identity and state in the same read."""

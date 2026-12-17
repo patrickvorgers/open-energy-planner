@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from re import compile as regex
 
-from sqlalchemy import Double, MetaData, Table, func, inspect, select, text, tuple_
+from sqlalchemy import Double, MetaData, Table, and_, func, inspect, or_, select, text, tuple_
 from sqlalchemy.schema import CreateTable
 
 from ..payloads import (
@@ -290,14 +290,26 @@ def _decode_staged_payloads(table, row):
             raise ValueError("Database update encountered an invalid empty value")
 
 
+def _verification_selector(backend, keys, identities):
+    """Use individual primary-key seeks on SQLite for composite identities."""
+    if len(keys) == 1:
+        return keys[0].in_([identity[0] for identity in identities])
+    if backend != "sqlite":
+        return tuple_(*keys).in_(identities)
+    return or_(
+        *(
+            and_(*(column == value for column, value in zip(keys, identity, strict=True)))
+            for identity in identities
+        )
+    )
+
+
 def _verify_page(connection, copy, rows):
     """Compare by converted primary key rather than assuming old and new storage order match."""
     table = copy.staged
     keys = tuple(table.primary_key.columns)
     expected = {tuple(row[key.name] for key in keys): row for row in rows}
-    selector = (
-        tuple_(*keys).in_(expected) if len(keys) > 1 else keys[0].in_([key[0] for key in expected])
-    )
+    selector = _verification_selector(connection.dialect.name, keys, expected)
     actual = {
         tuple(row[key.name] for key in keys): dict(row)
         for row in connection.execute(select(table).where(selector)).mappings()
@@ -347,8 +359,10 @@ def finish_compact_upgrade(connection):
         name.startswith(STAGE_PREFIX) for name in names
     ):
         raise OSError("Incomplete database update. Restore the backup before starting")
-    report_schema_progress(SchemaPhase.INDEXING)
+    if connection.dialect.name != "sqlite":
+        report_schema_progress(SchemaPhase.RELEASING)
     _drop_owned_tables(connection, SOURCE_PREFIX)
+    report_schema_progress(SchemaPhase.INDEXING)
     for table in TABLES:
         for index in sorted(table.indexes, key=lambda item: item.name):
             index.create(connection, checkfirst=True)

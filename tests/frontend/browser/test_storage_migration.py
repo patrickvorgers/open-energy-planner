@@ -294,6 +294,7 @@ UPGRADE_LABELS = {
         "verification": "Checking converted data",
         "verified": "74 of 94 records processed",
         "indexing": "Building indexes",
+        "releasing": "Releasing storage",
         "failure": "Database update stopped",
     },
     "nl": {
@@ -303,6 +304,7 @@ UPGRADE_LABELS = {
         "verification": "Geconverteerde gegevens controleren",
         "verified": "74 van 94 records verwerkt",
         "indexing": "Indexen opbouwen",
+        "releasing": "Opslag vrijgeven",
         "failure": "Database-update gestopt",
     },
 }
@@ -347,6 +349,12 @@ def test_startup_conversion_phase_count_and_recovery(app_page, requested_languag
     expect(phase).to_have_text(labels["indexing"])
     expect(count).to_be_hidden()
     assert meter.get_attribute("value") is None
+
+    state.update(phase="releasing")
+    expect(phase).to_have_text(labels["releasing"])
+    expect(count).to_be_hidden()
+    assert meter.get_attribute("value") is None
+    capture(page, "schema-storage-release" + suffix)
 
     state["state"] = "failed"
     expect(page.get_by_role("heading", name=labels["failure"])).to_be_visible()

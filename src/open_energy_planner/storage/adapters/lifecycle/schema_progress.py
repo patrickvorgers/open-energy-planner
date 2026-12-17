@@ -12,6 +12,7 @@ class SchemaPhase(StrEnum):
     CONVERTING = "converting"
     INDEXING = "indexing"
     VERIFYING = "verifying"
+    RELEASING = "releasing"
     STARTING = "starting"
 
 

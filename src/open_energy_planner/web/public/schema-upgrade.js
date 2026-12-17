@@ -4,6 +4,7 @@ const phases = {
     converting: "Converting stored data",
     indexing: "Building indexes",
     verifying: "Checking converted data",
+    releasing: "Releasing storage",
     starting: "Starting Open Energy Planner",
 };
 const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.origin);
@@ -23,6 +24,7 @@ const dutch = {
     "Converting stored data": "Opgeslagen gegevens converteren",
     "Building indexes": "Indexen opbouwen",
     "Checking converted data": "Geconverteerde gegevens controleren",
+    "Releasing storage": "Opslag vrijgeven",
     "Starting Open Energy Planner": "Open Energy Planner starten",
     "{done} of {total} records processed": "{done} van {total} records verwerkt",
     "Waiting to reconnect": "Wachten op verbinding",

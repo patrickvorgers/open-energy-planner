@@ -408,9 +408,22 @@ switch stay in the copy.
 
 Ordinary same-layout transfer copies private IDs with the archived rows.
 It checks that the current tables and columns are present before writing.
-The next write allocates above the largest live ID. The app never triggers
-SQLite VACUUM. Compare compacted copies when measuring the physical savings
-so free pages are treated consistently.
+The next write allocates above the largest live ID.
+
+The schema upgrade commits a private, temporary
+`oep_schema_storage_release` table for file-backed SQLite in the same
+transaction as the converted graph and version. Table presence is the
+pending marker. Its unused integer column, `id`, holds no archive data.
+Before opening the runtime for writes, startup checkpoints the WAL, checks
+free volume space against twice the current file size, runs SQLite
+`VACUUM` outside the conversion transaction and truncates the WAL again.
+Only then does it remove the marker. Startup can retry this phase after
+interruption without converting the old schema again. Ordinary retention,
+fresh databases and same-layout transfers do not schedule this compaction.
+
+PostgreSQL and the MySQL family release space by dropping the verified
+upgrade's old graph. Storage in a shared InnoDB tablespace may remain
+allocated to the database server for reuse.
 
 ### `oep_archive_values`
 
@@ -714,7 +727,7 @@ contexts and current pointers protect their complete reference closure.
 Older archived measurement originals, provider weather runs, immutable
 configuration and native weights do not expire under this policy. Live training
 imports are held in memory and do not enter this retention policy. Daily quality documents remain reference
-roots, rather than newly compacted scores. No automatic SQLite VACUUM runs.
+roots, rather than newly compacted scores. Retention does not run SQLite VACUUM.
 Forecast maintenance runs independently of settlement prerequisites under the
 shared writer guard. Historical settlement uses retained calculation contexts,
 tariffs and measured evidence rather than forecast/model diagnostic documents.

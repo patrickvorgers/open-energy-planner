@@ -5,11 +5,13 @@ import gzip
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, inspect, select
+from sqlalchemy import event, func, inspect, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle import schema_storage
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTUALS,
     FORECAST_BLOCKS,
@@ -24,6 +26,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema_v2 import _legacy_tex
 from open_energy_planner.storage.adapters.lifecycle.schema_versions import read_schema_version
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
+    archive_engine,
     canonical,
     digest,
 )
@@ -198,6 +201,73 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
             assert connection.scalar(select(func.min(PAIRS.c.primary_price))) == 0.12345678912345678
             if connection.dialect.name == "sqlite":
                 assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+
+
+@pytest.mark.parametrize("failure", ["conversion-space", "release-space", "vacuum"])
+def test_sqlite_storage_release_resumes_after_interruption(tmp_path, monkeypatch, failure):
+    """Retry only the outstanding upgrade work and make physical file space available."""
+    engine = archive_engine(tmp_path)
+    path = tmp_path / "archive.sqlite3"
+
+    try:
+        with engine.begin() as connection:
+            _seed(connection)
+            _insert(
+                connection,
+                "documents",
+                id=2,
+                namespace="demand",
+                name="large.json",
+                payload=canonical("a" * 800_000),
+            )
+        with engine.connect() as connection:
+            connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)").one()
+        phases = []
+        interrupted = {"value": True}
+        token = SCHEMA_PROGRESS.set(lambda phase, *_counts: phases.append(phase))
+
+        def free_space(_path):
+            if interrupted["value"] and (
+                failure == "conversion-space"
+                or failure == "release-space"
+                and SchemaPhase.RELEASING in phases
+            ):
+                return SimpleNamespace(free=0)
+            return SimpleNamespace(free=10**12)
+
+        def stop_vacuum(_connection, _cursor, statement, *_args):
+            if interrupted["value"] and failure == "vacuum" and statement == "VACUUM":
+                raise OSError("Interrupted VACUUM")
+
+        monkeypatch.setattr(schema_storage, "disk_usage", free_space)
+        event.listen(engine, "before_cursor_execute", stop_vacuum)
+        try:
+            with pytest.raises(OSError, match="Insufficient free space|Interrupted VACUUM"):
+                SqlPlanRepository(tmp_path, engine=engine)
+            with engine.connect() as connection:
+                switched = failure != "conversion-space"
+                assert read_schema_version(connection) == (2 if switched else 1)
+                assert inspect(connection).has_table("oep_schema_storage_release") == switched
+                assert connection.exec_driver_sql("PRAGMA integrity_check").scalar_one() == "ok"
+
+            interrupted["value"] = False
+            before = path.stat().st_size
+            phases.clear()
+            with closing(SqlPlanRepository(tmp_path, engine=engine)):
+                assert SqlDocuments(engine, "demand").read("large.json") == "a" * 800_000
+            assert path.stat().st_size < before
+            assert (SchemaPhase.CONVERTING in phases) == (not switched)
+            assert phases[-1] == SchemaPhase.RELEASING
+            phases.clear()
+            with closing(SqlPlanRepository(tmp_path, engine=engine)):
+                assert phases == []
+            with engine.connect() as connection:
+                assert not inspect(connection).has_table("oep_schema_storage_release")
+                assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+        finally:
+            SCHEMA_PROGRESS.reset(token)
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("kind", ["base64", "version", "truncated", "checksum", "trailing"])

@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .schema import META, SCHEMA
 from .schema_progress import SchemaPhase, report_schema_progress
+from .schema_storage import prepare_storage_release
 from .schema_v2 import MARKER, convert_v1_archive, finish_compact_upgrade
 
 SCHEMA_VERSION = 2
@@ -51,6 +52,7 @@ def _apply_conversions(connection, version):
         and not connection.connection.driver_connection.in_transaction
     ):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
+    prepare_storage_release(connection)
     for source in range(version, SCHEMA_VERSION):
         SCHEMA_CONVERSIONS[source](connection)
         connection.execute(

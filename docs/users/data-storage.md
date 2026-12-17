@@ -20,8 +20,17 @@ after the runtime starts.
 The first update from database schema 1 to 2 builds a compact copy beside the
 existing data and verifies every record before switching to it. Allow temporary
 space for both copies and database journals. The conversion time depends on the
-size of the database and the speed of its storage. On SQLite, the completed
-update frees pages for reuse and the file can keep its previous size.
+size of the database and the speed of its storage.
+
+During **Releasing storage**, SQLite automatically compacts the upgraded
+database and truncates its write-ahead log. Before compacting, OEP checks for
+free space equal to twice the current database file size. If SQLite compaction
+is interrupted, free space if needed and restart OEP. It resumes the release
+phase without converting the records again.
+
+On PostgreSQL, MariaDB and MySQL, OEP drops the old tables after verification.
+An InnoDB shared tablespace may keep the released space for reuse inside the
+database server.
 
 If the screen displays **Database update stopped**, read the OEP app log for
 the failure and check storage space and database connectivity before retrying
