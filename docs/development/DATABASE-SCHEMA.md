@@ -189,6 +189,7 @@ no foreign keys. Shared backend transfer copies and verifies this table.
 | `owner` | String(128), binary collation | Business producer identity. Price owners include adapter and bidding area. |
 | `kind` | String(128) | Activity type used by the history filter. |
 | `state` | String(128) | `running`, `completed`, `failed`, `interrupted`, `cancelled` or `skipped`. Restart marks running records interrupted. |
+| `encoding` | SmallInteger, default 0 | Activity payload encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Detached finite JSON with ID, owner, kind, title, state, aware UTC start, nullable finish, safe detail, recovery flag, terminal usability, optional process-local terminal sequence and optional display `context`. Context allows a single-line label (160 characters maximum), paired aware UTC `start`/`end` and `waiting_start`/`waiting_end` ranges with end after start, an aware UTC `plan_generated_at`, and `plan_strategy` limited to `minimize cost` or `minimize consumption` when creation time is valid. Optional `plan_id` is one to 128 ASCII letters, digits, underscores or hyphens identifying an existing immutable plan. A referenced archive can subsequently be unavailable. Terminal enrichment preserves the captured work horizon. Invalid fields are omitted independently. No credentials, navigation URLs or raw provider payloads. |
 
 `finished_sequence` orders outcomes sharing a finish timestamp. Startup resumes
@@ -434,6 +435,7 @@ blocks are stored once and referenced from many plan versions.
 | --- | --- | --- |
 | `id` | Signed BigInteger, PK | Private leaf key. |
 | `digest` | Binary SHA-256, unique | SHA-256 identity of canonical JSON content. |
+| `encoding` | SmallInteger, default 0 | Canonical plan leaf value encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Exact canonical finite JSON value, verified during reconstruction. |
 
 ### `oep_archive_records`
@@ -451,6 +453,11 @@ represents the reconstructed object, not a separate payload row.
 Stores each exact plan field name once as `identity`, referenced by the numeric
 `id`. Plan reads resolve names before validating the original logical record.
 
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed BigInteger, PK | Private key used by archive record field references. |
+| `identity` | String(128), unique, binary collation | Exact case-sensitive JSON member name. |
+
 ### `oep_archive_parts`
 
 The field map of each content-addressed record. Nested input/problem records can
@@ -459,7 +466,7 @@ reuse unchanged fields independently of changing measurements. Arrays remain blo
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `owner` | Signed BigInteger, PK, FK → oep_archive_records.id | Record containing this field. |
-| `field` | Integer, PK, FK | Resolves the exact case-sensitive JSON member name through `oep_archive_part_fields.id`. |
+| `field` | Signed BigInteger, PK, FK | Resolves the exact case-sensitive JSON member name through `oep_archive_part_fields.id`. |
 | `value_ref` | Signed BigInteger, nullable, FK → oep_archive_values.id | Leaf value. Null when the child is a record. |
 | `record_ref` | Signed BigInteger, nullable, FK → oep_archive_records.id | Child record. Null when the child is a value. |
 
@@ -493,6 +500,7 @@ Mutable singleton runtime checkpoint. It is not an additional historical plan.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Integer, PK | Singleton state identity, normally 1. |
+| `encoding` | SmallInteger, default 0 | Runtime state document encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Canonical runtime state excluding the plan object: `instance_id`, boolean `enabled`, `last_control_id`, `acknowledged_plan`, and `measurement_config` once sources are stored. Invalidation clears the separate `plan_id` and records an activation, rather than adding a payload flag. |
 | `plan_id` | Signed BigInteger, nullable, FK → oep_archive_plans.plan_id | Current retained plan, or null when no plan is retained. Its presence alone does not establish current command validity. |
 
@@ -534,8 +542,10 @@ Thinning requires both the stored projection and the durable activation links.
 | --- | --- | --- |
 | `plan_id` | Signed BigInteger, PK, FK → oep_plan_identities.id | Identity shared with the original independently of full-plan retention. |
 | `generated_at` | UTC microseconds | Fixed-width UTC generation time. Indexed with plan ID by `oep_plan_context_chronology`. |
+| `controls_encoding` | SmallInteger, default 0 | Controls list encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `controls` | Binary | Permanent finite JSON list of controlled consumer entity IDs for Forecast Quality. |
 | `controls_hash` | Binary SHA-256 | Canonical decoded control-list SHA-256. |
+| `encoding` | SmallInteger, default 0 | Historical projection payload encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. Null payloads use 0. |
 | `payload` | Binary, nullable | Temporary independent calculation projection: identity, strategy, names/bindings, commands, appliance schedule, physical problem, expected flows and original tariff evidence. Null only after daily finalization permits expiry. |
 | `payload_hash` | Binary SHA-256, nullable | SHA-256 of the original decoded projection. Retained after payload expiry. |
 
@@ -615,6 +625,7 @@ and batches its numeric link and metadata cleanup before committing.
 | `id` | Signed BigInteger, PK | Private block identity allocated above the greatest live identity while holding the archive writer guard. |
 | `digest` | Binary SHA-256, unique | SHA-256 of the canonical uncompressed array. Identical interval arrays, model selection records and solar replay weather cohorts reuse one row. |
 | `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks, model selections and solar replay weather cohorts have no slice lookup bucket. |
+| `encoding` | SmallInteger, default 0 | Retained forecast block encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references. Encoded as UTF-8 JSON or a smaller zlib member. |
 
 ### `oep_forecast_block_links`
@@ -638,6 +649,7 @@ and explicit deletion reclaim a block only after its last owner is removed.
 | `id` | Signed BigInteger, PK | Private key used in the metadata and ownership tables. |
 | `namespace` | String(128), unique with name | Validated module namespace from the list below. |
 | `name` | String(128), unique with namespace | Flat logical key, such as `current.json`, a version or an evaluation pointer. |
+| `encoding` | SmallInteger, default 0 | JSON document payload encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Finite JSON object, array, scalar or null, decoded and validated by its typed owner. |
 
 Solar `forecast-<version>.json` retains the issued values and provenance for a source/model forecast. Live weather-derived issues retain native projected quarters through the available contiguous coverage. Successive plan snapshots can reference the same issue and retain their own planning intervals. Revalidation of unchanged inputs updates only in-memory freshness. The archive document and its content identity continue to use the original issue time. Older retained intervals are read through the same duration-aware representation.
@@ -1364,6 +1376,11 @@ One `id` per exact logical price version. Comparison pairs, observed prices and
 published projection/event rows store this numeric ID. Settlement returns the
 original version from `identity`.
 
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed BigInteger, PK | Private key retained by every price row that cites this version. |
+| `identity` | Binary, unique | Canonical SHA-256 identities use 32 bytes. Other identities use tagged UTF-8 that preserves their exact original values. |
+
 ### `oep_price_pairs`
 
 | Field | Type / key | Meaning and use |
@@ -1374,8 +1391,8 @@ original version from `identity`.
 | `target` | UTC microseconds, PK | UTC delivery hour being predicted. |
 | `primary_price` | Double | Primary source's original hourly EUR/kWh prediction. |
 | `alternative_price` | Double | Alternative source's prediction for the same hour/cohort. |
-| `primary_version` | Integer FK to `oep_price_versions.id` | Logical reference to the normalized primary source version. |
-| `alternative_version` | Integer FK to `oep_price_versions.id` | Logical reference to the normalized alternative source version. |
+| `primary_version` | Signed BigInteger, FK to `oep_price_versions.id` | Logical reference to the normalized primary source version. |
+| `alternative_version` | Signed BigInteger, FK to `oep_price_versions.id` | Logical reference to the normalized alternative source version. |
 
 The composite key prevents overwriting an original pair on repeated receipt.
 Provider identities are supplied by composition. They are not stored per pair.
@@ -1387,7 +1404,7 @@ Provider identities are supplied by composition. They are not stored per pair.
 | `area` | String(32), PK | Market area matching forecast pairs. |
 | `target` | UTC microseconds, PK | Complete published UTC delivery hour. |
 | `price` | Double | Mean published hourly EUR/kWh price used as scoring truth. |
-| `version` | Integer FK to `oep_price_versions.id` | Normalized published source version. Newer published observations can update this projection. |
+| `version` | Signed BigInteger, FK to `oep_price_versions.id` | Normalized published source version. Newer published observations can update this projection. |
 
 This hourly scoring projection is distinct from native-resolution settlement prices.
 A bounded read checks existing truth and original pair receipts before new pairs
@@ -1425,7 +1442,7 @@ Only published facts enter them. Forecast prices never become measured settlemen
 | `start` | UTC microseconds, PK | UTC delivery interval start at native published resolution. |
 | `end` | UTC microseconds | Exclusive UTC delivery interval end. |
 | `received_at` | UTC microseconds | Receipt time of the retained projection. Older receipts cannot replace it. |
-| `version` | Integer FK to `oep_price_versions.id` | Logical normalized source-version reference. Original versions remain in price documents. |
+| `version` | Signed BigInteger, FK to `oep_price_versions.id` | Logical normalized source-version reference. Original versions remain in price documents. |
 | `price` | Double | Published wholesale price per kWh, before contract formulas/bonuses. |
 
 This is the current projection. Corrections may replace its values. Evaluations
@@ -1453,7 +1470,7 @@ a new event for each missing point.
 | `area` | String(32) | Market area for correction scans. |
 | `currency` | String(32) | Currency for correction scans. |
 | `start` | UTC microseconds | Delivery interval whose price/coverage changed. |
-| `version` | Integer FK to `oep_price_versions.id` | Source version that introduced the change. |
+| `version` | Signed BigInteger, FK to `oep_price_versions.id` | Source version that introduced the change. |
 
 Insertion records new prices and semantic changes to price or interval end.
 A version-only refresh creates no event. Consumers retain a sequence cursor so
@@ -1499,6 +1516,7 @@ repeated intervals within one capture. Conflicting replacement fails explicitly.
 | `id` | Signed BigInteger, PK | Private frame key. |
 | `start` | UTC microseconds, unique | UTC interval start, inclusive. |
 | `end` | UTC microseconds | UTC interval end, exclusive. Not necessarily a whole quarter. |
+| `encoding` | SmallInteger, default 0 | Settlement frame payload encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | JSON `{frame, context}`: selected source evidence plus its binding/counter/location context. |
 
 Inside `frame`: `start`/`end`, `channels` (non-negative AC kWh deltas by HA
@@ -1525,6 +1543,7 @@ support SQL period aggregation without loading years of JSON.
 | --- | --- | --- |
 | `revision` | Binary SHA-256, PK | Logical identity of this continuous evaluation and its assumptions. |
 | `frame_id` | Signed BigInteger, PK, FK → oep_settlement_frames.id | Original measured interval evaluated. |
+| `encoding` | SmallInteger, default 0 | Interval evaluation payload encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Full interval result: end, quality, both scenarios, tariff evidence and evaluation details. |
 | `actual_purchase` | Double | Actual scenario's signed grid purchase cost. |
 | `reference_purchase` | Double | Reference scenario's signed grid purchase cost. |
@@ -1567,6 +1586,7 @@ double-counting after retries or restart.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `revision` | Binary SHA-256, PK | Logical evaluation identity shared with evaluations/documents. No SQL FK. |
+| `encoding` | SmallInteger, default 0 | Continuous evaluation state encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Continuous actual/reference battery inventory, bonus counters and other continuation state used by the evaluator. |
 
 ### `oep_savings_days`
@@ -1588,6 +1608,7 @@ Null costs mean unavailable, while a measured/evaluated zero is stored as zero.
 | `currency` | String(32) | Financial currency. Mixed-currency period totals are rejected. |
 | `market_area` | String(32) | Historical bidding area used by billing. |
 | `finalized_at` | UTC microseconds, nullable | UTC closure time after three complete recovery dates and finalized predecessors. Null means provisional. |
+| `encoding` | SmallInteger, default 0 | Daily report and continuation encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
 | `payload` | Binary | Compact report and continuation described below, optionally compressed. |
 | `payload_hash` | Binary SHA-256 | SHA-256 of the decoded canonical report, checked before reuse or detail expiry. |
 | `actual_purchase` | Double, nullable | Actual accepted-interval grid import cost. |
@@ -2189,8 +2210,8 @@ Version fields are logical references into the `prices` document namespace.
 | `target` | UTC microseconds, PK | UTC delivery-hour start, used for scoring and joining published truth. |
 | `primary_price` | Double | Original complete-hour primary forecast in EUR/kWh. |
 | `alternative_price` | Double | Original complete-hour challenger forecast in EUR/kWh. |
-| `primary_version` | Integer FK to `oep_price_versions.id` | Immutable primary normalized source version. |
-| `alternative_version` | Integer FK to `oep_price_versions.id` | Immutable alternative normalized source version. |
+| `primary_version` | Signed BigInteger, FK to `oep_price_versions.id` | Immutable primary normalized source version. |
+| `alternative_version` | Signed BigInteger, FK to `oep_price_versions.id` | Immutable alternative normalized source version. |
 | `primary_source` | String(128), PK | Explicit ordered primary provider identity. |
 | `alternative_source` | String(128), PK | Explicit ordered alternative provider identity. |
 
