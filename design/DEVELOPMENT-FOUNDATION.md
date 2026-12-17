@@ -32,4 +32,4 @@ The Dev Container supplies Python, Git, SSH tooling, Ruff, pytest, debugging and
 
 The workflow builds and tests development artifacts. Publication requires a complete release for the applicable Home Assistant Marketplace, app store and standalone routes. AGPL-3.0-only and the installed standalone runtime's original third-party notices accompany the source. Public source availability does not itself satisfy the agreed product-release gates.
 
-See [developer instructions](../docs/development/README.md) and [contribution rules](../CONTRIBUTING.md). Future implementation must continue to reference the agreed first-release scope. The foundation does not reduce that scope.
+See [developer instructions](../docs/development/README.md) and [contribution rules](../CONTRIBUTING.md). Use the [product requirements](REQUIREMENTS.md) and relevant domain contracts to guide implementation.

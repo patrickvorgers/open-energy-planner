@@ -110,7 +110,7 @@ Code must follow the [code documentation standard](docs/development/CODE-DOCUMEN
 
 Ruff rejects missing/empty public docstrings in production code, scripts, tests and browser tests. Every test function needs a short description of its situation and expected behaviour. Planner scenarios also explain the independent reason for their expected outcome. Document assumptions in shared fixtures/helpers and keep numerical expectations independent of solver output. Existing code is brought into compliance when introducing a control. Do not introduce a baseline or legacy exemptions to defer violations. Internal helper documentation and semantic accuracy remain review requirements.
 
-Read the [release scope](design/FIRST-RELEASE-SCOPE.md) and [development guide](docs/development/README.md). Open a short-lived branch and submit a pull request. Keep changes focused and identify the requirement they implement. Do not change independent scenario expectations merely to match a new solver result.
+Read the [product requirements](design/REQUIREMENTS.md) and [development guide](docs/development/README.md). Open a short-lived branch and submit a pull request. Keep changes focused and identify the requirement they implement. Do not change independent scenario expectations merely to match a new solver result.
 
 Use the [real Supervisor developer environment](docs/development/DEVELOPER-ENVIRONMENT.md)
 for local app installation and integration work. Run `python -m script.supervisor.dev start`

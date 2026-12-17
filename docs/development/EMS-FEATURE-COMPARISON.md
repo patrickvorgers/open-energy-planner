@@ -5,8 +5,8 @@ It does not add implementation commitments or change confirmed requirements.
 
 Status below means either **existing implementation** with its referenced module,
 **future candidate** requiring its own requirements/tests, or **do not adopt**.
-Existing implementation does not imply completed product-release acceptance.
-The [release boundary](../../design/FIRST-RELEASE-SCOPE.md) remains authoritative.
+Use the [product requirements](../../design/REQUIREMENTS.md) for accepted behaviour
+and the [release procedure](RELEASE-IDENTITY.md) for publication checks.
 
 | Feature | OEP decision and status | Reason and evidence to retain |
 |---|---|---|
