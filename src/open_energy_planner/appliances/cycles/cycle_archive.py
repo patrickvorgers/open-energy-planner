@@ -1,7 +1,6 @@
 """Project completed appliance observations into their original durable archive identities."""
 
 from dataclasses import asdict, dataclass
-from datetime import timedelta
 
 from open_energy_planner.appliances.cycles.evidence import measured
 from open_energy_planner.appliances.cycles.learning import statistics_profile
@@ -94,12 +93,10 @@ class RecorderArchive:
 
     def cycle_identity(self, cycle):
         """Bind retained evidence to the exact cycle and whether it was continuously observed."""
-        from .report_coverage import covers
+        from .report_coverage import covers_cycle
 
-        followed = covers(
-            self.coverage,
-            instant(cycle["started_at"]) - timedelta(minutes=30),
-            instant(cycle["completed_at"]) + timedelta(minutes=30),
+        followed = covers_cycle(
+            self.coverage, instant(cycle["started_at"]), instant(cycle["completed_at"])
         )
         identity = digest(
             [

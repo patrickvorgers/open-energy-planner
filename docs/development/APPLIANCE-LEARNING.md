@@ -217,6 +217,30 @@ carries a live integration observer session and the matching HA `last_reported`
 timestamp. Identical values remain fresh when the integration reports them
 again. A changed-value timestamp is not used as a heartbeat.
 
+For original Recorder states, thirty quiet minutes normally close the cycle at
+its last active measurement. The app can defer closure when the measured power
+before the quiet spell matches at least two earlier completed fine cycles from
+the same sensor pair. Their reference curves must agree on an internal quiet
+spell near the same point. Ambiguous prefixes keep the ordinary boundary. The
+app waits at most ten minutes past the latest matching expected resumption. It
+keeps one cycle if the next five minutes stay active, match that resumption and are
+distinguishable from a new cycle's opening power. This recognition is limited
+to cycle profile learning. Current activity, task timing and start authorization
+keep the ordinary measured cycle boundaries. For a live tail of a verified
+continuation, the planner uses the ordinary demand forecast because the learned
+full-cycle shape cannot establish which phases remain. A later capture retains
+this decision while the measured start is the same. Only references completed before
+the candidate started can influence learning. If the pause expires or the
+power indicates another start, the earlier cycle ends at its last active
+measurement. The app checks each bracketed part at its original boundaries
+if a combined cycle crosses a power gap, fails counter conservation, lacks
+continuous live reporting or exceeds the learning budget. If a join grows
+beyond twelve hours, the app checks its closed parts while the last part is
+still open, before earlier evidence can leave the capture window. Each learned
+part requires independent counter conservation and live coverage. A combined
+cycle that fits the learning budget is learned as one cycle. Hourly estimates do not supply
+pause evidence.
+
 The app durably records bounded observation periods for the current sensor pair.
 Capture gaps and report gaps may be at most ten minutes, including exactly ten
 minutes. Missing, invalid, stale or future reports interrupt the period. A new
