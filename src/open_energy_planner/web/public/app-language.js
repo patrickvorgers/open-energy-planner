@@ -133,7 +133,10 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
             return;
         }
         const apply = () => {
+            if (frame && frame.contentDocument !== content) return false;
             if (!saveLanguageSelection(requested, dialog, error)) return false;
+            // Keep the active workspace route even while the child is still loading assets.
+            frame?.dispatchEvent(new Event("oep-view-change"));
             location.reload();
             return true;
         };
