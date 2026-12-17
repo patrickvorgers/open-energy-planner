@@ -246,11 +246,23 @@ function load(replace = false) {
 }
 find("refresh-evidence").onclick = () => { if (!busy) load().catch(error => { find("status").textContent = requestMessage(error); }); };
 find("connect").onsubmit = event => { event.preventDefault(); token = find("token").value; load(true).catch(error => { find("status").textContent = requestMessage(error); }); };
-window.addEventListener("beforeunload", event => { if (drafts.size) { event.preventDefault(); event.returnValue = ""; } });
-document.addEventListener("oep-before-navigation", event => {
+let allowDraftUnload = false;
+window.addEventListener("beforeunload", event => {
+    if (drafts.size && !allowDraftUnload) { event.preventDefault(); event.returnValue = ""; }
+});
+document.addEventListener("oep-before-navigation", async event => {
     if (!drafts.size) return;
     event.preventDefault();
     if (busy) return;
-    confirmAction({title: "Discard charging request changes?", message: "The charging request changes have not been saved. Leave this page and discard them?", confirmLabel: "Discard changes"}).then(accepted => { if (accepted) { drafts.clear(); event.detail.navigate(); } });
+    const accepted = await confirmAction({
+        title: "Discard charging request changes?",
+        message: "The charging request changes have not been saved. Leave this page and discard them?",
+        confirmLabel: "Discard changes",
+    });
+    if (!accepted) return;
+    allowDraftUnload = true;
+    try {
+        if (event.detail.navigate() !== false) drafts.clear();
+    } finally { allowDraftUnload = false; }
 });
 api("setup/session").then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { if (!current) find("status").textContent = requestMessage(error); });

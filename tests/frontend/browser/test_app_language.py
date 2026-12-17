@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+from tests.frontend.browser.ev_request_fixture import configure_ev
 from tests.frontend.browser.helpers import discover
 from tests.frontend.browser.test_unsaved_navigation import add_vehicle_draft
 
@@ -158,3 +159,51 @@ def test_language_switch_asks_before_discarding_a_workspace_draft(app_page):
     confirmation.get_by_role("button", name="Discard and leave", exact=True).click()
     expect(content.locator("html")).to_have_attribute("lang", "nl")
     expect(content.get_by_role("heading", name="Apparaatinstellingen", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_storage_refusal_preserves_charging_request_draft(app_page):
+    """A failed preference write keeps the pending request across an evidence refresh."""
+    page, url = app_page
+    configure_ev(page, url)
+    page.goto(url + "/workspace?page=%2Fev")
+    content = page.frame_locator("#workspace-content")
+    card = content.locator("#vehicle-controls > article").first
+    card.get_by_role("button", name="Plan charging request", exact=True).click()
+    target = card.get_by_label("Target state of charge (%)", exact=True)
+    target.fill("65")
+    page.evaluate("""() => {
+        const save = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+            if (key.startsWith('oep.app-language.')) throw new DOMException('Storage unavailable');
+            return save.call(this, key, value);
+        };
+    }""")
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    content.get_by_role("alertdialog", name="Discard charging request changes?").get_by_role(
+        "button", name="Discard changes", exact=True
+    ).click()
+    expect(dialog.get_by_role("alert")).to_have_text(
+        "The language preference could not be saved in this browser."
+    )
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    content.locator("#refresh-evidence").click()
+    expect(content.locator("#refresh-evidence")).to_be_enabled()
+    expect(target).to_have_value("65")
+
+
+def test_editor_cancel_labels_stay_translated_after_initialization(app_page):
+    """Settings editors keep their Cancel action in the active app language."""
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    for route, button in (
+        ("/appliance-settings", "#discard-settings"),
+        ("/appliance-settings/ev", "#refresh"),
+        ("/appliance-settings/thermal", "#cancel-thermal"),
+        ("/contract", "#reload-contract"),
+    ):
+        page.goto(url + route)
+        expect(page.locator("html")).to_have_attribute("lang", "nl")
+        expect(page.locator(button)).to_have_text("Annuleren")

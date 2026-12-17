@@ -47,11 +47,11 @@ function homeAssistantLocale() {
 
 /** System numeric dates use the browser. Text dates retain HA language, with invalid language falling back safely. */
 function dateLanguage(locale, format) {
-    const override = languageOverride();
-    if (override) return override;
     const textual = format.weekday !== undefined || ["short", "long", "narrow"].includes(format.month) || ["medium", "long", "full"].includes(format.dateStyle);
-    if ((locale.date_format === "system" && !textual) || typeof locale.language !== "string") return undefined;
-    try { return Intl.getCanonicalLocales(locale.language)[0]; }
+    if (locale.date_format === "system" && !textual) return undefined;
+    const language = languageOverride() ?? locale.language;
+    if (typeof language !== "string") return undefined;
+    try { return Intl.getCanonicalLocales(language)[0]; }
     catch { return undefined; }
 }
 export function useHomeAssistantTimezone(value) { timeZone = value || "UTC"; }

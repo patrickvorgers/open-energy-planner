@@ -105,9 +105,12 @@ def test_cross_origin_host_cannot_change_date_preferences(app_page):
     expect(content.locator("#date")).to_have_text("6/1/2026")
 
 
-def test_system_date_format_keeps_home_assistant_text_language(app_page):
-    """System numeric dates follow an English browser while month and weekday names stay Dutch."""
+@pytest.mark.parametrize("override", [False, True])
+def test_system_date_format_keeps_home_assistant_text_language(app_page, override):
+    """A Dutch text locale keeps system numeric dates in the browser's English format."""
     page, url = app_page
+    if override:
+        page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
     page.goto(url + "/contract")
     result = page.evaluate("""async () => {
         const host = document.createElement('home-assistant');
