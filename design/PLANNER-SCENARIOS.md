@@ -179,7 +179,7 @@ becomes unavailable after the first plan expires. Recovered forecasts and a
 new measurement must publish a new plan at the next boundary. A restart
 requires fresh measurements before another plan becomes active. Verify all
 three plans use the measured SoC of their own round and the historical plans
-remain byte-equivalent as stored documents. X03 separately reopens the
+reopen with unchanged contents. X03 separately reopens the
 durable export counter between replans and verifies that the forecast does
 not spend measured quota.
 [Multi-day live test](../tests/app/planning/test_live_app.py)
@@ -224,9 +224,10 @@ behaviors already have independent assertions. Then check interactions
 between timing, inputs, dispatch, settlement and the HA command. Add a
 combined regression when the component checks would all pass if that
 interaction broke. Prefer stable incident reproductions and bounded variants
-that strengthen a numerical or physical claim. X11 through X13 close the second-day tariff/command, post-conversion
-export-counter and truncated-horizon publication gaps found by this pass. Repeat the check on changes to requirements, physical
-topologies, provider contracts and publication rules.
+that strengthen a numerical or physical claim. X11 through X13 cover the
+second-day tariff and command, post-conversion bonus and truncated-horizon
+publication cases found by this pass. Repeat the check when requirements,
+physical topologies, provider contracts or publication rules change.
 
 The combined scenarios exercise specific mixed installations and failure
 sequences. Keep adding independently checkable cases when requirements,
