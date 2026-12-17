@@ -12,11 +12,10 @@ PENDING_STORAGE_RELEASE = "oep_schema_storage_release"
 
 def _sqlite_archive_path(connection):
     """Find the main file through SQLite, including connections opened with a URI."""
-    if connection.dialect.name == "sqlite":
-        for _, name, filename in connection.exec_driver_sql("PRAGMA database_list"):
-            if name == "main" and filename:
-                return Path(filename)
-    return None
+    filename = connection.exec_driver_sql(
+        "SELECT file FROM pragma_database_list WHERE name = 'main'"
+    ).scalar_one()
+    return Path(filename) if filename else None
 
 
 def _check_free_space(path, database_bytes, *, phase):
@@ -30,7 +29,7 @@ def _check_free_space(path, database_bytes, *, phase):
 
 def prepare_storage_release(connection):
     """Record pending file compaction atomically with the converted archive."""
-    if (path := _sqlite_archive_path(connection)) is not None:
+    if connection.dialect.name == "sqlite" and (path := _sqlite_archive_path(connection)):
         pages = connection.exec_driver_sql("PRAGMA page_count").scalar_one()
         page_size = connection.exec_driver_sql("PRAGMA page_size").scalar_one()
         _check_free_space(path, pages * page_size, phase="the database update")

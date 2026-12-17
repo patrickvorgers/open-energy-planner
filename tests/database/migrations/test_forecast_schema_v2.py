@@ -224,14 +224,14 @@ def test_sqlite_storage_release_resumes_after_interruption(tmp_path, monkeypatch
             connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)").one()
         phases = []
         interrupted = {"value": True}
+        space_failure_phase = {
+            "conversion-space": SchemaPhase.PREPARING,
+            "release-space": SchemaPhase.RELEASING,
+        }.get(failure)
         token = SCHEMA_PROGRESS.set(lambda phase, *_counts: phases.append(phase))
 
         def free_space(_path):
-            if interrupted["value"] and (
-                failure == "conversion-space"
-                or failure == "release-space"
-                and SchemaPhase.RELEASING in phases
-            ):
+            if interrupted["value"] and space_failure_phase in phases:
                 return SimpleNamespace(free=0)
             return SimpleNamespace(free=10**12)
 
