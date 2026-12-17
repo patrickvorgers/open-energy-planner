@@ -96,6 +96,7 @@ function bindConsent(api, field) {
     };
 }
 
+/** Return HTTPS initialization and a draft check for its network editor. */
 export function bindOAuth(api, field) {
     const checkConsent = bindConsent(api, field);
     const loadClients = bindAuthorizedClients(api, field);
@@ -112,6 +113,7 @@ export function bindOAuth(api, field) {
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
         ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
     ), prompt, copyStatus, "HTTPS setup prompt");
+    /** Load each HTTPS panel independently once an installation proof is available. */
     const discover = async (proof, timezone) => {
         if (!proof) return;
         installationProof = proof;

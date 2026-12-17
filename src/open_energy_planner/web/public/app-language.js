@@ -4,6 +4,7 @@ import {appLanguages, defaultLanguage} from "./app-languages.js";
 const choices = new Set(["auto", ...Object.keys(appLanguages)]);
 const preferencePrefix = "oep.app-language.";
 
+/** Read the nearest accessible Home Assistant profile, including from an embedded page. */
 function homeAssistantContext() {
     try {
         let frame = window;
@@ -20,6 +21,7 @@ function homeAssistantContext() {
 const hass = homeAssistantContext();
 const preferenceKey = preferencePrefix + (hass.user?.id || "standalone");
 
+/** Return null for no saved preference and undefined when browser storage cannot be read. */
 function storedLanguage() {
     try { return localStorage.getItem(preferenceKey); }
     catch { return undefined; }
@@ -30,6 +32,7 @@ function languagePreference() {
     return choices.has(saved) ? saved : "auto";
 }
 
+/** Apply an explicit choice or match Home Assistant and browser locales to registered catalogues. */
 function resolveLanguage(preference, homeAssistantLanguage, browserLanguage) {
     if (Object.hasOwn(appLanguages, preference)) return preference;
     try {
@@ -50,6 +53,7 @@ export function message(english) {
     return Object.hasOwn(catalogue, english) ? catalogue[english] : english;
 }
 
+/** Return the selected app override, or undefined when following the installation language. */
 export function languageOverride() {
     return preference === "auto" ? undefined : preference;
 }
@@ -110,6 +114,7 @@ function storeLanguage(requested) {
     else localStorage.setItem(preferenceKey, requested);
 }
 
+/** Save the preference before reloading. On failure, reopen the dialog and keep the active draft. */
 function saveLanguageSelection(requested, dialog, error) {
     const expectedStorage = requested === "auto" ? null : requested;
     try {

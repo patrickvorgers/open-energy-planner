@@ -1,6 +1,7 @@
 /** Edit network policy through the authenticated installation connection. */
 const NETWORK_PATH = "/v1/mcp-oauth/network";
 
+/** Bind the policy editor, returning its loader and an unsaved-draft check for navigation. */
 export function bindNetwork(api, field, refreshDiscovery) {
     const form = field("network");
     const scope = field("network-scope");
@@ -12,6 +13,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
     let savedNetworks = [];
     let savedScope = "";
     let savedInput = "";
+    /** Compare visible fields with the rendered baseline, including any suggested subnets. */
     const hasDraft = () => scope.value !== savedScope || (scope.value === "local" && networks.value !== savedInput);
 
     function showScope() {
@@ -28,6 +30,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         }
     }
 
+    /** Replace the editor and its draft baseline with the confirmed policy. */
     function render(policy) {
         clearNetworkError();
         scope.value = policy.local_only ? "local" : "any";
@@ -83,6 +86,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         }
     };
 
+    /** Return the loaded policy or null and expose the replacement editor after a failed read. */
     const load = async () => {
         form.hidden = false;
         try {

@@ -63,6 +63,7 @@ export const dutch = {
     "Switch language and reload Access?": "Taal wijzigen en Toegang herladen?",
     "Switch language": "Taal wijzigen",
     "Discard charging request changes?": "Wijzigingen aan het laadverzoek verwerpen?",
+    "Wait for the charging request change to finish before leaving this page.": "Wacht tot de wijziging aan het laadverzoek is verwerkt voordat je deze pagina verlaat.",
     "The charging request changes have not been saved. Leave this page and discard them?": "De wijzigingen aan het laadverzoek zijn nog niet opgeslagen. Wil je deze pagina verlaten en de wijzigingen verwerpen?",
     "Save changes": "Wijzigingen opslaan",
     "Refresh": "Vernieuwen",

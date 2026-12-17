@@ -113,6 +113,7 @@ async function mutate(path, body, status, afterSave) {
         }
         else status.textContent = requestMessage(error);
     } finally {
+        find("ev-language-wait").hidden = true;
         busy = false; find("refresh-evidence").disabled = Boolean(loading); setRequestControlsDisabled(false);
     }
 }
@@ -248,12 +249,16 @@ find("refresh-evidence").onclick = () => { if (!busy) load().catch(error => { fi
 find("connect").onsubmit = event => { event.preventDefault(); token = find("token").value; load(true).catch(error => { find("status").textContent = requestMessage(error); }); };
 let allowDraftUnload = false;
 window.addEventListener("beforeunload", event => {
-    if (drafts.size && !allowDraftUnload) { event.preventDefault(); event.returnValue = ""; }
+    if (busy || (drafts.size && !allowDraftUnload)) { event.preventDefault(); event.returnValue = ""; }
 });
 document.addEventListener("oep-before-navigation", async event => {
+    if (busy) {
+        event.preventDefault();
+        find("ev-language-wait").hidden = false;
+        return;
+    }
     if (!drafts.size) return;
     event.preventDefault();
-    if (busy) return;
     const accepted = await confirmAction({
         title: "Discard charging request changes?",
         message: "The charging request changes have not been saved. Leave this page and discard them?",

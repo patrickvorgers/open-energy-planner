@@ -41,6 +41,7 @@ async function api(path, method = "GET", body) {
     }
 }
 
+/** Describe unsaved input or one-time access details that a reload would discard. */
 function accessReloadNotices(field, hasNetworkDraft) {
     const notices = [];
     if (hasNetworkDraft()) notices.push(message("Unsaved network settings will be discarded."));

@@ -475,6 +475,49 @@ def test_language_switch_waits_for_mcp_disconnect_result(app_page):
     expect(content.get_by_role("heading", name="Toegang", exact=True)).to_be_visible()
 
 
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_language_switch_waits_for_saved_ev_request_cancellation(app_page):
+    """Keep the saved request and visible error when a draft-free cancellation fails."""
+    page, url = app_page
+    configure_ev(page, url)
+    page.goto(url + "/workspace?page=%2Fev")
+    content = page.frame_locator("#workspace-content")
+    card = content.locator("#vehicle-controls > article").first
+    plan = card.get_by_role("button", name="Plan charging request", exact=True)
+    plan.click()
+    target = card.get_by_label("Target state of charge (%)", exact=True)
+    target.fill("65")
+    plan.click()
+    expect(card).to_contain_text("Planned charging request: Target: 65.0%")
+    expect(target).to_have_count(0)
+
+    pending = []
+
+    def hold_cancel(route):
+        pending.append(route)
+        route.request.frame.evaluate("document.documentElement.dataset.pendingEvCancel = 'yes'")
+
+    page.route(url + "/v1/ev/cancel", hold_cancel, times=1)
+    cancel = card.get_by_role("button", name="Cancel charging request", exact=True)
+    cancel.click()
+    content.get_by_role("alertdialog", name="Cancel charging request?").get_by_role(
+        "button", name="Cancel charging request", exact=True
+    ).click()
+    expect(content.locator("html")).to_have_attribute("data-pending-ev-cancel", "yes")
+    _apply_dutch(page)
+    wait = content.locator("#ev-language-wait")
+    expect(wait).to_contain_text("Wait for the charging request change")
+    expect(wait).to_be_visible()
+    expect(content.locator("html")).to_have_attribute("lang", "en")
+
+    pending[0].fulfill(status=503)
+    expect(wait).to_be_hidden()
+    expect(card.get_by_role("status")).to_contain_text("outcome could not be confirmed")
+    expect(card).to_contain_text("Planned charging request: Target: 65.0%")
+    _apply_dutch(page)
+    expect(content.get_by_role("heading", name="Auto laden", exact=True)).to_be_visible()
+
+
 def test_registered_app_language_is_inherited_and_selectable(app_page):
     """A catalogue registration drives locale matching, language options and English fallback."""
     page, url = app_page
