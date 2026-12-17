@@ -44,9 +44,10 @@ REPOWISE_APP_ID = 3768688
 MAX_REPOWISE_STATE_CHARACTERS = 10000
 MAX_PR_FILES = 150
 MAX_DOCUMENTATION_SCOPE_FILES = 20
-DOCUMENTATION_SCOPE_PATH = re.compile(
+DOCUMENTATION_SCOPE_PATH = (
     r"README\.md|CONTRIBUTING\.md|docs/index\.md|"
-    r"(?:docs/(?:users|development)|design)/[A-Za-z0-9][A-Za-z0-9_-]*\.md"
+    r"(?:docs/(?:users|development)|design)/(?!(?i:agents)\.md\Z)"
+    r"[A-Za-z0-9][A-Za-z0-9_-]*\.md"
 )
 PREREQUISITE_CHECKS = (
     ("Quick checks", GITHUB_ACTIONS_APP_ID),
@@ -514,19 +515,21 @@ def _ready_scan_completion(scan, ready_at):
     return completed_at
 
 
+def _documentation_entry_path(row):
+    """Treat malformed rows as missing proof even when checking for an absent file."""
+    path = row.get("path") if isinstance(row, dict) else None
+    if not isinstance(path, str) or not path:
+        raise VerificationError("Invalid RepoWise documentation scope tree entry")
+    return path
+
+
 def _documentation_tree_entry(repository, tree_sha, component, client, *, allow_missing=False):
     """Read one unambiguous entry from a complete, exact Git tree."""
     tree = client.get(f"repos/{repository}/git/trees/{tree_sha}")
     rows = tree.get("tree")
-    if (
-        tree.get("sha") != tree_sha
-        or tree.get("truncated") is not False
-        or not isinstance(rows, list)
-    ):
+    if (tree.get("sha"), tree.get("truncated") is False, type(rows)) != (tree_sha, True, list):
         raise VerificationError("Invalid RepoWise documentation scope tree")
-    if any(not isinstance(row, dict) or not isinstance(row.get("path"), str) for row in rows):
-        raise VerificationError("Invalid RepoWise documentation scope tree entry")
-    entries = [row for row in rows if row["path"] == component]
+    entries = [row for row in rows if _documentation_entry_path(row) == component]
     if allow_missing and not entries:
         return None
     if len(entries) != 1:
@@ -560,14 +563,11 @@ def _documentation_change(file):
     if not isinstance(file, dict) or file.get("previous_filename") is not None:
         raise VerificationError("RepoWise scope skip requires a documentation content edit")
     path = file.get("filename")
-    if (
-        not isinstance(path, str)
-        or not DOCUMENTATION_SCOPE_PATH.fullmatch(path)
-        or path.rsplit("/", 1)[-1].casefold() == "agents.md"
-    ):
+    if not isinstance(path, str) or not re.fullmatch(DOCUMENTATION_SCOPE_PATH, path):
         raise VerificationError("RepoWise scope skip requires an eligible documentation path")
     status = file.get("status")
-    if status != "modified" and not (status == "removed" and path.startswith("design/")):
+    allowed_statuses = ("modified", "removed") if path.startswith("design/") else ("modified",)
+    if status not in allowed_statuses:
         raise VerificationError("RepoWise scope skip requires a documentation content edit")
     return path, status
 
@@ -576,12 +576,9 @@ def _documentation_scope_changes(current, comparison):
     """Check that the exact comparison contains only distinct allowlisted paths."""
     files = comparison.get("files")
     count = current.get("changed_files")
-    if (
-        not isinstance(files, list)
-        or type(count) is not int
-        or len(files) != count
-        or not 1 <= count <= MAX_DOCUMENTATION_SCOPE_FILES
-    ):
+    if (type(files), type(count)) != (list, int):
+        raise VerificationError("Invalid RepoWise documentation diff or file count")
+    if len(files) != count or not 1 <= count <= MAX_DOCUMENTATION_SCOPE_FILES:
         raise VerificationError(
             "RepoWise scope skip requires a complete bounded documentation diff"
         )
