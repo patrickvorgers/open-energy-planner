@@ -27,10 +27,8 @@ def _open_language(container, name):
     return dialog
 
 
-@pytest.mark.parametrize("app_site", ["activity_ingress"], indirect=True)
-def test_language_follows_ha_and_can_be_overridden(app_page):
-    """The language code follows HA, accepts an override, and restores Auto on request."""
-    page, url = app_page
+def _open_dutch_ha_workspace(page, url):
+    """Host a real workspace in an English browser with a Dutch HA profile."""
     fixture_url = f"{url}/ha-language-fixture"
     page.route(
         fixture_url,
@@ -48,9 +46,11 @@ def test_language_follows_ha_and_can_be_overridden(app_page):
     page.goto(fixture_url)
     app = page.frame_locator("#ha-app")
     content = app.frame_locator("#workspace-content")
-    expect(content.locator("html")).to_have_attribute("lang", "nl")
-    expect(content.get_by_role("heading", name="Besparing", exact=True)).to_be_visible()
-    expect(content.locator(".language-trigger")).to_have_count(0)
+    return app, content
+
+
+def _verify_sidebar_placement(page, app, content):
+    """Verify version alignment, content area and interaction styling in both layouts."""
     width = page.viewport_size["width"]
     app_frame = app.locator("#workspace-content")
     original_box = app_frame.bounding_box()
@@ -91,9 +91,18 @@ def test_language_follows_ha_and_can_be_overridden(app_page):
         expect(trigger).to_have_css("background-color", "rgb(245, 251, 255)")
         page.screenshot(path=screenshots / f"app-language-footer-hover-{width}.png")
 
+
+@pytest.mark.parametrize("app_site", ["activity_ingress"], indirect=True)
+def test_language_follows_ha_and_can_be_overridden(app_page):
+    """The language code follows HA, accepts an override, and restores Auto on request."""
+    page, url = app_page
+    app, content = _open_dutch_ha_workspace(page, url)
+    expect(content.locator("html")).to_have_attribute("lang", "nl")
+    expect(content.get_by_role("heading", name="Besparing", exact=True)).to_be_visible()
+    expect(content.locator(".language-trigger")).to_have_count(0)
+    _verify_sidebar_placement(page, app, content)
     dialog = _open_language(app, "Taal: Nederlands")
     expect(dialog.get_by_role("radio", name="Home Assistant volgen (Nederlands)")).to_be_checked()
-    page.screenshot(path=screenshots / f"app-language-{width}.png")
     dialog.get_by_role("radio", name="English", exact=True).check()
     dialog.get_by_role("button", name="Toepassen", exact=True).click()
     expect(content.get_by_role("heading", name="Savings", exact=True)).to_be_visible()
