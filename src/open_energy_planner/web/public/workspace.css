@@ -520,4 +520,5 @@
 .connection-check > header h2 { margin: 0; }
 
 .app-language { display: grid; gap: .25rem; margin-block: .75rem 0; font-size: .875rem; }
+.app-language label, .app-language select { margin: 0; }
 .app-language select { width: 100%; }
