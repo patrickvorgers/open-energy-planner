@@ -128,7 +128,7 @@ The following review options are enabled or disabled:
 </details>
 
 """
-KODY_WARNING_RECEIPT = re.compile(
+KODY_WARNING_RECEIPT = (
     r"<!-- kody-codereview-completed-([0-9]{13})-[a-z0-9]{1,32} -->\n"
     r"<!-- kody-codereview -->\n&#8203;"
 )
@@ -1468,7 +1468,7 @@ def _warning_notice_in_run(row, state, check):
     prefix, separator, receipt = row["body"].partition("<!-- kody-codereview-completed-")
     if not separator or prefix != KODY_WARNING_NOTICE:
         return False
-    marker = KODY_WARNING_RECEIPT.fullmatch(separator + receipt)
+    marker = re.fullmatch(KODY_WARNING_RECEIPT, separator + receipt)
     if marker is None:
         return False
     try:
