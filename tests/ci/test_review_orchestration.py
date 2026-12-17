@@ -94,6 +94,55 @@ GREPTILE_NO_CREDITS = (
 )
 
 
+# Captured provider notice. Keep the fixture independent of the production matcher.
+KODY_INCOMPLETE_NOTICE = """# Kody Review Complete
+**Great news!** 🎉
+No issues were found that match your current review configurations.
+
+Keep up the excellent work! 🚀
+
+> ⚠️ Note: some checks couldn't be completed in this run, so auto-approval (when enabled) was skipped. Check the details at https://app.kodus.io/pull-requests and then comment `@kody review` on this PR to retry once the issue is resolved.
+
+
+<details>
+<summary>Kody Guide: Usage and Configuration</summary>
+
+<details>
+<summary>Interacting with Kody</summary>
+
+- **Request a Review:** Ask Kody to review your PR manually by adding a comment with the `@kody start-review` command at the root of your PR.
+
+- **Validate Business Logic:** Ask Kody to validate your code against business rules by adding a comment with the `@kody -v business-logic` command.
+
+- **Provide Feedback:** Help Kody learn and improve by reacting to its comments with a 👍 for helpful suggestions or a 👎 if improvements are needed.
+
+</details>
+
+<details>
+<summary>Current Kody Configuration</summary>
+
+<details>
+<summary>Review Options</summary>
+
+The following review options are enabled or disabled:
+
+| Options                        | Enabled |
+|-------------------------------|---------|
+| **Bug** | ✅ |
+| **Performance** | ✅ |
+| **Security** | ✅ |
+| **Business Logic** | ✅ |
+
+</details>
+
+**[Access your configuration settings here.](https://app.kodus.io/settings/code-review/global/general)**
+
+</details>
+</details>
+
+"""
+
+
 def acknowledged_plan_quota(sentence, *, acknowledgement=QUOTA_ACKNOWLEDGEMENT, learning_note=""):
     """Produce the observed v1 wrapper with a synthetic GitHub login."""
     return (
@@ -607,7 +656,7 @@ def _incomplete_kody_attempt(client):
     receipt = f"<!-- kody-codereview-completed-{int(completed.timestamp()) * 1000}-fixture -->"
     client.now = started
     notice = client.comment(
-        review.KODY_WARNING_NOTICE + receipt + "\n<!-- kody-codereview -->\n&#8203;",
+        KODY_INCOMPLETE_NOTICE + receipt + "\n<!-- kody-codereview -->\n&#8203;",
         "kody-ai[bot]",
     )
     notice["updated_at"] = completed.isoformat()
@@ -636,6 +685,8 @@ def test_incomplete_kody_warning_requests_one_codex_review():
         "summary",
         "annotations",
         "notice_app",
+        "missing_notice",
+        "duplicate_notice",
         "notice_body",
         "notice_edited",
         "fresh_review",
@@ -654,6 +705,10 @@ def test_incomplete_kody_warning_keeps_other_review_evidence_blocking(change):
         check["output"]["summary"] = "Some checks failed"
     elif change == "annotations":
         check["output"]["annotations_count"] = 1
+    elif change == "missing_notice":
+        client.comments.remove(notice)
+    elif change == "duplicate_notice":
+        client.comments.append({**notice, "id": notice["id"] + 1})
     elif change == "notice_app":
         notice["performed_via_github_app"]["id"] = 1
     elif change == "notice_body":
@@ -672,6 +727,22 @@ def test_incomplete_kody_warning_keeps_other_review_evidence_blocking(change):
         client.comment("Review finding outside the diff", "kody-ai[bot]")
     client.run(minutes=121)
     assert client.state()["phase"] == "blocked"
+    assert "@codex review" not in client.provider_commands()
+
+
+def test_kody_notice_identity_is_rechecked_after_saving_intent(monkeypatch):
+    """Do not publish if the final snapshot cannot authenticate the same notice."""
+    client = GitHubEvidence()
+    _, notice = _incomplete_kody_attempt(client)
+    snapshot = review._publication_snapshot
+
+    def change_notice_identity(step):
+        notice["performed_via_github_app"]["id"] = 1
+        return snapshot(step)
+
+    monkeypatch.setattr(review, "_publication_snapshot", change_notice_identity)
+    with pytest.raises(VerificationError, match="no unique authenticated PR notice"):
+        client.run(minutes=5)
     assert "@codex review" not in client.provider_commands()
 
 

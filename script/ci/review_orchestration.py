@@ -1014,8 +1014,14 @@ def _require_fallback_publication(step, evidence, request, credit_evidence):
         if greptile_completed_check(evidence.checks):
             raise VerificationError("Greptile review publication is still possible")
     terminal = _require_fallback_route(evidence, request)
-    if request.warning_check is not None and terminal != request.warning_check:
-        raise VerificationError("Kody warning evidence changed before fallback")
+    if request.warning_check is not None:
+        if terminal != request.warning_check:
+            raise VerificationError("Kody warning evidence changed before fallback")
+        _require_kody_warning_notice(
+            {**state, "command": request.previous_command, "sent": request.previous_sent},
+            evidence.comments,
+            terminal,
+        )
     if any(
         row["id"] > request.previous_command and provider_command_comment(row)
         for row in evidence.comments
@@ -1490,10 +1496,16 @@ def _without_kody_warning(state, comments, warning):
     """Remove at most the authenticated technical notice from the prior feedback comparison."""
     if warning is None:
         return comments
+    notice = _require_kody_warning_notice(state, comments, warning)
+    return [row for row in comments if row["id"] != notice["id"]]
+
+
+def _require_kody_warning_notice(state, comments, warning):
+    """Require one matching publication on this PR before a warning can authorize fallback."""
     notices = [row for row in comments if _warning_notice_in_run(row, state, warning)]
-    if len(notices) == 1:
-        return [row for row in comments if row["id"] != notices[0]["id"]]
-    return comments
+    if len(notices) != 1:
+        raise VerificationError("Kody warning has no unique authenticated PR notice")
+    return notices[0]
 
 
 def _complete_substantive_review(step, checks):
