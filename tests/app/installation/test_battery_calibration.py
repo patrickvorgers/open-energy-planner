@@ -1012,6 +1012,46 @@ def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_rel
     assert result.plan.calibration_starts == (("battery", 1),)
 
 
+def test_calibration_release_allows_gradual_discharge_above_the_maximum_soc():
+    """A full 10 kWh battery with an 8 kWh ceiling and 1 kW discharge limit can hold calibration."""
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index),
+            0.25,
+            0.1 if index < 4 else 10,
+            0,
+            load_kwh=0.25 if index >= 5 else 0,
+        )
+        for index in range(13)
+    )
+    unit = BatteryState(
+        "battery",
+        "inv",
+        Battery(
+            10,
+            0,
+            charge_limit_w=10000,
+            discharge_limit_w=1000,
+            maximum_kwh=8,
+        ),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(hours=1, minutes=15),
+    )
+    inputs = InstallationProblem(steps, (SolarInverter("inv", 10000, 1),), (unit,), (), 10000, 4000)
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    costs = validate(inputs, result.plan)
+    assert costs.cash_cost == pytest.approx(1.0, abs=1e-6)
+    assert result.plan.calibration_starts == (("battery", 4),)
+    cells = [flow.batteries[0] for flow in result.plan.flows]
+    assert [cell.charge_kwh for cell in cells[:4]] == pytest.approx([2.5] * 4, abs=1e-6)
+    assert [cell.end_kwh for cell in cells[5:]] == pytest.approx(
+        [9.75, 9.5, 9.25, 9, 8.75, 8.5, 8.25, 8], abs=1e-6
+    )
+    assert all(cell.charge_kwh == pytest.approx(0, abs=1e-6) for cell in cells[4:])
+
+
 @pytest.mark.parametrize(
     ("initial_kwh", "charge_limit_w", "expected_starts"),
     [

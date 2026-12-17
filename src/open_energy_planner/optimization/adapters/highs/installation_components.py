@@ -168,10 +168,7 @@ def _add_storage_ceiling_constraints(
         maximum_kwh = ceiling_kwh + (battery.capacity_kwh - ceiling_kwh) * (1 - released)
     else:
         maximum_kwh = ceiling_kwh
-    if battery.initial_kwh <= ceiling_kwh:
-        add_constraint(endpoint <= maximum_kwh)
-        return
-    excess = battery.initial_kwh - ceiling_kwh
+    excess = battery.capacity_kwh - ceiling_kwh
     overflow = context.native.addBinary()
     add_constraint(previous <= maximum_kwh + excess * overflow)
     add_constraint(endpoint <= maximum_kwh + excess * overflow)
