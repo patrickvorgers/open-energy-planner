@@ -135,7 +135,7 @@ Terminal-inventory policy is the conservative grid-replacement correction in GOA
 - BAT-09: Manual battery takeover pauses the whole EMS. Physical release is handled by automation.
 - BAT-10: Replan from measured SoC deviations. Replanning is not safety or fast regulation.
 - BAT-11: Treat battery export as available within device/grid/contract limits, without a separate self-consumption-only preference switch. This does not assert every contract permits export.
-- BAT-13: Per-battery maximum state of charge is a configurable planning ceiling in percent, defaulting to 100%. The planner never charges above it. If measured energy is above the ceiling, planning may discharge but does not charge until stored energy is at or below it. Periodic calibration requires 100%. This planning limit does not replace physical battery protection.
+- BAT-13: Per-battery maximum state of charge is a configurable planning ceiling in percent, defaulting to 100%. The planner never charges above it. If measured energy is above the ceiling, planning may discharge but does not charge until stored energy is at or below it. During periodic calibration, planning may charge above the ceiling to reach 100%. This planning limit does not replace physical battery protection.
 
 ### 5.3 Grid connection and control
 

@@ -142,7 +142,7 @@ const help = {
     minimum_soc:
         "Hard planning reserve in percent. Physical battery protection remains local.",
     maximum_soc:
-        "Highest charge level in percent that planning may charge to. Physical battery protection remains local.",
+        "Highest charge level in percent that planning may charge to. Periodic calibration may still charge to 100%. Physical battery protection remains local.",
     recover_reserve:
         "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.",
     wear_cost_per_kwh:

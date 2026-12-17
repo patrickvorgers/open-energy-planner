@@ -123,7 +123,7 @@ class _BatteryTrajectories:
         self.calibration_commands = {}
         self.wear = 0
 
-    def _checked_remaining_charge(self, unit, flow, duration_hours):
+    def _checked_remaining_charge(self, unit, flow, duration_hours, calibration_charge):
         """Check terminal energy bounds and update the previous state for this battery."""
         battery = unit.battery
         tolerance = self.tolerance
@@ -157,7 +157,7 @@ class _BatteryTrajectories:
             <= battery.capacity_kwh + tolerance,
             "Battery reserve",
         )
-        maximum_kwh = battery.charging_limit_kwh
+        maximum_kwh = battery.capacity_kwh if calibration_charge else battery.charging_limit_kwh
         if previous > maximum_kwh + tolerance:
             _require(
                 flow.charge_kwh <= tolerance and flow.end_kwh <= previous + tolerance,
@@ -177,7 +177,7 @@ class _BatteryTrajectories:
             ),
             "Stored energy conservation",
         )
-        remaining_charge = max(0, battery.charging_limit_kwh - previous) / battery.charge_efficiency
+        remaining_charge = max(0, maximum_kwh - previous) / battery.charge_efficiency
         self.stored[unit.device_id] = flow.end_kwh
         return remaining_charge
 
@@ -185,11 +185,7 @@ class _BatteryTrajectories:
         """Check rounding before the calibration group commits to its whole-watt request."""
         battery = unit.battery
         power = (flow.discharge_kwh - flow.charge_kwh) * WATTS_PER_KW / duration_hours
-        if (
-            calibration_charge
-            and power <= 0
-            and self.close(flow.end_kwh, battery.charging_limit_kwh)
-        ):
+        if calibration_charge and power <= 0 and self.close(flow.end_kwh, battery.capacity_kwh):
             power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
             _require(
                 -power <= battery.charge_limit_w + self.tolerance,
@@ -219,8 +215,10 @@ class _BatteryTrajectories:
                 unit, self.hold_ends[unit.device_id], group_start, first_group
             )
             self._check_calibration(unit, restricted, flow)
-            remaining_charge = self._checked_remaining_charge(unit, flow, duration_hours)
             calibration_charge = unit.calibration_charge and restricted
+            remaining_charge = self._checked_remaining_charge(
+                unit, flow, duration_hours, calibration_charge
+            )
             power = self._checked_power(unit, flow, duration_hours, calibration_charge)
             if calibration_charge:
                 command_key = (group_key, unit.device_id)
@@ -252,7 +250,9 @@ class _BatteryTrajectories:
 
 def _storage_acceptance_saturated(unit, flow, duration_hours, close):
     """Clipping needs either a battery at its ceiling or its full charge acceptance."""
-    maximum_kwh = unit.battery.charging_limit_kwh
+    maximum_kwh = (
+        unit.battery.capacity_kwh if unit.calibration_charge else unit.battery.charging_limit_kwh
+    )
     if flow.end_kwh >= maximum_kwh or close(flow.end_kwh, maximum_kwh):
         return True
     return any(

@@ -175,8 +175,6 @@ class InstalledBattery:
         object.__setattr__(self, "calibration_hold_hours", float(self.calibration_hold_hours))
         if self.calibration_enabled and not self.charge_limit_w:
             raise ValueError("Calibration requires charging capability")
-        if self.calibration_enabled and self.maximum_soc < FULL_SOC_PERCENT:
-            raise ValueError("Calibration requires a maximum state of charge of 100%")
 
     def state(self, soc):
         """Retain measured energy below reserve. The model forbids further discharge and owns recovery timing."""

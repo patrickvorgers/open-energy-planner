@@ -158,15 +158,20 @@ class BusPV:
 
 
 def _add_storage_ceiling_constraints(
-    context, variables, battery, interval_index, previous, endpoint, duration_hours
+    context, variables, unit, interval_index, previous, endpoint, duration_hours, released
 ):
-    """Enforce the configured charge ceiling while allowing a measured state above it to discharge."""
-    maximum_kwh = battery.charging_limit_kwh
+    """Enforce the charge ceiling, allowing measured excess discharge and full calibration charge."""
+    battery = unit.battery
+    ceiling_kwh = battery.charging_limit_kwh
     add_constraint = context.native.addConstr
-    if battery.initial_kwh <= maximum_kwh:
+    if unit.calibration_charge:
+        maximum_kwh = ceiling_kwh + (battery.capacity_kwh - ceiling_kwh) * (1 - released)
+    else:
+        maximum_kwh = ceiling_kwh
+    if battery.initial_kwh <= ceiling_kwh:
         add_constraint(endpoint <= maximum_kwh)
         return
-    excess = battery.initial_kwh - maximum_kwh
+    excess = battery.initial_kwh - ceiling_kwh
     overflow = context.native.addBinary()
     add_constraint(previous <= maximum_kwh + excess * overflow)
     add_constraint(endpoint <= maximum_kwh + excess * overflow)
@@ -220,7 +225,11 @@ class BusBattery:
         requested_powers = {}
         for interval_index, first in enumerate(groups):
             limits = self._add_storage_constraints(
-                context, variables, clipping[interval_index], interval_index
+                context,
+                variables,
+                clipping[interval_index],
+                interval_index,
+                releases[interval_index],
             )
             prior_group = None if first == interval_index else (first, requested_powers[first])
             requested_powers[interval_index] = self._add_command_constraints(
@@ -234,7 +243,7 @@ class BusBattery:
                 )
             )
 
-    def _add_storage_constraints(self, context, variables, clipping, interval_index):
+    def _add_storage_constraints(self, context, variables, clipping, interval_index, released):
         """Enforce power, storage energy, reserve and clipping limits for one segment."""
         duration_hours = context.intervals[interval_index].duration_h
         battery = self.unit.battery
@@ -242,7 +251,7 @@ class BusBattery:
             variables["energy"][interval_index - 1] if interval_index else battery.initial_kwh
         )
         self._add_storage_power_constraints(context, variables, interval_index, duration_hours)
-        self._add_storage_energy_constraints(context, variables, interval_index, previous)
+        self._add_storage_energy_constraints(context, variables, interval_index, previous, released)
         limits = self._add_storage_soc_constraints(
             context, variables, interval_index, duration_hours
         )
@@ -272,7 +281,9 @@ class BusBattery:
             * (1 - variables["direction"][interval_index])
         )
 
-    def _add_storage_energy_constraints(self, context, variables, interval_index, previous):
+    def _add_storage_energy_constraints(
+        self, context, variables, interval_index, previous, released
+    ):
         """Enforce the storage energy balance, minimum reserve and bounded capacity."""
         battery = self.unit.battery
         add_constraint = context.native.addConstr
@@ -295,11 +306,12 @@ class BusBattery:
         _add_storage_ceiling_constraints(
             context,
             variables,
-            battery,
+            self.unit,
             interval_index,
             previous,
             variables["energy"][interval_index],
             context.intervals[interval_index].duration_h,
+            released,
         )
 
     def _add_storage_soc_constraints(self, context, variables, interval_index, duration_hours):
@@ -331,9 +343,11 @@ class BusBattery:
         battery = self.unit.battery
         add_constraint = context.native.addConstr
         interval_index = step.interval_index
+        maximum_kwh = (
+            battery.capacity_kwh if self.unit.calibration_charge else battery.charging_limit_kwh
+        )
         add_constraint(
-            variables["energy"][interval_index]
-            >= battery.charging_limit_kwh * variables["full"][interval_index]
+            variables["energy"][interval_index] >= maximum_kwh * variables["full"][interval_index]
         )
         add_constraint(
             variables["charge"][interval_index]

@@ -53,8 +53,7 @@ def test_installed_battery_maximum_soc_defaults_roundtrips_and_validates_bounds(
             replace(battery, maximum_soc=invalid)
     with pytest.raises(ValueError, match="Maximum state of charge must not be below minimum"):
         replace(battery, minimum_soc=60, maximum_soc=50)
-    with pytest.raises(ValueError, match="Calibration requires a maximum state of charge of 100%"):
-        replace(battery, maximum_soc=99, calibration_enabled=True)
+    assert replace(battery, maximum_soc=99, calibration_enabled=True).maximum_soc == 99
 
 
 def test_battery_domain_ceiling_is_optional_bounded_and_derived_from_capacity():
@@ -120,6 +119,21 @@ def test_independent_validator_rejects_charging_above_the_maximum_soc():
     )
     with pytest.raises(ValueError, match="Battery maximum state of charge"):
         validate(limited, plan)
+
+
+def test_active_calibration_may_charge_to_full_capacity_above_the_maximum_soc():
+    """Calibration can reach 100% even when normal planning is limited to 80%."""
+    base = installation_problem(
+        (Interval(START, 1, -1, 0, 0, 0),),
+        Battery(1, 0.7, charge_limit_w=1000, maximum_kwh=0.8),
+    )
+    inputs = replace(base, batteries=(replace(base.batteries[0], calibration_charge=True),))
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL
+    validate(inputs, result.plan)
+    flow = result.plan.flows[0].batteries[0]
+    assert flow.charge_kwh == pytest.approx(0.3)
+    assert flow.end_kwh == pytest.approx(1)
 
 
 def test_self_consumption_reference_respects_the_maximum_soc():

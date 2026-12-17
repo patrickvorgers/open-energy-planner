@@ -236,6 +236,11 @@ The battery may discharge 0.2 kWh to 0.7 in the first quarter, charge only
 cash cost is `0.1*0.10 = 0.01 EUR`, with commands +800, -400 and +3200 W.
 Starting above the ceiling never permits charging above it. The independent
 validator rejects a submitted flow that charges above the ceiling.
+
+During active periodic calibration the 80% ceiling yields to the full-charge
+requirement. Starting at 0.7 kWh, calibration charges 0.3 kWh to reach 1 kWh
+and validate the negative-price cash cost `-0.3*1 = -0.30 EUR`. After calibration
+releases, normal charging returns to the configured ceiling.
 [Charge ceiling tests](../tests/app/solver_regression/test_planner_scenarios.py)
 
 ### Repeat the coverage review

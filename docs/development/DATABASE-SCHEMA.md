@@ -1152,10 +1152,10 @@ The `installation` JSON additionally retains Energy-owned battery
 (discharging), `soc_entity`, normalized `power_entity` and usable `capacity_kwh`.
 The optional `maximum_soc` percentage sets the highest charge level that planning
 may use. It defaults to 100 and is omitted from records at that default so older
-immutable hashes remain unchanged. It must be between `minimum_soc` and 100, and
-periodic calibration requires 100. If measured stored energy is above the
-resulting ceiling, planning may discharge but does not charge until it is at or
-below the ceiling.
+immutable hashes remain unchanged. It must be between `minimum_soc` and 100. During periodic calibration,
+planning may charge above the configured ceiling to reach 100%. Otherwise, if
+measured stored energy is above the resulting ceiling, planning may discharge
+but does not charge until it is at or below the ceiling.
 Each installed battery's `wear_cost_per_kwh` is a finite nonnegative rate in
 contract currency per internal kWh discharged, defaulting to zero. It is copied
 into the solver battery and immutable plan input snapshot. Wear is internal

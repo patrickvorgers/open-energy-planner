@@ -708,7 +708,9 @@ def _project_battery_energy(energy, batteries, changes):
             <= battery.capacity_kwh + DEFAULT_VALIDATION_TOLERANCE
         ):
             return False
-        maximum_kwh = battery.charging_limit_kwh
+        maximum_kwh = (
+            battery.capacity_kwh if unit.calibration_charge else battery.charging_limit_kwh
+        )
         if before > maximum_kwh + DEFAULT_VALIDATION_TOLERANCE:
             if energy[key] > before + DEFAULT_VALIDATION_TOLERANCE:
                 return False

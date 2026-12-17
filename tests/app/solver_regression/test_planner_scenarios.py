@@ -332,3 +332,24 @@ def test_measured_stock_above_maximum_soc_discharges_then_recharges_to_the_ceili
         (flow.batteries[0].discharge_kwh - flow.batteries[0].charge_kwh) * 1000 / step.duration_h
         for step, flow in zip(problem.intervals, flows, strict=True)
     ] == pytest.approx([800, -400, 3200], abs=1e-6)
+
+
+@pytest.mark.planner_scenario
+def test_calibration_may_charge_above_the_maximum_soc(solver):
+    """Periodic calibration can fill a 1 kWh battery even with an 80% normal ceiling.
+
+    Starting at 0.7 kWh, calibration buys 0.3 kWh at EUR -1/kWh, giving an
+    independent cash cost of -0.30 EUR and ending at 100% capacity.
+    """
+    problem = installation(
+        intervals((-1, -1), (0, 0)),
+        battery=Battery(1, 0.7, charge_limit_w=1000, maximum_kwh=0.8),
+    )
+    problem = replace(problem, batteries=(replace(problem.batteries[0], calibration_charge=True),))
+    result = solver.solve(problem)
+    assert result.status == Status.OPTIMAL
+    costs = validate(problem, result.plan)
+    assert costs.cash_cost == pytest.approx(-0.3, abs=1e-6)
+    cells = [flow.batteries[0] for flow in result.plan.flows]
+    assert [cell.charge_kwh for cell in cells] == pytest.approx([0.25, 0.05], abs=1e-6)
+    assert [cell.end_kwh for cell in cells] == pytest.approx([0.95, 1], abs=1e-6)
