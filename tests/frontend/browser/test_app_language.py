@@ -238,6 +238,16 @@ def test_auto_clears_an_override_after_a_transient_storage_read_failure(app_page
     page.evaluate("localStorage.setItem('oep.app-language.standalone', 'nl')")
     page.reload()
     expect(page.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+    _fail_preference_reads(page)
+    dialog = _open_language(page, "Taal: Nederlands")
+    dialog.get_by_role("radio", name="Home Assistant volgen (Engels)").check()
+    dialog.get_by_role("button", name="Toepassen", exact=True).click()
+    expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    assert page.evaluate("localStorage.getItem('oep.app-language.standalone')") is None
+
+
+def _fail_preference_reads(page):
+    """Make only the language preference unreadable until the current page reloads."""
     page.evaluate("""() => {
         const read = Storage.prototype.getItem;
         Storage.prototype.getItem = function(key) {
@@ -245,8 +255,22 @@ def test_auto_clears_an_override_after_a_transient_storage_read_failure(app_page
             return read.call(this, key);
         };
     }""")
-    dialog = _open_language(page, "Taal: Nederlands")
-    dialog.get_by_role("radio", name="Home Assistant volgen (Engels)").check()
-    dialog.get_by_role("button", name="Toepassen", exact=True).click()
-    expect(page.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
-    assert page.evaluate("localStorage.getItem('oep.app-language.standalone')") is None
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_applying_current_language_after_read_failure_keeps_workspace_draft(app_page):
+    """An unchanged selection needs no navigation consent, even when storage cannot be read."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/workspace?page=%2Fappliance-settings%2Fev")
+    content = page.frame_locator("#workspace-content")
+    expect(content.locator("#settings")).to_be_visible()
+    capacity = add_vehicle_draft(content)
+    _fail_preference_reads(page)
+
+    dialog = _open_language(page, "Language: English")
+    expect(dialog.get_by_role("radio", name="Follow Home Assistant (English)")).to_be_checked()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(dialog).to_be_hidden()
+    expect(content.get_by_role("alertdialog", name="Leave without saving?")).to_have_count(0)
+    expect(capacity).to_have_value("74")

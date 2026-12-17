@@ -89,6 +89,19 @@ function storeLanguage(requested) {
     else localStorage.setItem(preferenceKey, requested);
 }
 
+function saveLanguageSelection(requested, dialog, error) {
+    const expectedStorage = requested === "auto" ? null : requested;
+    try {
+        if (storedLanguage() !== expectedStorage) storeLanguage(requested);
+        return true;
+    } catch {
+        error.textContent = message("The language preference could not be saved in this browser.");
+        error.hidden = false;
+        dialog.showModal();
+        return false;
+    }
+}
+
 /** Show one app-level language control and consult the active document before reloading. */
 export function bindLanguageControl(guardNavigation, closeMenu) {
     const versionRow = document.querySelector(".sidebar-version");
@@ -111,17 +124,12 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
         const requested = form.elements.language.value;
         dialog.close();
         if (!choices.has(requested)) return;
-        const expectedStorage = requested === "auto" ? null : requested;
-        if (requested === preference && storedLanguage() === expectedStorage) return;
+        if (requested === preference) {
+            saveLanguageSelection(requested, dialog, error);
+            return;
+        }
         const apply = () => {
-            try {
-                if (storedLanguage() !== expectedStorage) storeLanguage(requested);
-            } catch {
-                error.textContent = message("The language preference could not be saved in this browser.");
-                error.hidden = false;
-                dialog.showModal();
-                return false;
-            }
+            if (!saveLanguageSelection(requested, dialog, error)) return false;
             location.reload();
             return true;
         };
