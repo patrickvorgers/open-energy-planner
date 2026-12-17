@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.contracts.bonus import BonusRule, CounterBook, CounterSeed
 from open_energy_planner.contracts.bonus_history import BonusHistory
 from open_energy_planner.contracts.bonus_statistics import (
@@ -32,7 +33,7 @@ from open_energy_planner.home_assistant.observations import InputsUnavailable, S
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
-from open_energy_planner.optimization.domain import Battery, Interval
+from open_energy_planner.optimization.domain import Battery, Interval, Status
 from open_energy_planner.planning import CommandMapper
 from open_energy_planner.prices.model import PriceKind, PricePoint
 from open_energy_planner.storage.counters import CounterStore
@@ -526,6 +527,61 @@ def test_contract_year_boundary_and_future_reset_keep_measured_initial_volume(tm
     assert prepared.periods[48] == datetime(2026, 10, 21, tzinfo=UTC).isoformat()
 
 
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(("used", "before_reset_credit"), [(99.6, 0.4), (100, 0)])
+def test_48_hour_local_year_rollover_reprices_both_runs_without_spending_measured_quota(
+    tmp_path, used, before_reset_credit
+):
+    """Credit only the remaining old quota, then credit one full kWh in the new contract year.
+
+    Use the measured-counter arithmetic in design/PLANNER-SCENARIOS.md X03.
+    """
+    reset = datetime(2026, 10, 20, 22, tzinfo=UTC)
+    prior_period = datetime(2025, 10, 20, 22, tzinfo=UTC)
+    current = rule(reset_month=10, reset_day=21, timezone="Europe/Amsterdam")
+    current = replace(current, effective_from=prior_period)
+    config, report, book = measured_inputs(used=used)
+    book = replace(book, seeds=(replace(book.seeds[0], period_start=prior_period),))
+    counter_store = make_store(tmp_path, CounterStore)
+    counter_store.save(book)
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index),
+            0.25,
+            999,
+            999,
+            pv_kwh=1 if index in (39, 40) else 0,
+        )
+        for index in range(192)
+    )
+    source = input_source(
+        tmp_path,
+        rules=replace(contract(sell="0.10"), bonuses=(current,)),
+        series=price_series((0,) * 192),
+        future=Future(steps),
+    )
+    source.counters = lambda: counter_store.current
+
+    for _ in range(2):
+        basis = source.current(config, NOW, report=report)
+        snapshot = SnapshotAssembler().build(config, report, basis, NOW)
+        prepared = snapshot.problem.export_bonuses[0]
+        assert prepared.initial_kwh == pytest.approx(used)
+        assert prepared.periods[39:41] == (prior_period.isoformat(), reset.isoformat())
+        result = HighsSolver().solve(snapshot.problem)
+        assert result.status == Status.OPTIMAL, result.stop_reason
+        costs = validate(snapshot.problem, result.plan)
+        [credit] = result.plan.export_bonus_results
+        assert credit.quota_kwh[39:41] == pytest.approx((before_reset_credit, 1), abs=1e-6)
+        assert sum(credit.quota_kwh) == pytest.approx(before_reset_credit + 1, abs=1e-6)
+        assert costs.export_income == pytest.approx(0.20, abs=1e-6)
+        assert costs.bonus_income == pytest.approx((before_reset_credit + 1) * 0.04, abs=1e-6)
+        assert len(CommandMapper().build(snapshot, result, costs, NOW)["steps"]) == 192
+        assert counter_store.current == book
+        counter_store = make_store(tmp_path, CounterStore)
+        assert counter_store.current == book
+
+
 def test_failed_counter_pointer_write_preserves_active_revision(tmp_path, monkeypatch):
     """An interrupted pointer update cannot activate an uncommitted counter. The previous archive remains current."""
 
@@ -902,3 +958,60 @@ def test_daylight_bonus_uses_only_complete_minutes(
         assert start >= sunrise and end <= sunset
     finally:
         bonus_module.solar_window.cache_clear()
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("rate", "enabled", "cash"), [("0.20", True, -1 / 150), ("0.16", False, 0)]
+)
+def test_second_day_bonus_boundary_prices_one_indivisible_pv_command(tmp_path, rate, enabled, cash):
+    """Bill seven unpaid and eight paid minutes without adding a quarter-internal PV switch.
+
+    The bill and break-even rates follow design/PLANNER-SCENARIOS.md X11.
+    """
+    slot_start = NOW + timedelta(hours=18)
+    edge = slot_start + timedelta(minutes=7)
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index), 0.25, 999, 999, pv_kwh=1 if index == 72 else 0
+        )
+        for index in range(192)
+    )
+    future = Future(steps)
+    [array] = future.problem.pv_sources
+    future.problem = replace(future.problem, pv_sources=(replace(array, can_curtail=True),))
+    current = rule(window="clock", start_time="06:07", end_time="22:00", timezone="UTC")
+    current = replace(current, rate_formula=Formula(rate))
+    config, report, book = measured_inputs(used=0)
+    source = input_source(
+        tmp_path,
+        rules=replace(contract(sell="-0.10"), bonuses=(current,)),
+        series=price_series((0,) * 192),
+        future=future,
+    )
+    source.counters = lambda: book
+    basis = source.current(config, NOW, report=report)
+    snapshot = SnapshotAssembler().build(config, report, basis, NOW)
+    result = HighsSolver().solve(snapshot.problem)
+
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    plan = result.plan
+    costs = validate(snapshot.problem, plan)
+    assert costs.cash_cost == pytest.approx(cash, abs=1e-6)
+    billed = [
+        (step.start, flow.solar[0].enabled)
+        for step, flow in zip(snapshot.problem.intervals, plan.flows, strict=True)
+        if slot_start <= step.start < slot_start + timedelta(minutes=15)
+    ]
+    assert billed == [(slot_start, enabled), (edge, enabled)]
+    document = CommandMapper().build(snapshot, result, costs, NOW)
+    parsed = Plan.parse(document, config.revision)
+    assert len(parsed.steps) == 192
+    slot_end = slot_start + timedelta(minutes=15)
+    [physical_step] = [
+        step for step in parsed.steps if step.start < slot_end and step.end > slot_start
+    ]
+    assert (physical_step.start, physical_step.end) == (slot_start, slot_end)
+    [solar] = [device for device in physical_step.command.devices if device.device_id == "pv"]
+    assert solar.kind == "solar"
+    assert solar.enabled is enabled

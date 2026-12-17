@@ -20,7 +20,7 @@ repository on AMD64 Home Assistant OS. Both channels require a published tested
 release. Follow [Install OEP](install.md), including its availability check, before
 configuring a new installation. Do not combine independently chosen builds.
 
-Linux AMD64 is the maintained full acceptance platform. Other Python installations depend on compatible native dependency wheels. An experimental install workaround is not platform acceptance. The [release scope](../../design/FIRST-RELEASE-SCOPE.md) records the remaining product gates.
+Linux AMD64 is the maintained full acceptance platform. Other Python installations depend on compatible native dependency wheels. An experimental install workaround is not platform acceptance. See the [installation requirements](install.md#requirements-and-availability) for the supported Home Assistant route.
 
 ## Prepare Home Assistant Energy
 

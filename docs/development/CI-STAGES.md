@@ -200,15 +200,18 @@ matching disposition.
 
 The formal review-state and candidate admission checks require one authentic
 successful RepoWise report and a matching human disposition. A terminal neutral
-RepoWise result can supply scope evidence for a single content edit to the
-existing root `README.md` or to an existing Markdown guide directly under
-`docs/users/` or `docs/development/`. Guide filenames must start with an
-ASCII letter or digit and can include hyphens and underscores before `.md`.
+RepoWise result can supply scope evidence for up to 20 changes to existing
+Markdown documentation. The allowlist covers the root README and contribution
+guide, the documentation index, and guides directly under `docs/users/`,
+`docs/development/` or `design/`. Guide filenames must start with an ASCII
+letter or digit and can include hyphens and underscores before `.md`. Agent
+instructions are excluded. Deletions are eligible only under `design/`.
 Both gates require the latest authentic RepoWise App report for the exact head,
 base and run, with the no-files-in-scope result, no open findings and the same
-human disposition. GitHub's exact comparison must report a single modification.
-Both immutable commit trees must prove a regular non-executable file with
-different content at the same path.
+human disposition. GitHub's exact comparison must list every changed path once.
+Both immutable commit trees must prove a regular non-executable Markdown file
+with different content at the same path for each edit. A deletion requires that
+file in the base and an absent leaf in the head under the same directory.
 This result means RepoWise skipped its scan. Document the scope evidence in the
 disposition. Both gates reject a replacement result or a change to the reviewed
 report content while other checks run.

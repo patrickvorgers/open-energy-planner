@@ -1,10 +1,239 @@
 # Planner scenarios: Open Energy Planner
 
-Platform evidence: [container validation](https://github.com/patrickvorgers/open-energy-planner/blob/3a564d4c9679b917f81ebb5ac269c9838ae56fe5/solver-experiment/CONTAINER-VALIDATION.md). Historical selected suite: 165 checks on Windows AMD64, Linux AMD64 and emulated ARM64. Native ARM and HA app release gates remain open.
+Platform evidence: [container validation](https://github.com/patrickvorgers/open-energy-planner/blob/3a564d4c9679b917f81ebb5ac269c9838ae56fe5/solver-experiment/CONTAINER-VALIDATION.md). Historical selected suite: 165 checks on Windows AMD64, Linux AMD64 and emulated ARM64. That experiment did not establish native ARM or Home Assistant app release evidence.
 
 These scenarios elaborate the [requirements](REQUIREMENTS.md) and [technical design](TECHNICAL-DESIGN.md). They are written independently for this project. External projects inform coverage categories only. Their fixtures, test code, numerical inputs and expected results are not reproduced. See [research and coverage](TEST-COVERAGE.md).
 
-The four core cases below have complete numerical inputs, candidate schedules, independently derived optimal values and acceptance checks. Companion cases extend their boundaries. The wider coverage catalogue is planned work, not a claim that executable tests already exist.
+The four original economic cases have complete inputs and independent proofs.
+The implemented suites now cover a wider range of solver and planner behavior.
+The matrix below links the executable evidence and identifies which layer each
+test exercises. See the [coverage catalogue](TEST-COVERAGE.md) for additional
+scenarios that still need an executable fixture or an independent oracle.
+
+## Executable coverage
+
+| Behavior | Checks through the solver or planning service | Evidence |
+| --- | --- | --- |
+| Battery economics and physical topology | Exact arbitrage, negative prices, losses, wear and terminal value. Multiple batteries, shared import/export limits, independent states, AC/DC routes and invalid flows. | [Economic cases](../tests/app/solver_regression/test_planner_scenarios.py), [shared AC bus](../tests/app/solver_regression/test_shared_ac_bus.py), [mixed hybrid](../tests/app/solver_regression/test_mixed_hybrid.py) |
+| PV, contracts and export compensation | Curtailment requires control permission and forecast production. Effective prices change dispatch. Bonus quota is chronological and stored energy cannot masquerade as direct PV. | [Economic cases](../tests/app/solver_regression/test_planner_scenarios.py), [contract tariffs](../tests/app/contract/test_contract_prices.py), [export bonus](../tests/app/contract/test_export_bonuses.py) |
+| Horizon, timing and strategy | Mixed-resolution horizons, 192 control quarters, both Amsterdam clock changes, independent cash and minimum imported energy. The clock-change tests use the real worker and parse the resulting HA command document. | [Horizon cases](../tests/app/solver_regression/test_horizon_scenarios.py), [time grid](../tests/app/planning/test_planning_policy.py), [worker publication](../tests/app/planning/test_planning_pipeline.py), [consumption strategy](../tests/app/planning/test_consumption_strategy.py) |
+| Reserve, EV and calibration | Resource-constrained reserve recovery, competing EVs, hard EV targets, early departure, calibration hold, and a real-worker calibration witness. | [Reserve](../tests/app/installation/test_reserve_recovery.py), [EV](../tests/app/ev/test_ev_solver.py), [calibration](../tests/app/installation/test_battery_calibration.py), [worker witness](../tests/app/planning/test_calibration_ev_witness.py) |
+| Appliance, heat, EV and battery on one connection | Joint thermal/EV/appliance/PV/battery grid limit. Live preparation preserves load ownership. The competing-load tests prove reserve, EV service and a fixed-duration appliance on the same limited connection. | [Thermal solver](../tests/app/thermal/test_thermal_solver.py), [live load preparation](../tests/app/appliance/test_planning_phase_budget.py), [competing loads](../tests/app/solver_regression/test_competing_loads.py) |
+| Replanning, failure and HA handoff | No stale or unvalidated plan is published. Timeout fallback is independently checked and cannot issue EV commands. Previous plans provide optional hints. HA tests check command suitability and receipt. | [Planning service](../tests/app/planning/test_planning_pipeline.py), [live lifecycle](../tests/app/planning/test_live_app.py), [EV fallback](../tests/app/planning/test_ev_fallback.py), [warm start](../tests/app/planning/test_live_warm_start.py), [HA controls](../tests/custom_component/integration/controls/test_controls.py) |
+
+The `planner_scenario` marker identifies independently specified outcomes in several
+app suites. Other tests cover input admission, integration and failure behavior
+without that marker. The CI selector chooses app suites from the diff. A full
+candidate runs the native and HA integration suites in
+[Checks](../.github/workflows/checks.yaml). See the
+[CI scope rules](../docs/development/CI-STAGES.md) for focused candidates.
+
+## Combined regression scenarios
+
+### X01: Price arbitrage across a clock change
+
+Use the real process worker with a frozen 48-hour input, a lossless 1 kWh
+battery initially empty, a 4 kW grid and battery limit, and zero household load,
+PV, wear and terminal value. One quarter offers import at EUR 0.12/kWh. A later
+quarter offers export at EUR 0.40/kWh. Other quarters import at EUR 1.00/kWh and
+export at zero.
+
+| Clock change | Charge instant UTC | Export instant UTC | Amsterdam command labels |
+| --- | --- | --- | --- |
+| Spring | 2026-03-29 00:45 | 2026-03-29 01:00 | 01:45 and 03:00 |
+| Autumn | 2026-10-25 00:00 | 2026-10-25 01:00 | Both 02:00, with different offsets |
+
+Cost optimization buys and sells exactly 1 kWh, earning EUR 0.28. No alternative
+quarter adds positive margin, and the battery and connection bound the shift
+to 1 kWh. Consumption optimization keeps initial and final stock at zero with
+no import or export. Check the independent costs, the command powers and all
+192 contiguous quarters through the HA plan parser for both strategies.
+
+### X02: Reserve, EV and a dishwasher share limited grid capacity
+
+Four quarters at EUR 0.05, 0.60, 0.20 and 0.01/kWh share a 2 kW grid cap. The
+battery starts empty with a 0.50 kWh reserve. The EV asks for 0.50 kWh at unit
+efficiency. The dishwasher consumes 0.50 kWh in one quarter and must finish
+within 45 minutes once the five-minute execution allowance is reserved. The
+fourth quarter is outside the dishwasher window.
+
+| Variant | Battery energy restored | EV energy served | Dishwasher start | Cash cost |
+| --- | ---: | ---: | --- | ---: |
+| Mandatory reserve, EV leaves after quarter 2 | 0.50 kWh in quarter 1 | 0.50 kWh in quarter 2 | Quarter 3 | EUR 0.425 |
+| Optional reserve, EV leaves after quarter 2 | 0 kWh | 0.50 kWh in quarter 1 | Quarter 3 | EUR 0.125 |
+| Mandatory reserve, EV leaves after quarter 1 | 0.50 kWh in quarter 1 | 0 kWh | Quarter 3 | EUR 0.125 |
+
+Each served task fills a full grid quarter. In the first variant all first
+three quarters are needed. In the second the two cheapest eligible quarters
+cost EUR 0.025 and EUR 0.100. In the third the hard reserve consumes all
+capacity before the EV deadline. Both strategies must satisfy the same
+service priorities and connection limit. The tests check grid imports, each
+battery state, EV delivery, appliance start and independent cost.
+
+### X03: Local contract-year reset during a 48-hour plan
+
+A capped export payment resets at Amsterdam midnight on October 21. The reset
+is October 20 at 22:00 UTC. Fixed PV exports 1 kWh in the quarter immediately
+before the reset and 1 kWh immediately after it. The base export rate is
+EUR 0.10/kWh and the extra payment is EUR 0.04/kWh for the first 100 kWh in
+each contract year.
+
+| Measured old counter | Old period credit | New period credit | Total bonus |
+| --- | ---: | ---: | ---: |
+| 99.60 kWh | 0.40 kWh | 1.00 kWh | EUR 0.056 |
+| 100.00 kWh | 0 kWh | 1.00 kWh | EUR 0.040 |
+
+The real contract compiler, solver and command mapper must produce these
+amounts, EUR 0.20 of base export income and 192 command quarters. Replan twice
+from the same measured inputs and verify both calculations use the same stored
+counter. See the [contract regressions](../tests/app/contract/test_contract_bonuses.py).
+
+### X04: Two batteries, two EVs and hot water on a 2 kW connection
+
+Use 192 quarters, two separately measured stationary batteries at 0.10 and
+0.25 kWh, and mandatory reserves at 0.60 and 0.75 kWh respectively.
+The first two quarters together import at most 1 kWh and must restore both
+reserves. The two EVs each need 0.50 kWh at unit efficiency. The first leaves
+after quarter 3 and the second after quarter 4. Each therefore needs its own
+full 2 kW quarter. A lossless tank starts at 35 °C, must finish at 40 °C and
+stores 0.10 kWh per degree, requiring one more 0.50 kWh heating quarter. The
+only cheap heating quarter is index 100 on day two.
+
+The five imports cost `0.50 * (0.50 + 0.60 + 0.70 + 0.80 + 0.02) = 1.31 EUR`.
+Under either strategy, verify the two independent battery end states, the EV
+delivery in the assigned quarters and the final tank temperature. Do not select
+an arbitrary battery split within reserve recovery where more than one split
+is optimal. [Combined solver tests](../tests/app/solver_regression/test_competing_loads.py)
+
+### X05: A warm EV calculation times out after the EV session changes
+
+First produce a validated plan containing a real discharge hint. Hold the next
+warm solver call open, queue a replacement EV session and then inject an EV
+time-out at the worker boundary. The primary attempt has 120 seconds. The
+independently verified base attempt uses 30 seconds and has no battery hints or
+EV controls. It originated from the superseded input, so it cannot replace the
+published plan. The coordinator must replan on the updated session, omit
+incompatible hints, and produce exactly one new plan carrying only the
+replacement session at the HA receiver. The time-out is injected. Real HiGHS
+runs the other lanes. [EV fallback tests](../tests/app/planning/test_ev_fallback.py)
+
+### X06: Corrected PV forecast changes curtailment and grid following
+
+A battery starts empty and needs 0.50 kWh of reserve. In the first quarter,
+0.75 kWh of PV charges the battery at 2 kW and exports the remaining 0.25 kWh
+at an export cost of EUR 0.20/kWh. That costs EUR 0.05, less than switching off
+PV and buying 0.50 kWh for EUR 0.15. The first command must stay at -2000 W even
+though the battery can follow the grid later.
+
+The original second quarter has 1 kWh PV and no demand. Permitted curtailment
+avoids a EUR 0.20 export charge and allows zero-grid following. Without
+permission the PV stays uncontrolled and grid following is inactive.
+A corrected forecast replaces that PV with a 0.25 kWh load. The plan costs
+EUR 0.125 overall, leaves PV enabled where controllable and suspends zero-grid
+following during import. It resumes following in the idle third quarter.
+Both command documents must parse at the HA boundary.
+[PV correction tests](../tests/app/solver_regression/test_planner_scenarios.py)
+
+### X07: Replay a portable solver export with no installation files
+
+Compile effective purchase and sale rates of EUR 0.31 and EUR 0.10/kWh.
+Freeze a measured export counter of 99.60 kWh against a 100 kWh bonus cap.
+Capture a round that timed out and move the JSON into an empty working
+directory. The replay uses the compiled inputs from the file and must not
+require installation records. The same 1 kWh fixed export earns EUR 0.10 base
+income and `0.40 * 0.04 = 0.016 EUR` bonus. Independently validate the
+EUR -0.116 cash cost. This proves that the file supplies the numerical solver
+inputs in this case. It does not test a different solver build or guarantee
+that the same time-out would recur.
+[Portable replay test](../tests/app/runtime/test_solver_replay.py)
+
+### X08: Generated whole-watt dispatch against an independent oracle
+
+Use a fixed seed to generate 24 two-quarter installations. Sweep a limiting
+capacity, import limit and export limit with profitable and unprofitable sales,
+while varying efficiencies, wear and the purchase price. Enumerate every feasible
+export watt and calculate the minimum whole-watt purchase needed to support it.
+Exact fractions determine the best executable cash cost. The continuous
+relaxation is a separate bound. In cases where the optimum lands between whole
+watts, verify the executable schedule against the discrete oracle and the
+native bound against the continuous and discrete limits.
+[Generated dispatch tests](../tests/app/solver_regression/test_generated_dispatch.py)
+
+### X09: Portable incident replay corpus
+
+Replay three independently reconstructed failures from local capture files.
+An unreachable 2 kWh household load behind a 1 kWh grid quarter remains
+infeasible. A dark quarter stays enabled despite a negative export price
+while the subsequent producing quarter curtails. An EV limited to a
+0.50 kWh target imports exactly that amount at EUR -0.30/kWh even when a
+second negative-price quarter is available. The file remains unchanged.
+These are synthetic reconstructions, so the results check the underlying
+failure modes rather than claim timing reproduction for a specific home.
+[Incident replay tests](../tests/app/runtime/test_solver_replay.py)
+
+### X10: Repeated live planning across an outage and restart
+
+Advance a composed app across a simulated day boundary with real HTTP captures,
+a controlled clock, SQLite persistence and the process solver. The provider
+becomes unavailable after the first plan expires. Recovered forecasts and a
+new measurement must publish a new plan at the next boundary. Restart while
+that plan is still valid. The app snapshot and HA command-status endpoint
+must remain inactive until a fresh report enables a new plan. Verify all
+three plans use the measured SoC of their own round and the historical plans
+reopen with unchanged contents. X03 separately reopens the
+durable export counter between replans and verifies that the forecast does
+not spend measured quota.
+[Multi-day live test](../tests/app/planning/test_live_app.py)
+
+### X11: A second-day bonus boundary inside one PV control quarter
+
+PV can export 1 kWh in the quarter starting at 06:00 UTC on the second day.
+The base export costs EUR 0.10/kWh and bonus eligibility starts at 06:07.
+A EUR 0.20/kWh bonus makes keeping the whole quarter on profitable by
+`8/15 * 0.20 - 0.10 = 1/150 EUR` with uniform power. A EUR 0.16/kWh bonus
+makes the whole quarter cost money, so it switches off. Assert the same state
+on both billing segments and exactly one physical command at that quarter
+in the 192-quarter document accepted by the HA parser.
+[Second-day contract test](../tests/app/contract/test_contract_bonuses.py)
+
+### X12: Combined PV and battery export earns bonus after converter losses
+
+Fixed 0.75 kWh DC solar contributes 0.60 kWh at the AC meter. At 4 kW
+connection capacity only another 0.40 kWh can reach the meter, requiring
+0.50 kWh at the battery terminal. At 8 kW connection capacity the battery
+can use all 0.80 kWh of initial stock, delivering 0.576 kWh after cell and
+converter losses. Check gross metered export of 1.00 and 1.176 kWh
+respectively. Both plans can collect only 0.75 kWh of bonus for EUR 0.03.
+[Export topology tests](../tests/app/solver_regression/test_planner_scenarios.py)
+
+### X13: Incomplete tariffs shorten a live worker plan
+
+Start at 12:07:30 UTC with a 48-hour demand forecast and only one or two
+priced quarters. Each complete quarter has 0.40 kWh of fixed demand.
+The first priced quarter has only 7.5 minutes left, so its import is
+0.20 kWh at EUR 0.30/kWh. A second priced quarter adds 0.40 kWh at
+EUR 0.50/kWh. Expected cost is EUR 0.06 or EUR 0.26. The real worker and
+HA parser must retain only these priced intervals and limit execution to
+the provider expiry at 12:12 UTC even if the command document includes a
+later priced quarter.
+[Short-horizon worker tests](../tests/app/contract/test_contract_prices.py)
+
+### Repeat the coverage review
+
+Start with the [requirements catalogue](TEST-COVERAGE.md) and verify which
+behaviors already have independent assertions. Then check interactions
+between timing, inputs, dispatch, settlement and the HA command. Add a
+combined regression when the component checks would all pass if that
+interaction broke. Prefer stable incident reproductions and bounded variants
+that strengthen a numerical or physical claim. X11 through X13 cover the
+second-day tariff and command, post-conversion bonus and truncated-horizon
+publication cases found by this pass. Repeat the check when requirements,
+physical topologies, provider contracts or publication rules change.
+
+The combined scenarios exercise specific mixed installations and failure
+sequences. Keep adding independently checkable cases when requirements,
+physical topologies, provider contracts or publication rules change. Native
+hardware behavior still needs platform evidence.
 
 ## 1. Common contract
 

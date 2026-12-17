@@ -43,17 +43,6 @@ async def async_setup_entry(hass, entry):
     from .ev_services import register_services as register_ev_services
 
     register_ev_services(hass)
-    import shutil
-    from pathlib import Path
-
-    def install_blueprint():
-        """Install only the release-owned blueprint, without creating an automation or selecting hardware."""
-        destination = Path(hass.config.path("blueprints", "automation", "open_energy_planner"))
-        destination.mkdir(parents=True, exist_ok=True)
-        for filename in ("appliance.yaml", "ev.yaml", "thermal.yaml"):
-            shutil.copy2(Path(__file__).with_name("blueprints") / filename, destination / filename)
-
-    await hass.async_add_executor_job(install_blueprint)
     await coordinator.load()
     await coordinator.sync()
     from homeassistant.helpers import entity_registry as er

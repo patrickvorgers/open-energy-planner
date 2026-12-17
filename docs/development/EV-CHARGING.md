@@ -4,9 +4,9 @@
 
 The app owns settings, charging-loss assumptions, departure calculation, durable
 intent and joint optimization. The integration reads HA state and exposes virtual
-controls. Physical actions belong to user-owned HA automations. The supplied
-**Open Energy Planner EV charging** blueprint wires permission, power and stop
-actions without helpers. Neither app nor integration calls a vehicle vendor.
+controls. Physical actions belong to user-owned HA automations. Configure an
+automation that reads charging permission and requested power and calls immediate
+charge and stop actions. Neither app nor integration calls a vehicle vendor.
 
 The existing pinned-TLS HA connection carries EV observations, explicit vehicle
 assignments and charging/departure intent. Its peer credential cannot read admin
@@ -339,14 +339,30 @@ validation still rejects inconsistent candidates before publication.
 **Charging requested** and **Requested charging power** are virtual permissions.
 Local unknown identity, unplugging, reached measured target, pause or expiry
 withdraw them even during an app outage. Unplugging alone does not bypass
-the normal replanning cadence for redistributing the freed capacity. The
-blueprint uses the stop action for
-unavailable permission/power. Choose immediate idempotent actions, never queued
-delayed starts. Relevant capacities and limits have separate native sensors.
-The blueprint also rejects permission and power entities from different virtual
-points. A five-percentage-point vehicle SoC deviation from the published trajectory
-requests a round at the next five-minute clock boundary. Newly usable charging
-work for a physical connection follows the same cadence.
+the normal replanning cadence for redistributing the freed capacity. Configure the
+automation to run when either virtual entity changes, when Home Assistant
+starts, and periodically. Set `mode: restart` so a withdrawal can supersede an
+in-progress automation run. Re-read both live entities on every run and put
+the charge-or-stop decision inside the action sequence so a withdrawal always
+has a stop path. Use the integration's current guarded permission and power
+from the same virtual charging point. Charge only when both values are available and current,
+permission is `on`, and the requested watts are finite and positive. Run the
+stop action for all other cases, including `off`, unknown, unavailable, stale
+or unverifiable inputs, and zero power. The integration checks the accepted
+plan and vehicle observations on the Home Assistant side and withdraws the
+request at expiry or loss of local evidence. Avoid cached or restored values
+while the integration initializes. Use immediate, idempotent actions without
+queued starts. Restarting a Home Assistant run does not cancel commands already
+sent to the wallbox. Use a control path that cancels, supersedes, or waits for
+opposing commands to settle before applying the latest request. This applies to
+pending starts on withdrawal and pending stop retries when permission returns.
+After they settle, re-read both live inputs before sending a new command. Use
+wallbox feedback to verify the result and reevaluate the request if the device
+has not reached the authorized state. Keep the wallbox's own safety limits active.
+Relevant capacities and limits have separate native sensors. A five-percentage-point
+vehicle SoC deviation from the published trajectory requests a round at the next
+five-minute clock boundary. Newly usable charging work for a physical connection
+follows the same cadence.
 
 The balance chart includes EV AC consumption and predicted vehicle SoC. Charging
 losses are already in AC intake, not added as stationary converter losses. For new versioned Planning

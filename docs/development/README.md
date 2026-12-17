@@ -80,4 +80,4 @@ Do not treat a green skipped review, an older candidate or another owner's local
 
 Local checks, hosted candidate CI, a Verified exact-tree merge, main checks and a loaded installation are separate evidence. A focused candidate proves its selected suites. It is not full-suite, physical-device or deployment evidence.
 
-GitHub Actions produces original test reports and matched app/integration bundles. It does not silently install OEP into a user's Home Assistant. Use [joint release identity](RELEASE-IDENTITY.md) and [the release scope](../../design/FIRST-RELEASE-SCOPE.md) before making a deployment or support claim.
+GitHub Actions produces original test reports and matched app/integration bundles. It does not silently install OEP into a user's Home Assistant. Use [joint release identity](RELEASE-IDENTITY.md) and [HAOS installation checks](HAOS-ACCEPTANCE.md) before making a deployment or support claim.
