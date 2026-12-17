@@ -909,6 +909,16 @@ def _discard_detail(error, reason):
     return None
 
 
+@dataclass(frozen=True)
+class _RoundActivityResult:
+    """Carry one finished attempt's outcome and changed-work explanation to activity reporting."""
+
+    outcome: PlanningOutcome
+    calculation_reason: str
+    superseded: bool
+    discard_detail: str | None = None
+
+
 def _publication_window_rejection(document, now, original, current):
     """Bind a candidate to its exact snapshot before testing unexpired dispatch."""
     if document["input_snapshot_id"] != original.snapshot_id:
@@ -1196,9 +1206,8 @@ class PlanningCoordinator:
         finally:
             self.first_round_finished = True
             self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
-            await self._finish_round_activity(
-                activity, outcome, calculation_reason, superseded, discard_detail
-            )
+            result = _RoundActivityResult(outcome, calculation_reason, superseded, discard_detail)
+            await self._finish_round_activity(activity, result)
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest
 
@@ -1280,28 +1289,27 @@ class PlanningCoordinator:
             outcome.document.get("valid_until"),
         )
 
-    async def _finish_round_activity(
-        self, activity, outcome, calculation_reason, superseded, discard_detail=None
-    ):
+    async def _finish_round_activity(self, activity, result):
         """Finish active progress reporting in publication, interruption and shutdown precedence."""
         if not activity:
             return
 
         from .activities.events import Outcome
 
-        published = calculation_reason == "published"
+        outcome = result.outcome
+        published = result.calculation_reason == "published"
         detail = "No plan was activated. Existing commands retain their original validity."
         if published:
             state = Outcome.COMPLETED
             detail = "A validated plan was published."
-        elif calculation_reason == "interrupted":
+        elif result.calculation_reason == "interrupted":
             state = Outcome.INTERRUPTED
         elif self.closed:
             state = Outcome.CANCELLED
-        elif superseded:
+        elif result.superseded:
             state = Outcome.SKIPPED
-            if discard_detail:
-                detail = f"{discard_detail} {detail}"
+            if result.discard_detail:
+                detail = f"{result.discard_detail} {detail}"
         else:
             state = Outcome.FAILED
         await self.events.finish(
