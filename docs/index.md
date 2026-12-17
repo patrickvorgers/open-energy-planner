@@ -40,4 +40,4 @@ Then use the [architecture overview](development/ARCHITECTURE-OVERVIEW.md) to fi
 
 A forecast is a prediction. A plan is checked advice. Home Assistant acceptance is receipt of that advice. Physical execution requires the user's own automation/controller and feedback. Savings uses retained evidence and a simulated reference, so it is not proof of a measured alternative household or a guaranteed investment return.
 
-Missing values stay unknown. Older plans remain historical records when a new calculation fails. See [release boundaries](../design/FIRST-RELEASE-SCOPE.md) for what is implemented, what is still proposed and what remains to be accepted for a product release.
+Missing values stay unknown. Older plans remain historical records when a new calculation fails. Check the [release notes](https://github.com/patrickvorgers/open-energy-planner/releases) for capabilities and limitations of each released version.

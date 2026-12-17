@@ -12,7 +12,7 @@ Use this index when changing a subsystem or investigating an implementation cont
 | [Contributing](../../CONTRIBUTING.md) | Signed commits, focused changes, documentation impact and PR expectations |
 | [Review and CI stages](CI-STAGES.md) | Suite selection, provider review, Ready admission and exact-tree merge evidence |
 | [Trusted signatures](VERIFIED-COMMITS.md) | Base-only GitHub signature gate and enforcement limits |
-| [Joint release identity](RELEASE-IDENTITY.md) | Matching app/integration artifacts and loaded identities |
+| [Joint release identity](RELEASE-IDENTITY.md) | Publication checks, matched app/integration artifacts and loaded identities |
 | [Source provenance](SOURCE-PROVENANCE.md) | Public snapshot boundary and retained provenance |
 
 ## Architecture and maintained specifications
@@ -22,7 +22,6 @@ Use this index when changing a subsystem or investigating an implementation cont
 | [Architecture overview](ARCHITECTURE-OVERVIEW.md) | A short map of the app, integration, data and physical-control boundaries |
 | [Technical design](../../design/TECHNICAL-DESIGN.md) | Detailed model, protocol, lifecycle and persistence decisions |
 | [Requirements](../../design/REQUIREMENTS.md) | Stable requirement identifiers and agreed behavior |
-| [First release scope](../../design/FIRST-RELEASE-SCOPE.md) | Product admission gates and explicit exclusions |
 | [Development foundation](../../design/DEVELOPMENT-FOUNDATION.md) | Repository responsibilities and initial development contract |
 | [Solver selection](../../design/SOLVER-SELECTION.md) | Why the native HiGHS adapter owns optimization |
 | [Planner scenarios](../../design/PLANNER-SCENARIOS.md) | Independent numerical inputs and expected results |
