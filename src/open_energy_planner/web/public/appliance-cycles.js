@@ -1,4 +1,5 @@
 import "./chart_theme.js";
+import {message} from "./app-language.js";
 import {money, percentage, when, optionLabel, useHomeAssistantTimezone} from "./display.js";
 import {profileMetrics} from "./appliance-profile.js";
 import {bindSettingsActions} from "./settings-actions.js";
@@ -59,6 +60,27 @@ function renderProfileSummary(device, learned, metrics) {
     const note = profileNote(device, learned);
     find("profile-note").textContent = note;
     find("profile-note").hidden = !note;
+    renderProfileLearning(device?.history_import, learned);
+}
+
+/** Keep profile evidence and ongoing historical work visible at the same time. */
+function renderProfileLearning(scan, learned) {
+    const count = learned && learned.evidence !== "manual" ? learned.samples : null;
+    const label = activeHourlyLearning(scan);
+    const countText = count == null ? "" : `${message("Cycles in profile")}: ${count}`;
+    find("profile-cycle-count").textContent = countText;
+    const status = find("profile-learning-status");
+    if (status.textContent !== label) status.textContent = label;
+    find("profile-learning-summary").hidden = !countText && !label;
+}
+
+/** Describe an active hourly scan, including its percentage when the bounds are known. */
+function activeHourlyLearning(scan) {
+    if (scan?.phase === "discovering") return message("Discovering available hourly history…");
+    if (scan?.phase !== "processing") return "";
+    const label = message("Processing hourly history");
+    const coverage = hourlyCoverage(scan);
+    return coverage ? `${label}: ${percentage(100 * coverage.processed / coverage.total)}` : label;
 }
 
 /** Draw AC power and integrated phase energy on axes bounded below by zero. */
@@ -159,11 +181,21 @@ function appendProfileSource(learning, basis, learned) {
     if (basis === "observed") learning.append(node("p", "Continuously followed profile: Complete cycles with current power reports refine this shape. Historical statistics cannot replace it."));
 }
 
+/** Compute examined coverage of a valid hourly scan, bounded by its target window. */
+function hourlyCoverage(scan) {
+    const start = Date.parse(scan?.start);
+    const total = Date.parse(scan?.end) - start;
+    const processed = Date.parse(scan?.cursor) - start;
+    if (!(total > 0) || !Number.isFinite(processed)) return null;
+    return {total, processed: Math.max(0, Math.min(total, processed))};
+}
+
 function appendHourlyCoverage(learning, scan) {
     if (!scan?.start || !scan?.end) return;
-    const total = Date.parse(scan.end) - Date.parse(scan.start), processed = Date.parse(scan.cursor) - Date.parse(scan.start);
+    const coverage = hourlyCoverage(scan);
     learning.append(node("p", `Examined through ${when(scan.cursor)}: Target: ${when(scan.start)} to ${when(scan.end)}`));
-    if (scan.phase === "processing") {
+    if (scan.phase === "processing" && coverage) {
+        const {total, processed} = coverage;
         const progress = node("progress"); progress.max = total; progress.value = processed; progress.setAttribute("aria-label", "Hourly history progress");
         learning.append(progress, node("span", ` ${percentage(100 * processed / total)}`));
     }
