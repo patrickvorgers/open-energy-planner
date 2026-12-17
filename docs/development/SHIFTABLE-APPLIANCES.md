@@ -136,11 +136,13 @@ client of the same readiness operation. All paths share one authoritative task.
 5. In Home Assistant, trigger the appliance automation on
    `open_energy_planner_appliance_request` and filter the event by the virtual
    appliance's `device_id`. Call `open_energy_planner.appliance_claim` with that
-   `device_id` and the `task_id` and `attempt_id` from `trigger.event.data`. Start
-   immediately only if the response authorizes that exact attempt and its deadline
-   is still in the future. Follow the [execution authority and recovery
-   contract](#execution-authority-and-recovery) for reporting actual start and
-   completion.
+   `device_id` and the `task_id` and `attempt_id` from `trigger.event.data`. Set
+   `response_variable: execution` on the claim action. Immediately before starting,
+   require `execution.result.authorized` to be boolean true, both response IDs to
+   match the event, and `execution.result.expires_at` to be strictly after the
+   current time. If any check fails, skip the physical start. Follow the
+   [execution authority and recovery contract](#execution-authority-and-recovery)
+   for reporting actual start and completion.
 6. From a user automation, call **Appliance ready** with the device, a stable request
    ID and an absolute finish-before deadline including timezone. Ready time defaults
    to now. The app also offers the same explicit readiness action in Appliances.
@@ -282,7 +284,13 @@ Without that trigger it remains unknown. User-selected actions may contain queue
 outside HA. OEP cannot revoke them by clearing an entity. Home Assistant's
 default `single` mode can drop feedback triggers while a start action is running.
 Set `mode: parallel` if one automation handles both execution and feedback, or
-use separate automations so start and completion feedback can run independently.
+use separate automations so feedback can run independently of the physical start
+action. If completion is observed before OEP accepts `started` for the same
+task and attempt, retain the completion observation until start is accepted.
+Send `completed` through `open_energy_planner.appliance_feedback` with that
+`task_id`, `attempt_id`, virtual `device_id` and the original observation time in
+`at` (an ISO 8601 timestamp with timezone). If the attempt changes while
+waiting, keep the observation separate and never apply it to the newer attempt.
 The app remains the single transition authority.
 
 ## User-visible evidence
