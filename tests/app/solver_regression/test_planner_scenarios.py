@@ -9,7 +9,7 @@ from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs.replay import dispatch
 from open_energy_planner.optimization.domain import Battery, Status
 from open_energy_planner.optimization.export_bonus import ExportBonus
-from tests.app.solver_regression.cases import CORE, installation, intervals
+from tests.app.solver_regression.cases import CORE, START, installation, intervals
 
 
 @pytest.mark.planner_scenario
@@ -179,3 +179,69 @@ def test_bonus_credit_is_chronological_even_with_forced_export(solver):
     assert result.status == Status.OPTIMAL
     assert validate(problem, result.plan).cash_cost == pytest.approx(-0.072, abs=1e-6)
     assert result.plan.export_bonus_results[0].quota_kwh == pytest.approx((0.4, 0), abs=1e-6)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize("authorized", [True, False])
+def test_corrected_pv_forecast_changes_curtailment_and_grid_following(solver, authorized):
+    """Keep the reserve charge fixed, honor PV permission and follow the grid only when eligible."""
+    steps = intervals((0.3,) * 3, (-0.2,) * 3)
+    steps = (
+        replace(steps[0], pv_kwh=0.75),
+        replace(steps[1], pv_kwh=1),
+        steps[2],
+    )
+    problem = installation(
+        steps,
+        battery=Battery(
+            0.5, 0, minimum_kwh=0.5, recover_reserve=True, charge_limit_w=2000, discharge_limit_w=0
+        ),
+        can_curtail=authorized,
+    )
+    problem = replace(problem, batteries=(replace(problem.batteries[0], can_follow_grid=True),))
+    original = _forecast_command_document(solver, problem)
+    first, exposed, _idle = original["steps"]
+    assert first["devices"]["battery"] == {
+        "kind": "battery",
+        "mode": "fixed_power",
+        "power_w": -2000,
+    }
+    assert first["grid_control_mode"] == "inactive"
+    assert exposed["grid_control_mode"] == ("zero_grid" if authorized else "inactive")
+    if authorized:
+        assert exposed["devices"]["pv"]["enabled"] is False
+    else:
+        assert "pv" not in exposed["devices"]
+    assert original["independent_costs"]["cash_cost"] == pytest.approx(0.05 if authorized else 0.25)
+
+    corrected_quarter = replace(
+        problem.intervals[1], pv_kwh=0, pv_sources=(("pv", 0),), load_kwh=0.25
+    )
+    corrected = replace(
+        problem, intervals=(problem.intervals[0], corrected_quarter, problem.intervals[2])
+    )
+    updated = _forecast_command_document(solver, corrected)
+    first, import_step, idle = updated["steps"]
+    assert first["devices"]["battery"]["power_w"] == -2000
+    assert import_step["grid_control_mode"] == "inactive"
+    assert idle["grid_control_mode"] == "zero_grid"
+    assert idle["devices"]["battery"]["power_w"] is None
+    if authorized:
+        assert import_step["devices"]["pv"]["enabled"] is True
+    else:
+        assert "pv" not in import_step["devices"]
+    assert updated["independent_costs"]["cash_cost"] == pytest.approx(0.125)
+
+
+def _forecast_command_document(solver, problem):
+    """Solve each forecast, independently check the flows and parse the real HA command document."""
+    from custom_components.open_energy_planner.protocol import Plan
+    from open_energy_planner.installation.commands import plan_document
+    from open_energy_planner.synthetic import capture
+
+    result = solver.solve(problem)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    snapshot = replace(capture(START), problem=problem)
+    document = plan_document(snapshot, result, validate(problem, result.plan), START)
+    assert len(Plan.parse(document, "demo-1").steps) == len(problem.intervals)
+    return document

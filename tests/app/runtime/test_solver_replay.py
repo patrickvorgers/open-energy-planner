@@ -299,3 +299,54 @@ def test_replay_rejects_an_invalid_scalar_in_a_same_build_capture(tmp_path, fiel
 
     with pytest.raises(ValueError, match="^Invalid local solver input value$"):
         read_capture(path)
+
+
+@pytest.mark.planner_scenario
+def test_exported_capture_replays_compiled_contract_in_clean_directory(tmp_path, monkeypatch):
+    """Use only the portable JSON to recreate validated 0.116 EUR of export revenue."""
+    from open_energy_planner.installation.validation import validate
+    from open_energy_planner.optimization.domain import Interval
+    from tests.app.contract.test_contract_bonuses import measured_inputs, rule
+    from tests.app.contract.test_contract_prices import NOW, Future, contract, input_source
+
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    config, report, book = measured_inputs()
+    inputs = input_source(
+        installation,
+        rules=replace(contract(buy="0.31", sell="0.10"), bonuses=(rule(),)),
+        future=Future(
+            (
+                Interval(NOW, 0.25, 999, 999, pv_kwh=1),
+                Interval(NOW + timedelta(minutes=15), 0.25, 999, 999),
+            )
+        ),
+    )
+    inputs.counters = lambda: book
+    problem = inputs.current(config, NOW, report=report).problem
+    store = LocalSolveCapture(installation)
+    store.schedule("failure")
+    stop = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
+    assert store.store((problem, SolveOptions(120), 125), stop)
+
+    clean = tmp_path / "fresh"
+    clean.mkdir()
+    exported = clean / "export.json"
+    exported.write_bytes((installation / CAPTURE_FILE).read_bytes())
+    (installation / CAPTURE_FILE).unlink()
+    replayed, fallback = read_capture(exported)
+    assert fallback is None
+    assert replayed.problem == problem
+    assert replayed.problem.intervals[0].buy_price == 0.31
+    assert replayed.problem.intervals[0].sell_price == 0.10
+    assert replayed.problem.export_bonuses[0].initial_kwh == 99.6
+
+    monkeypatch.chdir(clean)
+    result = asyncio.run(replay(replayed))
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    costs = validate(replayed.problem, result.plan)
+    assert [flow.grid_export for flow in result.plan.flows] == pytest.approx((1, 0), abs=1e-6)
+    assert costs.export_income == pytest.approx(0.10, abs=1e-6)
+    assert costs.bonus_income == pytest.approx(0.016, abs=1e-6)
+    assert costs.cash_cost == pytest.approx(-0.116, abs=1e-6)
+    assert list(clean.iterdir()) == [exported]

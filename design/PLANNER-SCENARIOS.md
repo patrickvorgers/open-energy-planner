@@ -88,17 +88,69 @@ amounts, EUR 0.20 of base export income and 192 command quarters. Replan twice
 from the same measured inputs and verify both calculations use the same stored
 counter. See the [contract regressions](../tests/app/contract/test_contract_bonuses.py).
 
-## Next combined coverage priorities
+### X04: Two batteries, two EVs and hot water on a 2 kW connection
 
-These extend the tracked requirements with end-to-end scenarios. The linked
-component tests in the matrix remain useful evidence for their own layers.
+Use 192 quarters, two separately measured stationary batteries at 0.10 and
+0.25 kWh, and mandatory reserves at 0.60 and 0.75 kWh respectively.
+The first two quarters together import at most 1 kWh and must restore both
+reserves. The two EVs each need 0.50 kWh at unit efficiency. The first leaves
+after quarter 3 and the second after quarter 4. Each therefore needs its own
+full 2 kW quarter. A lossless tank starts at 35 °C, must finish at 40 °C and
+stores 0.10 kWh per degree, requiring one more 0.50 kWh heating quarter. The
+only cheap heating quarter is index 100 on day two.
 
-| Priority | Scenario | Independently checked outcome |
-| --- | --- | --- |
-| 1 | Two batteries, two EVs and hot-water demand over 48 hours with a tight grid cap | Preserve each measured SoC, both session identities and chronological priority. Compare service shortfalls and grid energy against per-device limits. |
-| 2 | A new EV session or SoC arrives while a warm solve is underway and the primary solve times out | Reject stale commands, verify a fallback under its own budget and check the HA receiver sees only the valid plan for the latest inputs. |
-| 3 | PV curtailment and zero-grid eligibility change after a forecast correction | Respect inverter permissions and keep mandatory reserve power commands active. Verify a later eligible plan can re-enable PV and safely resume grid following. |
-| 4 | Restore a portable solver capture in a clean app with no installation history | Verify the capture owns the required inputs, reconstruct the same physical problem and compare independent feasibility, service and costs with the original. |
+The five imports cost `0.50 * (0.50 + 0.60 + 0.70 + 0.80 + 0.02) = 1.31 EUR`.
+Under either strategy, verify the two independent battery end states, the EV
+delivery in the assigned quarters and the final tank temperature. Do not select
+an arbitrary battery split within reserve recovery where more than one split
+is optimal. [Combined solver tests](../tests/app/solver_regression/test_competing_loads.py)
+
+### X05: A warm EV calculation times out after the EV session changes
+
+First produce a validated plan containing a real discharge hint. Hold the next
+warm solver call open, queue a replacement EV session and then inject an EV
+time-out at the worker boundary. The primary attempt has 120 seconds. The
+independently verified base attempt uses 30 seconds and has no battery hints or
+EV controls. It originated from the superseded input, so it cannot replace the
+published plan. The coordinator must replan on the updated session, omit
+incompatible hints, and produce exactly one new plan carrying only the
+replacement session at the HA receiver. The time-out is injected. Real HiGHS
+runs the other lanes. [EV fallback tests](../tests/app/planning/test_ev_fallback.py)
+
+### X06: Corrected PV forecast changes curtailment and grid following
+
+A battery starts empty and needs 0.50 kWh of reserve. In the first quarter,
+0.75 kWh of PV charges the battery at 2 kW and exports the remaining 0.25 kWh
+at an export cost of EUR 0.20/kWh. That costs EUR 0.05, less than switching off
+PV and buying 0.50 kWh for EUR 0.15. The first command must stay at -2000 W even
+though the battery can follow the grid later.
+
+The original second quarter has 1 kWh PV and no demand. Permitted curtailment
+avoids a EUR 0.20 export charge and allows zero-grid following. Without
+permission the PV stays uncontrolled and grid following is inactive.
+A corrected forecast replaces that PV with a 0.25 kWh load. The plan costs
+EUR 0.125 overall, leaves PV enabled where controllable and suspends zero-grid
+following during import. It resumes following in the idle third quarter.
+Both command documents must parse at the HA boundary.
+[PV correction tests](../tests/app/solver_regression/test_planner_scenarios.py)
+
+### X07: Replay a portable solver export with no installation files
+
+Compile effective purchase and sale rates of EUR 0.31 and EUR 0.10/kWh.
+Freeze a measured export counter of 99.60 kWh against a 100 kWh bonus cap.
+Capture a round that timed out and move the JSON into an empty working
+directory. The replay uses the compiled inputs from the file and must not
+require installation records. The same 1 kWh fixed export earns EUR 0.10 base
+income and `0.40 * 0.04 = 0.016 EUR` bonus. Independently validate the
+EUR -0.116 cash cost. This proves that the file supplies the numerical solver
+inputs in this case. It does not test a different solver build or guarantee
+that the same time-out would recur.
+[Portable replay test](../tests/app/runtime/test_solver_replay.py)
+
+The combined scenarios exercise specific mixed installations and failure
+sequences. Keep adding independently checkable cases when requirements,
+physical topologies, provider contracts or publication rules change. Native
+hardware behavior still needs platform evidence.
 
 ## 1. Common contract
 

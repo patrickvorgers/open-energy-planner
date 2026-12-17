@@ -1,11 +1,13 @@
 """Independent joint planning scenarios with competing service constraints."""
 
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork, refine
+from open_energy_planner.appliances.thermal.model import ThermalWork
 from open_energy_planner.installation.model import BatteryState, InstallationProblem
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.domain import Battery, SolveOptions, Status, Strategy
@@ -90,3 +92,92 @@ def test_reserve_ev_and_non_interruptible_appliance_share_grid(
         [reserve] * 4, abs=1e-6
     )
     assert dict(plan.appliance_starts) == {"dishwasher-task": START + timedelta(minutes=30)}
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize("strategy", [Strategy.COST, Strategy.CONSUMPTION])
+def test_48_hour_multi_battery_ev_and_hot_water_priorities(solver, strategy):
+    """Four congested quarters restore two reserves and serve two departures before cheap heat."""
+    prices = (0.50, 0.60, 0.70, 0.80) + (0.30,) * 96 + (0.02,) + (0.30,) * 91
+    batteries = (
+        BatteryState(
+            "east",
+            "east-inverter",
+            Battery(
+                1,
+                0.1,
+                minimum_kwh=0.6,
+                charge_limit_w=2000,
+                discharge_limit_w=0,
+                recover_reserve=True,
+            ),
+        ),
+        BatteryState(
+            "west",
+            "west-inverter",
+            Battery(
+                1,
+                0.25,
+                minimum_kwh=0.75,
+                charge_limit_w=2000,
+                discharge_limit_w=0,
+                recover_reserve=True,
+            ),
+        ),
+    )
+    first = EVWork(
+        "early",
+        "east-point",
+        "east-car",
+        START,
+        START + timedelta(minutes=45),
+        10,
+        0,
+        5,
+        0,
+        2000,
+        "variable",
+        ((2000, 100),),
+    )
+    second = EVWork(
+        "late",
+        "west-point",
+        "west-car",
+        START,
+        START + timedelta(hours=1),
+        10,
+        0,
+        5,
+        0,
+        2000,
+        "variable",
+        ((2000, 100),),
+    )
+    tank = ThermalWork("tank", START, 35, 35, 40, 20, 0.1, 0, 2000, 1, (0,) * 192, 40)
+    inputs = InstallationProblem(
+        intervals(prices, (0,) * 192),
+        (SolarInverter("east-inverter", 2000, 1), SolarInverter("west-inverter", 2000, 1)),
+        batteries,
+        (),
+        2000,
+        2000,
+    )
+    inputs = replace(refine(inputs, (first, second)), thermal_work=(tank,))
+    result = solver.solve(inputs, SolveOptions(strategy=strategy))
+
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    plan = result.plan
+    assert validate(inputs, plan).cash_cost == pytest.approx(1.31, abs=1e-6)
+    assert [index for index, flow in enumerate(plan.flows) if flow.grid_import > 1e-6] == [
+        0,
+        1,
+        2,
+        3,
+        100,
+    ]
+    assert all(flow.grid_import <= 0.5 + 1e-6 for flow in plan.flows)
+    assert [cell.end_kwh for cell in plan.flows[1].batteries] == pytest.approx((0.6, 0.75))
+    assert [flow.ev[0].stored_kwh for flow in plan.flows[2:4]] == pytest.approx((0.5, 0), abs=1e-6)
+    assert [flow.ev[1].stored_kwh for flow in plan.flows[2:4]] == pytest.approx((0, 0.5), abs=1e-6)
+    assert plan.flows[100].thermal[0].ac_kwh == pytest.approx(0.5)
+    assert plan.flows[-1].thermal[0].end_c == pytest.approx(40)
