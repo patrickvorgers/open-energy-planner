@@ -3,15 +3,17 @@
 import base64
 import gzip
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
 import pytest
-from sqlalchemy import inspect, select
+from sqlalchemy import func, inspect, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTUALS,
     FORECAST_BLOCKS,
+    PAIRS,
     PRICE_VERSIONS,
 )
 from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
@@ -117,6 +119,24 @@ def _seed(connection):
             alternative_version=VERSIONS[0],
         )
 
+    older = datetime(2026, 9, 1, tzinfo=UTC)
+    connection.execute(
+        LEGACY.tables["oep_price_pairs"].insert(),
+        [
+            {
+                "area": "NL",
+                "bucket": 1,
+                "target": (older + timedelta(hours=index)).isoformat(),
+                "cohort": older.isoformat(),
+                "primary_price": 0.12345678912345678,
+                "alternative_price": 0.3,
+                "primary_version": VERSIONS[0],
+                "alternative_version": VERSIONS[1],
+            }
+            for index in range(129)
+        ],
+    )
+
 
 @pytest.mark.parametrize("interrupt", [None, SchemaPhase.VERIFYING, SchemaPhase.INDEXING])
 def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_location, interrupt):
@@ -174,6 +194,8 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
                 ("2026-10-25T00:45:00+00:00", VERSIONS[0]),
                 ("2026-10-25T01:45:00+00:00", VERSIONS[1]),
             ]
+            assert connection.scalar(select(func.count()).select_from(PAIRS)) == 131
+            assert connection.scalar(select(func.min(PAIRS.c.primary_price))) == 0.12345678912345678
             if connection.dialect.name == "sqlite":
                 assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
 

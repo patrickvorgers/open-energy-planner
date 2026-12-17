@@ -264,18 +264,22 @@ class MaintenanceHost:
         can_retry = journal["phase"] in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
         return {"can_restore": not released and can_retry, "can_retry": can_retry}
 
+    def _connection_status(self, journal):
+        """Describe only the known source, destination and current connection."""
+        backend, connection = "Unknown", None
+        if not self.bootstrap_error:
+            url = self._status_url(journal)
+            backend, connection = describe(url), connection_description(url)
+        return {
+            "backend": backend,
+            "connection": connection,
+            "source": connection_description(journal.get("source_url")) if journal else None,
+            "destination": connection_description(journal.get("target_url")) if journal else None,
+        }
+
     def status(self):
         """Project durable phases and truthful progress without credentials or raw exceptions."""
         journal = self.journal or {}
-        status_url = None if self.bootstrap_error else self._status_url(journal)
-        sources = (
-            {
-                "source": connection_description(journal.get("source_url")),
-                "destination": connection_description(journal.get("target_url")),
-            }
-            if journal
-            else {"source": None, "destination": None}
-        )
         return {
             "phase": MigrationPhase.FAILED
             if self.bootstrap_error
@@ -283,9 +287,7 @@ class MaintenanceHost:
             "released": journal.get("released", False),
             "error": self._status_error(journal),
             "running": self.accepting,
-            "backend": "Unknown" if self.bootstrap_error else describe(status_url),
-            **sources,
-            "connection": None if self.bootstrap_error else connection_description(status_url),
+            **self._connection_status(journal),
             **({"schema_update": self.schema_progress["state"]} if self.schema_progress else {}),
             **self._recovery_actions(journal),
             **(self.progress or {}),
@@ -418,15 +420,19 @@ class MaintenanceHost:
             self._record_interrupted_boot()
             return
         try:
-            if self.journal and self.journal["released"]:
-                await asyncio.to_thread(activate, self.root, self.journal["target_url"])
-            await self.start_runtime(selected_url(self.root, self.configured_url))
-            self.accepting = True
-            if self.schema_progress is not None:
-                self.schema_progress = {"state": "ready"}
+            await self._boot_runtime()
         except Exception as error:
             if not self._record_boot_failure(error):
                 raise
+
+    async def _boot_runtime(self):
+        """Finish a released transfer and publish runtime readiness in order."""
+        if self.journal and self.journal["released"]:
+            await asyncio.to_thread(activate, self.root, self.journal["target_url"])
+        await self.start_runtime(selected_url(self.root, self.configured_url))
+        self.accepting = True
+        if self.schema_progress is not None:
+            self.schema_progress = {"state": "ready"}
 
     def _record_boot_failure(self, error):
         """Keep failed schema updates on their recovery page and other failures on their existing route."""

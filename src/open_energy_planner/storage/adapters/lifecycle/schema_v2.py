@@ -244,34 +244,40 @@ def _reference_ids(connection, dictionary, columns, rows, *, verify):
     return ids
 
 
-def _copy_archive(connection, copies, staged, *, verify):
-    """Copy or independently verify all rows before publishing the replacement catalogue."""
-    total = sum(
-        connection.scalar(select(func.count()).select_from(copy.original)) for copy in copies
-    )
+def _copy_page(connection, copy, staged, rows, payloads, *, verify):
+    """Resolve each dictionary in bulk before writing or checking one bounded page."""
+    references = {}
+    for table, columns in copy.reference_columns.items():
+        ids = _reference_ids(connection, staged[table], columns, rows, verify=verify)
+        references.update(dict.fromkeys(columns, ids))
+    converted = [copy.transfer(row, connection.dialect, references, payloads) for row in rows]
+    if verify:
+        _verify_page(connection, copy, converted)
+    else:
+        connection.execute(copy.staged.insert(), converted)
+
+
+def _row_count(connection, table):
+    """Count once per table instead of issuing a lookup for each record."""
+    return connection.scalar(select(func.count()).select_from(table))
+
+
+def _copy_archive(connection, copies, staged, counts, *, verify):
+    """Traverse the same source graph for conversion and independent verification."""
     phase = SchemaPhase.VERIFYING if verify else SchemaPhase.CONVERTING
     payloads = _decode_conversion_source if verify else _encode_conversion_payloads
+    total = sum(counts)
     done = 0
     report_schema_progress(phase, done=done, total=total)
-    for copy in copies:
-        count = 0
+    for copy, expected in zip(copies, counts, strict=True):
         for rows in _rows(connection, copy.original):
-            references = {}
-            for table, columns in copy.reference_columns.items():
-                ids = _reference_ids(connection, staged[table], columns, rows, verify=verify)
-                references.update(dict.fromkeys(columns, ids))
-            converted = [
-                copy.transfer(row, connection.dialect, references, payloads) for row in rows
-            ]
-            if verify:
-                _verify_page(connection, copy, converted)
-            else:
-                connection.execute(copy.staged.insert(), converted)
-            count += len(rows)
+            _copy_page(connection, copy, staged, rows, payloads, verify=verify)
             done += len(rows)
             report_schema_progress(phase, done=done, total=total)
-        if verify and count != connection.scalar(select(func.count()).select_from(copy.staged)):
+        if verify and _row_count(connection, copy.staged) != expected:
             raise ValueError("Database update record count changed")
+    if done != total:
+        raise ValueError("Database update record count changed")
 
 
 def _decode_staged_payloads(table, row):
@@ -379,7 +385,8 @@ def convert_v1_archive(connection):
         )
         for table in LEGACY_TABLES
     ]
-    _copy_archive(connection, copies, staged, verify=False)
-    _copy_archive(connection, copies, staged, verify=True)
+    counts = [_row_count(connection, copy.original) for copy in copies]
+    _copy_archive(connection, copies, staged, counts, verify=False)
+    _copy_archive(connection, copies, staged, counts, verify=True)
     _rename_graph(connection)
     finish_compact_upgrade(connection)
