@@ -299,3 +299,134 @@ def test_replay_rejects_an_invalid_scalar_in_a_same_build_capture(tmp_path, fiel
 
     with pytest.raises(ValueError, match="^Invalid local solver input value$"):
         read_capture(path)
+
+
+@pytest.mark.planner_scenario
+def test_exported_capture_replays_compiled_contract_in_clean_directory(tmp_path, monkeypatch):
+    """Use only the portable JSON to recreate validated 0.116 EUR of export revenue.
+
+    The single kWh earns EUR 0.10 plus (100 - 99.60) * 0.04 = EUR 0.016.
+    Design X07 in design/PLANNER-SCENARIOS.md specifies the frozen inputs.
+    """
+    from open_energy_planner.installation.validation import validate
+    from open_energy_planner.optimization.domain import Interval
+    from tests.app.contract.test_contract_bonuses import measured_inputs, rule
+    from tests.app.contract.test_contract_prices import NOW, Future, contract, input_source
+
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    config, report, book = measured_inputs()
+    inputs = input_source(
+        installation,
+        rules=replace(contract(buy="0.31", sell="0.10"), bonuses=(rule(),)),
+        future=Future(
+            (
+                Interval(NOW, 0.25, 999, 999, pv_kwh=1),
+                Interval(NOW + timedelta(minutes=15), 0.25, 999, 999),
+            )
+        ),
+    )
+    inputs.counters = lambda: book
+    problem = inputs.current(config, NOW, report=report).problem
+    store = LocalSolveCapture(installation)
+    store.schedule("failure")
+    stop = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
+    assert store.store((problem, SolveOptions(120), 125), stop)
+
+    clean = tmp_path / "fresh"
+    clean.mkdir()
+    exported = clean / "export.json"
+    exported.write_bytes((installation / CAPTURE_FILE).read_bytes())
+    (installation / CAPTURE_FILE).unlink()
+    replayed, fallback = read_capture(exported)
+    assert fallback is None
+    assert replayed.problem == problem
+    assert replayed.problem.intervals[0].buy_price == 0.31
+    assert replayed.problem.intervals[0].sell_price == 0.10
+    assert replayed.problem.export_bonuses[0].initial_kwh == 99.6
+
+    monkeypatch.chdir(clean)
+    result = asyncio.run(replay(replayed))
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    costs = validate(replayed.problem, result.plan)
+    assert [flow.grid_export for flow in result.plan.flows] == pytest.approx((1, 0), abs=1e-6)
+    assert costs.export_income == pytest.approx(0.10, abs=1e-6)
+    assert costs.bonus_income == pytest.approx(0.016, abs=1e-6)
+    assert costs.cash_cost == pytest.approx(-0.116, abs=1e-6)
+    assert list(clean.iterdir()) == [exported]
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    "incident", ["unreachable-grid-load", "night-curtailment", "negative-price-ev"]
+)
+def test_solver_capture_incident_corpus_has_independent_expected_behavior(tmp_path, incident):
+    """Replay synthetic reproductions for three distinct failure modes without installation data.
+
+    Check infeasible load, daylight-only curtailment and capped EV charging.
+    The arithmetic for each outcome is documented in _incident_inputs.
+    """
+    inputs = _incident_inputs(incident)
+    store = LocalSolveCapture(tmp_path)
+    store.schedule("failure")
+    stop = SolveResult(Status.NO_CANDIDATE, None, "native_time_limit", 0, 0, None)
+    assert store.store((inputs, SolveOptions(120), 125), stop)
+    path = tmp_path / CAPTURE_FILE
+    saved = path.read_bytes()
+    recovered, base = read_capture(path)
+    assert base is None
+    outcome = asyncio.run(replay(recovered))
+    assert path.read_bytes() == saved
+
+    if incident == "unreachable-grid-load":
+        assert outcome.status == Status.INFEASIBLE
+        assert outcome.plan is None
+        return
+
+    from open_energy_planner.installation.validation import validate
+
+    assert outcome.status == Status.OPTIMAL, outcome.stop_reason
+    plan = outcome.plan
+    costs = validate(recovered.problem, plan)
+    if incident == "night-curtailment":
+        assert [flow.solar[0].enabled for flow in plan.flows] == [True, False]
+        assert costs.cash_cost == pytest.approx(0, abs=1e-6)
+    else:
+        stored = sum(flow.ev[0].stored_kwh for flow in plan.flows)
+        imported = sum(flow.grid_import for flow in plan.flows)
+        assert stored == pytest.approx(0.5, abs=1e-6)
+        assert imported == pytest.approx(0.5, abs=1e-6)
+        assert costs.cash_cost == pytest.approx(-0.15, abs=1e-6)
+
+
+def _incident_inputs(incident):
+    """Build portable small inputs independently from any production capture.
+
+    The three outcomes follow design/PLANNER-SCENARIOS.md X09. A 2 kWh load
+    exceeds the quarter's 4 kW * 0.25 h import allowance. Only the daylight
+    quarter produces PV and curtailing it avoids the negative export price.
+    A 10 kWh EV at 0% needs 0.50 kWh to reach 5%, costing EUR -0.15.
+    """
+    from open_energy_planner.appliances.ev.model import EVWork, refine
+    from tests.app.solver_regression.cases import START, installation, intervals
+
+    if incident == "unreachable-grid-load":
+        return installation(intervals((0.2,), (0,), load=2))
+    if incident == "night-curtailment":
+        dark, daylight = intervals((0.2, 0.2), (-0.2, -0.2), pv=1)
+        return installation((replace(dark, pv_kwh=0), daylight), can_curtail=True)
+    car = EVWork(
+        "session",
+        "point",
+        "vehicle",
+        START,
+        START + timedelta(minutes=30),
+        10,
+        0,
+        5,
+        0,
+        4000,
+        "variable",
+        ((4000, 100),),
+    )
+    return refine(installation(intervals((-0.3, -0.2), (0, 0))), (car,))

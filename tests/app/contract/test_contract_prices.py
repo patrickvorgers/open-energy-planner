@@ -806,3 +806,55 @@ def test_unknown_future_bonus_window_does_not_hide_known_current_bonus():
     assert [row.bonus_rate for row in preview] == [0.03, None]
     assert preview[0].issue is None
     assert preview[1].issue == "bonus_window_unavailable"
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("prices", "remaining_kwh", "expected_cost"),
+    [
+        pytest.param((0.3,), (0.2,), 0.06, id="partial-only"),
+        pytest.param((0.3, 0.5), (0.2, 0.4), 0.26, id="one-extra-quarter"),
+    ],
+)
+def test_truncated_tariffs_limit_real_worker_coverage_and_command_expiry(
+    tmp_path, prices, remaining_kwh, expected_cost
+):
+    """Retain the covered fraction of demand and never execute past the forecast's expiry.
+
+    Use the partial-quarter costs in design/PLANNER-SCENARIOS.md X13.
+    """
+    import asyncio
+
+    from custom_components.open_energy_planner.protocol import Plan
+    from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+    from open_energy_planner.planning import PlanningService
+
+    now = NOW + timedelta(minutes=7, seconds=30)
+    expiry = NOW + timedelta(minutes=12)
+    full_forecast = Future(
+        tuple(
+            Interval(NOW + timedelta(minutes=15 * interval_index), 0.25, 999, 999, load_kwh=0.4)
+            for interval_index in range(192)
+        )
+    )
+    tariffs = replace(price_series(prices, kind=PriceKind.FORECAST), expires_at=expiry)
+    config = configuration(battery=False)
+    report = parse_report(report_body(config, now=now), config, now)
+    source = input_source(
+        tmp_path, rules=contract(buy="market"), series=tariffs, future=full_forecast
+    )
+    basis = source.current(config, now, report=report)
+    snapshot = SnapshotAssembler().build(config, report, basis, now)
+    outcome = asyncio.run(PlanningService(ProcessSolver(), clock=lambda: now).calculate(snapshot))
+
+    assert outcome.reason == "validated"
+    document = outcome.document
+    assert [row["grid_import"] for row in document["expected_flows"]] == pytest.approx(
+        remaining_kwh
+    )
+    assert document["independent_costs"]["cash_cost"] == pytest.approx(expected_cost, abs=1e-6)
+    plan = Plan.parse(document, config.revision)
+    assert plan.steps[0].start == now
+    assert len(plan.steps) == len(prices)
+    assert plan.steps[-1].end == NOW + timedelta(minutes=15 * len(prices))
+    assert plan.valid_until == expiry
