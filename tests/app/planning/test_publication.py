@@ -226,7 +226,12 @@ def test_publication_task_change_notice_and_log_name_changed_devices(caplog):
     assert planning_diagnostic("planning_work_changed", rejection.block_text) == expected
     with caplog.at_level(logging.INFO, logger="open_energy_planner"):
         coordinator.invalidate(str(rejection), block_text=rejection.block_text)
+        coordinator._discard_superseded_round(original, rejection)
     assert expected in caplog.text
+    assert (
+        f"Plan discarded before publication (planning_work_changed). {expected} "
+        "No partial plan was activated."
+    ) in caplog.text
     state = PlanningStatus(
         coordinator.status,
         coordinator.reason,
@@ -236,6 +241,34 @@ def test_publication_task_change_notice_and_log_name_changed_devices(caplog):
     )
     [notice] = planning_notifications(state, explain_planning_problem)
     assert notice.text.message == expected
+
+
+def test_publication_task_change_names_charging_limits_and_work_fallback():
+    """Name changed charging limits and configured work identities without matching evidence."""
+    original = capture(NOW, 0.5)
+    intervals = len(original.problem.intervals)
+    boiler = ThermalWork("boiler", NOW, 40, 40, 80, 20, 0.1, 0, 2000, 1, (0,) * intervals, 40)
+    original = replace(
+        original,
+        ev_revision="ev-before",
+        thermal_revision="thermal-before",
+        ev_power_bounds=(("sensor.wallbox", 7000),),
+        problem=replace(original.problem, thermal_work=(boiler,)),
+    )
+    current = replace(
+        original,
+        ev_revision="ev-after",
+        thermal_revision="thermal-after",
+        ev_power_bounds=(("sensor.wallbox", 5000),),
+        problem=replace(original.problem, thermal_work=(replace(boiler, initial_c=45),)),
+    )
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+    rejection = coordinator.publication_error({}, NOW, current)
+    assert rejection.block_text.message == (
+        "Inputs for EV charging (sensor.wallbox) and heating (boiler) changed before the new "
+        "energy plan was ready. The result was discarded and will be recalculated automatically."
+    )
 
 
 def test_ev_capacity_reservation_change_precedes_candidate_input_mismatch():

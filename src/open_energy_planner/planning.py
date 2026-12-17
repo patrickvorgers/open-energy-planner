@@ -791,107 +791,116 @@ def _unique_device_labels(values):
     return tuple(dict.fromkeys(value for value in values if value))
 
 
+def _changed_mapping_keys(before, after):
+    """Keep changed, added or removed mapping keys in deterministic order."""
+    return [
+        key
+        for key in sorted(before.keys() | after.keys())
+        if before.get(key) != after.get(key) or (key in before) != (key in after)
+    ]
+
+
 def _changed_load_component_entities(original, current):
     """Identify configured load components whose frozen contribution changed."""
     before = {row.entity_id: row for row in original.load_components if row.entity_id}
     after = {row.entity_id: row for row in current.load_components if row.entity_id}
-    changed = [entity for entity, part in before.items() if after.get(entity) != part]
-    changed.extend(entity for entity in after if entity not in before)
-    return changed
+    return _changed_mapping_keys(before, after)
 
 
 def _appliance_change_labels(original, current):
     """Name changed appliance tasks and their configured load components."""
     before = {work.task_id: work for work in getattr(original.problem, "appliances", ())}
     after = {work.task_id: work for work in getattr(current.problem, "appliances", ())}
-    changed = [work.entity_id for task_id, work in before.items() if after.get(task_id) != work]
-    changed.extend(work.entity_id for task_id, work in after.items() if task_id not in before)
+    changed = [
+        work.entity_id
+        for task_id in _changed_mapping_keys(before, after)
+        for work in (before.get(task_id), after.get(task_id))
+        if work is not None
+    ]
     changed.extend(_changed_load_component_entities(original, current))
     return _unique_device_labels(changed)
 
 
 def _ev_point_labels(original, current, point_ids):
     """Resolve changed charging point identities from matching frozen evidence."""
-    labels = []
-    for point_id in sorted(point_ids):
-        label = next(
-            (
-                row.get("energy_entity")
-                for snapshot in (original, current)
-                for row in snapshot.ev_evidence
-                if row.get("work", {}).get("point_id") == point_id and row.get("energy_entity")
-            ),
-            None,
-        )
-        labels.append(label or point_id)
-    return labels
+    evidence = {
+        row.get("work", {}).get("point_id"): row["energy_entity"]
+        for snapshot in (current, original)
+        for row in snapshot.ev_evidence
+        if row.get("energy_entity") and row.get("work", {}).get("point_id")
+    }
+    return [evidence.get(point_id, point_id) for point_id in sorted(point_ids)]
+
+
+def _changed_ev_points(original, current, before, after):
+    """Collect charging points whose sessions or connected vehicles changed."""
+    changed_points = {
+        work.point_id
+        for session_id in _changed_mapping_keys(before, after)
+        for work in (before.get(session_id), after.get(session_id))
+        if work is not None
+    }
+    before_connections = {row["point_id"]: row.get("vehicle_id") for row in original.ev_connections}
+    after_connections = {row["point_id"]: row.get("vehicle_id") for row in current.ev_connections}
+    changed_points.update(_changed_mapping_keys(before_connections, after_connections))
+    return changed_points
 
 
 def _ev_change_labels(original, current):
     """Name changed EV sessions, charging limits and connected vehicles."""
     before = {work.session_id: work for work in getattr(original.problem, "ev_work", ())}
     after = {work.session_id: work for work in getattr(current.problem, "ev_work", ())}
-    point_ids = {
-        work.point_id for session_id, work in before.items() if after.get(session_id) != work
-    }
-    point_ids.update(
-        work.point_id for session_id, work in after.items() if session_id not in before
-    )
-    before_connections = {row["point_id"]: row.get("vehicle_id") for row in original.ev_connections}
-    after_connections = {row["point_id"]: row.get("vehicle_id") for row in current.ev_connections}
-    point_ids.update(
-        point_id
-        for point_id in before_connections.keys() | after_connections.keys()
-        if before_connections.get(point_id) != after_connections.get(point_id)
-    )
-    bounds_before = dict(original.ev_power_bounds)
-    bounds_after = dict(current.ev_power_bounds)
-    limits = [
-        entity
-        for entity in sorted(bounds_before.keys() | bounds_after.keys())
-        if bounds_before.get(entity) != bounds_after.get(entity)
-    ]
-    return _unique_device_labels((*limits, *_ev_point_labels(original, current, point_ids)))
+    limits = _changed_mapping_keys(dict(original.ev_power_bounds), dict(current.ev_power_bounds))
+    changed_points = _changed_ev_points(original, current, before, after)
+    return _unique_device_labels((*limits, *_ev_point_labels(original, current, changed_points)))
+
+
+def _thermal_evidence_labels(snapshot):
+    """Map configured heating identities to their evidence entity in one snapshot."""
+    labels = {}
+    for row in snapshot.thermal_evidence:
+        configuration = row.get("configuration", {})
+        identity = configuration.get("id")
+        label = configuration.get("energy_entity") or configuration.get("climate_entity")
+        if identity and label:
+            labels[identity] = label
+    return labels
 
 
 def _thermal_change_labels(original, current):
     """Name changed heating stores and rooms from work and frozen configuration evidence."""
     before = {work.device_id: work for work in getattr(original.problem, "thermal_work", ())}
     after = {work.device_id: work for work in getattr(current.problem, "thermal_work", ())}
-    changed_ids = {
-        device_id
-        for device_id in before.keys() | after.keys()
-        if before.get(device_id) != after.get(device_id)
-    }
-    labels, identified = [], set()
-    for snapshot in (original, current):
-        for row in snapshot.thermal_evidence:
-            configuration = row.get("configuration", {})
-            identity = configuration.get("id")
-            if identity in changed_ids and identity not in identified:
-                label = configuration.get("energy_entity") or configuration.get("climate_entity")
-                if label:
-                    labels.append(label)
-                    identified.add(identity)
-    labels.extend(sorted(changed_ids - identified))
-    return _unique_device_labels(labels)
+    changed = _changed_mapping_keys(before, after)
+    evidence = _thermal_evidence_labels(original) | _thermal_evidence_labels(current)
+    return _unique_device_labels(evidence.get(device_id, device_id) for device_id in changed)
 
 
 def _changed_planning_tasks(original, current):
     """Identify changed scheduling revisions and concrete configured devices when known."""
     has_ev_inputs = getattr(original.problem, "ev_work", ()) or original.ev_power_bounds
-    changes = []
-    if original.appliance_revision != current.appliance_revision:
-        changes.append(
-            PlanningTaskChange(PlanningTask.APPLIANCE, _appliance_change_labels(original, current))
-        )
-    if has_ev_inputs and original.ev_revision != current.ev_revision:
-        changes.append(PlanningTaskChange(PlanningTask.EV, _ev_change_labels(original, current)))
-    if original.thermal_revision != current.thermal_revision:
-        changes.append(
-            PlanningTaskChange(PlanningTask.HEATING, _thermal_change_labels(original, current))
-        )
-    return tuple(changes)
+    checks = (
+        (
+            original.appliance_revision != current.appliance_revision,
+            PlanningTask.APPLIANCE,
+            _appliance_change_labels,
+        ),
+        (
+            has_ev_inputs and original.ev_revision != current.ev_revision,
+            PlanningTask.EV,
+            _ev_change_labels,
+        ),
+        (
+            original.thermal_revision != current.thermal_revision,
+            PlanningTask.HEATING,
+            _thermal_change_labels,
+        ),
+    )
+    return tuple(
+        PlanningTaskChange(task, label_devices(original, current))
+        for changed, task, label_devices in checks
+        if changed
+    )
 
 
 def _planning_work_changed(original, current):
@@ -1216,12 +1225,12 @@ class PlanningCoordinator:
         """Clear authority only if the discarded candidate still owns the latest input."""
         reason = str(error) or "inputs_changed"
         detail = (
-            ": " + error.block_text.message
+            error.block_text.message + " "
             if reason == "planning_work_changed" and error.block_text is not None
             else ""
         )
         _LOGGER.info(
-            "Plan discarded before publication (%s%s). No partial plan was activated. %s",
+            "Plan discarded before publication (%s). %sNo partial plan was activated. %s",
             reason,
             detail,
             "Rechecking the latest inputs."
