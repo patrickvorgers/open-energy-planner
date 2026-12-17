@@ -20,6 +20,7 @@ from open_energy_planner.mcp.protocol import INPUT_LIMIT_BYTES
 from open_energy_planner.runtime.diagnostics.logging import failure_trace, request_error_message
 from open_energy_planner.storage.adapters.lifecycle.files import BootstrapDurabilityError
 from open_energy_planner.storage.adapters.lifecycle.maintenance import (
+    INCOMPATIBLE_DESTINATION,
     JOURNAL_FILE,
     DestinationCheckError,
     MigrationPhase,
@@ -34,7 +35,10 @@ from open_energy_planner.storage.adapters.lifecycle.maintenance import (
     selected_url,
     write_private,
 )
-from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+from open_energy_planner.storage.adapters.lifecycle.migration import (
+    SourceArchiveNeedsUpgrade,
+    migrate_archive,
+)
 from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
     SCHEMA_PROGRESS,
     SchemaPhase,
@@ -111,6 +115,8 @@ class MaintenanceHost:
                     MigrationPhase.INTERRUPTED,
                 }:
                     raise ValueError("Invalid maintenance journal")
+                if type(self.journal.get("source_upgrade_required", False)) is not bool:
+                    raise ValueError("Invalid source upgrade requirement")
                 describe(self.journal["source_url"])
                 describe(self.journal["target_url"])
         except (OSError, ValueError, TypeError, KeyError):
@@ -138,6 +144,8 @@ class MaintenanceHost:
             # Replacement already happened. Never overwrite its release boundary from stale memory.
             self.journal = journal
             self.bootstrap_error = self.durability_error = True
+            if (self.schema_progress or {}).get("state") == "ready":
+                self.schema_progress = None
             self.accepting = False
             logging.getLogger(__name__).error(
                 "Database recovery metadata could not be confirmed durable. Runtime admission is closed. Check the application storage and restart before retrying recovery."
@@ -148,17 +156,18 @@ class MaintenanceHost:
         if phase != previous_phase:
             _log_migration_phase(phase)
 
-    def record_failure(self, message):
+    def record_failure(self, message, **changes):
         """Keep recovery reachable when recording a failure itself encounters a storage error."""
         if self.bootstrap_error:
             return
         try:
-            self.record(phase=MigrationPhase.FAILED, error=message)
+            self.record(phase=MigrationPhase.FAILED, error=message, **changes)
         except BootstrapDurabilityError:
             return
         except OSError:
             self.journal = {
                 **self.journal,
+                **changes,
                 "phase": MigrationPhase.FAILED,
                 "error": "Database recovery status could not be saved. Check free space and write permissions on the application data volume, then retry recovery.",
             }
@@ -196,6 +205,7 @@ class MaintenanceHost:
             source_url=source_url,
             target_url=target_url,
             released=False,
+            source_upgrade_required=False,
             phase=MigrationPhase.PREPARING,
             error=None,
         )
@@ -206,11 +216,7 @@ class MaintenanceHost:
 
     def _retry_migration(self, body):
         """Retry the retained target startup or require fresh overwrite consent for another copy."""
-        if (
-            self.journal is None
-            or self.accepting
-            or self.journal["phase"] not in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
-        ):
+        if self.accepting or not self._recovery_actions(self.journal)["can_retry"]:
             raise ValueError
         if self.journal["released"]:
             self.record(phase=MigrationPhase.RESTARTING, error=None)
@@ -262,8 +268,11 @@ class MaintenanceHost:
         if self.bootstrap_error or not journal:
             return {"can_restore": False, "can_retry": False}
         released = journal["released"]
-        can_retry = journal["phase"] in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
-        return {"can_restore": not released and can_retry, "can_retry": can_retry}
+        can_recover = journal["phase"] in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
+        return {
+            "can_restore": not released and can_recover,
+            "can_retry": can_recover and not journal.get("source_upgrade_required", False),
+        }
 
     def _connection_status(self, journal):
         """Describe only the known source, destination and current connection."""
@@ -431,6 +440,10 @@ class MaintenanceHost:
         if self.journal and self.journal["released"]:
             await asyncio.to_thread(activate, self.root, self.journal["target_url"])
         await self.start_runtime(selected_url(self.root, self.configured_url))
+        self._admit_runtime()
+
+    def _admit_runtime(self):
+        """Reopen admission and complete any upgrade page following the runtime."""
         self.accepting = True
         if self.schema_progress is not None:
             self.schema_progress = {"state": "ready"}
@@ -438,13 +451,15 @@ class MaintenanceHost:
     def _record_boot_failure(self, error):
         """Keep failed schema updates on their recovery page and other failures on their existing route."""
         if self.schema_progress is not None:
+            phase = self.schema_progress.get("phase")
             self.schema_progress = {"state": "failed"}
-            logging.getLogger(__name__).error(
-                "Database update stopped (%s). Planning remains paused.\n%s",
-                type(error).__name__,
-                failure_trace(error),
-            )
-            return True
+            if phase != SchemaPhase.STARTING or self.journal is None:
+                logging.getLogger(__name__).error(
+                    "Database update stopped (%s). Planning remains paused.\n%s",
+                    type(error).__name__,
+                    failure_trace(error),
+                )
+                return True
         if self.journal is None:
             return False
         logging.getLogger(__name__).error(
@@ -504,7 +519,12 @@ class MaintenanceHost:
             await asyncio.to_thread(activate, self.root, self.journal["target_url"])
             await self.start_runtime(self.journal["target_url"], application)
             self.record(phase=MigrationPhase.COMPLETED, error=None)
-            self.accepting = True
+            self._admit_runtime()
+        except SourceArchiveNeedsUpgrade:
+            self.record_failure(
+                "Restore the previous database so OEP can upgrade it, then start a new migration.",
+                source_upgrade_required=True,
+            )
         except Exception as error:
             failed_phase = self.journal["phase"]
             await self.stop_runtime()
@@ -558,9 +578,11 @@ class MaintenanceHost:
             self.record(
                 phase=MigrationPhase.RESTORED if restore else MigrationPhase.COMPLETED, error=None
             )
-            self.accepting = True
+            self._admit_runtime()
         except Exception as error:
             await self.stop_runtime()
+            if self.schema_progress is not None:
+                self.schema_progress = {"state": "failed"}
             trace = failure_trace(error)
             logging.getLogger(__name__).exception(
                 "Database runtime restart failed (%s)\n%s",
@@ -643,6 +665,10 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     def needs_schema_page(request):
         """Redirect public navigation while leaving the upgrade page and its assets reachable."""
+        if request.path == "/data-storage" and (
+            host.bootstrap_error or any(host._recovery_actions(host.journal).values())
+        ):
+            return False
         page_request = request.path != "/schema-upgrade" and not request.path.startswith("/setup/")
         return page_request and is_public(request)
 
@@ -700,6 +726,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
                     logger=logging.getLogger(__name__),
                     operation="Database destination check",
                     safe_messages=(
+                        INCOMPATIBLE_DESTINATION,
                         "Source and destination are the same database. Choose a different destination.",
                         "Connection check failed. Check the destination, credentials and database permissions. Source and destination must differ.",
                     ),

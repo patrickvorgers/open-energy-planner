@@ -369,10 +369,15 @@ def finish_compact_upgrade(connection):
     connection.exec_driver_sql(f"DROP TABLE {MARKER}")
 
 
+def has_v1_archive_tables(names):
+    """Identify the released source inventory independently of the schema marker."""
+    return all(table.name in names for table in LEGACY_TABLES)
+
+
 def convert_v1_archive(connection):
     """Build and verify compact payloads and references in one shadow archive."""
     names = _physical_tables(connection)
-    if not {table.name for table in LEGACY_TABLES} <= names:
+    if not has_v1_archive_tables(names):
         raise OSError("Active archive schema is incomplete. Restore it before starting")
     _reserve(connection)
     if any(name.startswith(SOURCE_PREFIX) for name in names):

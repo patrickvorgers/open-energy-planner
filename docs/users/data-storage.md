@@ -135,7 +135,10 @@ Normal app work pauses while the runtime drains and the archive is copied. Closi
 
 Before the target is released for normal operation, the screen can offer restoration of the retained source. After release, new writes may exist on the target. Returning to the old source then requires another verified migration rather than changing connection files back.
 
-If interrupted, reopen Data storage and follow its recorded recovery state. Do not delete journals, select an empty archive or manually restore an old connection to bypass the message. For administrator recovery, use [database maintenance and recovery](../development/STORAGE-MIGRATION-UI.md#user-experience-and-recovery).
+If interrupted, reopen Data storage and follow its recorded recovery state.
+If the retained source needs a schema upgrade, restore it first. Allow OEP to
+finish the upgrade, then start a new transfer with fresh consent. Test connection
+rejects an incompatible destination before pausing normal operation. Do not delete journals, select an empty archive or manually restore an old connection to bypass the message. For administrator recovery, use [database maintenance and recovery](../development/STORAGE-MIGRATION-UI.md#user-experience-and-recovery).
 
 Database migration transfers OEP tables. It does not move Home Assistant Recorder or operate equipment. Preserved source data is recovery evidence, not permission to run two writable OEP instances against the same installation.
 
