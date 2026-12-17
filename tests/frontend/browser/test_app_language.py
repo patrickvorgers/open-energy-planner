@@ -315,3 +315,26 @@ def test_workspace_applies_current_shell_language_to_differently_localized_conte
     dialog.get_by_role("button", name="Apply", exact=True).click()
     expect(content.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
     expect(page).to_have_url(url + "/workspace?page=%2Factivity")
+
+
+def test_language_choice_applies_when_workspace_content_is_inaccessible(app_page):
+    """Apply can reload the workspace even when its iframe has no readable document."""
+    page, url = app_page
+    page.goto(url + "/workspace?page=%2Factivity")
+    content = page.frame_locator("#workspace-content")
+    expect(content.get_by_role("heading", name="Activity", exact=True)).to_be_visible()
+    inaccessible = "http://localhost:12345/oep-language-frame"
+    page.route(
+        inaccessible,
+        lambda route: route.fulfill(content_type="text/html", body="<h1>External</h1>"),
+    )
+    page.locator("#workspace-content").evaluate(
+        "(frame, url) => { frame.src = url; }", inaccessible
+    )
+    page.wait_for_function("document.getElementById('workspace-content').contentDocument === null")
+
+    dialog = _open_language(page, "Language: English")
+    dialog.get_by_role("radio", name="Nederlands", exact=True).check()
+    dialog.get_by_role("button", name="Apply", exact=True).click()
+    expect(content.get_by_role("heading", name="Activiteit", exact=True)).to_be_visible()
+    expect(page).to_have_url(url + "/workspace?page=%2Factivity")

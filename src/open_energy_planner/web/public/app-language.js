@@ -126,14 +126,15 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
         dialog.close();
         if (!choices.has(requested)) return;
         const frame = document.getElementById("workspace-content");
-        const content = frame?.contentDocument || document;
+        const frameDocument = frame?.contentDocument;
+        const content = frameDocument ?? document;
         const contentPreference = content.documentElement?.dataset.appLanguagePreference ?? preference;
         if (requested === preference && requested === contentPreference) {
             saveLanguageSelection(requested, dialog, error);
             return;
         }
         const apply = () => {
-            if (frame && frame.contentDocument !== content) return false;
+            if (frame?.contentDocument !== frameDocument) return false;
             if (!saveLanguageSelection(requested, dialog, error)) return false;
             // Keep the active workspace route even while the child is still loading assets.
             frame?.dispatchEvent(new Event("oep-view-change"));
