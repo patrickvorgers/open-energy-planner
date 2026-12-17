@@ -20,6 +20,7 @@ from script.ci.check_ci_candidate import (
     GREPTILE_APP_ID,
     GREPTILE_BOT_ID,
     KODY_APP_ID,
+    KODY_BOT_ID,
     ReviewTarget,
     changed_files,
     codex_review_state,
@@ -74,6 +75,62 @@ PROVIDER_BOT_LOGINS = (
     "greptile-apps[bot]",
     "kody-ai[bot]",
     "chatgpt-codex-connector[bot]",
+)
+KODY_WARNING_SUMMARY = (
+    r'- Agent "generalist" could not verify [1-9][0-9]{0,5} finding\(s\) '
+    r"— they were not posted and the review did not complete"
+)
+# Match the entire observed non-review publication, including its stock guide.
+# Additional prose, links, or findings must go through the ordinary feedback guard.
+KODY_WARNING_NOTICE = """# Kody Review Complete
+**Great news!** 🎉
+No issues were found that match your current review configurations.
+
+Keep up the excellent work! 🚀
+
+> ⚠️ Note: some checks couldn't be completed in this run, so auto-approval (when enabled) was skipped. Check the details at https://app.kodus.io/pull-requests and then comment `@kody review` on this PR to retry once the issue is resolved.
+
+
+<details>
+<summary>Kody Guide: Usage and Configuration</summary>
+
+<details>
+<summary>Interacting with Kody</summary>
+
+- **Request a Review:** Ask Kody to review your PR manually by adding a comment with the `@kody start-review` command at the root of your PR.
+
+- **Validate Business Logic:** Ask Kody to validate your code against business rules by adding a comment with the `@kody -v business-logic` command.
+
+- **Provide Feedback:** Help Kody learn and improve by reacting to its comments with a 👍 for helpful suggestions or a 👎 if improvements are needed.
+
+</details>
+
+<details>
+<summary>Current Kody Configuration</summary>
+
+<details>
+<summary>Review Options</summary>
+
+The following review options are enabled or disabled:
+
+| Options                        | Enabled |
+|-------------------------------|---------|
+| **Bug** | ✅ |
+| **Performance** | ✅ |
+| **Security** | ✅ |
+| **Business Logic** | ✅ |
+
+</details>
+
+**[Access your configuration settings here.](https://app.kodus.io/settings/code-review/global/general)**
+
+</details>
+</details>
+
+"""
+KODY_WARNING_RECEIPT = (
+    r"<!-- kody-codereview-completed-([0-9]{13})-[a-z0-9]{1,32} -->\n"
+    r"<!-- kody-codereview -->\n&#8203;"
 )
 CODERABBIT_REPLY_MARKER = "<!-- This is an auto-generated reply by CodeRabbit -->"
 CODERABBIT_QUOTA_HEADER = f"<!-- coderabbit-ai-generated:v1 -->\n\n{CODERABBIT_REPLY_MARKER}\n"
@@ -879,6 +936,7 @@ class _ProposedCommand:
         self.previous_checks = state["checks_after"]
         self.previous_phase = state["phase"]
         self.head = state["head"]
+        self.warning_check = None
         self.fallback = target in FALLBACK_PROVIDERS
         self.reassessment_before = (
             instant(state["started"])
@@ -906,14 +964,14 @@ def _credit_fallback_evidence(step, evidence, request):
     return credit_evidence
 
 
-def _require_command_feedback(step, evidence, request):
+def _require_command_feedback(step, evidence, request, prior_comments):
     """Keep credit refusal and the ordinary previous-provider evidence distinct."""
     state = step.state
     if request.credit_reply is not None:
         return _credit_fallback_evidence(step, evidence, request)
-    require_previous_feedback(state, evidence.comments, request.target, request.availability_reply)
+    require_previous_feedback(state, prior_comments, request.target, request.availability_reply)
     if request.fallback:
-        prior_comments = [row for row in evidence.comments if row != request.availability_reply]
+        prior_comments = [row for row in prior_comments if row != request.availability_reply]
         require_no_unclassified_feedback(
             FeedbackCheck(step.repository, step.number, state, step.client), prior_comments
         )
@@ -955,7 +1013,15 @@ def _require_fallback_publication(step, evidence, request, credit_evidence):
         require_credit_evidence(credit_evidence, evidence.comments)
         if greptile_completed_check(evidence.checks):
             raise VerificationError("Greptile review publication is still possible")
-    _require_fallback_route(evidence, request)
+    terminal = _require_fallback_route(evidence, request)
+    if request.warning_check is not None:
+        if terminal != request.warning_check:
+            raise VerificationError("Kody warning evidence changed before fallback")
+        _require_kody_warning_notice(
+            {**state, "command": request.previous_command, "sent": request.previous_sent},
+            evidence.comments,
+            terminal,
+        )
     if any(
         row["id"] > request.previous_command and provider_command_comment(row)
         for row in evidence.comments
@@ -995,8 +1061,9 @@ def _require_fallback_route(evidence, request):
     """Verify the prior result and preserve evidence for every provider bypassed by a pause."""
     if not request.fallback:
         return
-    _require_terminal_fallback_check(evidence.checks, request)
+    terminal = _require_terminal_fallback_check(evidence.checks, request)
     _require_no_overlapping_provider(evidence, request)
+    return terminal
 
 
 def _require_terminal_fallback_check(checks, request):
@@ -1007,6 +1074,7 @@ def _require_terminal_fallback_check(checks, request):
     name, check = _terminal_provider_check(checks, phase, request.previous_checks)
     if check is None or _terminal_fallback_target(phase, name, check) != request.target:
         raise VerificationError(f"{name} timeout or failure evidence changed before fallback")
+    return check
 
 
 def _require_no_overlapping_provider(evidence, request):
@@ -1063,8 +1131,15 @@ def send_command(step, target, *, availability_reply=None, credit_reply=None):
     state = step.state
     evidence = _initial_command_evidence(step)
     request = _ProposedCommand(state, target, availability_reply, credit_reply)
-    _require_fallback_route(evidence, request)
-    credit_evidence = _require_command_feedback(step, evidence, request)
+    terminal = _require_fallback_route(evidence, request)
+    if (
+        request.previous_phase == "kody"
+        and terminal is not None
+        and _incomplete_kody_warning(terminal)
+    ):
+        request.warning_check = terminal
+    prior_comments = _without_kody_warning(state, evidence.comments, request.warning_check)
+    credit_evidence = _require_command_feedback(step, evidence, request, prior_comments)
     command, kody_command = _reserve_publication(step, evidence, request, credit_evidence)
     final = _publication_snapshot(step)
     _require_fallback_publication(step, final, request, credit_evidence)
@@ -1362,14 +1437,75 @@ def _terminal_fallback_target(phase, provider_name, provider):
     conclusion = provider.get("conclusion")
     if conclusion == "timed_out" and phase != "codex":
         return fallback_target(phase)
-    if phase == "kody" and _known_kody_failure(conclusion, provider.get("output") or {}):
+    if phase == "kody" and _known_kody_failure(provider):
         return fallback_target(phase)
     return None
 
 
-def _known_kody_failure(conclusion, output):
-    """Accept only the documented terminal Kody failure signal."""
-    return conclusion == "failure" and output.get("title") == "Code Review Failed"
+def _incomplete_kody_warning(check):
+    """Match the terminal Kody warning for unverified and unpublished findings."""
+    output = check.get("output")
+    if check.get("conclusion") != "neutral" or not isinstance(output, dict):
+        return False
+    summary = output.get("summary")
+    return (
+        output.get("title") == "Code Review Completed with Warnings"
+        and output.get("annotations_count") == 0
+        and output.get("text") is None
+        and isinstance(summary, str)
+        and re.fullmatch(KODY_WARNING_SUMMARY, summary) is not None
+    )
+
+
+def _known_kody_failure(check):
+    """Recognize the two supported Kody technical outcomes."""
+    output = check.get("output")
+    if check.get("conclusion") == "failure" and isinstance(output, dict):
+        return output.get("title") == "Code Review Failed"
+    return _incomplete_kody_warning(check)
+
+
+def _warning_notice_in_run(row, state, check):
+    """Bind the stock warning and its machine receipt to the requested check run."""
+    if row["id"] <= state["command"] or not provider_comment(
+        row, "kody-ai[bot]", KODY_BOT_ID, KODY_APP_ID
+    ):
+        return False
+    prefix, separator, receipt = row["body"].partition("<!-- kody-codereview-completed-")
+    if not separator or prefix != KODY_WARNING_NOTICE:
+        return False
+    marker = re.fullmatch(KODY_WARNING_RECEIPT, separator + receipt)
+    if marker is None:
+        return False
+    try:
+        started = instant(check["started_at"])
+        completed = instant(check["completed_at"])
+        created = instant(row["created_at"])
+        updated = instant(row["updated_at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (
+        instant(state["sent"]) <= started <= created <= updated <= completed
+        and int(started.timestamp()) * 1000
+        <= int(marker[1])
+        < (int(completed.timestamp()) + 1) * 1000
+    )
+
+
+def _without_kody_warning(state, comments, warning):
+    """Remove at most the authenticated technical notice from the prior feedback comparison."""
+    if warning is None:
+        return comments
+    notice = _require_kody_warning_notice(state, comments, warning)
+    return [row for row in comments if row["id"] != notice["id"]]
+
+
+def _require_kody_warning_notice(state, comments, warning):
+    """Require one matching publication on this PR before a warning can authorize fallback."""
+    notices = [row for row in comments if _warning_notice_in_run(row, state, warning)]
+    if len(notices) != 1:
+        raise VerificationError("Kody warning has no unique authenticated PR notice")
+    return notices[0]
 
 
 def _complete_substantive_review(step, checks):
@@ -1437,7 +1573,10 @@ def _advance_terminal_provider(step, checks, comments):
         return
     target = _terminal_fallback_target(state["phase"], provider_name, provider)
     if target is not None:
-        _advance_documented_fallback(step, target, comments)
+        warning = (
+            provider if state["phase"] == "kody" and _incomplete_kody_warning(provider) else None
+        )
+        _advance_documented_fallback(step, target, _without_kody_warning(state, comments, warning))
         return
     if _waiting_for_provider_publication(step, checks):
         return

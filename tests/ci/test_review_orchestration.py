@@ -94,6 +94,55 @@ GREPTILE_NO_CREDITS = (
 )
 
 
+# Captured provider notice. Keep the fixture independent of the production matcher.
+KODY_INCOMPLETE_NOTICE = """# Kody Review Complete
+**Great news!** 🎉
+No issues were found that match your current review configurations.
+
+Keep up the excellent work! 🚀
+
+> ⚠️ Note: some checks couldn't be completed in this run, so auto-approval (when enabled) was skipped. Check the details at https://app.kodus.io/pull-requests and then comment `@kody review` on this PR to retry once the issue is resolved.
+
+
+<details>
+<summary>Kody Guide: Usage and Configuration</summary>
+
+<details>
+<summary>Interacting with Kody</summary>
+
+- **Request a Review:** Ask Kody to review your PR manually by adding a comment with the `@kody start-review` command at the root of your PR.
+
+- **Validate Business Logic:** Ask Kody to validate your code against business rules by adding a comment with the `@kody -v business-logic` command.
+
+- **Provide Feedback:** Help Kody learn and improve by reacting to its comments with a 👍 for helpful suggestions or a 👎 if improvements are needed.
+
+</details>
+
+<details>
+<summary>Current Kody Configuration</summary>
+
+<details>
+<summary>Review Options</summary>
+
+The following review options are enabled or disabled:
+
+| Options                        | Enabled |
+|-------------------------------|---------|
+| **Bug** | ✅ |
+| **Performance** | ✅ |
+| **Security** | ✅ |
+| **Business Logic** | ✅ |
+
+</details>
+
+**[Access your configuration settings here.](https://app.kodus.io/settings/code-review/global/general)**
+
+</details>
+</details>
+
+"""
+
+
 def acknowledged_plan_quota(sentence, *, acknowledgement=QUOTA_ACKNOWLEDGEMENT, learning_note=""):
     """Produce the observed v1 wrapper with a synthetic GitHub login."""
     return (
@@ -574,6 +623,127 @@ def test_kody_technical_failure_requests_one_final_codex_review():
         "@kody start-review",
         "@codex review",
     ]
+
+
+def _incomplete_kody_attempt(client):
+    """Emit the real Kody warning after an explicit request and two earlier thread replies."""
+    client.run(explicit=True)
+    client.reply(LIMITED)
+    client.run()
+    client.greptile_timeout()
+    submitted = datetime.fromisoformat(client.state()["sent"])
+    client.reviews = [
+        {
+            "id": number,
+            "commit_id": HEAD,
+            "state": "COMMENTED",
+            "body": "",
+            "submitted_at": (submitted - timedelta(seconds=1)).isoformat(),
+            "user": {"login": "kody-ai[bot]", "type": "Bot", "id": 148880201},
+        }
+        for number in (10, 11)
+    ]
+    client.kody_result("neutral", "Code Review Completed with Warnings")
+    check = client.checks[-1]
+    started = submitted + timedelta(seconds=1)
+    completed = started + timedelta(seconds=2)
+    check.update(started_at=started.isoformat(), completed_at=completed.isoformat())
+    check["output"].update(
+        annotations_count=0,
+        text=None,
+        summary='- Agent "generalist" could not verify 2 finding(s) — they were not posted and the review did not complete',
+    )
+    receipt = f"<!-- kody-codereview-completed-{int(completed.timestamp()) * 1000}-fixture -->"
+    client.now = started
+    notice = client.comment(
+        KODY_INCOMPLETE_NOTICE + receipt + "\n<!-- kody-codereview -->\n&#8203;",
+        "kody-ai[bot]",
+    )
+    notice["updated_at"] = completed.isoformat()
+    notice["user"]["id"] = 148880201
+    notice["performed_via_github_app"] = {"id": 413034}
+    return check, notice
+
+
+def test_incomplete_kody_warning_requests_one_codex_review():
+    """The stock notice is technical evidence; completion still needs a substantive review."""
+    client = GitHubEvidence()
+    _incomplete_kody_attempt(client)
+    client.run(minutes=5)
+    client.run(minutes=6)
+    assert client.state()["phase"] == "codex"
+    assert client.provider_commands().count("@codex review") == 1
+    client.published_result("codex")
+    client.run(minutes=7)
+    assert client.state()["phase"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "check_app",
+        "summary",
+        "annotations",
+        "notice_app",
+        "missing_notice",
+        "duplicate_notice",
+        "notice_body",
+        "notice_edited",
+        "fresh_review",
+        "open_thread",
+        "running",
+        "other_feedback",
+    ],
+)
+def test_incomplete_kody_warning_keeps_other_review_evidence_blocking(change):
+    """Only authentic terminal metadata and the stock notice permit the technical route."""
+    client = GitHubEvidence()
+    check, notice = _incomplete_kody_attempt(client)
+    if change == "check_app":
+        check["app"]["id"] = 1
+    elif change == "summary":
+        check["output"]["summary"] = "Some checks failed"
+    elif change == "annotations":
+        check["output"]["annotations_count"] = 1
+    elif change == "missing_notice":
+        client.comments.remove(notice)
+    elif change == "duplicate_notice":
+        client.comments.append({**notice, "id": notice["id"] + 1})
+    elif change == "notice_app":
+        notice["performed_via_github_app"]["id"] = 1
+    elif change == "notice_body":
+        notice["body"] = notice["body"].replace("Keep up", "A finding was posted. Keep up")
+    elif change == "notice_edited":
+        notice["updated_at"] = (
+            datetime.fromisoformat(check["completed_at"]) + timedelta(seconds=1)
+        ).isoformat()
+    elif change == "fresh_review":
+        client.reviews[0]["submitted_at"] = check["started_at"]
+    elif change == "open_thread":
+        client.unresolved = True
+    elif change == "running":
+        check["status"] = "in_progress"
+    else:
+        client.comment("Review finding outside the diff", "kody-ai[bot]")
+    client.run(minutes=121)
+    assert client.state()["phase"] == "blocked"
+    assert "@codex review" not in client.provider_commands()
+
+
+def test_kody_notice_identity_is_rechecked_after_saving_intent(monkeypatch):
+    """Do not publish if the final snapshot cannot authenticate the same notice."""
+    client = GitHubEvidence()
+    _, notice = _incomplete_kody_attempt(client)
+    snapshot = review._publication_snapshot
+
+    def change_notice_identity(step):
+        notice["performed_via_github_app"]["id"] = 1
+        return snapshot(step)
+
+    monkeypatch.setattr(review, "_publication_snapshot", change_notice_identity)
+    with pytest.raises(VerificationError, match="no unique authenticated PR notice"):
+        client.run(minutes=5)
+    assert "@codex review" not in client.provider_commands()
 
 
 @pytest.mark.parametrize(
