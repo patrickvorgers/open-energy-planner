@@ -24,7 +24,7 @@ The declared hourly thermal draw is 1.4 kWh at 07:00 and 1.8 kWh at 19:00.
 The fixture itself draws in the first two quarters of those hours, providing a
 deliberately independent quarter-resolution realization of the hourly model.
 
-For this scenario, configure the thermal blueprint to connect the virtual requested-heating entity
+For this scenario, configure the thermal automation to connect the virtual requested-heating entity
 to `oep_test_fixture.boiler_heater`, with `enabled: true` for heat and
 `enabled: false` for stop. These actions address only simulation. The grid's
 cumulative meters include actual simulated boiler electricity once. The fixture
@@ -72,7 +72,7 @@ updated. Generic product installation remains an independent user action.
 - Live market inputs from the ordinary configured adapters: published Nord Pool prices and available forecast sources. External availability can shorten the horizon or prevent new plans. No synthetic price fallback is used. Existing archived plans retain their original test prices.
 - The documented 2026 Zonneplan contract example: import `(market + 0.09161) * 1.21 + 0.02` and base export `market + 0.02`, in EUR/kWh. An extra `0.10 * (market + 0.02)` applies during daylight when `market + 0.02 > 0`, within a 7,500 kWh calendar-year export cap. The fixture contract starts 28 HA-local days before first provisioning so automatic budget reconstruction can use available history. All configured grid export counts toward the cap, including battery export. OEP does not reproduce supplier-specific source exclusions. This is an illustrative lab contract, not a quotation or supplier preset. Existing custom contracts remain unchanged.
 - A weather-sensitive heat-pump consumer, three configured shiftable appliances with explicitly synthetic quarter-resolution profiles, two cars, two shared charge points and a 200-litre electric boiler. See [one-time example ownership](DEVELOPER-ENVIRONMENT.md#ready-to-use-appliance-examples).
-- Open Energy Planner in the HA sidebar and six shipped-blueprint instances bound exclusively to simulated appliances. No task is submitted automatically. Later edits, removals and sidebar preferences survive provisioning.
+- Open Energy Planner in the HA sidebar and six simulation automations bound exclusively to simulated appliances. No task is submitted automatically. Later edits, removals and sidebar preferences survive provisioning.
 - Live Open-Meteo irradiance, temperature and wind forecasts at the configured HA location, without an API key.
 
 Live readings update every 15 seconds. **The battery is stationary:** changing its SoC slider changes the measurement. Proposed planner commands do not physically charge/discharge it or update that slider. This is an interactive integration lab, not a closed-loop battery simulator. HA may load its normal onboarding defaults. The app uses live configured market and Open-Meteo adapters, while meter readings/history remain simulated. The Docker network is a regular bridge, not an egress firewall.
@@ -126,7 +126,7 @@ control or an automation based on the fixture's explicit vehicle identity.
 Presence alone never identifies a car. Set target SoC and daily/one-off departure
 through the native vehicle controls. No helper is required.
 
-The provisioned **Open Energy Planner EV charging** blueprint instances forward
+The provisioned EV charging automations forward
 each virtual permission/power pair to that point's test-only `ev_power` action.
 Their stop actions set the same point to zero. Never select a physical charger in this laboratory.
 Verify charge progress, target stop, disconnect/reconnect withdrawal, different

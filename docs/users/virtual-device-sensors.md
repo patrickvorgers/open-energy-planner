@@ -259,7 +259,7 @@ Energy of the current device profile, in kWh, including an explicit estimate whe
 
 **Start request**
 
-`start` while a current unexpired request and usable plan command exist. Otherwise `idle`, or unavailable when no usable plan command exists. **Use:** Use the supported claim-and-feedback blueprint. Reading `start` alone is insufficient authorization.
+`start` while a current unexpired request and usable plan command exist. Otherwise `idle`, or unavailable when no usable plan command exists. **Use:** Use an automation that claims the attempt and reports observed execution. Reading `start` alone is insufficient authorization.
 
 
 | Task status | Meaning |
@@ -281,7 +281,7 @@ The expiry describes the recorded attempt. It does not grant a new execution
 lease. The claim response supplies the current authorization and its expiry.
 Use these identities for correlation, not to fabricate or replay an attempt.
 
-Follow the [appliance execution contract and blueprint](../development/SHIFTABLE-APPLIANCES.md#from-dashboard-intent-to-physical-execution).
+Follow the [appliance execution contract](../development/SHIFTABLE-APPLIANCES.md#from-dashboard-intent-to-physical-execution).
 It claims the exact attempt once, checks authorization immediately before the
 physical action and reports the outcome. A repeated request, restart or lost
 confirmation must not start another cycle. Planning cancellation and EMS pause
@@ -310,7 +310,7 @@ Modelled thermal energy deficit in kWh for the current interval's minimum-temper
 
 **Heating requested**
 
-Binary `on` only with current accepted local heating permission. Otherwise `off`. **Use:** Use the thermal blueprint to start/stop the physical heater. Missing permission must select the configured stop action.
+Binary `on` only with current accepted local heating permission. Otherwise `off`. **Use:** Use an automation to start or stop the physical heater. Missing permission must select the configured stop action.
 
 **Measured heating**
 
@@ -325,7 +325,7 @@ Permission is withdrawn for missing ownership or local evidence, a plan/configur
 mismatch, disabled thermal planning or temperature at the configured maximum.
 The **Thermal planning enabled** switch and **Minimum water temperature** number
 change planning intent. Neither physically switches the heater.
-Use the [thermal execution blueprint and safeguards](../development/THERMAL-STORAGE.md#home-assistant-execution),
+Use the [thermal execution safeguards](../development/THERMAL-STORAGE.md#home-assistant-execution),
 retaining the thermostat, over-temperature protection and hygiene programme.
 
 ## EV charging: vehicles
@@ -362,7 +362,7 @@ controls change saved intent. See [Prepare EV charging](appliances.md#prepare-ev
 
 **Requested charging power**
 
-Current guarded charging target in nonnegative W. Returns `0` when no command is authorized while the entity itself remains available. **Use:** Apply through the EV blueprint according to capability. Zero withdraws charging demand, not proof of physical stop.
+Current guarded charging target in nonnegative W. Returns `0` when no command is authorized while the entity itself remains available. **Use:** Use it in your charging automation according to charge-point capability. Zero withdraws charging demand, not proof of physical stop.
 
 **Charging requested**
 
@@ -421,5 +421,5 @@ identity, usable SoC below target and a supported power limit. A disconnect,
 reached target, missing evidence or invalid plan withdraws permission. Select the
 **Connected vehicle** for each new session through the supported control or a
 reliable identification automation. A previous session's assignment is insufficient.
-Use the [EV execution blueprint](../development/EV-CHARGING.md) to translate the
+Use the [EV execution contract](../development/EV-CHARGING.md) to translate the
 current request to physical charger actions. This model has no V2G discharge.

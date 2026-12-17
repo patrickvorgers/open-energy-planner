@@ -123,7 +123,7 @@ Two cars and two shared charge points are configured, with usable capacities of
 point. The minimum is 1.38 kW. Existing connection state is retained and a user
 must explicitly identify the connected car. A 200-litre, 2 kW electric boiler
 uses a 45-65 degree comfort range and the simulator's morning/evening draw.
-Six instances of the shipped appliance, EV and thermal blueprints bind only to
+Six appliance, EV and heating automations bind only to
 simulator actions. Physical equipment is never selected.
 
 Open Energy Planner is enabled in the HA sidebar once through Supervisor's

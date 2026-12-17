@@ -1,4 +1,4 @@
-"""Exercise real HA service responses and blueprint admission before simulated physical starts."""
+"""Exercise real HA service responses and automation admission before simulated physical starts."""
 
 import asyncio
 from copy import deepcopy
@@ -16,6 +16,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.appliances import consumer_identity
 from custom_components.open_energy_planner.const import DOMAIN
+from script.provisioning.automations import simulator_automation
 from tests.custom_component.support.chain import running_chain
 
 
@@ -260,6 +261,29 @@ def test_appliance_context_reads_latest_attempt_of_requested_device(monkeypatch)
     asyncio.run(scenario())
 
 
+async def _install_claim_automation(hass, device_id):
+    """Load the simulator automation with synthetic start and feedback events."""
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "alias": "Claim lease acceptance",
+                    **simulator_automation(
+                        "appliance",
+                        appliance=device_id,
+                        start_action=[{"action": "appliance_fixture.start"}],
+                        started_trigger=[{"trigger": "event", "event_type": "fixture_started"}],
+                        completed_trigger=[{"trigger": "event", "event_type": "fixture_completed"}],
+                    ),
+                }
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+
+
 @pytest.mark.parametrize(
     "reply_case",
     [
@@ -276,12 +300,12 @@ def test_appliance_context_reads_latest_attempt_of_requested_device(monkeypatch)
         "delivery_expired",
     ],
 )
-def test_claim_and_blueprint_reject_unusable_or_late_responses(monkeypatch, reply_case):
+def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, reply_case):
     """Only a matching, strictly authorized future lease may reach the simulated start action.
 
     Controlled RPC responses isolate receiver admission from app-side task state.
-    Real HA executes the bundled blueprint and the actual integration service.
-    The delivery case expires after the service returns, so the blueprint must
+    Real HA executes the simulator automation and the actual integration service.
+    The delivery case expires after the service returns, so the automation must
     independently check the deadline immediately before invoking physical work.
     """
 
@@ -303,31 +327,7 @@ def test_claim_and_blueprint_reject_unusable_or_late_responses(monkeypatch, repl
                 starts.append("started")
 
             hass.services.async_register("appliance_fixture", "start", physical_start)
-            assert await async_setup_component(
-                hass,
-                "automation",
-                {
-                    "automation": [
-                        {
-                            "alias": "Claim lease acceptance",
-                            "use_blueprint": {
-                                "path": "open_energy_planner/appliance.yaml",
-                                "input": {
-                                    "appliance": device.id,
-                                    "start_action": [{"action": "appliance_fixture.start"}],
-                                    "started_trigger": [
-                                        {"trigger": "event", "event_type": "fixture_started"}
-                                    ],
-                                    "completed_trigger": [
-                                        {"trigger": "event", "event_type": "fixture_completed"}
-                                    ],
-                                },
-                            },
-                        }
-                    ]
-                },
-            )
-            await hass.async_block_till_done()
+            await _install_claim_automation(hass, device.id)
             clock = [dt_util.utcnow()]
             response = {
                 "authorized": True,

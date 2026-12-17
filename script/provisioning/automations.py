@@ -1,10 +1,15 @@
 """Build owned example automation definitions without calling Supervisor or writing HA configuration."""
 
 import json
+from pathlib import Path
 
 from script.provisioning.device_examples import (
     PROFILE_FILE,
     identity,
+)
+
+_SIMULATOR_AUTOMATIONS = json.loads(
+    Path(__file__).with_name("simulator_automations.json").read_text(encoding="utf-8")
 )
 
 
@@ -16,12 +21,30 @@ def _entity(rows, suffix):
     return matches[0]
 
 
-def _blueprint(key, name, filename, inputs):
-    """Name one owned automation while retaining all execution semantics in the release blueprint."""
+def _bind(value, inputs):
+    """Resolve simulator bindings in a plain Home Assistant automation definition."""
+    if isinstance(value, dict):
+        return {key: _bind(item, inputs) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_bind(item, inputs) for item in value]
+    if isinstance(value, str) and value.startswith("$"):
+        return inputs[value[1:]]
+    return value
+
+
+def simulator_automation(kind, **inputs):
+    """Build a lab automation from the provided synthetic device bindings."""
+    return _bind(
+        _SIMULATOR_AUTOMATIONS[kind], {"cancel_action": [], "cancelled_trigger": [], **inputs}
+    )
+
+
+def _example(key, name, kind, inputs):
+    """Name one owned simulator automation."""
     return key, {
         "alias": "OEP lab: " + name,
         "description": "Development simulation only. No physical equipment is selected.",
-        "use_blueprint": {"path": "open_energy_planner/" + filename + ".yaml", "input": inputs},
+        **simulator_automation(kind, **inputs),
     }
 
 
@@ -33,7 +56,7 @@ def _appliance_automations(rows, states, journal):
         if source not in journal.state["appliances"] or key in journal.state["completed"]:
             continue
         device = _virtual_appliance(rows, states, source)
-        yield _blueprint(key, name.replace("_", " "), "appliance", _appliance_inputs(name, device))
+        yield _example(key, name.replace("_", " "), "appliance", _appliance_inputs(name, device))
 
 
 def _virtual_appliance(rows, states, source):
@@ -53,7 +76,7 @@ def _virtual_appliance(rows, states, source):
 
 
 def _appliance_inputs(name, device):
-    """Bind the concrete lab actions and state triggers without changing the shipped blueprint."""
+    """Bind the concrete lab actions and state triggers for the simulator."""
     inputs = {
         "appliance": device,
         "start_action": [{"action": "oep_test_fixture." + name + "_start"}],
@@ -90,7 +113,7 @@ def _ev_automations(rows, completed):
                 {"action": "oep_test_fixture.ev_power", "data": {"point": index, "power_w": 0}}
             ],
         }
-        yield _blueprint(key, "wallbox " + suffix.upper(), "ev", inputs)
+        yield _example(key, "wallbox " + suffix.upper(), "ev", inputs)
 
 
 def _boiler_automation(rows):
@@ -100,11 +123,11 @@ def _boiler_automation(rows):
         "heat_action": [{"action": "oep_test_fixture.boiler_heater", "data": {"enabled": True}}],
         "stop_action": [{"action": "oep_test_fixture.boiler_heater", "data": {"enabled": False}}],
     }
-    return _blueprint("automation:boiler", "electric boiler", "thermal", inputs)
+    return _example("automation:boiler", "electric boiler", "thermal", inputs)
 
 
 def automations(registry, states, journal):
-    """Resolve virtual entities from registered identities and instantiate the shipped blueprints."""
+    """Resolve virtual entities from registered identities and build simulator automations."""
     rows = [
         row
         for row in registry
