@@ -250,11 +250,11 @@ Expose each supported individual consumer as a virtual device. Publish relevant 
 
 Prevent double counting: subtract the selected devices' measured history from the training balance for remaining household consumption, respecting upstream meter overlap. Total planned household consumption is the residual forecast plus separate device forecasts and scheduled task profiles. A task profile replaces, rather than supplements, the corresponding expected device use. Missing exclusion evidence must not silently remove demand or permit duplicate scheduling. Historical plans retain their original device definitions, forecasts, profiles and tasks.
 
-Provide a supported HA automation blueprint for the appliance execution/feedback chain. Users select the virtual OEP device, physical start action and reliable started/completed status triggers through the visual editor. Optional advanced inputs cover cancellation actions and positive evidence that the cancelled attempt cannot execute later. Do not require helpers, handwritten YAML/templates or copying task/attempt identifiers. Use available Energy-owned measurement links rather than requesting them again. Task readiness and its deadline remain a separate integration action usable from user automations.
+Expose the virtual OEP appliance, execution requests and feedback actions to Home Assistant automations. Use the existing Energy-owned measurement links. Task readiness and its deadline remain a separate integration action.
 
-The blueprint supplies the OEP request trigger, current-request validation before physical start, automatic feedback calls and the confirmation/expiry handling. The app returns a single-use authorization bounded by both plan and attempt expiry. Persistence or response delays cannot extend it. The integration validates the matching authorization after synchronization, and the blueprint rechecks its deadline immediately before an immediate, non-queued physical action. Expired authorization blocks starting but does not prove nonexecution. Task/attempt correlation and durable lifecycle state belong to the app/integration, not volatile blueprint variables. Reject ambiguous or stale status feedback rather than assigning it blindly to the newest task. The default blueprint must not infer not started from a timeout. Without cancellation assurance, report unresolved execution and block retries. A user-selected physical action does not make delayed third-party execution cancellable.
+The execution automation listens for OEP requests, claims the current attempt before physical start and reports observed outcomes. The app returns a single-use authorization bounded by both plan and attempt expiry. Persistence or response delays cannot extend it. The integration validates the matching authorization after synchronization, and the automation rechecks its deadline immediately before an immediate, non-queued physical action. Expired authorization blocks starting but does not prove nonexecution. Task/attempt correlation and durable lifecycle state belong to the app/integration, with no dependency on volatile automation variables. Reject ambiguous or stale status feedback rather than assigning it blindly to the newest task. A timeout alone cannot establish that the appliance did not start. Without cancellation assurance, report unresolved execution and block retries. A user-selected physical action does not make delayed third-party execution cancellable.
 
-Use a simulated dishwasher in the real-Supervisor Docker developer environment as the reference acceptance installation. Exercise the real Energy discovery, history/profile ingestion, app configuration, task action, planner, HA virtual device, blueprint, simulated physical actions and mandatory feedback. Verify UI results and durable history. No production appliance is controlled. Include successful completion, confirmed failure followed by replanning, deadline infeasibility, delayed start cancellation, missing/late/duplicate feedback and restart recovery. A fixture-only state-machine test is not proof of this complete chain. Keep synthetic evidence explicitly labelled and report full-chain acceptance as pending until the required runtime path exists and has actually been exercised.
+Use a simulated dishwasher in the real-Supervisor Docker developer environment as the reference acceptance installation. Exercise the real Energy discovery, history/profile ingestion, app configuration, task action, planner, HA virtual device, simulator automation, simulated physical actions and mandatory feedback. Verify UI results and durable history. No production appliance is controlled. Include successful completion, confirmed failure followed by replanning, deadline infeasibility, delayed start cancellation, missing/late/duplicate feedback and restart recovery. A fixture-only state-machine test is not proof of this complete chain. Keep synthetic evidence explicitly labelled and report full-chain acceptance as pending until the required runtime path exists and has actually been exercised.
 
 ### 7.2 Local solar model with general weather inputs
 
@@ -489,7 +489,7 @@ Solar forecasting, startup profiles, historic counter initialization, permanent 
 
 - DEV-01: Python for calculation module/integration. Browser technology remains an implementation choice.
 - DEV-02: VS Code with automatic Dev Container provisioning, following HA's low-step onboarding. Open repository, reopen in container, automatic setup, documented run/debug/test tasks. Document host prerequisites such as Docker/extension.
-- DEV-02a: The isolated Supervisor lab provisions usable simulated appliance examples through ordinary app APIs and shipped HA blueprints. Include weather-sensitive heat-pump forecasting, synthetic quarter-resolution dishwasher/laundry profiles, two cars sharing two charge points, an electric boiler and the documented Zonneplan bonus example. Enable OEP's HA sidebar entry once. Preserve custom configuration, history, tasks, user edits and later removals. Do not submit tasks, invent model-quality evidence or control physical equipment during bootstrap.
+- DEV-02a: The isolated Supervisor lab provisions usable simulated appliance examples through ordinary app APIs and test-only Home Assistant automations. Include weather-sensitive heat-pump forecasting, synthetic quarter-resolution dishwasher/laundry profiles, two cars sharing two charge points, an electric boiler and the documented Zonneplan bonus example. Enable OEP's HA sidebar entry once. Preserve custom configuration, history, tasks, user edits and later removals. Do not submit tasks, invent model-quality evidence or control physical equipment during bootstrap.
 - DEV-03: Install pinned runtimes/system/project/test dependencies, relevant editor extensions and required UI-test browsers through one repeatable setup entry point. Repeating preserves local developer config/data. Review version changes. Python follows supported HA/solver compatibility.
 - DEV-04: Separate local HA test installation with app/integration, example configuration and simulated measurements/devices. Choose Core/Supervisor test arrangements during implementation. No production credentials or automatic physical control.
 - DEV-05: Ruff lint/format and supplementary CodeRabbit review. External activation is separate from the requirements decision.
@@ -651,14 +651,14 @@ measured quarter evidence. See the demand and solar forecasting guides.
 
 ### Confirmed phasing: forecast-only consumers before shiftable appliances
 
-First implement Energy-owned individual-consumer discovery, user selection and per-device weather sensitivity, history-based local prediction, residual-household composition without double counting, UI/HA forecast visibility and consistent planning-benefit evaluation. Phase 1 issues no physical commands and requires no task feedback or blueprint. With insufficient device history, retain the existing total-household forecast rather than removing unknown demand. The [demand forecasting guide](../docs/development/DEMAND-FORECASTING.md#individual-consumer-forecasting) records the implementation and evidence limits.
+First implement Energy-owned individual-consumer discovery, user selection and per-device weather sensitivity, history-based local prediction, residual-household composition without double counting, UI/HA forecast visibility and consistent planning-benefit evaluation. Phase 1 issues no physical commands and requires no task feedback or execution automation. With insufficient device history, retain the existing total-household forecast rather than removing unknown demand. The [demand forecasting guide](../docs/development/DEMAND-FORECASTING.md#individual-consumer-forecasting) records the implementation and evidence limits.
 
-Only afterward implement the shiftable-appliance task, cycle-profile and mandatory feedback/blueprint requirements above. Use a simulated heat-pump consumer to exercise phase 1 in the real-Supervisor Docker developer environment. The simulated dishwasher end-to-end execution specification remains phase-2 acceptance work.
+Only afterward implement the shiftable-appliance task, cycle-profile and mandatory feedback requirements above. Use a simulated heat-pump consumer to exercise phase 1 in the real-Supervisor Docker developer environment. The simulated dishwasher end-to-end execution specification remains phase-2 acceptance work.
 
 
 ### Phase-2 implementation boundary
 
-The appliance increment implements explicit Energy-owned shift permission, completed-cycle profile learning, durable task/attempt state, joint solver scheduling, mandatory execution feedback, helper-free HA actions and the supplied execution blueprint. See [shiftable appliance contracts and acceptance](../docs/development/SHIFTABLE-APPLIANCES.md) for exact behavior, defaults and remaining validation boundaries. Source implementation is distinct from passed full-chain acceptance. No production appliance is controlled by development tests.
+The appliance increment implements explicit Energy-owned shift permission, completed-cycle profile learning, durable task/attempt state, joint solver scheduling, mandatory execution feedback, helper-free HA actions and a test-only execution automation. See [shiftable appliance contracts and acceptance](../docs/development/SHIFTABLE-APPLIANCES.md) for exact behavior, defaults and remaining validation boundaries. Source implementation is distinct from passed full-chain acceptance. No production appliance is controlled by development tests.
 
 ### Helper-free appliance dashboard intent
 
@@ -745,7 +745,7 @@ The Price rule and Export bonus information buttons provide keyboard-accessible,
 - EV-11: If service is limited, maximize achievable useful charge before the configured economic strategy and expose predicted SoC/shortfall. Keep hard physical limits.
 - EV-12: Use documented power-dependent default loss assumptions, without a mandatory user loss field.
 - EV-13: Preserve original plan inputs and independent validation.
-- EV-14: Exercise simulated cars, native controls and physical-action blueprints in the real-Supervisor Docker developer environment.
+- EV-14: Exercise simulated cars, native controls and automations that exercise simulated device actions in the real-Supervisor Docker developer environment.
 
 See [EV charging](../docs/development/EV-CHARGING.md) for the implemented command grid, bounds, objective order and evidence contract.
 
@@ -862,7 +862,7 @@ defines their additional physics and control obligations.
   HA controls for enabling planning and setting the comfort minimum, plus separate
   requested heating, measured heating, planned power, predicted temperature and
   comfort-shortfall entities. Physical switching remains in user-owned HA
-  automations, supported by a supplied blueprint. Off, unknown, unavailable,
+  automations. Off, unknown, unavailable,
   expired or mismatched permission must select the stop action. Do not queue late
   starts. Native thermostat, overheating protection and hygiene programmes remain
   authoritative. OEP is neither their replacement nor a safety controller.
@@ -878,7 +878,7 @@ defines their additional physics and control obligations.
   and history during deployment and backend transfer. Test SQLite, PostgreSQL,
   MariaDB and MySQL storage, independent thermal arithmetic, joint-device limits,
   malformed evidence and fail-closed command withdrawal. Verify relevant desktop,
-  mobile and HA blueprint flows in the existing persistent Docker developer environment
+  mobile and HA automation flows in the existing persistent Docker developer environment
   with simulated boilers. Simulation is not evidence of physical boiler safety.
 
 See [thermal storage implementation](../docs/development/THERMAL-STORAGE.md) for

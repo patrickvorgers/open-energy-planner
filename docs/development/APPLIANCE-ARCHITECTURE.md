@@ -227,7 +227,7 @@ after both the application-lock wait and any worker queue wait. An expired
 attempt must not authorize physical execution. The claim remains single-use.
 Its response includes the earlier plan/attempt expiry without extending it for
 persistence or transport delay. The integration validates the matching lease
-after synchronization, and the blueprint checks expiry immediately before the
+after synchronization, and the automation checks expiry immediately before the
 physical action. An expired or lost response never implies confirmed failure.
 
 Removing a vehicle cannot leave a charge point without allowed vehicles. Settings

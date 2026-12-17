@@ -56,8 +56,9 @@ one profile. A per-device opt-in enables the bounded program recognition below.
 Long internal pauses can resemble separate cycles. Continuous loads, anti-crease
 runs, coarse sensors and changing standby behavior may remain unsuitable for
 automatic learning. This statistical detector is not execution confirmation.
-Actual started/completed feedback and safe start/cancellation actions remain
-independent in the existing HA execution blueprint.
+For physical start, cancellation and feedback, configure your own Home Assistant
+automation using the [appliance execution contract](SHIFTABLE-APPLIANCES.md#execution-authority-and-recovery).
+The development simulator uses a separate automation for simulated equipment only.
 
 Until learning is ready, the user may enter only duration in minutes and total
 energy in kWh. Both fields are required together. The manual profile spreads
@@ -217,6 +218,30 @@ carries a live integration observer session and the matching HA `last_reported`
 timestamp. Identical values remain fresh when the integration reports them
 again. A changed-value timestamp is not used as a heartbeat.
 
+For original Recorder states, thirty quiet minutes normally close the cycle at
+its last active measurement. The app can defer closure when the measured power
+before the quiet spell matches at least two earlier completed fine cycles from
+the same sensor pair. Their reference curves must agree on an internal quiet
+spell near the same point. Ambiguous prefixes keep the ordinary boundary. The
+app waits at most ten minutes past the latest matching expected resumption. It
+keeps one cycle if the next five minutes stay active, match that resumption and are
+distinguishable from a new cycle's opening power. This recognition is limited
+to cycle profile learning. Current activity, task timing and start authorization
+keep the ordinary measured cycle boundaries. For a live tail of a verified
+continuation, the planner uses the ordinary demand forecast because the learned
+full-cycle shape cannot establish which phases remain. A later capture retains
+this decision while the measured start is the same. Only references completed before
+the candidate started can influence learning. If the pause expires or the
+power indicates another start, the earlier cycle ends at its last active
+measurement. The app checks each bracketed part at its original boundaries
+if a combined cycle crosses a power gap, fails counter conservation, lacks
+continuous live reporting or exceeds the learning budget. If a join grows
+beyond twelve hours, the app checks its closed parts while the last part is
+still open, before earlier evidence can leave the capture window. Each learned
+part requires independent counter conservation and live coverage. A combined
+cycle that fits the learning budget is learned as one cycle. Hourly estimates do not supply
+pause evidence.
+
 The app durably records bounded observation periods for the current sensor pair.
 Capture gaps and report gaps may be at most ten minutes, including exactly ten
 minutes. Missing, invalid, stale or future reports interrupt the period. A new
@@ -367,8 +392,9 @@ reconstructs any retained energy-only explicit completions without inventing a
 power source for them. A pure explicit profile survives power relinking. Archive
 caches are invalidated only after successful withdrawal, so a failed write retains
 the previous state and cache and can be retried.
-The legacy completed-cycle API remains for existing clients. Its energy-only records retain their original source identity and points. Distinct explicit completions contribute once using the existing arithmetic-mean contract alongside the recency-weighted automatic aggregate. Empty history uploads, restart and later learning reconstruct the same contributions. Power-source relinking excludes old automatic pair evidence without inventing power provenance for energy-only records. Changing the energy source excludes its explicit records. The supplied
-blueprint no longer submits cycles through it, avoiding duplicate learning.
+The legacy completed-cycle API remains for existing clients. Its energy-only records retain their original source identity and points. Distinct explicit completions contribute once using the existing arithmetic-mean contract alongside the recency-weighted automatic aggregate. Empty history uploads, restart and later learning reconstruct the same contributions. Power-source relinking excludes old automatic pair evidence without inventing power provenance for energy-only records. Changing the energy source excludes its explicit records. Use the user-configured
+execution automation to report physical outcomes. Let Recorder supply automatic
+cycle learning so the same cycle is counted once.
 
 ## Development examples and proof
 

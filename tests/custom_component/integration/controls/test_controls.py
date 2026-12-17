@@ -23,6 +23,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.const import DOMAIN
+from script.provisioning.automations import simulator_automation
 from test_environment.oep_test_fixture.ev import DATA_KEY, setup_ev
 from tests.app.ev.support.devices import CAR, OTHER_CAR, POINT
 from tests.custom_component.support.chain import (
@@ -260,8 +261,8 @@ async def _assert_selected_vehicle_identity(native):
     assert coordinator.ev["points"][0]["vehicle_id"] == OTHER_CAR
 
 
-async def _install_ev_blueprint(native):
-    """Apply the actual integration blueprint to the exclusively simulated wallbox."""
+async def _install_ev_automation(native):
+    """Apply the simulator automation to the exclusively simulated wallbox."""
     hass, entity = native.hass, native.entity
     permission, power = (
         entity("binary_sensor", POINT, "charging"),
@@ -275,28 +276,26 @@ async def _install_ev_blueprint(native):
                 {
                     "id": "simulated_ev_chain",
                     "alias": "Simulated EV chain",
-                    "use_blueprint": {
-                        "path": "open_energy_planner/ev.yaml",
-                        "input": {
-                            "permission": permission,
-                            "power": power,
-                            "charge_action": [
-                                {
-                                    "action": "oep_test_fixture.ev_power",
-                                    "data": {
-                                        "point": 0,
-                                        "power_w": "{{ requested_power_w }}",
-                                    },
-                                }
-                            ],
-                            "stop_action": [
-                                {
-                                    "action": "oep_test_fixture.ev_power",
-                                    "data": {"point": 0, "power_w": 0},
-                                }
-                            ],
-                        },
-                    },
+                    **simulator_automation(
+                        "ev",
+                        permission=permission,
+                        power=power,
+                        charge_action=[
+                            {
+                                "action": "oep_test_fixture.ev_power",
+                                "data": {
+                                    "point": 0,
+                                    "power_w": "{{ requested_power_w }}",
+                                },
+                            }
+                        ],
+                        stop_action=[
+                            {
+                                "action": "oep_test_fixture.ev_power",
+                                "data": {"point": 0, "power_w": 0},
+                            }
+                        ],
+                    ),
                 }
             ]
         },
@@ -348,7 +347,7 @@ def _ev_and_battery_plan(coordinator):
 async def _start_fixture_ev_plan(native):
     """Only the selected connected wallbox receives charging power while the battery stays independent."""
     hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
-    permission, power = await _install_ev_blueprint(native)
+    permission, power = await _install_ev_automation(native)
     plan, now, nonce = _ev_and_battery_plan(coordinator)
     coordinator.schedule.accept(plan, now)
     coordinator.refresh(now)
@@ -696,7 +695,7 @@ async def _assert_ev_reconnect_rejects_old_nonce(native, active, sample):
 
 @pytest.mark.parametrize("cancel_path", ["button", "service"])
 @pytest.mark.parametrize("lost_reply", [False, True])
-def test_ev_native_controls_explicit_identity_blueprint_and_local_withdrawal(
+def test_ev_native_controls_explicit_identity_automation_and_local_withdrawal(
     monkeypatch, cancel_path, lost_reply
 ):
     """Real HA selects car B, persists its target/departure and drives only a simulated wallbox. SoC/identity loss withdraw permission."""

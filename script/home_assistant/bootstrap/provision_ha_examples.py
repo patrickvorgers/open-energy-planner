@@ -1,4 +1,4 @@
-"""Bind existing OEP blueprints only to development simulators through native HA APIs."""
+"""Bind OEP example automations only to development simulators through native HA APIs."""
 
 import asyncio
 

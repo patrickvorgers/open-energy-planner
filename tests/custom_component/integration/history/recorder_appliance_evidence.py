@@ -17,6 +17,7 @@ from custom_components.open_energy_planner.appliance_history import synchronize
 from custom_components.open_energy_planner.appliances import consumer_identity
 from custom_components.open_energy_planner.catalogue import setup_catalogue
 from custom_components.open_energy_planner.const import DOMAIN
+from script.provisioning.automations import simulator_automation
 from test_environment.oep_test_fixture.dishwasher import DATA_KEY, setup_dishwasher
 from tests.custom_component.support.chain import TOKEN, configure_energy
 
@@ -175,8 +176,8 @@ async def submit_dishwasher_task(hass, entry, entity, device):
     return date_entity, ready_entity, time_entity, cancel_entity, accepted_task
 
 
-async def assert_stale_blueprint_does_not_start_dishwasher(hass, device):
-    """Exercise the installed blueprint with a stale request."""
+async def assert_stale_automation_does_not_start_dishwasher(hass, device):
+    """Exercise the simulator automation with a stale request."""
     assert await async_setup_component(
         hass,
         "automation",
@@ -184,35 +185,33 @@ async def assert_stale_blueprint_does_not_start_dishwasher(hass, device):
             "automation": [
                 {
                     "alias": "Dishwasher OEP acceptance",
-                    "use_blueprint": {
-                        "path": "open_energy_planner/appliance.yaml",
-                        "input": {
-                            "appliance": device.id,
-                            "start_action": [{"action": "oep_test_fixture.dishwasher_start"}],
-                            "started_trigger": [
-                                {
-                                    "trigger": "state",
-                                    "entity_id": "sensor.oep_test_dishwasher_status",
-                                    "to": "running",
-                                }
-                            ],
-                            "completed_trigger": [
-                                {
-                                    "trigger": "state",
-                                    "entity_id": "sensor.oep_test_dishwasher_status",
-                                    "to": "completed",
-                                }
-                            ],
-                            "cancel_action": [{"action": "oep_test_fixture.dishwasher_cancel"}],
-                            "cancelled_trigger": [
-                                {
-                                    "trigger": "state",
-                                    "entity_id": "sensor.oep_test_dishwasher_status",
-                                    "to": "cancelled",
-                                }
-                            ],
-                        },
-                    },
+                    **simulator_automation(
+                        "appliance",
+                        appliance=device.id,
+                        start_action=[{"action": "oep_test_fixture.dishwasher_start"}],
+                        started_trigger=[
+                            {
+                                "trigger": "state",
+                                "entity_id": "sensor.oep_test_dishwasher_status",
+                                "to": "running",
+                            }
+                        ],
+                        completed_trigger=[
+                            {
+                                "trigger": "state",
+                                "entity_id": "sensor.oep_test_dishwasher_status",
+                                "to": "completed",
+                            }
+                        ],
+                        cancel_action=[{"action": "oep_test_fixture.dishwasher_cancel"}],
+                        cancelled_trigger=[
+                            {
+                                "trigger": "state",
+                                "entity_id": "sensor.oep_test_dishwasher_status",
+                                "to": "cancelled",
+                            }
+                        ],
+                    ),
                 }
             ]
         },
