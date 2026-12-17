@@ -41,7 +41,7 @@ function appDestination(link) {
 }
 
 /** Let the loaded document guard app navigation without sharing its draft with the workspace shell. */
-export function guardNavigation(navigate, content = document, reason) {
+export function guardNavigation(navigate, content = document, reason = "navigation") {
     return !content.dispatchEvent(new CustomEvent("oep-before-navigation", {cancelable: true, detail: {navigate, reason}}));
 }
 

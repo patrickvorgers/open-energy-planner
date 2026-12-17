@@ -28,6 +28,14 @@ async function api(path, method = "GET", body) {
     return response.json();
 }
 
+function accessReloadNotices(field, hasNetworkDraft) {
+    const notices = [];
+    if (hasNetworkDraft()) notices.push(message("Unsaved network settings will be discarded."));
+    if (!field("token-result").hidden) notices.push(message("Copy the new read token before switching languages. It is shown only once."));
+    if (!field("consent-return").hidden) notices.push(message("Return to your MCP client before switching languages to finish this connection request."));
+    return notices;
+}
+
 /** Keep pending Access operations visible until the user finishes or chooses to reload. */
 function bindAccessLanguageGuard(field, hasNetworkDraft, isUpdatingToken) {
     const network = field("network");
@@ -35,15 +43,13 @@ function bindAccessLanguageGuard(field, hasNetworkDraft, isUpdatingToken) {
     document.addEventListener("oep-before-navigation", async event => {
         if (event.detail.reason !== "language") return;
         const isSaving = network.elements.namedItem("network-controls").disabled;
-        if (isUpdatingToken() || isSaving || (!consentActions.hidden && field("consent-approve").disabled)) {
+        const isDeciding = !consentActions.hidden && field("consent-approve").disabled;
+        if ([isUpdatingToken(), isSaving, isDeciding].includes(true)) {
             event.preventDefault();
             accessStatus.textContent = message("Wait for the access settings change to finish before switching languages.");
             return;
         }
-        const notices = [];
-        if (hasNetworkDraft()) notices.push(message("Unsaved network settings will be discarded."));
-        if (!field("token-result").hidden) notices.push(message("Copy the new read token before switching languages. It is shown only once."));
-        if (!field("consent-return").hidden) notices.push(message("Return to your MCP client before switching languages to finish this connection request."));
+        const notices = accessReloadNotices(field, hasNetworkDraft);
         if (!notices.length) return;
         event.preventDefault();
         if (await confirmAction({title: "Switch language and reload Access?", message: notices.join(" "), confirmLabel: "Switch language"})) {
