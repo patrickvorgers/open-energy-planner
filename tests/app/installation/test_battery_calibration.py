@@ -20,6 +20,7 @@ from open_energy_planner.installation.model import (
     Installation,
     InstallationProblem,
     InstalledBattery,
+    PVUnit,
 )
 from open_energy_planner.installation.storage import parse
 from open_energy_planner.installation.validation import validate
@@ -1010,6 +1011,47 @@ def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_rel
     assert [cell.charge_kwh for cell in cells] == pytest.approx([1, 0, 0, 0, 0], abs=1e-6)
     assert [cell.end_kwh for cell in cells] == pytest.approx([1, 1, 0.8, 0.8, 0], abs=1e-6)
     assert result.plan.calibration_starts == (("battery", 1),)
+
+
+def test_clipping_after_calibration_release_uses_the_configured_maximum_soc():
+    """A released calibration allows PV clipping with the battery saturated at 80%."""
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index),
+            0.25,
+            {0: 0.1, 2: 10, 3: 0.01}.get(index, 0),
+            0,
+            load_kwh=0.2 if index == 2 else 0,
+            pv_kwh=2 if index == 4 else 0,
+            pv_sources=(("pv", 2 if index == 4 else 0),),
+        )
+        for index in range(5)
+    )
+    unit = BatteryState(
+        "battery",
+        "inv",
+        Battery(1, 0, charge_limit_w=4000, discharge_limit_w=1000, maximum_kwh=0.8),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(minutes=30),
+    )
+    inputs = InstallationProblem(
+        steps,
+        (SolarInverter("inv", 4000, 1, True),),
+        (unit,),
+        (PVUnit("pv", "inv", False),),
+        4000,
+        4000,
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    validate(inputs, result.plan)
+    flows = result.plan.flows
+    assert [flow.batteries[0].end_kwh for flow in flows] == pytest.approx(
+        [1, 1, 0.8, 0.8, 0.8], abs=1e-6
+    )
+    assert flows[4].inverters[0].clipping is True
+    assert flows[4].grid_export == pytest.approx(1, abs=1e-6)
 
 
 def test_calibration_release_allows_gradual_discharge_above_the_maximum_soc():

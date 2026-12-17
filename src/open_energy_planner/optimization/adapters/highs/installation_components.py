@@ -256,6 +256,7 @@ class BusBattery:
             context,
             variables,
             _StorageStep(interval_index, duration_hours, clipping, limits),
+            released,
         )
         return limits
 
@@ -335,17 +336,22 @@ class BusBattery:
             )
         return _StorageLimits(charge_limit, discharge_limit)
 
-    def _add_storage_full_constraints(self, context, variables, step):
-        """Link the full indicator to the energy and clipping-aware minimum charge."""
+    def _add_storage_full_constraints(self, context, variables, step, released):
+        """Link the full indicator to the active ceiling and clipping-aware minimum charge."""
         battery = self.unit.battery
         add_constraint = context.native.addConstr
         interval_index = step.interval_index
-        maximum_kwh = (
-            battery.capacity_kwh if self.unit.calibration_charge else battery.charging_limit_kwh
-        )
-        add_constraint(
-            variables["energy"][interval_index] >= maximum_kwh * variables["full"][interval_index]
-        )
+        energy = variables["energy"][interval_index]
+        full = variables["full"][interval_index]
+        if self.unit.calibration_charge:
+            active_full = context.native.addBinary()
+            excess = battery.capacity_kwh - battery.charging_limit_kwh
+            add_constraint(active_full <= full)
+            add_constraint(active_full <= released)
+            add_constraint(active_full >= full + released - 1)
+            add_constraint(energy >= battery.capacity_kwh * full - excess * active_full)
+        else:
+            add_constraint(energy >= battery.charging_limit_kwh * full)
         add_constraint(
             variables["charge"][interval_index]
             >= (

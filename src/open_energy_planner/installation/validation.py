@@ -121,6 +121,7 @@ class _BatteryTrajectories:
         self.hold_ends = hold_ends
         self.group_starts = {}
         self.calibration_commands = {}
+        self.calibration_active = {}
         self.wear = 0
 
     def _checked_remaining_charge(self, unit, flow, duration_hours, calibration_charge):
@@ -216,6 +217,7 @@ class _BatteryTrajectories:
             )
             self._check_calibration(unit, restricted, flow)
             calibration_charge = unit.calibration_charge and restricted
+            self.calibration_active[unit.device_id] = calibration_charge
             remaining_charge = self._checked_remaining_charge(
                 unit, flow, duration_hours, calibration_charge
             )
@@ -248,10 +250,10 @@ class _BatteryTrajectories:
         return commands
 
 
-def _storage_acceptance_saturated(unit, flow, duration_hours, close):
-    """Clipping needs either a battery at its ceiling or its full charge acceptance."""
+def _storage_acceptance_saturated(unit, flow, duration_hours, close, calibration_active):
+    """Clipping needs either a battery at its active ceiling or its full charge acceptance."""
     maximum_kwh = (
-        unit.battery.capacity_kwh if unit.calibration_charge else unit.battery.charging_limit_kwh
+        unit.battery.capacity_kwh if calibration_active else unit.battery.charging_limit_kwh
     )
     if flow.end_kwh >= maximum_kwh or close(flow.end_kwh, maximum_kwh):
         return True
@@ -275,11 +277,13 @@ def _validate_converter_bounds(flow, ac_input, ac_output, tolerance):
     )
 
 
-def _validate_clipped_storage(batteries, duration_hours, close):
+def _validate_clipped_storage(batteries, duration_hours, close, calibration_active):
     """Require every attached battery to demonstrate saturated storage acceptance."""
     for unit, flow in batteries:
         _require(
-            _storage_acceptance_saturated(unit, flow, duration_hours, close),
+            _storage_acceptance_saturated(
+                unit, flow, duration_hours, close, calibration_active.get(unit.device_id, False)
+            ),
             "Clipping requires saturated storage acceptance",
         )
 
@@ -394,7 +398,7 @@ class _PlanValidation:
             ):
                 raise ValueError("Battery export during protected bonus window")
 
-    def _validate_inverters(self, duration_hours, flows):
+    def _validate_inverters(self, duration_hours, flows, calibration_active):
         """Validate DC conservation and the evidence required to declare clipping."""
         problem, close = self.problem, self.close
         for inverter in problem.inverters:
@@ -427,7 +431,7 @@ class _PlanValidation:
                     close(inverter_flow.export_kwh, ac_output),
                     "Clipping requires saturated AC output",
                 )
-                _validate_clipped_storage(local, duration_hours, close)
+                _validate_clipped_storage(local, duration_hours, close, calibration_active)
 
     def _check_interval(self, step, flow, interval_index):
         """Require physical conservation and consistent control commands before paying for flow."""
@@ -447,7 +451,7 @@ class _PlanValidation:
         )
         commands = self.batteries.check_interval(step, interval_index, flows.batteries)
         commands.extend(_pv_commands(problem, step, flows, tolerance))
-        self._validate_inverters(step.duration_h, flows)
+        self._validate_inverters(step.duration_h, flows, self.batteries.calibration_active)
         if step.control_group:
             _require(
                 self.groups.setdefault(step.control_group, commands) == commands,
