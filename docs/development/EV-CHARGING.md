@@ -4,9 +4,9 @@
 
 The app owns settings, charging-loss assumptions, departure calculation, durable
 intent and joint optimization. The integration reads HA state and exposes virtual
-controls. Physical actions belong to user-owned HA automations. The supplied
-**Open Energy Planner EV charging** blueprint wires permission, power and stop
-actions without helpers. Neither app nor integration calls a vehicle vendor.
+controls. Physical actions belong to user-owned HA automations. Configure an
+automation that reads charging permission and requested power and calls immediate
+charge and stop actions. Neither app nor integration calls a vehicle vendor.
 
 The existing pinned-TLS HA connection carries EV observations, explicit vehicle
 assignments and charging/departure intent. Its peer credential cannot read admin
@@ -339,12 +339,10 @@ validation still rejects inconsistent candidates before publication.
 **Charging requested** and **Requested charging power** are virtual permissions.
 Local unknown identity, unplugging, reached measured target, pause or expiry
 withdraw them even during an app outage. Unplugging alone does not bypass
-the normal replanning cadence for redistributing the freed capacity. The
-blueprint uses the stop action for
-unavailable permission/power. Choose immediate idempotent actions, never queued
+the normal replanning cadence for redistributing the freed capacity. Configure the
+automation to stop when permission or requested power is unavailable. Choose immediate idempotent actions, never queued
 delayed starts. Relevant capacities and limits have separate native sensors.
-The blueprint also rejects permission and power entities from different virtual
-points. A five-percentage-point vehicle SoC deviation from the published trajectory
+Use the permission and power entities from the same virtual charging point. A five-percentage-point vehicle SoC deviation from the published trajectory
 requests a round at the next five-minute clock boundary. Newly usable charging
 work for a physical connection follows the same cadence.
 

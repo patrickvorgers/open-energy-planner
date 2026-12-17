@@ -31,8 +31,8 @@ from tests.custom_component.support.chain import (
 )
 
 
-def test_dishwasher_history_learning_virtual_entities_and_blueprint_reject_stale_start():
-    """Real Recorder supplies .83-kWh completed cycles. Normal HA actions configure the app and a stale blueprint request cannot start hardware."""
+def test_dishwasher_history_learning_virtual_entities_and_automation_reject_stale_start():
+    """Real Recorder supplies .83-kWh completed cycles. Normal HA actions configure the app and a stale automation request cannot start hardware."""
 
     async def scenario():
         async with running_chain(live=True, recorder=True) as (hass, entry, url, _root):
@@ -51,7 +51,7 @@ def test_dishwasher_history_learning_virtual_entities_and_blueprint_reject_stale
                 cancel_entity,
                 accepted_task,
             ) = await appliance_evidence.submit_dishwasher_task(hass, entry, entity, device)
-            await appliance_evidence.assert_stale_blueprint_does_not_start_dishwasher(hass, device)
+            await appliance_evidence.assert_stale_automation_does_not_start_dishwasher(hass, device)
             await appliance_evidence.assert_dishwasher_cancellation(
                 hass, entry, device, date_entity, ready_entity, cancel_entity, accepted_task
             )

@@ -87,7 +87,7 @@ flowchart TD
             Output[Planned start + start request]
             Feedback[Started / completed / confirmed not started]
         end
-        Automation[User automation using OEP blueprint]
+        Automation[User automation]
         Dishwasher[Physical dishwasher]
     end
     subgraph App[OEP app]
@@ -133,10 +133,10 @@ client of the same readiness operation. All paths share one authoritative task.
 2. Select the appliance in **Settings > Appliances** and save. Both sensor bindings remain Energy-owned.
 3. Explicitly allow shifting complete cycles and save. Forecast quality remains read-only analysis.
 4. Run the appliance normally. OEP detects complete cycles from fine power/energy history. One complete cycle admits a provisional profile. Hourly history supplies an initial estimate and available fine history refines it. Until then, optionally enter only duration and kWh as a manual fallback. No start/end entry or detection thresholds are required.
-5. Create an automation from **Open Energy Planner appliance execution**, installed
-   at `blueprints/automation/open_energy_planner/appliance.yaml` with the integration.
-   Choose the virtual device, immediate physical start action and reliable actual
-   started/completed triggers. No helpers or user-written templates are needed.
+5. Create a Home Assistant automation for the virtual appliance. Claim the exact
+   task and attempt before the immediate physical start action. Use reliable physical
+   observations to report actual start and completion. Follow the [execution
+   authority and recovery contract](#execution-authority-and-recovery).
 6. From a user automation, call **Appliance ready** with the device, a stable request
    ID and an absolute finish-before deadline including timezone. Ready time defaults
    to now. The app also offers the same explicit readiness action in Appliances.
@@ -153,7 +153,7 @@ cannot reconstruct a phase profile. Watt-hour units are normalized inside HA.
 One average profile records declared phase mean AC watts, measured fine duration,
 total kWh, sample count and measured/synthetic provenance. Different durations are
 zero-padded when averaging, preserving mean cycle energy. Fine source profiles retain five-minute detail. Both charts use a five-minute display grid, distributing coarse means uniformly and labelling them as estimates. Incomplete cycles do not update the completed model. Hourly cycles supply labelled estimates. Fine observations refine overlapping coarse runs without counting them twice. Automatic detection supplies learning evidence independently of execution feedback.
-The blueprint reports physical outcomes and does not submit a second learning copy.
+The automation reports physical outcomes and does not submit a second learning copy.
 The legacy completed-cycle API remains for existing clients only.
 
 ## Forecast boundary and optimization
@@ -215,7 +215,7 @@ physical guarantees.
 | --- | --- |
 | Scheduled | Retain the start time, task profile and accepted plan identity. |
 | Due and valid | Persist a distinct bounded start attempt. |
-| Blueprint receives request | Claim that exact attempt through the app immediately before physical execution. A repeated claim fails. |
+| Automation receives request | Claim that exact attempt through the app immediately before physical execution. A repeated claim fails. |
 | Started | Record actual start and preserve remaining work through replanning/restart. |
 | Completed | Close the task. Automatic cycle learning remains independent. |
 | Not started | Require explicit assurance that all queued/delayed execution of that attempt is prevented. Close only the attempt. Replan the same task when feasible. |
@@ -230,7 +230,7 @@ The claim response carries `result.authorized`, the exact `task_id` and
 `attempt_id`, and `expires_at`, the earlier of plan validity and attempt expiry.
 Persistence and transport delays never extend this lease. The integration checks
 strict authorization, matching identities and remaining validity after syncing.
-The supplied blueprint checks the returned deadline again immediately before
+The execution automation must check the returned deadline again immediately before
 the physical action. Custom automations must preserve this final admission check
 and use immediate, non-queued start actions without intervening waits.
 An expired response does not prove nonexecution or authorize a retry.
@@ -248,7 +248,7 @@ what happened.
 sequenceDiagram
     participant App as OEP app
     participant HA as HA integration
-    participant BP as Blueprint
+    participant BP as Automation
     participant Device as Appliance
     App->>App: Persist a bounded start attempt
     HA->>App: Read current start requests
@@ -272,13 +272,12 @@ sequenceDiagram
     end
 ```
 
-The optional blueprint failure path sends a cancellation action only for the exact
+The optional automation failure path sends a cancellation action only for the exact
 unknown attempt, then requires a positive cancellation trigger before **Not started**.
 Without that trigger it remains unknown. User-selected actions may contain queues
-outside HA. OEP cannot revoke them by clearing an entity. Blueprint runs are parallel
+outside HA. OEP cannot revoke them by clearing an entity. Automation runs are parallel
 so status feedback is not blocked behind a waiting physical action. The app remains
-the single transition authority. Trigger-group mapping uses HA's flattened trigger
-index, so users need not edit IDs inside supplied trigger selectors.
+the single transition authority.
 
 ## User-visible evidence
 
@@ -318,9 +317,9 @@ accelerated fixture progress avoids waiting two wall-clock hours in acceptance.
 Short accelerated runs are not valid training samples for a normal two-hour cycle.
 Normal product code has no clock override or simulator action.
 
-Full acceptance must exercise the normal app/solver, real HA integration, shipped
-blueprint and fixture actions in the persistent Docker developer environment. A passed profile or
-state-machine unit test alone is not full-chain proof. Record scenario outcomes,
+Full acceptance exercises the normal app and solver, the real HA integration, and
+the simulator automation and device actions in the persistent Docker development
+environment. Record scenario outcomes,
 timings, task/attempt identity, meter difference and restart observations. Run shared
 storage contracts on SQLite, PostgreSQL, MariaDB and MySQL, plus desktop/mobile UI.
 
@@ -349,6 +348,6 @@ setup instruction requiring cycle start/end entry. Select a device from Energy.
 OEP reuses its power/energy bindings, detects complete cycles from fine history
 and uses a provisional learned average after one complete sample. Until then, enter only duration
 and kWh in Appliances settings. Missing power is reported there. The estimate
-stays saved after automatic learning takes over. The supplied execution blueprint
+stays saved after automatic learning takes over. The execution automation
 retains physical feedback but no longer submits a second copy for learning.
 The legacy completed-cycle API remains available for existing clients.

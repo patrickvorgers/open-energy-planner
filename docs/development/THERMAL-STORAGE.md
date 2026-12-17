@@ -128,7 +128,7 @@ flowchart LR
     E[HA Energy and source reports] --> A[App: Forecast boundary and tank model]
     A --> P[Joint installation plan]
     P --> I[Integration: Current guarded permission]
-    I --> B[User-configured thermal blueprint]
+    I --> B[User-configured thermal automation]
     B --> H[User-selected heater actions]
     H --> M[Measured power and temperature]
     M --> E
@@ -141,8 +141,8 @@ comfort control. No extra HA helpers are needed. Actual electrical operation is
 distinct from an OEP request. Neither OEP nor the integration calls physical
 heater services directly.
 
-Use the installed thermal blueprint and select the physical start and stop
-actions. Missing, unavailable, disabled or unsafe permission selects stop.
+Configure a Home Assistant automation to start and stop the heater from the
+virtual heating permission. Missing, unavailable, disabled or unsafe permission selects stop.
 Context mismatch, missing Energy membership, invalid temperature or power, and a
 temperature at the configured maximum withdraw permission locally, including
 during app connection failure. Valid unchanged HA states remain usable regardless
@@ -181,7 +181,7 @@ still a measured battery-only comparison.
 
 Regression coverage includes independent heat arithmetic, hard limits, comfort
 priority, horizon stock, joint PV/battery/EV/appliance dispatch, incomplete source
-coverage, persistence and stale observations. HA tests execute the blueprint
+coverage, persistence and stale observations. HA tests execute the automation
 against the simulated boiler. Browser tests cover desktop and mobile settings,
 unsaved drafts and interactive charts. Storage contracts run on SQLite,
 PostgreSQL, MariaDB and MySQL.

@@ -71,7 +71,7 @@
       },
       "task_id": {
         "name": "Task ID",
-        "description": "Supplied automatically by the blueprint.",
+        "description": "Supply this value from the current execution context.",
         "required": true,
         "selector": {
           "text": {}
@@ -79,7 +79,7 @@
       },
       "attempt_id": {
         "name": "Attempt ID",
-        "description": "Supplied automatically by the blueprint.",
+        "description": "Supply this value from the current execution context.",
         "required": true,
         "selector": {
           "text": {}
@@ -103,7 +103,7 @@
       },
       "task_id": {
         "name": "Task ID",
-        "description": "Supplied automatically by the blueprint.",
+        "description": "Supply this value from the current execution context.",
         "required": true,
         "selector": {
           "text": {}
@@ -111,7 +111,7 @@
       },
       "attempt_id": {
         "name": "Attempt ID",
-        "description": "Supplied automatically by the blueprint.",
+        "description": "Supply this value from the current execution context.",
         "required": true,
         "selector": {
           "text": {}

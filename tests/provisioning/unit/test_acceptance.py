@@ -8,7 +8,7 @@ from script.provisioning.acceptance import verify_device_examples
 
 
 def expected_examples():
-    """Specify independent learned profile and blueprint outputs for the shipped examples."""
+    """Specify independent learned profile and automation outputs for the shipped examples."""
     devices = []
     for name, five_minute_count, energy_kwh in (
         ("dishwasher", 21, 0.83),
@@ -52,7 +52,7 @@ def expected_examples():
 
 
 @pytest.mark.parametrize("stale", [None, "profile_kind", "samples", "energy_kwh", "automation"])
-def test_example_acceptance_detects_stale_profiles_and_missing_blueprints(stale):
+def test_example_acceptance_detects_stale_profiles_and_missing_automations(stale):
     """The extracted assertion owner preserves real lifecycle expectations and rejects obsolete data."""
     responses, states = deepcopy(expected_examples())
     dishwasher = responses["appliances"]["devices"][0]

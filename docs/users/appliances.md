@@ -132,7 +132,7 @@ Task status updates automatically while this page is open. The finish time you
 are editing stays in place. If the readiness response is interrupted, retry the
 same draft. The app will reuse the original request.
 
-The planned start is information. Physical execution needs the supported claim-and-feedback automation flow. Missing start confirmation remains uncertain execution rather than permission to retry. **Cancel planning** opens a confirmation before removing future planning authorization. It does not prove that the appliance stopped physically. See the [execution contract and blueprint](../development/SHIFTABLE-APPLIANCES.md#from-dashboard-intent-to-physical-execution) before wiring equipment.
+The planned start is information. Physical execution needs the supported claim-and-feedback automation flow. Missing start confirmation remains uncertain execution rather than permission to retry. **Cancel planning** opens a confirmation before removing future planning authorization. It does not prove that the appliance stopped physically. See the [execution contract](../development/SHIFTABLE-APPLIANCES.md#from-dashboard-intent-to-physical-execution) before wiring equipment.
 
 Removing a consumption appliance asks for confirmation and applies the removal
 immediately. Its Home Assistant source and history remain available. An open
@@ -387,7 +387,7 @@ reaches the battery. You can add, remove or restore the default stages. The
 planner uses this curve to estimate the AC energy needed to reach your target.
 Existing cars use their original curve until you select a mode.
 
-See [EV charging contracts](../development/EV-CHARGING.md) for the measurements behind the default profiles, session identity and the automation blueprint.
+See [EV charging contracts](../development/EV-CHARGING.md) for the measurements behind the default profiles, session identity and physical automation.
 
 ### EV demand comes from the charging plan
 

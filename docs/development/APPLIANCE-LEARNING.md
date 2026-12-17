@@ -57,7 +57,7 @@ Long internal pauses can resemble separate cycles. Continuous loads, anti-crease
 runs, coarse sensors and changing standby behavior may remain unsuitable for
 automatic learning. This statistical detector is not execution confirmation.
 Actual started/completed feedback and safe start/cancellation actions remain
-independent in the existing HA execution blueprint.
+independent in the existing HA execution automation.
 
 Until learning is ready, the user may enter only duration in minutes and total
 energy in kWh. Both fields are required together. The manual profile spreads
@@ -368,7 +368,7 @@ power source for them. A pure explicit profile survives power relinking. Archive
 caches are invalidated only after successful withdrawal, so a failed write retains
 the previous state and cache and can be retried.
 The legacy completed-cycle API remains for existing clients. Its energy-only records retain their original source identity and points. Distinct explicit completions contribute once using the existing arithmetic-mean contract alongside the recency-weighted automatic aggregate. Empty history uploads, restart and later learning reconstruct the same contributions. Power-source relinking excludes old automatic pair evidence without inventing power provenance for energy-only records. Changing the energy source excludes its explicit records. The supplied
-blueprint no longer submits cycles through it, avoiding duplicate learning.
+execution automation leaves cycle submission to Recorder, avoiding duplicate learning.
 
 ## Development examples and proof
 
