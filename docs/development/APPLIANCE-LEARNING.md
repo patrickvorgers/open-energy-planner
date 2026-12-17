@@ -226,7 +226,10 @@ app waits at most ten minutes past the latest matching expected resumption. It
 keeps one cycle if the next five minutes stay active, match that resumption and are
 distinguishable from a new cycle's opening power. This recognition is limited
 to cycle profile learning. Current activity, task timing and start authorization
-keep the ordinary measured cycle boundaries. Only references completed before
+keep the ordinary measured cycle boundaries. For a live tail of a verified
+continuation, the planner uses the ordinary demand forecast because the learned
+full-cycle shape cannot establish which phases remain. A later capture retains
+this decision while the measured start is the same. Only references completed before
 the candidate started can influence learning. If the pause expires or the
 power indicates another start, the earlier cycle ends at its last active
 measurement. The app checks each bracketed part at its original boundaries

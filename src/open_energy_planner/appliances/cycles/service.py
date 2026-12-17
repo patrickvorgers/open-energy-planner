@@ -1,6 +1,5 @@
 """Durable application authority for appliance tasks, attempts, feedback and cycle evidence."""
 
-from collections import deque
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -618,27 +617,39 @@ class ApplianceService:
         """Stage original frames and admit conserved runs before one atomic commit."""
         body = archive.source
         extra = []
-        pending = deque(result["runs"])
-        while pending:
-            cycle = pending.popleft()
-            identity, followed = archive.cycle_identity(cycle)
-            key = "appliance-raw-" + identity + ".json"
-            if self.documents.exists(key):
-                record = self.documents.read(key)
-                if not record["training_usable"]:
-                    result["status"] = record.get("rejection", "unverified")
-            else:
-                record = archive.record(cycle, identity, followed)
-                if cycle["profile"] is not None and not followed:
-                    result["status"] = "not_observed"
-                records = self._admit_raw_cycle(data, records, record)
+        visible = []
+        for cycle in result["runs"]:
+            records, record, key = self._retain_raw_cycle(data, records, archive, cycle)
+            if key is not None:
                 extra.append((key, record))
-            if record.get("rejection") == "complexity_limited":
-                result["status"] = "complexity_limited"
-                pending.extendleft(reversed(cycle.get("ordinary_parts", ())))
+            if not record["training_usable"] and (record["profile"] or key is None):
+                result["status"] = record.get("rejection", "unverified")
+            parts = (
+                cycle.get("ordinary_parts", ())
+                if record.get("rejection") == "complexity_limited"
+                else ()
+            )
+            admitted = []
+            for part in parts:
+                records, ordinary, key = self._retain_raw_cycle(data, records, archive, part)
+                if key is not None:
+                    extra.append((key, ordinary))
+                if ordinary["training_usable"]:
+                    admitted.append(part)
+            visible.extend(admitted or [cycle])
+        result["runs"] = visible
         if extra:
             extra.insert(0, (archive.frame, body))
         return records, extra
+
+    def _retain_raw_cycle(self, data, records, archive, cycle):
+        """Return the record and a write key only for a newly evaluated identity."""
+        identity, followed = archive.cycle_identity(cycle)
+        key = "appliance-raw-" + identity + ".json"
+        if self.documents.exists(key):
+            return records, self.documents.read(key), None
+        record = archive.record(cycle, identity, followed)
+        return self._admit_raw_cycle(data, records, record), record, key
 
     def _filter_raw_observations(self, result, coverage):
         """Require continuous reports before interpreting recent running or completed motion."""

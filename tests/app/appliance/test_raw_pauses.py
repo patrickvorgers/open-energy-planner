@@ -4,7 +4,10 @@ from datetime import timedelta
 
 import pytest
 
+from open_energy_planner.appliances.cycles import raw
 from open_energy_planner.appliances.cycles.model import instant
+from open_energy_planner.appliances.cycles.observed import work as observed_work
+from open_energy_planner.appliances.cycles.pauses import PauseHistory
 from open_energy_planner.appliances.cycles.service import ApplianceService
 from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from tests.app.appliance.raw_support import follow_raw_trace, raw_captures, raw_trace
@@ -326,8 +329,12 @@ def test_joined_profile_refusal_still_learns_an_ordinary_part(service, monkeypat
     service = follow_raw_trace(service, body)
     assert learned_runs(service, start)[0] == (start, start + timedelta(minutes=30), 0.5)
     frame = list(raw_captures(body))[-1]
-    service.learn_raw_history(frame, instant(frame["end"]))
-    assert len(learned_runs(service, start)) == 2
+    for _ in range(2):
+        service.learn_raw_history(frame, instant(frame["end"]))
+        assert len(learned_runs(service, start)) == 2
+        visible = service.state["devices"][ENTITY]["raw_history"]
+        assert instant(visible["cycle_started_at"]) == start + timedelta(minutes=65)
+        assert instant(visible["cycle_completed_at"]) == start + timedelta(minutes=80)
 
 
 def test_short_learned_resumption_cannot_retime_a_claimed_successor(service):
@@ -361,4 +368,46 @@ def test_short_learned_resumption_cannot_retime_a_claimed_successor(service):
             assert claimed["attempt"]["status"] == "claimed"
             assert service._task_work(ENTITY, claimed, captured).fixed_start == ready
             assert service.observed(ENTITY) is None
+            break
+
+
+def test_learning_and_observation_reuse_the_same_completed_profile(monkeypatch):
+    """Do not rebuild an unchanged ordinary cycle when both scans find its boundaries."""
+    start = NOW - timedelta(hours=4)
+    completed = raw._completed_profile
+    calls = []
+
+    def record(segments, began, ended, synthetic):
+        calls.append((began, ended))
+        return completed(segments, began, ended, synthetic)
+
+    monkeypatch.setattr(raw, "_completed_profile", record)
+    result = raw.analyze(trace(start, resumed_power=0), pause_history=PauseHistory((), True))
+    assert calls == [(start, start + timedelta(minutes=30))]
+    assert result["cycles"] == result["observed_cycles"]
+
+
+def test_joined_tail_keeps_live_timing_without_replaying_the_learned_profile(service):
+    """Keep live activity visible while default forecasts cover an uncertain remaining phase."""
+    start = NOW - timedelta(hours=4)
+    for days in (2, 1):
+        follow_raw_trace(service, trace(start - timedelta(days=days)))
+    service.configure(ENTITY, True)
+    body = trace(start, gap=35, resumed_minutes=35)
+    body["energy_states"][4:4] = [
+        {"at": (start + timedelta(minutes=minute)).isoformat(), "state": state, "unit": "kWh"}
+        for minute, state in ((80, "10.575"), (85, "10.6"))
+    ]
+    for frame in raw_captures(body):
+        captured = instant(frame["end"])
+        elapsed = (captured - start).total_seconds() // 60
+        if elapsed == 85:
+            frame["start"] = (start + timedelta(minutes=35)).isoformat()
+        service.learn_raw_history(frame, captured)
+        if elapsed in (80, 85):
+            observed = service.observed(ENTITY)
+            assert instant(observed["started_at"]) == start + timedelta(minutes=65)
+            assert observed["profile"] is not None
+            assert observed_work(ENTITY, observed, captured) is None
+        if elapsed == 85:
             break

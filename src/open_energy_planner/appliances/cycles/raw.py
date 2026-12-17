@@ -3,7 +3,7 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from functools import cached_property
+from functools import cache, cached_property, partial
 from itertools import groupby, pairwise
 from math import isfinite
 
@@ -90,6 +90,7 @@ class CycleScan:
     started: datetime | None
     active_seconds: float
     quiet: bool
+    joined_tail_at: datetime | None
 
 
 def _usable_run(started, last_active, active, minimum):
@@ -116,12 +117,13 @@ class _RunBoundary:
     active_seconds: float = 0.0
     started: datetime | None = None
     last_active: datetime | None = None
+    joined_tail_at: datetime | None = None
     pause_splits: list = field(default_factory=list)
 
     def reset(self):
         """Discard the candidate after an unknown power interval."""
         self.quiet_seconds = self.active_seconds = 0.0
-        self.started = self.last_active = None
+        self.started = self.last_active = self.joined_tail_at = None
         self.pause_splits.clear()
 
     def is_quiet(self, quiet_minimum):
@@ -140,6 +142,7 @@ class _RunBoundary:
     def defer_close(self, decision, resume_at):
         """Remember the ordinary boundary before a confirmed resumption."""
         if decision is PauseDecision.CONTINUE:
+            self.joined_tail_at = resume_at
             self.pause_splits.append((self.last_active, self.active_seconds, resume_at))
 
     def ordinary_runs(self, *, closed):
@@ -235,24 +238,14 @@ def _conserved_and_followed(run, coverage):
     )
 
 
-def _ordinary_profiles(timeline, alternatives, minimum, synthetic):
-    """Evaluate each original quiet-bracketed part on its own measurements."""
-    return [
-        part
-        for span in alternatives
-        if (part := _evaluate_run(timeline, span, minimum, synthetic)) is not None
-    ]
-
-
-def _evaluated_runs(timeline, boundary_group, detection):
+def _evaluated_runs(boundary_group, evaluate, coverage):
     """Prefer one followed combined cycle, otherwise test original parts independently."""
     combined, alternatives = boundary_group
-    minimum, synthetic, coverage = detection
-    run = _evaluate_run(timeline, combined, minimum, synthetic)
+    run = evaluate(combined)
     whole = [run] if run is not None else []
     if not alternatives:
         return whole
-    ordinary = _ordinary_profiles(timeline, alternatives, minimum, synthetic)
+    ordinary = [part for span in alternatives if (part := evaluate(span)) is not None]
     if _conserved_and_followed(run, coverage):
         return [{**run, "ordinary_parts": ordinary}]
     if run is None or run["profile"] is None:
@@ -260,15 +253,14 @@ def _evaluated_runs(timeline, boundary_group, detection):
     return ordinary if any(_conserved_and_followed(part, coverage) for part in ordinary) else whole
 
 
-def _detect_completed_cycles(timeline, pause_history, *, synthetic, coverage):
-    """Learn only quiet-bracketed profiles with independently conserved energy."""
+def _detect_completed_cycles(timeline, pause_history, evaluate, coverage):
+    """Find quiet-bracketed profiles, retaining their original alternate boundaries."""
     quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
-    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
     boundary = _RunBoundary()
     runs = [
         run
         for group in _bracketed_runs(timeline, pause_history, boundary)
-        for run in _evaluated_runs(timeline, group, (active_minimum, synthetic, coverage))
+        for run in _evaluated_runs(group, evaluate, coverage)
     ]
     return CycleScan(
         [run for run in runs if run["profile"] is not None],
@@ -276,6 +268,7 @@ def _detect_completed_cycles(timeline, pause_history, *, synthetic, coverage):
         boundary.started,
         boundary.active_seconds,
         boundary.is_quiet(quiet_minimum),
+        boundary.joined_tail_at,
     )
 
 
@@ -406,15 +399,23 @@ def analyze(body, *, pause_history=None, coverage=None):
     if _fresh_report(body, "power_reported_at", end):
         power_end = end
     timeline = RecorderTimeline(_power_segments(powers, first, power_end), counters)
-    measured = _detect_completed_cycles(timeline, None, synthetic=body["synthetic"], coverage=None)
-    scan = (
-        _detect_completed_cycles(
-            timeline, pause_history, synthetic=body["synthetic"], coverage=coverage
+    evaluate = cache(
+        partial(
+            _evaluate_run,
+            timeline,
+            minimum=MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS,
+            synthetic=body["synthetic"],
         )
+    )
+    measured = _detect_completed_cycles(timeline, None, evaluate, None)
+    scan = (
+        _detect_completed_cycles(timeline, pause_history, evaluate, coverage)
         if pause_history is not None
         else measured
     )
     running = _running_observation(body, measured, timeline, (first, end))
+    if running and measured.started == scan.joined_tail_at:
+        running["remaining_profile_uncertain"] = True
     return {
         "cycles": scan.cycles,
         "runs": scan.runs,
