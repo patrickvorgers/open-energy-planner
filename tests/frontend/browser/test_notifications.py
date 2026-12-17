@@ -256,10 +256,11 @@ def test_publication_notice_explains_retry_and_only_clears_after_publication(
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
-def test_task_change_popup_names_the_affected_category(app_page):
-    """Show changed EV scheduling inputs and the automatic retry in the real popup."""
+def test_task_change_popup_names_the_affected_device(app_page):
+    """Show the configured device whose EV scheduling inputs changed and the automatic retry."""
     from open_energy_planner.runtime.diagnostics.planning_notifications import (
         PlanningTask,
+        PlanningTaskChange,
         changed_planning_tasks_notice,
     )
 
@@ -268,7 +269,9 @@ def test_task_change_popup_names_the_affected_category(app_page):
         "not_ready",
         "planning_work_changed",
         datetime(2026, 11, 19, 9, tzinfo=UTC),
-        block_text=changed_planning_tasks_notice((PlanningTask.EV,)),
+        block_text=changed_planning_tasks_notice(
+            (PlanningTaskChange(PlanningTask.EV, ("sensor.ev_charger_energy",)),)
+        ),
     )
     [notice] = planning_notifications(state, lambda _reason: None)
     result = {
@@ -281,7 +284,8 @@ def test_task_change_popup_names_the_affected_category(app_page):
     popup = page.get_by_role("dialog", name="Notifications", exact=True)
     expect(popup.get_by_role("link", name="Waiting for an updated energy plan")).to_be_visible()
     expect(popup).to_contain_text(
-        "Inputs for EV charging changed before the new energy plan was ready."
+        "Inputs for EV charging (sensor.ev_charger_energy) changed before the new energy plan "
+        "was ready."
     )
     expect(popup).to_contain_text("OEP discarded that result and will recalculate automatically.")
     expect(popup).not_to_contain_text("while this condition remains")

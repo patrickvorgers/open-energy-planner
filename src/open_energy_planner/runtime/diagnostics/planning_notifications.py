@@ -25,15 +25,33 @@ class PlanningTask(StrEnum):
     HEATING = "heating"
 
 
+@dataclass(frozen=True)
+class PlanningTaskChange:
+    """Name one changed task category and its configured device identities when known."""
+
+    task: PlanningTask
+    devices: tuple[str, ...] = ()
+
+
 _TASK_CHANGE_RETRY = "OEP discarded that result and will recalculate automatically."
 
 
-def changed_planning_tasks_notice(tasks: tuple[PlanningTask, ...]) -> NoticeText:
-    """Explain which scheduling inputs changed without inferring an exact device or event."""
+def _task_change_fragment(change):
+    """Format one changed category with its concrete configured devices when known."""
+    if not change.devices:
+        return str(change.task)
+    return f"{change.task} ({', '.join(change.devices)})"
+
+
+def changed_planning_tasks_notice(changes: tuple[PlanningTaskChange, ...]) -> NoticeText:
+    """Explain changed scheduling inputs and the configured devices that invalidated publication."""
     generic = _PLANNING_NOTICES["planning_work_changed"]
-    if not tasks:
+    if not changes:
         return generic
-    affected = tasks[0] if len(tasks) == 1 else f"{', '.join(tasks[:-1])} and {tasks[-1]}"
+    fragments = [_task_change_fragment(change) for change in changes]
+    affected = (
+        fragments[0] if len(fragments) == 1 else f"{', '.join(fragments[:-1])} and {fragments[-1]}"
+    )
     return replace(
         generic,
         message=(
@@ -433,9 +451,11 @@ def explain_planning_problem(reason: str, _detail: str | None = None) -> NoticeT
 
 
 def planning_diagnostic(reason: str, notice: NoticeText) -> str:
-    """Use a fixed deadline message or a known reason label for logs and Activity."""
+    """Use captured work details, a fixed deadline message or a known reason label for logs and Activity."""
     if isinstance(notice, PlanningIntervalElapsed):
         return "A planning interval ended before publication. Planning retries automatically."
     if notice.expired_at is not None:
         return "A planning deadline elapsed. See Notifications for details."
+    if reason == "planning_work_changed":
+        return notice.message
     return _PLANNING_NOTICES.get(reason, _UNKNOWN_PLANNING_NOTICE).title
