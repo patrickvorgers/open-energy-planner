@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from re import compile as regex
 
-from sqlalchemy import MetaData, Table, func, inspect, select, text, tuple_
+from sqlalchemy import Double, MetaData, Table, func, inspect, select, text, tuple_
 from sqlalchemy.schema import CreateTable
 
 from ..payloads import (
@@ -114,10 +114,16 @@ def _reserve(connection):
 
 def _original_schema(connection):
     """Reflect the old physical column types so old values are read without new SQL adapters."""
-    return {
-        table.name: Table(table.name, MetaData(), autoload_with=connection, resolve_fks=False)
-        for table in LEGACY_TABLES
-    }
+    original = {}
+    for table in LEGACY_TABLES:
+        legacy = Table(table.name, MetaData(), autoload_with=connection, resolve_fks=False)
+        # MySQL/MariaDB reflection defaults DOUBLE to rounded Decimal. The released
+        # registry used binary doubles, so keep its exact float read behavior.
+        for column in table.c:
+            if isinstance(column.type, Double):
+                legacy.c[column.name].type = column.type
+        original[table.name] = legacy
+    return original
 
 
 def _rows(connection, table):
@@ -244,7 +250,18 @@ def _verify_page(connection, copy, rows):
             elif code != 0:
                 raise ValueError("Database update encountered an invalid empty value")
     if expected != actual:
-        raise ValueError("Database update verification failed")
+        fields = sorted(
+            {
+                name
+                for key in expected.keys() & actual.keys()
+                for name in expected[key]
+                if expected[key][name] != actual[key][name]
+            }
+        )
+        raise ValueError(
+            f"Database update verification failed for {copy.original.name}: "
+            f"{len(expected)} expected records, {len(actual)} read, differing fields {fields}"
+        )
 
 
 def _rename_graph(connection):

@@ -203,8 +203,10 @@ class SettlementStore:
                 digest(report) != row["payload_hash"]
                 or any(
                     report[key] != row[key]
-                    for key in ("day", "timezone", "currency", "market_area", "finalized_at")
+                    for key in ("day", "timezone", "currency", "market_area")
                 )
+                or (None if report["finalized_at"] is None else stamp(report["finalized_at"]))
+                != row["finalized_at"]
                 or stamp(report["start"]) != row["start"]
                 or stamp(report["end"]) != row["end"]
             ):

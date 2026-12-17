@@ -7,6 +7,7 @@ from sqlalchemy import case, create_engine, func, null, select, tuple_, union_al
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from open_energy_planner.prices.model import aware
 from open_energy_planner.prices.policy import LEAD_BUCKET_COUNT
 from open_energy_planner.prices.selection import ForecastScore
 from open_energy_planner.prices.storage.adapters.queries.selection import load_states
@@ -92,29 +93,21 @@ class SqlAlchemySelectionStore:
         try:
             self._initialize()
             with lifecycle_transaction(self.engine) as connection:
-                pairs, actuals = tuple(pairs), tuple(actuals)
-                versions, _ = intern_archive_ids(
-                    connection,
-                    PRICE_VERSIONS,
-                    PRICE_VERSIONS.c.identity,
-                    dict.fromkeys(
-                        [value.version for value in actuals]
-                        + [
-                            version
-                            for pair in pairs
-                            for version in (pair.primary_version, pair.alternative_version)
-                        ]
-                    ),
-                )
-                self._store_actuals(connection, area, actuals, versions)
-                self._append_pairs(connection, area, pairs, versions)
+                self._store_actuals(connection, area, actuals)
+                self._append_pairs(connection, area, pairs)
                 return self._assess_pending_buckets(connection, area, day, window_start, decide)
         except SQLAlchemyError:
             raise OSError("forecast_selection_storage_unavailable") from None
 
-    def _store_actuals(self, connection, area, actuals, versions):
+    def _store_actuals(self, connection, area, actuals):
         """Upsert published prices in bounded groups, keeping the final observation per target."""
-        latest = {actual.target.isoformat(): actual for actual in actuals}
+        latest = {aware(actual.target).isoformat(): actual for actual in actuals}
+        versions, _ = intern_archive_ids(
+            connection,
+            PRICE_VERSIONS,
+            PRICE_VERSIONS.c.identity,
+            dict.fromkeys(actual.version for actual in latest.values()),
+        )
         scope = ACTUALS.c.area == area
         target = ACTUALS.c.target
         for keys in batched(latest, EVIDENCE_BATCH_ROWS):
@@ -165,13 +158,28 @@ class SqlAlchemySelectionStore:
             )
         )
 
-    def _append_pairs(self, connection, area, pairs, versions):
+    def _append_pairs(self, connection, area, pairs):
         """Retain the first receipt for each pair and reject targets with published truth."""
         first = {}
         for pair in pairs:
-            key = pair.bucket, pair.cohort.isoformat(), pair.target.isoformat()
+            key = pair.bucket, aware(pair.cohort).isoformat(), aware(pair.target).isoformat()
             first.setdefault(key, pair)
-        for keys in batched(first, EVIDENCE_BATCH_ROWS):
+        accepted = [
+            key
+            for keys in batched(first, EVIDENCE_BATCH_ROWS)
+            for key in self._unseen_pair_keys(connection, area, keys)
+        ]
+        versions, _ = intern_archive_ids(
+            connection,
+            PRICE_VERSIONS,
+            PRICE_VERSIONS.c.identity,
+            dict.fromkeys(
+                version
+                for key in accepted
+                for version in (first[key].primary_version, first[key].alternative_version)
+            ),
+        )
+        for keys in batched(accepted, EVIDENCE_BATCH_ROWS):
             inserts = [
                 {
                     **self.identities,
@@ -184,10 +192,9 @@ class SqlAlchemySelectionStore:
                     "primary_version": versions[first[key].primary_version],
                     "alternative_version": versions[first[key].alternative_version],
                 }
-                for key in self._unseen_pair_keys(connection, area, keys)
+                for key in keys
             ]
-            if inserts:
-                connection.execute(self.pairs.insert().values(inserts))
+            connection.execute(self.pairs.insert().values(inserts))
 
     def _unseen_pair_keys(self, connection, area, keys):
         """Read truth and existing receipts in one bounded preflight."""

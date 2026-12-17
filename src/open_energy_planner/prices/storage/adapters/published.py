@@ -33,19 +33,22 @@ def retain(connection, series):
     for (area, currency), sources in groupby(series, _market_currency):
         scope = (PUBLISHED_PRICES.c.area == area) & (PUBLISHED_PRICES.c.currency == currency)
         publications = tuple(values for source in sources for values in _published_values(source))
-        versions, _ = intern_archive_ids(
-            connection,
-            PRICE_VERSIONS,
-            PRICE_VERSIONS.c.identity,
-            dict.fromkeys(row["version"] for row in publications),
-        )
-        for values in publications:
-            values["version"] = versions[values["version"]]
         current = _stored_prices(
             connection, scope, dict.fromkeys(row["start"] for row in publications)
         )
         final = current.copy()
-        _apply_publications(publications, final, events)
+        pending_events = []
+        _apply_publications(publications, final, pending_events)
+        pending = [row for start, row in final.items() if row is not current.get(start)]
+        versions, _ = intern_archive_ids(
+            connection,
+            PRICE_VERSIONS,
+            PRICE_VERSIONS.c.identity,
+            dict.fromkeys(row["version"] for row in (*pending, *pending_events)),
+        )
+        for row in (*pending, *pending_events):
+            row["version"] = versions[row["version"]]
+        events.extend(pending_events)
         _write_projection(connection, scope, current, final)
     _write_events(connection, events)
 

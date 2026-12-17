@@ -104,14 +104,14 @@ def _seed(connection):
             bucket=1,
             target=instant,
             cohort=instant,
-            primary_price=0.20,
+            primary_price=0.12345678912345678,
             alternative_price=0.30,
             primary_version=version,
             alternative_version=VERSIONS[0],
         )
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize("interrupt", [None, SchemaPhase.VERIFYING, SchemaPhase.INDEXING])
 def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_location, interrupt):
     """Verify physical compaction, exact logical data and safe retry on all four backends."""
     _, engine, root = archive_location
@@ -122,21 +122,26 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
 
         def stop_conversion(phase, done, _total):
             """Interrupt before replacing the old archive, after some rows have been verified."""
-            if phase == SchemaPhase.VERIFYING and done:
-                raise RuntimeError("interrupted verification")
+            if phase == interrupt and (done or phase == SchemaPhase.INDEXING):
+                raise RuntimeError("interrupted conversion")
 
         token = SCHEMA_PROGRESS.set(stop_conversion)
         try:
-            with pytest.raises(RuntimeError, match="interrupted verification"):
+            with pytest.raises(RuntimeError, match="interrupted conversion"):
                 SqlPlanRepository(root, engine=engine)
         finally:
             SCHEMA_PROGRESS.reset(token)
         with engine.connect() as connection:
-            assert read_schema_version(connection) == 1
-            legacy_documents = LEGACY.tables["oep_documents"]
-            assert connection.scalar(select(legacy_documents.c.payload)) == encode_payload(
-                canonical(DOCUMENT)
-            )
+            switched = interrupt == SchemaPhase.INDEXING and connection.dialect.name in {
+                "mysql",
+                "mariadb",
+            }
+            assert read_schema_version(connection) == (2 if switched else 1)
+            if not switched:
+                legacy_documents = LEGACY.tables["oep_documents"]
+                assert connection.scalar(select(legacy_documents.c.payload)) == encode_payload(
+                    canonical(DOCUMENT)
+                )
 
     for _ in range(2):
         with closing(SqlPlanRepository(root, engine=engine)) as repository:

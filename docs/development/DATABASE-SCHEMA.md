@@ -143,7 +143,7 @@ startup creates it without rewriting existing evidence.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `day` | `String(40)`, PK | ISO installation-local sampling date. Ordered and queried inclusively by calendar date. |
+| `day` | String(10), PK | ISO installation-local sampling date. Ordered and queried inclusively by calendar date. |
 | `observed_at` | UTC microseconds | Actual UTC observation timestamp with microseconds. Late starts keep their real time. |
 | `timezone` | `String(128)` | Home Assistant installation timezone at observation. Synthetic mode uses UTC. |
 | `backend` | `String(32)` | Active SQLAlchemy dialect: sqlite, postgresql, mariadb or mysql. |
@@ -446,7 +446,7 @@ reuse unchanged fields independently of changing measurements. Arrays remain blo
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `owner` | Signed BigInteger, PK, FK → oep_archive_records.id | Record containing this field. |
-| `field` | String(128), PK | Exact case-sensitive JSON member name. |
+| `field` | Integer, PK, FK | Resolves the exact case-sensitive JSON member name through `oep_archive_part_fields.id`. |
 | `value_ref` | Signed BigInteger, nullable, FK → oep_archive_values.id | Leaf value. Null when the child is a record. |
 | `record_ref` | Signed BigInteger, nullable, FK → oep_archive_records.id | Child record. Null when the child is a value. |
 
@@ -549,7 +549,7 @@ The adapter permits updates. Immutability and payload validation belong to the o
 | --- | --- | --- |
 | `document_id` | Signed BigInteger, PK, FK → oep_documents.id | Metadata for one exact document. |
 | `created_at` | UTC microseconds, required | First storage time as fixed-width UTC ISO microseconds. Rewrites preserve this age. |
-| `identity` | String(64), nullable | SHA-256 family identity for explicitly expiring solar/demand document kinds. |
+| `identity` | Binary SHA-256, nullable | SHA-256 family identity for explicitly expiring solar/demand document kinds. |
 | `kind` | String(32), nullable | Recognized forecast, model-parameter or diagnostic archive kind. Other documents are roots and do not expire here. |
 
 The lifecycle owner writes metadata and payloads in the same transaction. The
@@ -1374,7 +1374,7 @@ Provider identities are supplied by composition. They are not stored per pair.
 | `area` | String(32), PK | Market area matching forecast pairs. |
 | `target` | UTC microseconds, PK | Complete published UTC delivery hour. |
 | `price` | Double | Mean published hourly EUR/kWh price used as scoring truth. |
-| `version` | String(64) | Normalized published source version. Newer published observations can update this projection. |
+| `version` | Integer FK to `oep_price_versions.id` | Normalized published source version. Newer published observations can update this projection. |
 
 This hourly scoring projection is distinct from native-resolution settlement prices.
 A bounded read checks existing truth and original pair receipts before new pairs
@@ -1387,7 +1387,7 @@ truth row untouched. The evidence and its daily decisions share one transaction.
 | --- | --- | --- |
 | `area` | String(32), PK | Market area assessed. |
 | `bucket` | Integer, PK | Forecast lead bucket assessed. |
-| `day` | String(40), PK | UTC assessment date (`YYYY-MM-DD`). One assessment per day. |
+| `day` | String(10), PK | UTC assessment date (`YYYY-MM-DD`). One assessment per day. |
 | `preferred` | String(128) | Selected source ID after this assessment. |
 | `challenger` | String(128), nullable | Source accumulating evidence to replace the preference. |
 | `streak` | Integer | Consecutive qualifying daily assessments for that challenger. |
@@ -1412,7 +1412,7 @@ Only published facts enter them. Forecast prices never become measured settlemen
 | `start` | UTC microseconds, PK | UTC delivery interval start at native published resolution. |
 | `end` | UTC microseconds | Exclusive UTC delivery interval end. |
 | `received_at` | UTC microseconds | Receipt time of the retained projection. Older receipts cannot replace it. |
-| `version` | String(64) | Logical normalized source-version reference. Original versions remain in price documents. |
+| `version` | Integer FK to `oep_price_versions.id` | Logical normalized source-version reference. Original versions remain in price documents. |
 | `price` | Double | Published wholesale price per kWh, before contract formulas/bonuses. |
 
 This is the current projection. Corrections may replace its values. Evaluations
@@ -1510,7 +1510,7 @@ support SQL period aggregation without loading years of JSON.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `revision` | String(64), PK | Logical identity of this continuous evaluation and its assumptions. |
+| `revision` | Binary SHA-256, PK | Logical identity of this continuous evaluation and its assumptions. |
 | `frame_id` | Signed BigInteger, PK, FK → oep_settlement_frames.id | Original measured interval evaluated. |
 | `payload` | Binary | Full interval result: end, quality, both scenarios, tariff evidence and evaluation details. |
 | `actual_purchase` | Double | Actual scenario's signed grid purchase cost. |
@@ -1553,7 +1553,7 @@ double-counting after retries or restart.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `revision` | String(64), PK | Logical evaluation identity shared with evaluations/documents. No SQL FK. |
+| `revision` | Binary SHA-256, PK | Logical evaluation identity shared with evaluations/documents. No SQL FK. |
 | `payload` | Binary | Continuous actual/reference battery inventory, bonus counters and other continuation state used by the evaluator. |
 
 ### `oep_savings_days`
@@ -1568,9 +1568,9 @@ Null costs mean unavailable, while a measured/evaluated zero is stored as zero.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Signed BigInteger, PK | Private daily report key. |
-| `start` | UTC microseconds, unique | Inclusive fixed-width UTC start of the original local day. |
-| `end` | UTC microseconds | Exclusive fixed-width UTC end, including 23/25-hour DST days. |
-| `day` | String(40) | HA local ISO calendar date, used for daily/monthly SQL chart bins. |
+| `start` | UTC microseconds, unique | Inclusive UTC start of the original local day. |
+| `end` | UTC microseconds | Exclusive UTC end, including 23/25-hour DST days. |
+| `day` | String(10) | HA local ISO calendar date, used for daily/monthly SQL chart bins. |
 | `timezone` | String(128) | HA timezone defining this historical calendar identity. |
 | `currency` | String(32) | Financial currency. Mixed-currency period totals are rejected. |
 | `market_area` | String(32) | Historical bidding area used by billing. |
@@ -1645,8 +1645,8 @@ before deleting the parent. No cascade is declared.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `day_id` | Signed BigInteger, PK, FK → oep_savings_days.id | Daily report containing the UTC day start. |
-| `end` | UTC microseconds | Exclusive fixed-width UTC day end. |
-| `day` | String(40) | HA-local ISO date for daily/monthly chart bins. |
+| `end` | UTC microseconds | Exclusive UTC day end. |
+| `day` | String(10) | HA-local ISO date for daily/monthly chart bins. |
 | `currency` | String(32) | Cost currency. Mixed-currency aggregates are rejected. |
 | `policy` | String(64) | `measured-battery-cash-v1` accounting identity. |
 | `actual_cost` | Double, nullable | Purchase minus export and bonus revenue on matching quarters. |
@@ -1671,7 +1671,7 @@ backend transfers include it.
 | --- | --- | --- |
 | `day_id` | Signed BigInteger, PK, FK → oep_savings_days.id | Daily report containing the UTC day start. |
 | `end` | UTC microseconds | Exclusive UTC day end. |
-| `day` | String(40) | HA-local ISO date for chart grouping. |
+| `day` | String(10) | HA-local ISO date for chart grouping. |
 | `currency` | String(32) | Currency shared by both estimates. |
 | `actual_cost` | Double, nullable | With-battery purchase less export income and uncapped bonus. |
 | `without_battery_cost` | Double, nullable | Reconstructed cost on the same quarters. |
@@ -2192,7 +2192,7 @@ The shared `oep_price_actuals` key `(area, target)` supports the truth join.
 | --- | --- | --- |
 | `area` | String(32), PK | Market bidding area. |
 | `bucket` | Integer, PK | Independent forecast lead bucket. |
-| `day` | String(40), PK | Completed daily assessment date in UTC. |
+| `day` | String(10), PK | Completed daily assessment date in UTC. |
 | `preferred` | String(128) | Pair-local statistical preference after assessment. |
 | `challenger` | String(128), nullable | Pending pair-local challenger. |
 | `streak` | Integer | Consecutive qualifying UTC daily assessments. |

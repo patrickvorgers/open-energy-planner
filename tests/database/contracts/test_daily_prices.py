@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.prices.daily import DailyPrices
@@ -18,6 +18,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     PUBLISHED_PRICES,
     SCHEMA,
 )
+from tests.database.support.history_datasets import price_version_rows
 
 
 def source(area, day, *, kind=PriceKind.PUBLISHED, flat=False):
@@ -344,12 +345,12 @@ def test_published_projection_preserves_source_order_and_rolls_back_failed_corre
         """Read exact settled provenance and monotone replay events from the committed database."""
         with engine.connect() as connection:
             rows = connection.execute(
-                select(PUBLISHED_PRICES)
+                price_version_rows(PUBLISHED_PRICES)
                 .where(PUBLISHED_PRICES.c.area == area)
                 .order_by(PUBLISHED_PRICES.c.start)
             ).all()
             updates = connection.execute(
-                select(PUBLISHED_EVENTS)
+                price_version_rows(PUBLISHED_EVENTS)
                 .where(PUBLISHED_EVENTS.c.area == area)
                 .order_by(PUBLISHED_EVENTS.c.sequence)
             ).all()

@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 from itertools import product
 from json import JSONEncoder
 
+from sqlalchemy import select
+
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import (
     intern_archive_ids,
     next_archive_id,
@@ -40,6 +42,14 @@ def retained_decisions(area):
                 "days": 0,
                 "reason": "retained-test-evidence",
             }
+
+
+def price_version_rows(table):
+    """Select published test rows with the original logical version behind the foreign key."""
+    return select(
+        *(column for column in table.c if column is not table.c.version),
+        PRICE_VERSIONS.c.identity.label("version"),
+    ).select_from(table.join(PRICE_VERSIONS))
 
 
 def price_fixture_ids(connection):
