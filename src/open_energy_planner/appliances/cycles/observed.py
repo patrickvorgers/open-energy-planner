@@ -34,11 +34,14 @@ def _new_recent_observation(previous, observed_until, now):
 def _keep_running_observation(current, previous, power_entity, learned_profile):
     """Freeze a copy of the profile at the observed start and retain it on later updates."""
     same_start = previous and previous["started_at"] == current["started_at"]
-    return {
+    retained = {
         **current,
         "power_entity": power_entity,
         "profile": deepcopy(previous.get("profile") if same_start else learned_profile),
     }
+    if same_start and previous.get("remaining_profile_uncertain"):
+        retained["remaining_profile_uncertain"] = True
+    return retained
 
 
 def observe(settings, evidence, now):
@@ -90,6 +93,8 @@ def work(entity, run, now):
     out by the existing fixed-work solver. Exhausted profiles and stale evidence
     retain ordinary forecasts, while unresolved observations still block starts.
     """
+    if run.get("remaining_profile_uncertain"):
+        return None
     value = run.get("profile")
     if not value or now - instant(run["observed_until"]) > timedelta(
         seconds=OBSERVATION_MAX_AGE_SECONDS
