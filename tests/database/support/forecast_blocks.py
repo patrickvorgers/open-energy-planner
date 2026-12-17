@@ -1,7 +1,7 @@
 """Synthetic forecast archives shared by storage and backend-transfer tests."""
 
-import gzip
 import json
+import zlib
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -34,14 +34,16 @@ def forecast(start, stop, *, changed=False):
 def change_stored_value(connection, block_id, field):
     """Simulate a valid JSON change without replacing the original block identity."""
     key = FORECAST_BLOCKS.c.id == block_id
-    payload = connection.scalar(select(FORECAST_BLOCKS.c.payload).where(key))
-    compressed = payload.startswith(b"\x1f\x8b")
-    rows = json.loads(gzip.decompress(payload) if compressed else payload)
+    payload, encoding = connection.execute(
+        select(FORECAST_BLOCKS.c.payload, FORECAST_BLOCKS.c.encoding).where(key)
+    ).one()
+    compressed = encoding == 1
+    rows = json.loads(zlib.decompress(payload) if compressed else payload)
     rows[0][field] += 1
     changed = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
     connection.execute(
         FORECAST_BLOCKS.update()
         .where(key)
-        .values(payload=gzip.compress(changed) if compressed else changed)
+        .values(payload=zlib.compress(changed) if compressed else changed)
     )
     return compressed

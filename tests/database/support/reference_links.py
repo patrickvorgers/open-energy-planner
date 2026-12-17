@@ -16,7 +16,8 @@ LINK_ROWS = (
     select(
         case((OWNERS.c.document_id.is_not(None), "document"), else_="value").label("owner_kind"),
         func.coalesce(DOCUMENTS.c.namespace, "").label("owner_namespace"),
-        func.coalesce(DOCUMENTS.c.name, VALUES.c.digest).label("owner_name"),
+        DOCUMENTS.c.name.label("owner_name"),
+        VALUES.c.digest.label("owner_digest"),
         TARGETS.c.target_hash,
         DOCUMENT_LINKS.c.owner_id,
         DOCUMENT_LINKS.c.target_id,

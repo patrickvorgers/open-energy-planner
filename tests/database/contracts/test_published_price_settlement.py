@@ -12,7 +12,12 @@ from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import ACTUALS, PUBLISHED_EVENTS, SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTUALS,
+    PRICE_VERSIONS,
+    PUBLISHED_EVENTS,
+    SCHEMA,
+)
 from tests.database.contracts.test_jeroen_prices import make_selection
 from tests.database.contracts.test_selection_store_backends import NOW, evidence
 
@@ -55,7 +60,8 @@ def test_provenance_refresh_and_replay_are_distinct_from_a_published_end_correct
     )
     with engine.connect() as connection:
         events = connection.execute(
-            select(PUBLISHED_EVENTS.c.sequence, PUBLISHED_EVENTS.c.version)
+            select(PUBLISHED_EVENTS.c.sequence, PRICE_VERSIONS.c.identity.label("version"))
+            .select_from(PUBLISHED_EVENTS.join(PRICE_VERSIONS))
             .where(PUBLISHED_EVENTS.c.area == area)
             .order_by(PUBLISHED_EVENTS.c.sequence)
         ).all()
@@ -126,6 +132,9 @@ def test_published_archive_supplies_matched_truth_for_the_current_pair(selection
     assert (state["primary_mae"], state["alternative_mae"]) == pytest.approx((0.0175, 0.0125))
     with adapter.engine.connect() as connection:
         versions = connection.scalars(
-            select(ACTUALS.c.version).where(ACTUALS.c.area == area).order_by(ACTUALS.c.target)
+            select(PRICE_VERSIONS.c.identity)
+            .select_from(ACTUALS.join(PRICE_VERSIONS))
+            .where(ACTUALS.c.area == area)
+            .order_by(ACTUALS.c.target)
         ).all()
     assert versions == [corrected.version, retained.version] * (len(actuals) // 2)

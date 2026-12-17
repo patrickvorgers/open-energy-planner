@@ -12,6 +12,7 @@ from open_energy_planner.prices.storage.adapters.selection_store import (
     PAIRS,
     SqlAlchemySelectionStore,
 )
+from open_energy_planner.storage.adapters.lifecycle.schema import PRICE_VERSIONS
 
 NOW = datetime(2026, 10, 22, tzinfo=UTC)
 
@@ -115,9 +116,9 @@ def test_backend_never_pairs_known_actuals_or_overwrites_a_receipt(selection_sto
         rows = connection.execute(select(PAIRS.c.primary_price).where(PAIRS.c.area == area)).all()
         assert rows == [(0.02,)]
         price, version = connection.execute(
-            select(ACTUALS.c.price, ACTUALS.c.version).where(
-                ACTUALS.c.area == area, ACTUALS.c.target == corrected.target.isoformat()
-            )
+            select(ACTUALS.c.price, PRICE_VERSIONS.c.identity)
+            .select_from(ACTUALS.join(PRICE_VERSIONS))
+            .where(ACTUALS.c.area == area, ACTUALS.c.target == corrected.target.isoformat())
         ).one()
         assert price == pytest.approx(0.03)
         assert version == "d" * 64

@@ -18,7 +18,6 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 )
 from open_energy_planner.storage.adapters.lifecycle.schema_versions import read_schema_version
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
-from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.migrations.test_archive_migration import route
 from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.forecast_blocks import EDGE, FULL, change_stored_value, forecast
@@ -36,7 +35,10 @@ def archive_snapshot(engine):
     with engine.connect() as connection:
         blocks = connection.execute(
             select(
-                FORECAST_BLOCKS.c.id, FORECAST_BLOCKS.c.digest, FORECAST_BLOCKS.c.payload
+                FORECAST_BLOCKS.c.id,
+                FORECAST_BLOCKS.c.digest,
+                FORECAST_BLOCKS.c.payload,
+                FORECAST_BLOCKS.c.encoding,
             ).order_by(FORECAST_BLOCKS.c.id)
         ).all()
         return read_schema_version(connection), blocks
@@ -53,7 +55,7 @@ def seed_forecasts_and_plans(repository, full, edge, legacy):
                 id=next_archive_id(connection, DOCUMENTS),
                 namespace="demand",
                 name=LEGACY,
-                payload=encode_payload(legacy),
+                payload=legacy.encode("utf-8"),
             )
         )
         connection.execute(
@@ -83,7 +85,7 @@ def test_transferred_and_retained_forecast_keeps_original_block_identity(route):
     with closing(SqlPlanRepository(root / "source", engine=source)) as repository:
         seed_forecasts_and_plans(repository, full, edge, legacy)
         original = archive_snapshot(source)
-        assert original[0] == 1 and len(original[1]) == 2
+        assert original[0] == 2 and len(original[1]) == 2
         migrate_archive(source, target, overwrite_target=True)
     source.dispose()
 

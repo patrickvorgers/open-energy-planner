@@ -34,7 +34,7 @@ def test_settlement_generator_keeps_rows_json_and_input_across_leap_day():
     assert frames[0] == {
         "start": "2024-02-28T00:00:00.000000+00:00",
         "end": "2024-02-28T00:15:00.000000+00:00",
-        "payload": "{}",
+        "payload": b"{}",
     }
     assert frames[-1]["end"] == "2024-03-12T00:00:00.000000+00:00"
     assert evaluations[0]["start"] == frames[0]["start"]

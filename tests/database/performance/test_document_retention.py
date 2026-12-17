@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import event, select
 
-from open_energy_planner.storage.adapters import forecast_blocks
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
@@ -47,11 +46,13 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
         )
     maintenance.write("archive-retention.json", {"stage": "complete", "after": None})
     decoded, statements = [], []
-    original_decode = forecast_blocks.decode_payload
+    from open_energy_planner.storage.adapters import documents as document_adapter
 
-    def decode_small_progress(payload):
+    original_decode = document_adapter.unpack_binary_payload
+
+    def decode_small_progress(encoding, payload):
         """Count decoded bytes and reject accidental reconstruction of the large retained documents."""
-        value = original_decode(payload)
+        value = original_decode(encoding, payload)
         decoded.append(len(value))
         assert len(value) < 2048
         return value
@@ -60,7 +61,7 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
         """Observe physical statements instead of implementation helper call counts."""
         statements.append(statement)
 
-    monkeypatch.setattr(forecast_blocks, "decode_payload", decode_small_progress)
+    monkeypatch.setattr(document_adapter, "unpack_binary_payload", decode_small_progress)
     event.listen(engine, "before_cursor_execute", capture)
     try:
         removed = maintain_documents(maintenance, NOW)
@@ -90,7 +91,7 @@ def seed_metadata(connection, rows):
                 "id": document_id,
                 "namespace": row.pop("namespace"),
                 "name": row.pop("name"),
-                "payload": "null",
+                "payload": b"null",
             }
             for document_id, row in enumerate(rows, first)
         ],

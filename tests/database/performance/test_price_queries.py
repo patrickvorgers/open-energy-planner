@@ -19,12 +19,14 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DECISIONS,
     PAIRS,
     PRICE_PAIR_TARGETS,
+    PRICE_VERSIONS,
 )
 from tests.database.support.history_datasets import (
     DATASET_BATCH_ROWS,
     END,
     START,
     WINDOW_START,
+    price_fixture_ids,
     retained_actuals,
     retained_decisions,
     retained_pairs,
@@ -78,10 +80,13 @@ def _seed_retained_history(adapter, area):
     """Populate five fixture years and update the database planner statistics once."""
     pair_table, decision_table = adapter.pairs, adapter.decisions
     with adapter.engine.begin() as connection:
+        primary, alternative, actual = price_fixture_ids(connection)
         insert_rows(
-            connection, pair_table, ({**row, **adapter.identities} for row in retained_pairs(area))
+            connection,
+            pair_table,
+            ({**row, **adapter.identities} for row in retained_pairs(area, (primary, alternative))),
         )
-        insert_rows(connection, ACTUALS, retained_actuals(area))
+        insert_rows(connection, ACTUALS, retained_actuals(area, actual))
         insert_rows(
             connection,
             decision_table,
@@ -298,13 +303,14 @@ def test_evidence_ingestion_batches_truth_and_first_receipts(selection_store, id
     pair_table = adapter.pairs
     with adapter.engine.connect() as connection:
         recorded_pairs = connection.execute(
-            select(pair_table.c.primary_price, pair_table.c.primary_version).where(
-                pair_table.c.area == area, pair_table.c.target == targets[0].isoformat()
-            )
+            select(pair_table.c.primary_price, PRICE_VERSIONS.c.identity)
+            .join(PRICE_VERSIONS, pair_table.c.primary_version == PRICE_VERSIONS.c.id)
+            .where(pair_table.c.area == area, pair_table.c.target == targets[0].isoformat())
         ).all()
         assert recorded_pairs == [(0.02, "a" * 64)]
         recorded_actuals = connection.execute(
-            select(ACTUALS.c.price, ACTUALS.c.version)
+            select(ACTUALS.c.price, PRICE_VERSIONS.c.identity)
+            .select_from(ACTUALS.join(PRICE_VERSIONS))
             .where(
                 ACTUALS.c.area == area,
                 ACTUALS.c.target.in_([target.isoformat() for target in targets[:2]]),

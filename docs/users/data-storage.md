@@ -8,6 +8,35 @@ The active database contains OEP configuration, rules, source/model versions, or
 
 Connection credentials and private bootstrap/recovery files remain outside the database. Preserve the complete OEP data directory as well as the active database when planning a backup. A database-only export is not automatically a complete installation backup.
 
+### Database updates
+
+Some OEP upgrades convert the database on first startup. **Updating the database**
+shows the current stage and a processed-record count when that stage has a
+known total. When app language settings are available, the screen follows the
+same preference during startup. You can close or refresh the browser tab while
+OEP works. Keep the app running until the update and its checks finish. OEP reopens automatically
+after the runtime starts.
+
+The first update from database schema 1 to 2 builds a compact copy beside the
+existing data and verifies every record before switching to it. Allow temporary
+space for both copies and database journals. The conversion time depends on the
+size of the database and the speed of its storage.
+
+During **Releasing storage**, SQLite automatically compacts the upgraded
+database and truncates its write-ahead log. Before compacting, OEP checks for
+free space equal to twice the current database file size. If SQLite compaction
+is interrupted, free space if needed and restart OEP. It resumes the release
+phase without converting the records again.
+
+On PostgreSQL, MariaDB and MySQL, OEP drops the old tables after verification.
+An InnoDB shared tablespace may keep the released space for reuse inside the
+database server.
+
+If the screen displays **Database update stopped**, read the OEP app log for
+the failure and check storage space and database connectivity before retrying
+startup. Keep the matching backup of the previous app and database available
+for recovery.
+
 ### Plan history and daily Savings
 
 Complete original plans are thinned automatically. The current active plan is always protected.
@@ -23,7 +52,7 @@ Kept plans preserve their exact original contents. Thinning removes complete ver
 
 [Finalized daily Savings](savings.md#provisional-and-finalized-days) remain independent of full old plans. Temporary measurements and detailed calculation context expire only after their daily report and continuation are safely stored. Configuration, contracts and source/model archives have their own ownership. This policy does not change Home Assistant Recorder retention.
 
-Large stored JSON is compressed without rounding or changing its meaning. Background maintenance handles existing records in small restartable batches. SQLite can reuse freed pages without reducing its displayed file size. A smaller live dataset therefore does not guarantee an immediate smaller database file. No blocking automatic file compaction is performed.
+Stored JSON keeps its exact original values. OEP uses zlib compression when it reduces the size of the stored data.
 
 Keep a consistent backup before upgrading or downgrading. Older app versions cannot read the new compressed representation. Restoring the complete matching app/database backup is the rollback route. Expired original plan versions and temporary quarters cannot be recovered from compact daily totals.
 
@@ -106,7 +135,10 @@ Normal app work pauses while the runtime drains and the archive is copied. Closi
 
 Before the target is released for normal operation, the screen can offer restoration of the retained source. After release, new writes may exist on the target. Returning to the old source then requires another verified migration rather than changing connection files back.
 
-If interrupted, reopen Data storage and follow its recorded recovery state. Do not delete journals, select an empty archive or manually restore an old connection to bypass the message. For administrator recovery, use [database maintenance and recovery](../development/STORAGE-MIGRATION-UI.md#user-experience-and-recovery).
+If interrupted, reopen Data storage and follow its recorded recovery state.
+If the retained source needs a schema upgrade, restore it first. Allow OEP to
+finish the upgrade, then start a new transfer with fresh consent. Test connection
+rejects an incompatible destination before pausing normal operation. Do not delete journals, select an empty archive or manually restore an old connection to bypass the message. For administrator recovery, use [database maintenance and recovery](../development/STORAGE-MIGRATION-UI.md#user-experience-and-recovery).
 
 Database migration transfers OEP tables. It does not move Home Assistant Recorder or operate equipment. Preserved source data is recovery evidence, not permission to run two writable OEP instances against the same installation.
 

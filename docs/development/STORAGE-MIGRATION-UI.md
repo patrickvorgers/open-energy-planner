@@ -13,6 +13,9 @@ For the operating steps and recovery decisions, use [Data storage and preservati
    Never return passwords, connection URLs or driver exceptions to the browser.
 4. Keep a private, atomically replaced migration journal outside both databases.
    It holds source/candidate connection settings, phase and recovery boundary.
+   The optional `source_upgrade_required` flag records that the retained
+   archive must be restored and upgraded before starting a fresh transfer.
+   Journals created before this flag use the regular retry rules.
    An interrupted, unreleased migration starts in maintenance mode, never on an
    empty target. Retrying rebuilds the destination only after renewed consent.
 5. Verify schema, state, all copied rows, a rolled-back write and application
@@ -124,7 +127,7 @@ obsolete content length. Ordinary authentication still belongs to the inner app.
 | Idle, completed, restored | Open only after runtime startup succeeds. | A new transfer needs fresh preflight and consent. |
 | Preparing, copying, verifying, checking | Closed. The UI, session metadata and authenticated maintenance status remain reachable. | Wait for the owned operation. There is no ambiguous mid-copy Cancel action. |
 | Restarting | Closed until the selected runtime is reachable. | The release flag determines which archive may become authoritative. |
-| Failed, interrupted before release | Closed. | Retry with renewed overwrite consent, or restore source. |
+| Failed, interrupted before release | Closed. | Retry with renewed overwrite consent, or restore source. A source that needs a schema upgrade offers restoration first. |
 | Failed, interrupted after release | Closed. | Repair/retry the selected target. Returning to old history requires a reverse migration. |
 
 The source copy is made only after app request handlers, planner and source

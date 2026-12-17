@@ -284,3 +284,81 @@ def test_retry_confirmation_preserves_cancel_and_rejects_newer_recovery_state(ap
     confirmation.get_by_role("button", name="Retry migration", exact=True).click()
     expect(confirmation).to_have_count(0)
     assert attempts == [{"overwrite": True}]
+
+
+UPGRADE_LABELS = {
+    "en": {
+        "title": "Updating the database",
+        "conversion": "Converting stored data",
+        "converted": "42 of 94 records processed",
+        "verification": "Checking converted data",
+        "verified": "74 of 94 records processed",
+        "indexing": "Building indexes",
+        "releasing": "Releasing storage",
+        "failure": "Database update stopped",
+    },
+    "nl": {
+        "title": "Database wordt bijgewerkt",
+        "conversion": "Opgeslagen gegevens converteren",
+        "converted": "42 van 94 records verwerkt",
+        "verification": "Geconverteerde gegevens controleren",
+        "verified": "74 van 94 records verwerkt",
+        "indexing": "Indexen opbouwen",
+        "releasing": "Opslag vrijgeven",
+        "failure": "Database-update gestopt",
+    },
+}
+
+
+@pytest.mark.parametrize("app_site", ["maintenance_interrupted"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": 1440, "height": 900}, {"width": 390, "height": 844}],
+    indirect=True,
+)
+@pytest.mark.parametrize("requested_language", ["en", "nl"])
+def test_startup_conversion_phase_count_and_recovery(app_page, requested_language):
+    """The actual startup screen updates its count and exposes recovery without overflow."""
+    page, url = app_page
+    state = {"state": "running", "phase": "converting", "done": 42, "total": 94}
+    page.route("**/schema-upgrade/status", lambda route: route.fulfill(json=state))
+    page.add_init_script(
+        f'localStorage.setItem("oep.app-language.standalone", "{requested_language}");'
+    )
+    page.goto(url + "/schema-upgrade")
+    shared = page.locator('meta[name="oep-language-module"]').get_attribute("content")
+    language = requested_language if shared else "en"
+    labels = UPGRADE_LABELS[language]
+    suffix = "-nl" if language == "nl" else ""
+    expect(page.locator("html")).to_have_attribute("lang", language)
+    expect(page.get_by_role("heading", name=labels["title"])).to_be_visible()
+    phase = page.locator("#upgrade-phase")
+    count = page.locator("#upgrade-count")
+    meter = page.locator("#upgrade-meter")
+    expect(phase).to_have_text(labels["conversion"])
+    expect(count).to_have_text(labels["converted"])
+    expect(meter).to_have_attribute("value", "42")
+    capture(page, "schema-conversion" + suffix)
+
+    state.update(phase="verifying", done=74)
+    expect(phase).to_have_text(labels["verification"])
+    expect(count).to_have_text(labels["verified"])
+    capture(page, "schema-verification" + suffix)
+
+    state.update(phase="indexing", done=None, total=None)
+    expect(phase).to_have_text(labels["indexing"])
+    expect(count).to_be_hidden()
+    assert meter.get_attribute("value") is None
+
+    state.update(phase="releasing")
+    expect(phase).to_have_text(labels["releasing"])
+    expect(count).to_be_hidden()
+    assert meter.get_attribute("value") is None
+    capture(page, "schema-storage-release" + suffix)
+
+    state["state"] = "failed"
+    expect(page.get_by_role("heading", name=labels["failure"])).to_be_visible()
+    expect(meter).to_be_hidden()
+    expect(page.locator("#upgrade-error")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    capture(page, "schema-recovery" + suffix)

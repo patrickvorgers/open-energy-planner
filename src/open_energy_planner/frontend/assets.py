@@ -216,12 +216,15 @@ def register(app, installation, demand, solar):
             return "/overview"
         return "/setup"
 
+    language_available = "app-language.js" in public_files
+
     def render_html(request, page, filename):
         """Render the registered page with its ingress and embedding context."""
         from ..ingress import prefix
 
         base = prefix(request) or ""
         html = _module_preloads(page.read_text(encoding="utf-8"), filename)
+        html = html.replace("__OEP_LANGUAGE_MODULE__", "available" if language_available else "")
         embedded = filename != "workspace.html" and request.query.get("embedded") == "1"
         if filename == "workspace.html":
             default_page = default_workspace_page()

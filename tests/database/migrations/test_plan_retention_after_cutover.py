@@ -8,7 +8,10 @@ from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.evidence import activation_history
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
 from open_energy_planner.storage.adapters.lifecycle.retention import thin
-from open_energy_planner.storage.adapters.lifecycle.schema import META
+from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+    SCHEMA_VERSION,
+    read_schema_version,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.database.migrations.test_archive_migration import route
 from tests.ha_contract.support.commands import command_plan
@@ -52,7 +55,7 @@ def test_migrated_archive_retires_without_changing_activation_identity(route):
 
     for engine in source, target:
         with engine.connect() as connection:
-            assert connection.scalar(select(META.c.version).where(META.c.id == 1)) == 1
+            assert read_schema_version(connection) == SCHEMA_VERSION
 
     reads = []
 

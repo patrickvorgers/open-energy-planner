@@ -21,6 +21,7 @@ from open_energy_planner.prices.selection import ForecastSelection, hourly
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
 from open_energy_planner.prices.storage.adapters.store import PriceStore
+from open_energy_planner.storage.adapters.lifecycle.compact_types import ArchiveInstant
 from tests.database.support.archive import make_store
 
 NOW = datetime(2026, 10, 22, tzinfo=UTC)
@@ -58,21 +59,26 @@ def history(selection, *, error_a=0.02, error_b=0.015, bucket=1, area="NL", days
     targets = tuple(
         NOW - timedelta(days=days) + timedelta(hours=index) for index in range(days * 24)
     )
+    encode_time = ArchiveInstant().process_bind_param
     pairs = (
         (
             area,
             bucket,
-            (target - timedelta(hours=30)).isoformat(),
-            target.isoformat(),
+            encode_time((target - timedelta(hours=30)).isoformat(), None),
+            encode_time(target.isoformat(), None),
             error_a,
             error_b,
-            "a" * 64,
-            "b" * 64,
+            1,
+            2,
         )
         for target in targets
     )
-    actuals = ((area, target.isoformat(), 0, "c" * 64) for target in targets)
+    actuals = ((area, encode_time(target.isoformat(), None), 0, 3) for target in targets)
     with closing(sqlite3.connect(selection.store.path)) as db, db:
+        db.executemany(
+            "INSERT OR IGNORE INTO oep_price_versions VALUES (?,?)",
+            [(index, bytes.fromhex(letter * 64)) for index, letter in enumerate("abc", 1)],
+        )
         db.executemany("INSERT INTO oep_price_pairs VALUES (?,?,?,?,?,?,?,?)", pairs)
         db.executemany("INSERT INTO oep_price_actuals VALUES (?,?,?,?)", actuals)
 
@@ -179,7 +185,9 @@ def test_receipts_are_paired_once_without_hindsight_or_partial_hours(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM oep_price_pairs").fetchone()[0] == 24
         assert db.execute("SELECT DISTINCT bucket FROM oep_price_pairs").fetchall() == [(1,)]
         assert db.execute(
-            "SELECT primary_version,alternative_version FROM oep_price_pairs LIMIT 1"
+            "SELECT lower(hex(a.identity)),lower(hex(b.identity)) FROM oep_price_pairs p "
+            "JOIN oep_price_versions a ON a.id=p.primary_version "
+            "JOIN oep_price_versions b ON b.id=p.alternative_version LIMIT 1"
         ).fetchone() == (primary_series.version, alternative_series.version)
     assert (
         hourly(
@@ -225,7 +233,8 @@ def test_partial_published_hour_and_oversized_intervals_are_not_comparison_sampl
     )
     with closing(sqlite3.connect(selection.store.path)) as db:
         assert not db.execute(
-            "SELECT 1 FROM oep_price_pairs WHERE target=?", (NOW.isoformat(),)
+            "SELECT 1 FROM oep_price_pairs WHERE target=?",
+            (ArchiveInstant().process_bind_param(NOW.isoformat(), None),),
         ).fetchone()
     assert (
         hourly(

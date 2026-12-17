@@ -424,6 +424,7 @@ async def _exercise_replacement_boundary(client, host, monkeypatch, boundary):
     from open_energy_planner.runtime import maintenance
 
     if boundary == "intent":
+        host.schema_progress = {"state": "ready"}
         host.preflight = ("durability-proof", None, SECRET_URL)
         response = await client.post(
             "/v1/storage/migration/start",
@@ -432,6 +433,7 @@ async def _exercise_replacement_boundary(client, host, monkeypatch, boundary):
         )
         assert response.status == 503
         assert "restart the app" in await response.text()
+        assert (await client.get("/data-storage", allow_redirects=False)).status == 200
     elif boundary == "startup-completion":
         await host.restart()
     else:
@@ -669,6 +671,7 @@ def test_failed_intent_write_keeps_original_runtime_and_status_unchanged(tmp_pat
         async with TestClient(TestServer(app)) as client:
             host = app[MAINTENANCE]
             host.preflight = ("intent-write-proof", None, SECRET_URL)
+            host.schema_progress = {"state": "ready"}
 
             def fail_write(*args):
                 """Represent bootstrap disk exhaustion before source shutdown or target rebuilding."""
@@ -685,6 +688,8 @@ def test_failed_intent_write_keeps_original_runtime_and_status_unchanged(tmp_pat
             status = await (await client.get("/v1/storage/migration", headers=HEADERS)).json()
             assert status["phase"] == "idle" and status["running"]
             assert host.task is None and not (tmp_path / "database-migration.json").exists()
+            schema = await client.get("/schema-upgrade/status")
+            assert await schema.json() == {"state": "ready"}
             assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 200
 
     asyncio.run(scenario())
@@ -912,3 +917,284 @@ def test_overlapping_preflight_is_rejected_without_replacing_first_check(tmp_pat
             assert response.status == 202
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_schema_update_progress_is_reachable_before_runtime_start(tmp_path, monkeypatch, fail):
+    """The gateway preserves counters across refresh, hides exceptions and reopens only on success."""
+    from threading import Event
+
+    from open_energy_planner.storage.adapters.lifecycle import schema_versions
+    from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
+        SchemaPhase,
+        report_schema_progress,
+    )
+
+    SqlPlanRepository(tmp_path).close()
+    entered, finish = Event(), Event()
+
+    def convert(_connection):
+        """Pause the real startup transaction at a deterministic batch boundary."""
+        report_schema_progress(SchemaPhase.CONVERTING, done=42, total=94)
+        entered.set()
+        if not finish.wait(timeout=10):
+            raise TimeoutError("Test did not release its conversion")
+        if fail:
+            raise OSError("private-schema-test-sentinel")
+
+    previous = schema_versions.SCHEMA_VERSION
+    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", previous + 1)
+    monkeypatch.setitem(schema_versions.SCHEMA_CONVERSIONS, previous, convert)
+
+    async def scenario():
+        """Exercise the versioned runner through authenticated and public gateway routes."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                for _ in range(2):
+                    status = await client.get("/schema-upgrade/status")
+                    assert status.headers["Cache-Control"] == "no-store"
+                    assert await status.json() == {
+                        "state": "running",
+                        "phase": "converting",
+                        "done": 42,
+                        "total": 94,
+                    }
+                response = await client.get("/overview")
+                assert response.url.path == "/schema-upgrade"
+                assert "Updating the database" in await response.text()
+                assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 503
+                from script.runtime.healthcheck import check
+
+                await asyncio.to_thread(check, str(client.make_url("/")).rstrip("/"), TOKEN)
+            finally:
+                finish.set()
+            await app[MAINTENANCE].boot_task
+            status = await client.get("/schema-upgrade/status")
+            assert await status.json() == {"state": "failed" if fail else "ready"}
+            assert "private-schema-test-sentinel" not in await status.text()
+            response = await client.get("/v1/snapshot", headers=HEADERS)
+            assert response.status == (503 if fail else 200)
+            if not fail:
+                await _assert_transfer_recovery_after_schema_update(client, app, monkeypatch)
+
+    asyncio.run(scenario())
+
+
+async def _assert_transfer_recovery_after_schema_update(client, app, monkeypatch):
+    """Keep the normal recovery page reachable after a completed schema upgrade."""
+    from open_energy_planner.runtime import maintenance
+
+    def fail_copy(*_args, **_kwargs):
+        """Stop the copy before connecting to the synthetic destination."""
+        raise OSError("Synthetic copy failure")
+
+    monkeypatch.setattr(maintenance, "migrate_archive", fail_copy)
+    monkeypatch.setattr(
+        maintenance,
+        "check_destination",
+        lambda *_args: {"backend": "PostgreSQL", "contains_oep_data": False},
+    )
+    checked = await client.post(
+        "/v1/storage/migration/check", headers=HEADERS, json={"url": SECRET_URL}
+    )
+    assert checked.status == 200
+    response = await client.post(
+        "/v1/storage/migration/start",
+        headers=HEADERS,
+        json={"check_id": (await checked.json())["check_id"], "overwrite": True},
+    )
+    assert response.status == 202
+    await app[MAINTENANCE].task
+    response = await client.get("/data-storage", allow_redirects=False)
+    assert response.status == 200
+    recovery = await client.get("/v1/storage/migration", headers=HEADERS)
+    status = await recovery.json()
+    assert status["phase"] == "failed"
+    assert status["can_retry"] and status["can_restore"]
+
+
+@pytest.mark.parametrize("phase", ["completed", "interrupted"])
+def test_schema_upgrade_retains_journal_recovery_when_runtime_fails(tmp_path, monkeypatch, phase):
+    """Retry a runtime failure after schema conversion on a journal-managed database."""
+    from open_energy_planner.storage.adapters.lifecycle import schema_versions
+    from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
+        SchemaPhase,
+        report_schema_progress,
+    )
+
+    journal(tmp_path, phase=phase, target_url=None, released=True)
+
+    def convert(_connection):
+        """Signal a conversion from the normal database-opening route."""
+        report_schema_progress(SchemaPhase.CONVERTING, done=1, total=1)
+
+    previous = schema_versions.SCHEMA_VERSION
+    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", previous + 1)
+    monkeypatch.setitem(schema_versions.SCHEMA_CONVERSIONS, previous, convert)
+    startup = {"fail": True}
+
+    def factory(*args, **kwargs):
+        """Fail once after opening the archive, then allow the journal retry."""
+        if startup["fail"]:
+            raise OSError("Synthetic runtime failure")
+        return create_app(*args, **kwargs)
+
+    async def scenario():
+        """Keep Data storage and retry reachable before marking the upgraded runtime ready."""
+        app = create_managed_app(tmp_path, TOKEN, factory=factory, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            host = app[MAINTENANCE]
+            await host.boot_task
+            if phase == "interrupted":
+                response = await client.post(
+                    "/v1/storage/migration/retry", headers=HEADERS, json={}
+                )
+                assert response.status == 202
+                await host.task
+            status = await (await client.get("/v1/storage/migration", headers=HEADERS)).json()
+            assert status["phase"] == "failed"
+            assert status["can_retry"] and not status["can_restore"]
+            assert (await client.get("/data-storage", allow_redirects=False)).status == 200
+            assert await (await client.get("/schema-upgrade/status")).json() == {"state": "failed"}
+
+            startup["fail"] = False
+            response = await client.post("/v1/storage/migration/retry", headers=HEADERS, json={})
+            assert response.status == 202
+            await host.task
+            assert await (await client.get("/schema-upgrade/status")).json() == {"state": "ready"}
+            assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 200
+
+    asyncio.run(scenario())
+
+
+def _seed_legacy_archive(engine):
+    """Construct the released tables without opening them through the current repository."""
+    from tests.database.support.archive_schema_v1 import SCHEMA
+
+    with engine.begin() as connection:
+        SCHEMA.create_all(connection)
+        connection.execute(SCHEMA.tables["oep_archive_meta"].insert().values(id=1, version=1))
+        connection.execute(
+            SCHEMA.tables["oep_archive_state"]
+            .insert()
+            .values(
+                id=1,
+                payload='{"instance_id":"fixture-installation","enabled":true,'
+                '"last_control_id":null,"acknowledged_plan":null,"plan":null}',
+            )
+        )
+
+
+def test_destination_preflight_rejects_legacy_archive_before_pausing(tmp_path, monkeypatch):
+    """Keep the original runtime available when a distinct destination needs a schema upgrade."""
+    from open_energy_planner.storage.adapters.lifecycle import maintenance as lifecycle
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
+
+    destination = tmp_path / "destination"
+    engine = archive_engine(destination)
+    try:
+        _seed_legacy_archive(engine)
+    finally:
+        engine.dispose()
+
+    def isolated_engine(root, url):
+        """Route the synthetic external destination to a separate SQLite archive."""
+        return archive_engine(destination if url == SECRET_URL else root)
+
+    monkeypatch.setattr(lifecycle, "archive_engine", isolated_engine)
+
+    async def scenario():
+        """Test the actual destination through the authenticated preflight."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post(
+                "/v1/storage/migration/check", headers=HEADERS, json={"url": SECRET_URL}
+            )
+            assert response.status == 400
+            assert "destination archive is incompatible" in await response.text()
+            status = await (await client.get("/v1/storage/migration", headers=HEADERS)).json()
+            assert status["phase"] == "idle" and status["running"]
+            assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 200
+
+    asyncio.run(scenario())
+
+
+def test_retry_of_legacy_source_preserves_restore_path(tmp_path, monkeypatch):
+    """Refuse the copy without activating its destination and explain how to upgrade the source."""
+    from sqlalchemy import inspect
+
+    from open_energy_planner.runtime import maintenance
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
+    from tests.database.support.archive_schema_v1 import SCHEMA
+
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    engine = archive_engine(source)
+    target = archive_engine(destination)
+    try:
+        _seed_legacy_archive(engine)
+        write_private(
+            source,
+            JOURNAL_FILE,
+            {"source_url": None, "target_url": SECRET_URL, "released": False, "phase": "copying"},
+        )
+
+        def isolated_engine(_root, url):
+            """Keep the real migration on isolated source and destination databases."""
+            return target if url == SECRET_URL else engine
+
+        monkeypatch.setattr(maintenance, "archive_engine", isolated_engine)
+
+        async def scenario():
+            """Retry the real transfer and preserve the original pre-release disposition."""
+            app = create_managed_app(source, TOKEN, factory=create_app, source="home_assistant")
+            async with TestClient(TestServer(app)) as client:
+                response = await client.post(
+                    "/v1/storage/migration/retry", headers=HEADERS, json={"overwrite": True}
+                )
+                assert response.status == 202
+                await app[MAINTENANCE].task
+                status = await (await client.get("/v1/storage/migration", headers=HEADERS)).json()
+                assert status["phase"] == "failed" and status["can_restore"]
+                assert not status["can_retry"]
+                assert "Restore the previous database so OEP can upgrade it" in status["error"]
+                response = await client.post(
+                    "/v1/storage/migration/retry", headers=HEADERS, json={"overwrite": True}
+                )
+                assert response.status == 400
+                assert read_private(source, JOURNAL_FILE)["source_upgrade_required"] is True
+                legacy_meta = SCHEMA.tables["oep_archive_meta"]
+                with engine.connect() as connection:
+                    assert (
+                        connection.scalar(
+                            legacy_meta.select().with_only_columns(legacy_meta.c.version)
+                        )
+                        == 1
+                    )
+                assert inspect(target).get_table_names() == []
+
+                response = await client.post(
+                    "/v1/storage/migration/restore", headers=HEADERS, json={}
+                )
+                assert response.status == 202
+                await app[MAINTENANCE].task
+                status = await (await client.get("/v1/storage/migration", headers=HEADERS)).json()
+                assert status["phase"] == "restored" and status["running"]
+                assert await (await client.get("/schema-upgrade/status")).json() == {
+                    "state": "ready"
+                }
+                assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 200
+                with engine.connect() as connection:
+                    assert (
+                        connection.scalar(
+                            legacy_meta.select().with_only_columns(legacy_meta.c.version)
+                        )
+                        == 2
+                    )
+
+        asyncio.run(scenario())
+    finally:
+        engine.dispose()
+        target.dispose()
