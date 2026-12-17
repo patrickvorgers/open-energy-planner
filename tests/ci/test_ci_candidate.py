@@ -352,6 +352,7 @@ def _design_retirement_scope(candidate):
     "fault",
     [
         None,
+        "exact-limit",
         "agent-instructions",
         "file-count",
         "duplicate",
@@ -371,7 +372,15 @@ def test_documentation_batch_proves_each_edit_and_retirement(candidate, gate, fa
     tree_prefix = f"repos/{REPOSITORY}/git/trees"
     base_entries = client.git_objects[f"{tree_prefix}/{'7' * 40}"]["tree"]
     head_tree = client.git_objects[f"{tree_prefix}/{'8' * 40}"]
-    if fault == "agent-instructions":
+    if fault == "exact-limit":
+        for index in range(18):
+            filename = f"Guide-{index}.md"
+            entry = {"path": filename, "type": "blob", "mode": "100644"}
+            base_entries.append({**entry, "sha": "a" * 40})
+            head_tree["tree"].append({**entry, "sha": "b" * 40})
+            client.comparison_files.append({"filename": f"design/{filename}", "status": "modified"})
+        current["changed_files"] = 20
+    elif fault == "agent-instructions":
         client.comparison_files[1]["filename"] = "design/Agents.md"
     elif fault == "file-count":
         client.comparison_files.extend(
@@ -400,7 +409,7 @@ def test_documentation_batch_proves_each_edit_and_retirement(candidate, gate, fa
             return check(event, REPOSITORY, client)
         return review_state.check(review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE), client)
 
-    if fault:
+    if fault not in (None, "exact-limit"):
         with pytest.raises(VerificationError, match="RepoWise"):
             run_gate()
     else:
