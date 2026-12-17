@@ -306,6 +306,50 @@ def test_page_selection_controls_profile_and_right_hand_history(review_evidence)
 @pytest.mark.parametrize(
     "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
 )
+def test_profile_shows_hourly_import_without_opening_learning_details(review_evidence):
+    """A usable profile shows its cycle count and active scan as evidence refreshes."""
+    page, devices, _ = review_evidence
+    devices[0]["history_import"] = {"phase": "discovering"}
+    page.clock.fast_forward(300000)
+    summary = page.locator("#profile-learning-summary")
+    expect(summary).to_contain_text("Discovering available hourly history")
+    expect(summary).to_contain_text("Cycles in profile:")
+    expect(page.locator("#learning-history")).not_to_have_attribute("open", "")
+
+    devices[0]["history_import"] = {
+        "phase": "processing",
+        "start": "2026-07-20T00:00:00Z",
+        "cursor": "2026-07-20T04:00:00Z",
+        "end": "2026-07-24T00:00:00Z",
+    }
+    page.clock.fast_forward(300000)
+    expect(summary).to_contain_text("Processing hourly history: 4.2%")
+    expect(page.locator("#cycle-chart")).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.evaluate("""() => {
+        for (const id of ['cycle-chart', 'cycle-energy-chart']) {
+            const chart = Chart.getChart(id); chart.stop(); chart.update('none');
+        }
+    }""")
+    page.screenshot(
+        path=f"results/ci/cycle-hourly-progress-{page.viewport_size['width']}.png",
+        full_page=True,
+    )
+
+    page.get_by_label("Appliance", exact=True).select_option("sensor.dryer")
+    expect(summary).not_to_contain_text("Processing hourly history")
+    page.get_by_label("Appliance", exact=True).select_option("sensor.washer")
+    expect(summary).to_contain_text("Processing hourly history: 4.2%")
+
+    devices[0]["history_import"]["phase"] = "complete"
+    page.clock.fast_forward(300000)
+    expect(summary).not_to_contain_text("Processing hourly history")
+    expect(summary).to_contain_text("Cycles in profile:")
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
+)
 def test_waiting_profile_keeps_learning_available_without_raw_detail_requests(review_evidence):
     """A device without a learned profile still completes rendering and exposes its retained evidence."""
     page, devices, _ = review_evidence
