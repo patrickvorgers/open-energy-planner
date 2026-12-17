@@ -20,6 +20,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     canonical,
     digest,
 )
+from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 from tests.app.savings.support.scenarios import START
 from tests.database.support.plan_identity import plan_key
 from tests.database.support.writer_guard import observe_guard
@@ -60,7 +61,9 @@ def test_publication_cannot_lose_a_known_leaf_to_concurrent_collection(settlemen
     with engine.begin() as connection:
         connection.execute(
             VALUES.insert().values(
-                id=next_archive_id(connection, VALUES), digest=digest(leaf), payload=canonical(leaf)
+                id=next_archive_id(connection, VALUES),
+                digest=digest(leaf),
+                payload=canonical(leaf).encode("utf-8"),
             )
         )
     documents.write("retention.json", {"garbage_pending": True})
@@ -129,9 +132,10 @@ def test_publication_cannot_lose_a_known_leaf_to_concurrent_collection(settlemen
         assert connection.scalar(select(STATE.c.plan_id)) == connection.scalar(
             select(plan_key("concurrent-publication"))
         )
-        assert connection.scalar(
-            select(VALUES.c.payload).where(VALUES.c.digest == digest(leaf))
-        ) == canonical(leaf)
+        encoding, payload = connection.execute(
+            select(VALUES.c.encoding, VALUES.c.payload).where(VALUES.c.digest == digest(leaf))
+        ).one()
+        assert unpack_binary_payload(encoding, payload).decode("utf-8") == canonical(leaf)
 
 
 def test_missing_context_reads_remain_read_only_during_a_writer(settlement, monkeypatch):

@@ -59,7 +59,7 @@ def test_context_corruption_cannot_silently_change_historical_physics(settlement
         connection.execute(
             PLAN_CONTEXTS.update()
             .where(PLAN_CONTEXTS.c.plan_id == plan_key("original-plan"))
-            .values(payload='{"plan_id":"original-plan","input_snapshot":{}}')
+            .values(payload=b'{"plan_id":"original-plan","input_snapshot":{}}', encoding=0)
         )
     with pytest.raises(ValueError, match="Historical calculation context hash mismatch"):
         plans.get_context("original-plan")

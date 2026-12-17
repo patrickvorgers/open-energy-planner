@@ -1,0 +1,49 @@
+.upgrade-card {
+    width: min(100% - 2rem, 37rem);
+    margin-block: clamp(2rem, 11vh, 7rem);
+    margin-inline: auto;
+    border-radius: 16px;
+    padding: clamp(1.25rem, 5vw, 2.5rem);
+    border: 1px solid #d2dfe2;
+    box-shadow: 0 12px 32px rgb(23 51 64 / 7%);
+}
+.upgrade-brand {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    color: #126a71;
+    font-weight: 650;
+}
+.upgrade-card h1 {
+    margin: 1.5rem 0 0.4rem;
+    line-height: 1.16;
+}
+.upgrade-card > p {
+    margin: 0;
+    color: #405b66;
+}
+.upgrade-status {
+    border-top: 1px solid #d2dfe2;
+    margin-top: 1.55rem;
+    padding-top: 1.15rem;
+}
+.upgrade-status h2 {
+    margin: 0 0 0.65rem;
+    font-size: 1rem;
+}
+.upgrade-status progress {
+    width: 100%;
+    height: 0.75rem;
+    display: block;
+    accent-color: #126a71;
+}
+.upgrade-count {
+    color: #405b66;
+    font-variant-numeric: tabular-nums;
+    margin: 0.55rem 0 0;
+}
+#upgrade-error {
+    color: #a92d38;
+    margin-block: 0.45rem 0;
+}
+.upgrade-card [hidden] { display: none; }

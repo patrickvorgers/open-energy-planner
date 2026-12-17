@@ -279,14 +279,14 @@ def _read_recorder_archive(root, started_at):
     from contextlib import closing
     from sqlite3 import connect
 
-    from open_energy_planner.storage.adapters.payloads import decode_payload
+    from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
     database = (root / "app" / "archive.sqlite3").as_uri() + "?mode=ro"
     with closing(connect(database, uri=True)) as connection:
         records = [
-            json.loads(decode_payload(payload))
-            for (payload,) in connection.execute(
-                "SELECT payload FROM oep_documents WHERE namespace=? AND name LIKE ?",
+            json.loads(unpack_binary_payload(encoding, payload))
+            for encoding, payload in connection.execute(
+                "SELECT encoding, payload FROM oep_documents WHERE namespace=? AND name LIKE ?",
                 ("planning", "appliance-raw-%"),
             )
         ]
@@ -297,11 +297,11 @@ def _read_recorder_archive(root, started_at):
             and item["started_at"] == started_at
             and item["training_usable"]
         ]
-        [payload] = connection.execute(
-            "SELECT payload FROM oep_documents WHERE namespace=? AND name=?",
+        encoding, payload = connection.execute(
+            "SELECT encoding, payload FROM oep_documents WHERE namespace=? AND name=?",
             ("planning", record["history_ref"]),
         ).fetchone()
-    return record, json.loads(decode_payload(payload))
+    return record, json.loads(unpack_binary_payload(encoding, payload))
 
 
 async def _assert_native_replay(client, body, read_archive, accepted, expected_frame):

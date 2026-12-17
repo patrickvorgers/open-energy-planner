@@ -780,7 +780,9 @@ def test_wait_for_retries_actual_pending_forecast_sqlite_read(
     connect = sqlite3.connect
     writer = connect(directory / "archive.sqlite3")
     if temporary_failure == "locked":
-        writer.execute("CREATE TABLE oep_documents (namespace TEXT, name TEXT, payload TEXT)")
+        writer.execute(
+            "CREATE TABLE oep_documents (namespace TEXT, name TEXT, payload BLOB, encoding INTEGER)"
+        )
         writer.commit()
         writer.execute("BEGIN EXCLUSIVE")
     expected = {"baseline": {"model": "weekday-hour-v2"}}
@@ -803,13 +805,16 @@ def test_wait_for_retries_actual_pending_forecast_sqlite_read(
         assert not repairs
         repairs.append(temporary_failure)
         if temporary_failure == "missing_table":
-            writer.execute("CREATE TABLE oep_documents (namespace TEXT, name TEXT, payload TEXT)")
+            writer.execute(
+                "CREATE TABLE oep_documents (namespace TEXT, name TEXT, payload BLOB, encoding INTEGER)"
+            )
         writer.execute(
-            "INSERT INTO oep_documents VALUES (?, ?, ?)",
+            "INSERT INTO oep_documents VALUES (?, ?, ?, ?)",
             (
                 "demand",
                 "accuracy-pending-fixture.json",
-                json.dumps({"capture": {"forecasts": expected}}),
+                json.dumps({"capture": {"forecasts": expected}}).encode("utf-8"),
+                0,
             ),
         )
         writer.commit()

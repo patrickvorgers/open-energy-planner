@@ -78,8 +78,9 @@ def corrupt_document(directory, namespace, name, raw_payload):
         archive.engine.begin() as connection,
     ):
         key = (DOCUMENTS.c.namespace == namespace) & (DOCUMENTS.c.name == name)
-        connection.execute(DOCUMENTS.update().where(key).values(payload=raw_payload))
-        assert connection.scalar(select(DOCUMENTS.c.payload).where(key)) == raw_payload
+        raw = raw_payload.encode("utf-8")
+        connection.execute(DOCUMENTS.update().where(key).values(payload=raw, encoding=0))
+        assert connection.scalar(select(DOCUMENTS.c.payload).where(key)) == raw
 
 
 def read_document(directory, namespace, name):
@@ -92,39 +93,45 @@ def read_document(directory, namespace, name):
         unpack_document,
     )
     from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
-    from open_energy_planner.storage.adapters.payloads import decode_payload
+    from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
     with (
         closing(SqlPlanRepository(directory)) as archive,
         archive.engine.connect() as connection,
     ):
-        payload = connection.scalar(
-            select(DOCUMENTS.c.payload).where(
+        row = connection.execute(
+            select(DOCUMENTS.c.payload, DOCUMENTS.c.encoding).where(
                 DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name == name
             )
-        )
-        if payload is not None and payload.startswith(FORECAST_PAYLOAD_PREFIX):
+        ).first()
+        if row is None:
+            return None
+        payload = unpack_binary_payload(row.encoding, row.payload).decode("utf-8")
+        if payload.startswith(FORECAST_PAYLOAD_PREFIX):
             return _serialize(unpack_document(connection, payload))
-        return decode_payload(payload) if payload is not None else None
+        return payload
 
 
 def read_payloads(directory, namespace):
-    """Read raw stored payloads for one namespace in a single archive query."""
+    """Read the exact serialized values before their binary storage encoding."""
     from sqlalchemy import select
 
     from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
+    from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
     with (
         closing(SqlPlanRepository(directory)) as archive,
         archive.engine.connect() as connection,
     ):
-        return dict(
-            connection.execute(
-                select(DOCUMENTS.c.name, DOCUMENTS.c.payload).where(
-                    DOCUMENTS.c.namespace == namespace
-                )
-            ).all()
+        rows = connection.execute(
+            select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENTS.c.encoding).where(
+                DOCUMENTS.c.namespace == namespace
+            )
         )
+        return {
+            name: unpack_binary_payload(encoding, payload).decode("utf-8")
+            for name, payload, encoding in rows
+        }
 
 
 def make_store(directory, store_type):

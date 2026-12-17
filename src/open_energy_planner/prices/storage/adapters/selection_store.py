@@ -7,15 +7,18 @@ from sqlalchemy import case, create_engine, func, null, select, tuple_, union_al
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from open_energy_planner.prices.model import aware
 from open_energy_planner.prices.policy import LEAD_BUCKET_COUNT
 from open_energy_planner.prices.selection import ForecastScore
 from open_energy_planner.prices.storage.adapters.queries.selection import load_states
+from open_energy_planner.storage.adapters.lifecycle.archive_ids import intern_archive_ids
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTUALS,
     COMPARISON_DECISIONS,
     COMPARISON_PAIRS,
     DECISIONS,
     PAIRS,
+    PRICE_VERSIONS,
     SCHEMA,
     SELECTION_TABLES,
 )
@@ -98,7 +101,13 @@ class SqlAlchemySelectionStore:
 
     def _store_actuals(self, connection, area, actuals):
         """Upsert published prices in bounded groups, keeping the final observation per target."""
-        latest = {actual.target.isoformat(): actual for actual in actuals}
+        latest = {aware(actual.target).isoformat(): actual for actual in actuals}
+        versions, _ = intern_archive_ids(
+            connection,
+            PRICE_VERSIONS,
+            PRICE_VERSIONS.c.identity,
+            dict.fromkeys(actual.version for actual in latest.values()),
+        )
         scope = ACTUALS.c.area == area
         target = ACTUALS.c.target
         for keys in batched(latest, EVIDENCE_BATCH_ROWS):
@@ -115,7 +124,7 @@ class SqlAlchemySelectionStore:
                     "area": area,
                     "target": key,
                     "price": latest[key].price,
-                    "version": latest[key].version,
+                    "version": versions[latest[key].version],
                 }
                 for key in keys
                 if key not in existing
@@ -125,12 +134,12 @@ class SqlAlchemySelectionStore:
             if replacements := {
                 key: latest[key]
                 for key, evidence in existing.items()
-                if evidence != (latest[key].price, latest[key].version)
+                if evidence != (latest[key].price, versions[latest[key].version])
             }:
-                self._replace_actuals(connection, scope, replacements)
+                self._replace_actuals(connection, scope, replacements, versions)
 
     @staticmethod
-    def _replace_actuals(connection, scope, replacements):
+    def _replace_actuals(connection, scope, replacements, versions):
         """Apply different corrections to one bounded group in a single statement."""
         target = ACTUALS.c.target
         connection.execute(
@@ -138,10 +147,13 @@ class SqlAlchemySelectionStore:
             .where(scope, target.in_(list(replacements)))
             .values(
                 price=case(
-                    {key: actual.price for key, actual in replacements.items()}, value=target
+                    *((target == key, actual.price) for key, actual in replacements.items())
                 ),
                 version=case(
-                    {key: actual.version for key, actual in replacements.items()}, value=target
+                    *(
+                        (target == key, versions[actual.version])
+                        for key, actual in replacements.items()
+                    )
                 ),
             )
         )
@@ -150,9 +162,24 @@ class SqlAlchemySelectionStore:
         """Retain the first receipt for each pair and reject targets with published truth."""
         first = {}
         for pair in pairs:
-            key = pair.bucket, pair.cohort.isoformat(), pair.target.isoformat()
+            key = pair.bucket, aware(pair.cohort).isoformat(), aware(pair.target).isoformat()
             first.setdefault(key, pair)
-        for keys in batched(first, EVIDENCE_BATCH_ROWS):
+        accepted = [
+            key
+            for keys in batched(first, EVIDENCE_BATCH_ROWS)
+            for key in self._unseen_pair_keys(connection, area, keys)
+        ]
+        versions, _ = intern_archive_ids(
+            connection,
+            PRICE_VERSIONS,
+            PRICE_VERSIONS.c.identity,
+            dict.fromkeys(
+                version
+                for key in accepted
+                for version in (first[key].primary_version, first[key].alternative_version)
+            ),
+        )
+        for keys in batched(accepted, EVIDENCE_BATCH_ROWS):
             inserts = [
                 {
                     **self.identities,
@@ -162,13 +189,12 @@ class SqlAlchemySelectionStore:
                     "target": key[2],
                     "primary_price": first[key].primary_price,
                     "alternative_price": first[key].alternative_price,
-                    "primary_version": first[key].primary_version,
-                    "alternative_version": first[key].alternative_version,
+                    "primary_version": versions[first[key].primary_version],
+                    "alternative_version": versions[first[key].alternative_version],
                 }
-                for key in self._unseen_pair_keys(connection, area, keys)
+                for key in keys
             ]
-            if inserts:
-                connection.execute(self.pairs.insert().values(inserts))
+            connection.execute(self.pairs.insert().values(inserts))
 
     def _unseen_pair_keys(self, connection, area, keys):
         """Read truth and existing receipts in one bounded preflight."""

@@ -6,9 +6,10 @@ from uuid import uuid4
 from sqlalchemy import func, inspect, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 
-from open_energy_planner.storage.adapters.payloads import decode_payload
+from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
 from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
+from .schema_v2 import has_v1_archive_tables
 from .schema_versions import (
     SCHEMA_VERSION,
     read_schema_version,
@@ -138,6 +139,32 @@ def _verify_original_plans(source):
                     raise OSError("Archive read failed") from None
 
 
+class SourceArchiveNeedsUpgrade(ValueError):
+    """The retained source must be restored and upgraded before another transfer."""
+
+
+def validate_transfer_destination(connection):
+    """Refuse an incompatible archive before confirming or performing replacement."""
+    tables = set(inspect(connection).get_table_names())
+    version = read_schema_version(connection) if META.name in tables else None
+    validate_archive_columns(connection, tables)
+    if version is not None and version != SCHEMA_VERSION:
+        raise ValueError("Unsupported destination archive schema")
+    return bool(tables & SCHEMA.tables.keys())
+
+
+def _validate_transfer_source(connection, tables):
+    """Identify a released older schema before checking the current table inventory."""
+    version = read_schema_version(connection) if META.name in tables else None
+    if version == 1 and has_v1_archive_tables(tables):
+        raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
+    if not SCHEMA.tables.keys() <= tables:
+        raise ValueError("Source archive schema is incomplete")
+    if version != SCHEMA_VERSION:
+        raise ValueError("Unsupported source archive schema")
+    validate_archive_columns(connection, tables)
+
+
 def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     """Rebuild only OEP archive tables, copy/verify every row, and retain the source unchanged.
 
@@ -158,21 +185,19 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
         raise ValueError("Migration requires explicit target-overwrite permission")
     try:
         source_tables = set(inspect(source).get_table_names())
-        if not SCHEMA.tables.keys() <= source_tables:
-            raise ValueError("Source archive schema is incomplete")
         with source.connect() as connection:
-            if read_schema_version(connection) != SCHEMA_VERSION:
-                raise ValueError("Unsupported source archive schema")
-            validate_archive_columns(connection, source_tables)
-            state_payload = connection.scalar(
-                select(STATE.c.payload).where(STATE.c.id == STATE_KEY)
-            )
-            if state_payload is None:
+            _validate_transfer_source(connection, source_tables)
+            state_row = connection.execute(
+                select(STATE.c.payload, STATE.c.encoding).where(STATE.c.id == STATE_KEY)
+            ).first()
+            if state_row is None:
                 raise ValueError("Source archive has no application state")
-            if not isinstance(json.loads(decode_payload(state_payload)), dict):
+            if not isinstance(
+                json.loads(unpack_binary_payload(state_row.encoding, state_row.payload)), dict
+            ):
                 raise TypeError("Source archive application state must be an object")
         with target.connect() as connection:
-            validate_archive_columns(connection, set(inspect(connection).get_table_names()))
+            validate_transfer_destination(connection)
         _distinct_databases(source, target)
         # Check original content before destructive target DDL. Never optimize or repair it.
         _verify_original_plans(source)

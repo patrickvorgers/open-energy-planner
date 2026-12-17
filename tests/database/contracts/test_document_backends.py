@@ -613,19 +613,19 @@ def test_compressed_and_original_documents_share_all_read_paths(archive):
     documents = SqlDocuments(engine, "planning")
     documents.write("compression-new", original)
     with engine.begin() as connection:
-        encoded = connection.scalar(
-            select(DOCUMENTS.c.payload).where(
+        encoded, encoding = connection.execute(
+            select(DOCUMENTS.c.payload, DOCUMENTS.c.encoding).where(
                 DOCUMENTS.c.namespace == "planning", DOCUMENTS.c.name == "compression-new"
             )
-        )
-        assert encoded.startswith("oep:gzip:1:")
+        ).one()
+        assert encoding == 1
         assert len(encoded) < len(json.dumps(original)) / 4
         connection.execute(
             DOCUMENTS.insert().values(
                 id=next_archive_id(connection, DOCUMENTS),
                 namespace="planning",
                 name="compression-old",
-                payload=json.dumps(original),
+                payload=json.dumps(original).encode("utf-8"),
             )
         )
     reopened = SqlDocuments(engine, "planning")

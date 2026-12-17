@@ -8,7 +8,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from .files import atomic_json
-from .migration import _distinct_databases
+from .migration import _distinct_databases, validate_transfer_destination
 from .schema import META, SCHEMA, STATE
 from .schema_versions import SCHEMA_VERSION, read_schema_version
 from .sqlalchemy import (
@@ -20,6 +20,10 @@ from .sqlalchemy import (
 
 JOURNAL_FILE = "database-migration.json"
 SELECTION_FILE = "database-selection.json"
+INCOMPATIBLE_DESTINATION = (
+    "The destination archive is incompatible with this OEP version. "
+    "Choose an empty or compatible destination."
+)
 
 
 class MigrationPhase(StrEnum):
@@ -131,11 +135,15 @@ def check_destination(root, source_url, target_url):
             raise DestinationCheckError(
                 "Source and destination are the same database. Choose a different destination."
             ) from None
-        existing = set(inspect(target).get_table_names())
+        with target.connect() as connection:
+            try:
+                contains_oep_data = validate_transfer_destination(connection)
+            except (OSError, ValueError):
+                raise DestinationCheckError(INCOMPATIBLE_DESTINATION) from None
         return {
             "backend": describe(target_url),
             "destination": connection_description(target_url),
-            "contains_oep_data": bool(existing & set(SCHEMA.tables)),
+            "contains_oep_data": contains_oep_data,
         }
     except DestinationCheckError:
         raise
