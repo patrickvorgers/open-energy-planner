@@ -439,9 +439,40 @@ def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 @pytest.mark.parametrize("policy", ["network", "solver-sharing"])
-def test_language_switch_preserves_uncertain_access_policy_warning(app_page, policy):
-    """Warn when the settled policy is active but persistence is still uncertain."""
+@pytest.mark.parametrize(
+    ("language", "labels"),
+    [
+        (
+            "en",
+            (
+                "Language: English",
+                "Nederlands",
+                "Apply",
+                "Switch language and reload Access?",
+                "OEP could not confirm that it will survive a restart.",
+                "Cancel",
+            ),
+        ),
+        (
+            "nl",
+            (
+                "Taal: Nederlands",
+                "English",
+                "Toepassen",
+                "Taal wijzigen en Toegang herladen?",
+                "OEP kon niet bevestigen dat die na een herstart behouden blijft.",
+                "Annuleren",
+            ),
+        ),
+    ],
+    ids=["english", "dutch"],
+)
+def test_language_switch_preserves_uncertain_access_policy_warning(
+    app_page, policy, language, labels
+):
+    """Warn in the current language when an active policy might not survive a restart."""
     page, url = app_page
+    page.add_init_script(f"localStorage.setItem('oep.app-language.standalone', '{language}')")
     _enable_https_access_fixture(page, url)
     status_id = "#mcp-" + policy + "-status"
     if policy == "solver-sharing":
@@ -468,11 +499,15 @@ def test_language_switch_preserves_uncertain_access_policy_warning(app_page, pol
     status = content.locator(status_id)
     expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
 
-    warning = _begin_access_language_change(page, content)
-    expect(warning).to_contain_text("OEP could not confirm that it will survive a restart.")
-    warning.get_by_role("button", name="Cancel", exact=True).click()
+    trigger, target, apply, title, message, cancel = labels
+    dialog = _open_language(page, trigger)
+    dialog.get_by_role("radio", name=target, exact=True).check()
+    dialog.get_by_role("button", name=apply, exact=True).click()
+    warning = content.get_by_role("alertdialog", name=title)
+    expect(warning).to_contain_text(message)
+    warning.get_by_role("button", name=cancel, exact=True).click()
     expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
-    expect(content.locator("html")).to_have_attribute("lang", "en")
+    expect(content.locator("html")).to_have_attribute("lang", language)
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
