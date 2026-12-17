@@ -149,6 +149,7 @@ function bindSolverSharing(api, field) {
         try {
             const settings = await api(SOLVER_SHARING_PATH, "PUT", {enabled: toggle.checked});
             toggle.checked = settings.enabled;
+            status.toggleAttribute("data-durability-uncertain", Boolean(settings.durability_uncertain));
             status.textContent = settings.durability_uncertain
                 ? "The change is active. Storage could not confirm it will survive a restart."
                 : settings.enabled ? "Solver input sharing is on." : "Solver input sharing is off.";

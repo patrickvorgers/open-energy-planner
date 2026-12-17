@@ -57,6 +57,7 @@ export const dutch = {
     "Cancel": "Annuleren",
     "Discard changes": "Wijzigingen verwerpen",
     "Wait for the access settings change to finish before switching languages.": "Wacht tot de toegangsinstellingen zijn verwerkt voordat je de taal wijzigt.",
+    "A security setting is active, but OEP could not confirm that it will survive a restart.": "Een beveiligingsinstelling is actief, maar OEP kon niet bevestigen dat die na een herstart behouden blijft.",
     "Unsaved network settings will be discarded.": "Niet-opgeslagen netwerkinstellingen gaan verloren.",
     "Copy the new read token before switching languages. It is shown only once.": "Kopieer het nieuwe leestoken voordat je de taal wijzigt. Het wordt eenmalig getoond.",
     "Return to your MCP client before switching languages to finish this connection request.": "Ga terug naar je MCP-client om dit verbindingsverzoek af te ronden voordat je de taal wijzigt.",

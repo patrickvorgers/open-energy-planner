@@ -433,6 +433,44 @@ def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+@pytest.mark.parametrize("policy", ["network", "solver-sharing"])
+def test_language_switch_preserves_uncertain_access_policy_warning(app_page, policy):
+    """Warn when the settled policy is active but persistence is still uncertain."""
+    page, url = app_page
+    _enable_https_access_fixture(page, url)
+    status_id = "#mcp-" + policy + "-status"
+    if policy == "solver-sharing":
+        initial = {"enabled": True}
+    else:
+        initial = {"local_only": False, "networks": []}
+
+    def respond(route):
+        if route.request.method == "PUT":
+            route.fulfill(json={**route.request.post_data_json, "durability_uncertain": True})
+        else:
+            route.fulfill(json=initial)
+
+    page.route(url + "/v1/mcp-oauth/" + policy, respond)
+    page, content = _open_access_workspace(app_page)
+    if policy == "solver-sharing":
+        toggle = content.get_by_role("switch", name="Share exact solver inputs via MCP")
+        expect(toggle).to_be_checked()
+        toggle.uncheck()
+    else:
+        content.get_by_label("HTTPS network access").select_option("local")
+        content.get_by_label("Allowed local networks").fill("192.168.11.0/24")
+        content.get_by_role("button", name="Save network access").click()
+    status = content.locator(status_id)
+    expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
+
+    warning = _begin_access_language_change(page, content)
+    expect(warning).to_contain_text("OEP could not confirm that it will survive a restart.")
+    warning.get_by_role("button", name="Cancel", exact=True).click()
+    expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
+    expect(content.locator("html")).to_have_attribute("lang", "en")
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_language_switch_waits_for_mcp_disconnect_result(app_page):
     """Keep feedback for an unsuccessful disconnect visible before allowing a reload."""
     page, url = app_page

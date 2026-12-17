@@ -66,6 +66,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         try {
             const saved = await api(NETWORK_PATH, "PUT", body);
             render(saved);
+            status.toggleAttribute("data-durability-uncertain", Boolean(saved.durability_uncertain));
             status.textContent = saved.durability_uncertain
                 ? "The new network access is active. Storage could not confirm it will survive a restart."
                 : "Network access saved.";

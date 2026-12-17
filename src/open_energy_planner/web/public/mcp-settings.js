@@ -41,12 +41,15 @@ async function api(path, method = "GET", body) {
     }
 }
 
-/** Describe unsaved input or one-time access details that a reload would discard. */
+/** Describe unsaved input, one-time access details and unconfirmed policy durability before reloading. */
 function accessReloadNotices(field, hasNetworkDraft) {
     const notices = [];
     if (hasNetworkDraft()) notices.push(message("Unsaved network settings will be discarded."));
     if (!field("token-result").hidden) notices.push(message("Copy the new read token before switching languages. It is shown only once."));
     if (!field("consent-return").hidden) notices.push(message("Return to your MCP client before switching languages to finish this connection request."));
+    if (["network-status", "solver-sharing-status"].some(name => field(name).hasAttribute("data-durability-uncertain"))) {
+        notices.push(message("A security setting is active, but OEP could not confirm that it will survive a restart."));
+    }
     return notices;
 }
 
