@@ -8,6 +8,17 @@ The active database contains OEP configuration, rules, source/model versions, or
 
 Connection credentials and private bootstrap/recovery files remain outside the database. Preserve the complete OEP data directory as well as the active database when planning a backup. A database-only export is not automatically a complete installation backup.
 
+### Database updates
+
+Some OEP upgrades convert the database on first startup. **Updating the database**
+shows the current stage and a processed-record count when that stage has a
+known total. You can close or refresh the browser tab while OEP works. Keep the
+app running until the update and its checks finish. OEP reopens automatically
+after the runtime starts. If it displays **Database update stopped**, read the
+OEP app log for the failure and check storage space and database connectivity
+before retrying startup. Keep the matching backup of the previous app and
+database available for recovery.
+
 ### Plan history and daily Savings
 
 Complete original plans are thinned automatically. The current active plan is always protected.

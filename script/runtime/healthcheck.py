@@ -26,6 +26,8 @@ def check(base, token):
             timeout=HEALTHCHECK_TIMEOUT_SECONDS,
         ) as response:
             status = json.load(response)
+        if status.get("running") is False and status.get("schema_update") in {"running", "failed"}:
+            return
         if status.get("running") is not False or status.get("phase") not in {
             "preparing",
             "copying",

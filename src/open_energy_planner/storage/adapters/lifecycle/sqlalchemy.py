@@ -33,7 +33,10 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     STATE,
     VALUES,
 )
-from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
+from open_energy_planner.storage.adapters.payloads import (
+    binary_payload_fields,
+    unpack_binary_payload,
+)
 
 from .archive_ids import intern_archive_ids, next_archive_id
 from .schema_versions import prepare_archive_schema
@@ -183,6 +186,7 @@ def _record_query(ref, fields):
             PARTS,
             RECORDS.c.digest.label("record_digest"),
             VALUES.c.payload,
+            VALUES.c.encoding,
             VALUES.c.digest.label("value_digest"),
         )
         .select_from(
@@ -283,7 +287,7 @@ class SqlPlanRepository:
             if required:
                 raise OSError("Active archive state is missing. Restore it before starting")
             return
-        self.state = json.loads(decode_payload(row["payload"]))
+        self.state = json.loads(unpack_binary_payload(row["encoding"], row["payload"]))
         plan_id = (
             connection.scalar(
                 select(PLAN_IDENTITIES.c.plan_id).where(PLAN_IDENTITIES.c.id == row["plan_id"])
@@ -372,7 +376,7 @@ class SqlPlanRepository:
             VALUES,
             VALUES.c.digest,
             values,
-            new_fields=lambda key: {"payload": encode_payload(values[key])},
+            new_fields=lambda key: binary_payload_fields(values[key]),
         )
         index_plan_values(connection, ((value_ids[key], values[key]) for key in missing_values))
         record_ids, inserted_records = intern_archive_ids(
@@ -411,9 +415,9 @@ class SqlPlanRepository:
             "generated_at": datetime.fromisoformat(plan["generated_at"])
             .astimezone(UTC)
             .isoformat(timespec="microseconds"),
-            "controls": encode_payload(canonical(controls)),
+            **binary_payload_fields(canonical(controls), name="controls"),
             "controls_hash": digest(controls),
-            "payload": encode_payload(canonical(context)),
+            **binary_payload_fields(canonical(context)),
             "payload_hash": digest(context),
         }
 
@@ -422,7 +426,7 @@ class SqlPlanRepository:
         try:
             plan = self.state.get("plan")
             state = {key: value for key, value in self.state.items() if key != "plan"}
-            payload = encode_payload(canonical(state))
+            payload = canonical(state)
             with lifecycle_transaction(self.engine) as connection:
                 plan_id = self._write_plan(connection, plan) if plan is not None else None
                 self._record_activation(connection, plan, plan_id)
@@ -442,7 +446,7 @@ class SqlPlanRepository:
         """Record receipt of the active plan under the app lock without rewriting plan evidence."""
         committed = {**self._committed, "acknowledged_plan": plan_id}
         state = {key: value for key, value in committed.items() if key != "plan"}
-        payload = encode_payload(canonical(state))
+        payload = canonical(state)
         try:
             with lifecycle_transaction(self.engine) as connection:
                 result = connection.execute(
@@ -454,7 +458,7 @@ class SqlPlanRepository:
                         .where(PLAN_IDENTITIES.c.plan_id == plan_id)
                         .scalar_subquery(),
                     )
-                    .values(payload=payload)
+                    .values(**binary_payload_fields(payload))
                 )
                 if result.rowcount != 1:
                     raise OSError("Archive no longer retains the acknowledged plan")
@@ -466,11 +470,15 @@ class SqlPlanRepository:
     def _record_activation(self, connection, plan, plan_id):
         """Append the durable command transition and its historical context before moving the pointer."""
         previous = connection.execute(
-            select(STATE.c.plan_id, STATE.c.payload).where(STATE.c.id == STATE_KEY)
+            select(STATE.c.plan_id, STATE.c.payload, STATE.c.encoding).where(
+                STATE.c.id == STATE_KEY
+            )
         ).first()
         previous_id = previous.plan_id if previous else None
         previous_enabled = (
-            json.loads(decode_payload(previous.payload)).get("enabled") if previous else None
+            json.loads(unpack_binary_payload(previous.encoding, previous.payload)).get("enabled")
+            if previous
+            else None
         )
         enabled = self.state.get("enabled")
         if previous_id == plan_id and previous_enabled == enabled:
@@ -494,7 +502,7 @@ class SqlPlanRepository:
     @staticmethod
     def _write_state(connection, payload, plan_id):
         """Insert or move the singleton state pointer inside the publication transaction."""
-        row = {"payload": payload, "plan_id": plan_id}
+        row = {**binary_payload_fields(payload), "plan_id": plan_id}
         if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
             connection.execute(STATE.insert().values(id=STATE_KEY, **row))
         else:
@@ -553,7 +561,7 @@ class SqlPlanRepository:
                     depth + 1,
                     fields=snapshot_fields if row["field"] == "input_snapshot" else None,
                 )
-            return cls._read_input_block(row["payload"], row["value_digest"])
+            return cls._read_input_block(row["payload"], row["value_digest"], row["encoding"])
 
         value = {row["field"]: read_part(row) for row in rows if row["field"] is not None}
         if fields is None and snapshot_fields is None and digest(value) != rows[0]["record_digest"]:
@@ -562,11 +570,11 @@ class SqlPlanRepository:
         return value
 
     @staticmethod
-    def _read_input_block(payload, reference):
+    def _read_input_block(payload, reference, encoding):
         """Verify a selected immutable leaf before using it in a full or projected plan."""
         if payload is None:
             raise ValueError("Archive input block missing")
-        value = json.loads(decode_payload(payload))
+        value = json.loads(unpack_binary_payload(encoding, payload))
         if digest(value) != reference:
             raise ValueError("Archive input hash mismatch")
         return value
@@ -639,6 +647,7 @@ class SqlPlanRepository:
                 contracts.c.field,
                 VALUES.c.digest.label("value_ref"),
                 VALUES.c.payload,
+                VALUES.c.encoding,
             )
             .select_from(
                 PLANS.join(PLAN_IDENTITIES)
@@ -675,7 +684,7 @@ class SqlPlanRepository:
             return None
         if row.payload is None:
             raise ValueError("Archive contract block missing")
-        version = json.loads(decode_payload(row.payload))
+        version = json.loads(unpack_binary_payload(row.encoding, row.payload))
         if digest(version) != row.value_ref:
             raise ValueError("Archive contract hash mismatch")
         if version is not None and not isinstance(version, str):
@@ -697,7 +706,7 @@ class SqlPlanRepository:
                     return historical_context(plan) if plan is not None else None
             if row["payload"] is None:
                 return None
-            context = json.loads(decode_payload(row["payload"]))
+            context = json.loads(unpack_binary_payload(row["encoding"], row["payload"]))
             if digest(context) != row["payload_hash"]:
                 raise ValueError("Historical calculation context hash mismatch")
             return context
@@ -720,6 +729,7 @@ class SqlPlanRepository:
                 PARTS.c.field,
                 VALUES.c.digest.label("value_ref"),
                 VALUES.c.payload,
+                VALUES.c.encoding,
             )
             .select_from(
                 PLANS.join(PLAN_IDENTITIES)
@@ -741,6 +751,7 @@ class SqlPlanRepository:
                         select(
                             PLAN_IDENTITIES.c.plan_id,
                             PLAN_CONTEXTS.c.controls,
+                            PLAN_CONTEXTS.c.controls_encoding,
                             PLAN_CONTEXTS.c.controls_hash,
                         )
                         .select_from(PLAN_CONTEXTS.join(PLAN_IDENTITIES))
@@ -748,7 +759,9 @@ class SqlPlanRepository:
                     )
                     for row in connection.execute(retained).mappings():
                         controlled.update(
-                            self._read_control_list(row["controls"], row["controls_hash"])
+                            self._read_control_list(
+                                row["controls"], row["controls_hash"], row["controls_encoding"]
+                            )
                         )
                         found.add(row["plan_id"])
         except SQLAlchemyError:
@@ -768,14 +781,14 @@ class SqlPlanRepository:
             if row.payload is None:
                 raise ValueError("Archive control block missing")
             if row.value_ref not in checked:
-                controlled.update(cls._read_control_list(row.payload, row.value_ref))
+                controlled.update(cls._read_control_list(row.payload, row.value_ref, row.encoding))
                 checked.add(row.value_ref)
         return controlled, found
 
     @staticmethod
-    def _read_control_list(payload, reference):
+    def _read_control_list(payload, reference, encoding):
         """Require unchanged control evidence with a list of string entity identities."""
-        entities = json.loads(decode_payload(payload))
+        entities = json.loads(unpack_binary_payload(encoding, payload))
         if digest(entities) != reference:
             raise ValueError("Archive control hash mismatch")
         if not isinstance(entities, list) or any(

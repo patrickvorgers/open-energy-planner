@@ -1036,11 +1036,11 @@ def test_migration_verification_rejects_altered_or_extra_rows(route, tamper):
         """Alter the destination after copying the state, before independent row verification."""
         if statement.lstrip().upper().startswith("INSERT INTO OEP_ARCHIVE_STATE"):
             if tamper == "changed":
-                connection.execute(VALUES.update().values(payload='"changed"'))
+                connection.execute(VALUES.update().values(payload=b'"changed"', encoding=0))
             else:
                 connection.execute(
                     VALUES.insert().values(
-                        id=next_archive_id(connection, VALUES), digest="f" * 64, payload="null"
+                        id=next_archive_id(connection, VALUES), digest="f" * 64, payload=b"null"
                     )
                 )
 

@@ -19,7 +19,6 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     FORECAST_BLOCK_LINKS,
     FORECAST_BLOCKS,
 )
-from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
 from tests.database.support.document_retention import metadata_key as document_metadata_key
 from tests.database.support.forecast_blocks import (
@@ -77,7 +76,7 @@ def test_composite_forecasts_share_exact_model_selection(archive):  # noqa: F811
         connection.execute(
             DOCUMENTS.update()
             .where(DOCUMENTS.c.namespace == "demand", DOCUMENTS.c.name == original_name)
-            .values(payload=payload)
+            .values(payload=payload.encode("utf-8"), encoding=0)
         )
         document_id = connection.scalar(
             select(DOCUMENTS.c.id).where(
@@ -134,7 +133,7 @@ def test_solar_replay_fits_share_exact_ordered_weather_cohorts(archive):  # noqa
         connection.execute(
             DOCUMENTS.update()
             .where(DOCUMENTS.c.id == old_id)
-            .values(payload=encode_payload(json.dumps(original)))
+            .values(payload=json.dumps(original).encode("utf-8"), encoding=0)
         )
         replace_forecast_links(connection, old_id, set())
     assert _block_count(engine) == 0

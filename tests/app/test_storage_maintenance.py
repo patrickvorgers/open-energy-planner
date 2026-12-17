@@ -912,3 +912,64 @@ def test_overlapping_preflight_is_rejected_without_replacing_first_check(tmp_pat
             assert response.status == 202
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_schema_update_progress_is_reachable_before_runtime_start(tmp_path, monkeypatch, fail):
+    """The gateway preserves counters across refresh, hides exceptions and reopens only on success."""
+    from threading import Event
+
+    from open_energy_planner.storage.adapters.lifecycle import schema_versions
+    from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
+        SchemaPhase,
+        report_schema_progress,
+    )
+
+    SqlPlanRepository(tmp_path).close()
+    entered, finish = Event(), Event()
+
+    def convert(_connection):
+        """Pause the real startup transaction at a deterministic batch boundary."""
+        report_schema_progress(SchemaPhase.CONVERTING, done=42, total=94)
+        entered.set()
+        if not finish.wait(timeout=10):
+            raise TimeoutError("Test did not release its conversion")
+        if fail:
+            raise OSError("private-schema-test-sentinel")
+
+    previous = schema_versions.SCHEMA_VERSION
+    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", previous + 1)
+    monkeypatch.setitem(schema_versions.SCHEMA_CONVERSIONS, previous, convert)
+
+    async def scenario():
+        """Exercise the versioned runner through authenticated and public gateway routes."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                for _ in range(2):
+                    status = await client.get("/schema-upgrade/status")
+                    assert status.headers["Cache-Control"] == "no-store"
+                    assert await status.json() == {
+                        "state": "running",
+                        "phase": "converting",
+                        "done": 42,
+                        "total": 94,
+                    }
+                response = await client.get("/overview")
+                assert response.url.path == "/schema-upgrade"
+                assert "Updating the database" in await response.text()
+                assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 503
+                from script.runtime.healthcheck import check
+
+                await asyncio.to_thread(check, str(client.make_url("/")).rstrip("/"), TOKEN)
+            finally:
+                finish.set()
+            await app[MAINTENANCE].boot_task
+            status = await client.get("/schema-upgrade/status")
+            assert await status.json() == {"state": "failed" if fail else "ready"}
+            assert "private-schema-test-sentinel" not in await status.text()
+            response = await client.get("/v1/snapshot", headers=HEADERS)
+            assert response.status == (503 if fail else 200)
+
+    asyncio.run(scenario())

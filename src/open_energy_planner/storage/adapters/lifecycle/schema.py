@@ -11,12 +11,12 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     MetaData,
+    SmallInteger,
     String,
     Table,
-    Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.mysql import LONGBLOB, LONGTEXT, VARCHAR
+from sqlalchemy.dialects.mysql import LONGBLOB, VARCHAR
 
 HASH_LENGTH = 64
 IDENTITY_LENGTH = 128
@@ -56,7 +56,9 @@ ACTIVITIES = archive_table(
     Column("owner", text_key(IDENTITY_LENGTH), nullable=False),
     Column("kind", String(FIELD_LENGTH), nullable=False),
     Column("state", String(FIELD_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 Index("oep_activity_chronology", ACTIVITIES.c.started_at, ACTIVITIES.c.id)
 
@@ -81,7 +83,9 @@ VALUES = archive_table(
     "oep_archive_values",
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
     Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 RECORDS = archive_table(
     "oep_archive_records",
@@ -119,16 +123,22 @@ Index("oep_part_value_reference", PARTS.c.value_ref)
 STATE = archive_table(
     "oep_archive_state",
     Column("id", Integer, primary_key=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
     Column("plan_id", ARCHIVE_ID, ForeignKey(PLANS.c.plan_id)),
 )
 PLAN_CONTEXTS = archive_table(
     "oep_plan_contexts",
     Column("plan_id", ARCHIVE_ID, ForeignKey(PLAN_IDENTITIES.c.id), primary_key=True),
     Column("generated_at", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("controls", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("controls", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("controls_encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("controls_encoding IN (0, 1)"),
     Column("controls_hash", text_key(HASH_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb")),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb")),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
     Column("payload_hash", text_key(HASH_LENGTH)),
 )
 Index("oep_plan_context_chronology", PLAN_CONTEXTS.c.generated_at, PLAN_CONTEXTS.c.plan_id)
@@ -213,7 +223,9 @@ DOCUMENTS = archive_table(
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
     Column("namespace", text_key(IDENTITY_LENGTH), nullable=False),
     Column("name", text_key(IDENTITY_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)", name="oep_document_encoding"),
     UniqueConstraint("namespace", "name"),
 )
 
@@ -263,6 +275,8 @@ FORECAST_BLOCKS = archive_table(
     Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
     Column("full_bucket", BigInteger, index=True),
     Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)", name="oep_forecast_block_encoding"),
 )
 
 FORECAST_BLOCK_LINKS = archive_table(
@@ -301,13 +315,17 @@ SETTLEMENT_FRAMES = archive_table(
     Column("id", ARCHIVE_ID, primary_key=True, autoincrement=False),
     Column("start", String(TIMESTAMP_LENGTH), nullable=False, unique=True),
     Column("end", String(TIMESTAMP_LENGTH), nullable=False),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 SETTLEMENT_EVALUATIONS = archive_table(
     "oep_settlement_evaluations",
     Column("revision", text_key(HASH_LENGTH), primary_key=True),
     Column("frame_id", ARCHIVE_ID, ForeignKey(SETTLEMENT_FRAMES.c.id), primary_key=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
     *(
         Column(f"{scenario}_{key}", Double, nullable=False)
         for scenario in ("actual", "reference")
@@ -332,7 +350,9 @@ Index("oep_settlement_evaluation_frame", SETTLEMENT_EVALUATIONS.c.frame_id)
 SETTLEMENT_STATE = archive_table(
     "oep_settlement_state",
     Column("revision", text_key(HASH_LENGTH), primary_key=True),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
 )
 SAVINGS_DAYS = archive_table(
     "oep_savings_days",
@@ -344,7 +364,9 @@ SAVINGS_DAYS = archive_table(
     Column("currency", String(AREA_LENGTH), nullable=False),
     Column("market_area", String(AREA_LENGTH), nullable=False),
     Column("finalized_at", String(TIMESTAMP_LENGTH)),
-    Column("payload", Text().with_variant(LONGTEXT(), "mysql", "mariadb"), nullable=False),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+    Column("encoding", SmallInteger, nullable=False, server_default="0"),
+    CheckConstraint("encoding IN (0, 1)"),
     Column("payload_hash", text_key(HASH_LENGTH), nullable=False),
     *(
         Column(f"{scenario}_{key}", Double)

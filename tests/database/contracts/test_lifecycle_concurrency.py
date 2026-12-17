@@ -60,7 +60,9 @@ def test_publication_cannot_lose_a_known_leaf_to_concurrent_collection(settlemen
     with engine.begin() as connection:
         connection.execute(
             VALUES.insert().values(
-                id=next_archive_id(connection, VALUES), digest=digest(leaf), payload=canonical(leaf)
+                id=next_archive_id(connection, VALUES),
+                digest=digest(leaf),
+                payload=canonical(leaf).encode("utf-8"),
             )
         )
     documents.write("retention.json", {"garbage_pending": True})

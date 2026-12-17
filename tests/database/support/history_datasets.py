@@ -107,10 +107,12 @@ def settlement_batches(sample, revision, first, last):
                 {
                     "start": start_key,
                     "end": end.isoformat(timespec="microseconds"),
-                    "payload": "{}",
+                    "payload": b"{}",
                 }
             )
-            evaluations.append({**shared, "start": start_key, "payload": encoder.encode(record)})
+            evaluations.append(
+                {**shared, "start": start_key, "payload": encoder.encode(record).encode("utf-8")}
+            )
         yield frames, evaluations
 
 

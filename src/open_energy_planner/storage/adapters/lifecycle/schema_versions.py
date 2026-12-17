@@ -7,12 +7,14 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from .schema import META, SCHEMA
+from .schema_progress import SchemaPhase, report_schema_progress
+from .schema_v2 import convert_v1_archive
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA_META_ID = 1
 
 # Keys are source versions. A function advances exactly one version.
-SCHEMA_CONVERSIONS: dict[int, Callable[[Connection], None]] = {}
+SCHEMA_CONVERSIONS: dict[int, Callable[[Connection], None]] = {1: convert_v1_archive}
 
 
 def read_schema_version(connection):
@@ -43,6 +45,7 @@ def _apply_conversions(connection, version):
         raise ValueError(
             "Unsupported archive schema version. Prepare the archive before starting this build"
         )
+    report_schema_progress(SchemaPhase.PREPARING)
     for source in range(version, SCHEMA_VERSION):
         SCHEMA_CONVERSIONS[source](connection)
         connection.execute(

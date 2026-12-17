@@ -35,6 +35,10 @@ from open_energy_planner.storage.adapters.lifecycle.maintenance import (
     write_private,
 )
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
+    SCHEMA_PROGRESS,
+    SchemaPhase,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
 from open_energy_planner.storage.writes import complete_write
 
@@ -118,6 +122,9 @@ class MaintenanceHost:
         self.lock = asyncio.Lock()
         self.preflight = None
         self.progress = None
+        self.schema_progress = None
+        self.boot_task = None
+        self.schema_started = asyncio.Event()
 
     def record(self, **changes):
         """Replace private recovery evidence before crossing any externally meaningful boundary."""
@@ -274,21 +281,46 @@ class MaintenanceHost:
             "connection": None
             if self.bootstrap_error
             else connection_description(self._status_url(journal)),
+            **({"schema_update": self.schema_progress["state"]} if self.schema_progress else {}),
             **self._recovery_actions(journal),
             **progress,
         }
+
+    def update_schema_progress(self, phase, done, total):
+        """Keep the latest fixed conversion status on the gateway's event loop."""
+        self.schema_progress = {"state": "running", "phase": phase, "done": done, "total": total}
+        self.schema_started.set()
+
+    async def _open_runtime_engine(self, url):
+        """Wait for the database writer before cancellation can release startup ownership."""
+        loop = asyncio.get_running_loop()
+        context = SCHEMA_PROGRESS.set(
+            lambda phase, done, total: loop.call_soon_threadsafe(
+                self.update_schema_progress, phase, done, total
+            )
+        )
+
+        def open_engine():
+            """Publish the resulting engine after its schema transaction finishes."""
+            self.engine = open_runtime_engine(
+                self.root, url, migrate_database=os.environ.get("OEP_MIGRATE_DATABASE") == "1"
+            )
+
+        try:
+            cancellation = await complete_write(open_engine)
+            if cancellation is not None:
+                raise cancellation
+        finally:
+            SCHEMA_PROGRESS.reset(context)
+        if self.schema_progress is not None:
+            self.update_schema_progress(SchemaPhase.STARTING, None, None)
 
     async def start_runtime(self, url, application=None):
         """Open only a loopback listener after constructing the selected app. Public admission stays closed."""
         options = {**self.options, "ingress_peer": "127.0.0.1"}
         try:
             if application is None:
-                self.engine = await asyncio.to_thread(
-                    open_runtime_engine,
-                    self.root,
-                    url,
-                    migrate_database=os.environ.get("OEP_MIGRATE_DATABASE") == "1",
-                )
+                await self._open_runtime_engine(url)
                 application = self.factory(
                     self.root, self.token, database_engine=self.engine, **options
                 )
@@ -385,7 +417,17 @@ class MaintenanceHost:
                 await asyncio.to_thread(activate, self.root, self.journal["target_url"])
             await self.start_runtime(selected_url(self.root, self.configured_url))
             self.accepting = True
+            if self.schema_progress is not None:
+                self.schema_progress = {"state": "ready"}
         except Exception as error:
+            if self.schema_progress is not None:
+                self.schema_progress = {"state": "failed"}
+                logging.getLogger(__name__).error(
+                    "Database update stopped (%s). Planning remains paused.\n%s",
+                    type(error).__name__,
+                    failure_trace(error),
+                )
+                return
             if self.journal is None:
                 raise
             logging.getLogger(__name__).error(
@@ -513,6 +555,8 @@ class MaintenanceHost:
     async def drain_runtime(self):
         """Finish admitted transfers and internal handlers without closing active gateway responses."""
         try:
+            if self.boot_task is not None:
+                await self.boot_task
             if self.task is not None:
                 await self.task
         finally:
@@ -583,8 +627,17 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
             ):
                 raise web.HTTPUnauthorized()
             return await handler(request)
+        if request.path == "/schema-upgrade/status":
+            return await handler(request)
         if host.accepting:
             return await host.proxy_runtime(request)
+        if (
+            host.schema_progress
+            and is_public(request)
+            and request.path != "/schema-upgrade"
+            and not request.path.startswith("/setup/")
+        ):
+            raise web.HTTPFound((prefix(request) or "") + "/schema-upgrade")
         return await _route_during_recovery(request, handler)
 
     app = web.Application(middlewares=[gateway], client_max_size=MAX_REQUEST_BYTES)
@@ -597,6 +650,15 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     async def status(request):
         """Allow reconnecting browsers to read redacted durable status during runtime downtime."""
         return web.json_response(host.status(), headers={"Cache-Control": "no-store"})
+
+    async def schema_status(_request):
+        """Expose only fixed phases and counts while normal database routes are closed."""
+        result = host.schema_progress
+        if result is None:
+            result = {"state": "ready"} if host.accepting else {"state": "running"}
+        return web.json_response(result, headers=NO_STORE)
+
+    app.router.add_get("/schema-upgrade/status", schema_status)
 
     async def perform_action(request):
         """Dispatch a locked migration request and publish its redacted outcome."""
@@ -653,7 +715,17 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     async def lifecycle(_app):
         """Keep the gateway serving independently of managed runtime failures."""
         try:
-            await host.boot()
+            host.boot_task = asyncio.create_task(host.boot())
+            conversion_started = asyncio.create_task(host.schema_started.wait())
+            try:
+                await asyncio.wait(
+                    (host.boot_task, conversion_started), return_when=asyncio.FIRST_COMPLETED
+                )
+                if host.boot_task.done():
+                    await host.boot_task
+            finally:
+                conversion_started.cancel()
+                await asyncio.gather(conversion_started, return_exceptions=True)
             yield
         finally:
             await host.close()

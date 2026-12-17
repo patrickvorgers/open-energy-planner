@@ -1,6 +1,5 @@
 """Store exact forecast intervals and model evidence in shared blocks."""
 
-import gzip
 import json
 import zlib
 from collections import defaultdict
@@ -19,15 +18,12 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     FORECAST_BLOCKS,
 )
 from open_energy_planner.storage.adapters.payloads import (
-    MAX_COMPRESSED_JSON_BYTES,
-    _inflate_single_member,
-    decode_payload,
-    encode_payload,
+    pack_binary_payload,
+    unpack_binary_payload,
 )
 
 FORECAST_PAYLOAD_PREFIX = "oep:forecast-blocks:"
 BLOCK_SECONDS = 6 * 3600
-BLOCK_COMPRESSION_LEVEL = 6
 BATCH_IDS = 128
 SERIES_FIELDS = {"steps", "energies"}
 SOLAR_FIT_KIND = "historical-fit"
@@ -113,17 +109,9 @@ def _groups(value, intervals):
         yield _Block(bucket, rows, full, raw, sha256(raw).hexdigest())
 
 
-def _binary(raw):
-    """Compress individual blocks when profitable, within the shared JSON byte bound."""
-    if len(raw) > MAX_COMPRESSED_JSON_BYTES:
-        return raw
-    compressed = gzip.compress(raw, compresslevel=BLOCK_COMPRESSION_LEVEL, mtime=0)
-    return min(raw, compressed, key=len)
-
-
-def _rows(digest, payload):
+def _rows(digest, payload, encoding):
     """Verify the original uncompressed contents before restoring their JSON array."""
-    raw = _inflate_single_member(payload) if payload.startswith(b"\x1f\x8b") else payload
+    raw = unpack_binary_payload(encoding, payload)
     if sha256(raw).hexdigest() != digest:
         raise ValueError("Invalid stored forecast block")
     rows = json.loads(raw)
@@ -152,12 +140,16 @@ def _full_candidates(connection, buckets):
     candidates = defaultdict(list)
     for batch in batched(sorted(buckets), BATCH_IDS):
         rows = connection.execute(
-            select(table.c.full_bucket, table.c.id, table.c.digest, table.c.payload)
+            select(
+                table.c.full_bucket, table.c.id, table.c.digest, table.c.payload, table.c.encoding
+            )
             .where(table.c.full_bucket.in_(batch))
             .order_by(table.c.id)
         )
-        for bucket, block_id, digest, payload in rows:
-            candidates[bucket].append((block_id, tuple(map(_json, _rows(digest, payload)))))
+        for bucket, block_id, digest, payload, encoding in rows:
+            candidates[bucket].append(
+                (block_id, tuple(map(_json, _rows(digest, payload, encoding))))
+            )
     return candidates
 
 
@@ -206,12 +198,14 @@ class _BlockWriter:
             self.next_id = next_archive_id(self.connection, FORECAST_BLOCKS)
         block_id = self.next_id
         self.next_id += 1
+        encoding, payload = pack_binary_payload(block.raw)
         self.pending.append(
             {
                 "id": block_id,
                 "digest": block.digest,
                 "full_bucket": block.bucket if block.full else None,
-                "payload": _binary(block.raw),
+                "payload": payload,
+                "encoding": encoding,
             }
         )
         self.existing[block.digest] = block_id
@@ -286,7 +280,7 @@ def pack_forecast(connection, value, *, share_selection=False, share_weather_run
         else _extract(value, (), series, share_selection)
     )
     if not series:
-        return encode_payload(_json(value)), set()
+        return _json(value), set()
     writer = _BlockWriter(connection, tuple(block for _, blocks in series for block in blocks))
     references = []
     links = set()
@@ -296,7 +290,7 @@ def pack_forecast(connection, value, *, share_selection=False, share_weather_run
         # A bare integer restores a selection dictionary. Reference lists restore arrays.
         references.append((path, refs[0] if _selection_path(path) else refs))
     writer.flush()
-    payload = FORECAST_PAYLOAD_PREFIX + encode_payload(_json([manifest, references]))
+    payload = FORECAST_PAYLOAD_PREFIX + _json([manifest, references])
     return payload, links
 
 
@@ -345,14 +339,14 @@ def _manifests(payloads):
             block_ids.update(ids)
             parsed[name] = manifest, series
         else:
-            parsed[name] = json.loads(decode_payload(payload)), ()
+            parsed[name] = json.loads(payload), ()
     return parsed, block_ids
 
 
 def _read_manifest(payload):
     """Validate the block envelope while plain-payload readers retain their original errors."""
     try:
-        manifest, series = json.loads(decode_payload(payload.removeprefix(FORECAST_PAYLOAD_PREFIX)))
+        manifest, series = json.loads(payload.removeprefix(FORECAST_PAYLOAD_PREFIX))
         block_ids = set()
         for _, refs in series:
             block_ids.update((refs,) if type(refs) is int else map(_block_id, refs))
@@ -367,9 +361,14 @@ def _load_blocks(connection, block_ids):
     blocks = {}
     for batch in batched(sorted(block_ids), BATCH_IDS):
         rows = connection.execute(
-            select(table.c.id, table.c.digest, table.c.payload).where(table.c.id.in_(batch))
+            select(table.c.id, table.c.digest, table.c.payload, table.c.encoding).where(
+                table.c.id.in_(batch)
+            )
         )
-        blocks.update((block_id, _rows(digest, payload)) for block_id, digest, payload in rows)
+        blocks.update(
+            (block_id, _rows(digest, payload, encoding))
+            for block_id, digest, payload, encoding in rows
+        )
     return blocks
 
 

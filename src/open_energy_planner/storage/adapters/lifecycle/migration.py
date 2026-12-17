@@ -6,7 +6,7 @@ from uuid import uuid4
 from sqlalchemy import func, inspect, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 
-from open_energy_planner.storage.adapters.payloads import decode_payload
+from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
 from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
 from .schema_versions import (
@@ -164,12 +164,14 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
             if read_schema_version(connection) != SCHEMA_VERSION:
                 raise ValueError("Unsupported source archive schema")
             validate_archive_columns(connection, source_tables)
-            state_payload = connection.scalar(
-                select(STATE.c.payload).where(STATE.c.id == STATE_KEY)
-            )
-            if state_payload is None:
+            state_row = connection.execute(
+                select(STATE.c.payload, STATE.c.encoding).where(STATE.c.id == STATE_KEY)
+            ).first()
+            if state_row is None:
                 raise ValueError("Source archive has no application state")
-            if not isinstance(json.loads(decode_payload(state_payload)), dict):
+            if not isinstance(
+                json.loads(unpack_binary_payload(state_row.encoding, state_row.payload)), dict
+            ):
                 raise TypeError("Source archive application state must be an object")
         with target.connect() as connection:
             validate_archive_columns(connection, set(inspect(connection).get_table_names()))

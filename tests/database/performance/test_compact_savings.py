@@ -112,7 +112,7 @@ def _daily_rows(report):
         "timezone": "UTC",
         "market_area": "NL",
         "finalized_at": report["finalized_at"],
-        "payload": canonical(report),
+        "payload": canonical(report).encode("utf-8"),
         "payload_hash": digest(report),
         **{
             f"{kind}_{key}": value
@@ -227,7 +227,9 @@ def test_graph_collection_preserves_fifty_thousand_referenced_leaves(settlement)
             VALUES,
             VALUES.c.digest,
             {**values, **orphans},
-            new_fields=lambda key: {"payload": values[key] if key in values else orphans[key]},
+            new_fields=lambda key: {
+                "payload": (values[key] if key in values else orphans[key]).encode("utf-8")
+            },
         )
         root_id = next_archive_id(connection, RECORDS)
         connection.execute(RECORDS.insert().values(id=root_id, digest=root))

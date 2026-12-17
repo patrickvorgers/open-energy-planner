@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="oep-api-base" content="__OEP_BASE__">
+  <title>Open Energy Planner: Database update</title>
+  <link rel="icon" type="image/svg+xml" href="/setup/icons/app.svg">
+  <link rel="stylesheet" href="/setup/style.css">
+  <link rel="stylesheet" href="/setup/schema-upgrade.css">
+  <script type="module" src="/setup/schema-upgrade.js"></script>
+</head>
+<body>
+  <main class="upgrade-card" aria-labelledby="upgrade-title">
+    <div class="upgrade-brand"><img src="/setup/icons/app.svg" alt="" width="34" height="34">
+      <span>Open Energy Planner</span></div>
+    <h1 id="upgrade-title">Updating the database</h1>
+    <p id="upgrade-description">OEP is updating your stored data. Planning resumes automatically after the update.</p>
+    <section class="upgrade-status" aria-labelledby="upgrade-phase">
+      <h2><span id="upgrade-phase" role="status">Preparing the database</span></h2>
+      <progress id="upgrade-meter" aria-labelledby="upgrade-phase"></progress>
+      <p id="upgrade-count" class="upgrade-count" hidden></p>
+      <p id="upgrade-error" role="alert" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

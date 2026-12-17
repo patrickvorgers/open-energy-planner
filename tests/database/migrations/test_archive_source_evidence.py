@@ -14,7 +14,6 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     archive_engine,
     digest,
 )
-from open_energy_planner.storage.adapters.payloads import encode_payload
 
 
 def _index_names(engine):
@@ -88,7 +87,7 @@ def test_transfer_rejects_bad_historical_leaf_before_rebuilding_target(settlemen
         connection.execute(
             VALUES.update()
             .where(VALUES.c.digest == digest("original-plan"))
-            .values(payload=encode_payload('"altered-value"'))
+            .values(payload=b'"altered-value"', encoding=0)
         )
     assert plans.get_plan("active-plan") == current
     target = archive_engine(tmp_path / "migration-target")

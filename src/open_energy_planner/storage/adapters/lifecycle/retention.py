@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
-from open_energy_planner.storage.adapters.payloads import decode_payload
+from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
 from .document_references import VALUE_REFERENCE_BATCH_ROWS, forget_plan_value_page
 from .evidence import activation_history
@@ -242,13 +242,13 @@ def _verify_historical_contexts(connection, identities):
     if not identities:
         return
     query = (
-        select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash)
+        select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash, PLAN_CONTEXTS.c.encoding)
         .where(PLAN_CONTEXTS.c.plan_id.in_(identities), PLAN_CONTEXTS.c.payload.is_not(None))
         .execution_options(yield_per=RETENTION_CONTEXT_FETCH_ROWS)
     )
     with connection.execute(query) as contexts:
-        for payload, payload_hash in contexts:
-            if digest(json.loads(decode_payload(payload))) != payload_hash:
+        for payload, payload_hash, encoding in contexts:
+            if digest(json.loads(unpack_binary_payload(encoding, payload))) != payload_hash:
                 raise ValueError("Historical calculation context hash mismatch")
 
 
@@ -265,7 +265,7 @@ def _expire_verified_day(connection):
         .first()
     )
     if sealed:
-        report = json.loads(decode_payload(sealed["payload"]))
+        report = json.loads(unpack_binary_payload(sealed["encoding"], sealed["payload"]))
         if digest(report) != sealed["payload_hash"] or report.get("finalized_at") is None:
             raise ValueError("Daily savings archive hash mismatch")
         # The verified report, not a mutable lookup column, authorizes detail expiry.

@@ -5,7 +5,7 @@ import json
 from contextlib import contextmanager
 from threading import RLock
 
-from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
+from open_energy_planner.storage.adapters.payloads import pack_binary_payload, unpack_binary_payload
 
 
 def history_version(document):
@@ -65,14 +65,17 @@ class WorkingHistoryDocuments:
             value = self.values[name]
         except KeyError:
             raise FileNotFoundError("Working history document is missing") from None
-        return (
-            json.loads(decode_payload(value)) if name.startswith("history-import-chunk-") else value
-        )
+        if name.startswith("history-import-chunk-"):
+            encoding, payload = value
+            return json.loads(unpack_binary_payload(encoding, payload))
+        return value
 
     def write(self, name, value):
         """Publish a new working value. The caller owns the source transaction."""
         if name.startswith("history-import-chunk-"):
-            value = encode_payload(json.dumps(value, separators=(",", ":"), allow_nan=False))
+            value = pack_binary_payload(
+                json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            )
         self.values[name] = value
 
     def delete(self, name):

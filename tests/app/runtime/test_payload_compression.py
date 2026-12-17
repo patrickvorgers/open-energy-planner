@@ -90,3 +90,34 @@ def test_compressed_expansion_is_bounded_without_limiting_old_plain_archives(mon
         payloads.decode_payload(encoded)
     assert payloads.decode_payload(original) == original
     assert payloads.encode_payload(original) == original
+
+
+def test_binary_codec_uses_explicit_encoding_for_small_and_large_payloads():
+    """Small values stay raw and profitable large values use a reversible zlib member."""
+    from open_energy_planner.storage.adapters.payloads import (
+        PayloadEncoding,
+        pack_binary_payload,
+        unpack_binary_payload,
+    )
+
+    small = b'{"ok":true}'
+    large = b'["' + b"x" * 2048 + b'"]'
+    assert pack_binary_payload(small) == (PayloadEncoding.RAW, small)
+    encoding, compressed = pack_binary_payload(large)
+    assert encoding == PayloadEncoding.ZLIB and len(compressed) < len(large)
+    assert unpack_binary_payload(encoding, compressed) == large
+
+
+def test_binary_codec_rejects_bad_encoding_and_trailing_or_truncated_members():
+    """Reject inconsistent or malformed binary encodings without trying another representation."""
+    from open_energy_planner.storage.adapters.payloads import (
+        pack_binary_payload,
+        unpack_binary_payload,
+    )
+
+    encoding, compressed = pack_binary_payload(b"x" * 2048)
+    with pytest.raises(ValueError, match="encoding"):
+        unpack_binary_payload(2, compressed)
+    for malformed in (compressed[:-1], compressed + b"trailing", b"uncompressed"):
+        with pytest.raises(ValueError, match="Invalid compressed archive payload"):
+            unpack_binary_payload(encoding, malformed)

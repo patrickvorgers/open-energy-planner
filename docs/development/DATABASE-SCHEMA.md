@@ -38,7 +38,7 @@ No table, column, index or stored JSON shape is added by this coordination.
   plan blocks contain canonical finite JSON without numeric rounding. Hashes are
   identities, not encryption, and JSON payloads can contain installation/entity data.
 - `String(n)` is bounded text. `Integer` stores integers. `Double` stores approximate
-  numeric values. JSON uses `Text`, with `LONGTEXT` on MariaDB/MySQL. Tables use
+  numeric values. JSON data uses binary payload columns. Tables use
   InnoDB/utf8mb4 there. Keys declared with `text_key(...)` use binary collation
   there to preserve case-sensitive comparisons. Ordinary `String` columns retain
   the backend's ordinary collation, including forecast-selection versions in
@@ -51,9 +51,9 @@ No table, column, index or stored JSON shape is added by this coordination.
   Market prices and MAE are
   EUR/kWh. Settlement money is in the evaluation's currency. Negative prices and
   negative financial results are valid. Missing evidence is not replaced by zero.
-- JSON payload columns accept plain original JSON or the versioned `oep:gzip:1:`
-  lossless envelope. Hashes always cover decoded original canonical JSON. The
-  shared bounded decoder verifies the envelope before domain validation. See
+- Binary JSON payloads use a separate `encoding` column with 0 for original UTF-8
+  and 1 for zlib. Hashes always cover decoded original canonical JSON. The shared
+  bounded decoder verifies the compressed stream before domain validation. See
   [compression and retention](PLAN-ARCHIVE.md#retention-and-payload-representation).
 - The schema is shared by runtime and backend transfer. There is no ORM object
   graph, database per module or direct connection to HA Recorder. A test-only
@@ -177,7 +177,7 @@ no foreign keys. Shared backend transfer copies and verifies this table.
 | `owner` | String(128), binary collation | Business producer identity. Price owners include adapter and bidding area. |
 | `kind` | String(128) | Activity type used by the history filter. |
 | `state` | String(128) | `running`, `completed`, `failed`, `interrupted`, `cancelled` or `skipped`. Restart marks running records interrupted. |
-| `payload` | Text / LONGTEXT | Detached finite JSON with ID, owner, kind, title, state, aware UTC start, nullable finish, safe detail, recovery flag, terminal usability, optional process-local terminal sequence and optional display `context`. Context allows a single-line label (160 characters maximum), paired aware UTC `start`/`end` and `waiting_start`/`waiting_end` ranges with end after start, an aware UTC `plan_generated_at`, and `plan_strategy` limited to `minimize cost` or `minimize consumption` when creation time is valid. Optional `plan_id` is one to 128 ASCII letters, digits, underscores or hyphens identifying an existing immutable plan. A referenced archive can subsequently be unavailable. Terminal enrichment preserves the captured work horizon. Invalid fields are omitted independently. No credentials, navigation URLs or raw provider payloads. |
+| `payload` | Binary | Detached finite JSON with ID, owner, kind, title, state, aware UTC start, nullable finish, safe detail, recovery flag, terminal usability, optional process-local terminal sequence and optional display `context`. Context allows a single-line label (160 characters maximum), paired aware UTC `start`/`end` and `waiting_start`/`waiting_end` ranges with end after start, an aware UTC `plan_generated_at`, and `plan_strategy` limited to `minimize cost` or `minimize consumption` when creation time is valid. Optional `plan_id` is one to 128 ASCII letters, digits, underscores or hyphens identifying an existing immutable plan. A referenced archive can subsequently be unavailable. Terminal enrichment preserves the captured work horizon. Invalid fields are omitted independently. No credentials, navigation URLs or raw provider payloads. |
 
 `finished_sequence` orders outcomes sharing a finish timestamp. Startup resumes
 above its retained maximum while creating a new live-subscription epoch.
@@ -363,8 +363,23 @@ Design DDL steps for idempotent restart and a documented backup/restore path,
 and test interrupted steps on each real backend. Do not scatter conversions
 across readers, writers or background jobs.
 
-The current development baseline retains schema version 1 and stores numeric
-references. An earlier development archive can also carry marker 1 while
+For a registered schema conversion, the managed startup gateway can serve
+**Updating the database** while the archive runtime is closed. Use
+`report_schema_progress` in the conversion with a fixed `SchemaPhase` and,
+when known, the completed and total record counts for that phase. Leave both
+counts absent for indeterminate work. The progress endpoint exposes only
+these fields and the startup result. Runtime admission follows a successful
+schema transaction and startup. Progress belongs to the current process
+attempt and starts over if an interrupted conversion runs again.
+
+The version 1 baseline stores numeric archive references. The version 2 converter
+moves SQL document, forecast, plan, Activity and settlement payloads to binary storage. Each converted field has a separate encoding
+column. Value 0 denotes original UTF-8 bytes and value 1 denotes a zlib member.
+The shared codec keeps values below 128 bytes raw and uses zlib level 6 when it
+reduces the stored length. It verifies the inflation boundary and checksum.
+Immutable forecast block hashes still identify the exact original bytes.
+
+An earlier development archive can also carry marker 1 while
 using the old layout. Startup validates the current tables and columns before opening an archive for writes.
 Changing the version marker cannot convert the tables.
 
@@ -489,9 +504,9 @@ Thinning requires both the stored projection and the durable activation links.
 | --- | --- | --- |
 | `plan_id` | Signed BigInteger, PK, FK → oep_plan_identities.id | Identity shared with the original independently of full-plan retention. |
 | `generated_at` | String(40) | Fixed-width UTC generation time. Indexed with plan ID by `oep_plan_context_chronology`. |
-| `controls` | Text / LONGTEXT | Permanent finite JSON list of controlled consumer entity IDs for Forecast Quality. |
+| `controls` | Binary | Permanent finite JSON list of controlled consumer entity IDs for Forecast Quality. |
 | `controls_hash` | String(64) | Canonical decoded control-list SHA-256. |
-| `payload` | Text / LONGTEXT, nullable | Temporary independent calculation projection: identity, strategy, names/bindings, commands, appliance schedule, physical problem, expected flows and original tariff evidence. Null only after daily finalization permits expiry. |
+| `payload` | Binary, nullable | Temporary independent calculation projection: identity, strategy, names/bindings, commands, appliance schedule, physical problem, expected flows and original tariff evidence. Null only after daily finalization permits expiry. |
 | `payload_hash` | String(64), nullable | SHA-256 of the original decoded projection. Retained after payload expiry. |
 
 ### `oep_activation_contexts`
@@ -570,7 +585,7 @@ and batches its numeric link and metadata cleanup before committing.
 | `id` | Signed BigInteger, PK | Private block identity allocated above the greatest live identity while holding the archive writer guard. |
 | `digest` | String(64), unique | SHA-256 of the canonical uncompressed array. Identical interval arrays, model selection records and solar replay weather cohorts reuse one row. |
 | `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. Partial blocks, model selections and solar replay weather cohorts have no slice lookup bucket. |
-| `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references. Encoded as UTF-8 JSON or a smaller gzip member. |
+| `payload` | Binary | Ordered interval rows, an array containing one model selection record or the original ordered solar replay weather-run references. Encoded as UTF-8 JSON or a smaller zlib member. |
 
 ### `oep_forecast_block_links`
 
@@ -1537,7 +1552,7 @@ Null costs mean unavailable, while a measured/evaluated zero is stored as zero.
 | `currency` | String(32) | Financial currency. Mixed-currency period totals are rejected. |
 | `market_area` | String(32) | Historical bidding area used by billing. |
 | `finalized_at` | String(40), nullable | UTC closure time after three complete recovery dates and finalized predecessors. Null means provisional. |
-| `payload` | Text / LONGTEXT | Compact report and continuation described below, optionally compressed. |
+| `payload` | Binary | Compact report and continuation described below, optionally compressed. |
 | `payload_hash` | String(64) | SHA-256 of the decoded canonical report, checked before reuse or detail expiry. |
 | `actual_purchase` | Double, nullable | Actual accepted-interval grid import cost. |
 | `actual_sale` | Double, nullable | Actual export income before bonus. |
