@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 
+from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.contracts.bonus import BonusRule, CounterBook, CounterSeed
 from open_energy_planner.contracts.bonus_history import BonusHistory
 from open_energy_planner.contracts.bonus_statistics import (
@@ -997,6 +998,14 @@ def test_second_day_bonus_boundary_prices_one_indivisible_pv_command(tmp_path, r
         if slot_start <= step.start < slot_start + timedelta(minutes=15)
     ]
     assert billed == [(slot_start, enabled), (edge, enabled)]
-    commands = CommandMapper().build(snapshot, result, costs, NOW)["steps"]
-    assert len(commands) == 192
-    assert commands[72]["devices"]["pv"]["enabled"] is enabled
+    document = CommandMapper().build(snapshot, result, costs, NOW)
+    parsed = Plan.parse(document, config.revision)
+    assert len(parsed.steps) == 192
+    slot_end = slot_start + timedelta(minutes=15)
+    [physical_step] = [
+        step for step in parsed.steps if step.start < slot_end and step.end > slot_start
+    ]
+    assert (physical_step.start, physical_step.end) == (slot_start, slot_end)
+    [solar] = [device for device in physical_step.command.devices if device.device_id == "pv"]
+    assert solar.kind == "solar"
+    assert solar.enabled is enabled

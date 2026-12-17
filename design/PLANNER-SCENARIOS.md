@@ -173,11 +173,12 @@ failure modes rather than claim timing reproduction for a specific home.
 
 ### X10: Repeated live planning across an outage and restart
 
-Advance a composed app over three simulated days with real HTTP captures,
+Advance a composed app across a simulated day boundary with real HTTP captures,
 a controlled clock, SQLite persistence and the process solver. The provider
 becomes unavailable after the first plan expires. Recovered forecasts and a
-new measurement must publish a new plan at the next boundary. A restart
-requires fresh measurements before another plan becomes active. Verify all
+new measurement must publish a new plan at the next boundary. Restart while
+that plan is still valid. The app snapshot and HA command-status endpoint
+must remain inactive until a fresh report enables a new plan. Verify all
 three plans use the measured SoC of their own round and the historical plans
 reopen with unchanged contents. X03 separately reopens the
 durable export counter between replans and verifies that the forecast does
@@ -192,7 +193,7 @@ A EUR 0.20/kWh bonus makes keeping the whole quarter on profitable by
 `8/15 * 0.20 - 0.10 = 1/150 EUR` with uniform power. A EUR 0.16/kWh bonus
 makes the whole quarter cost money, so it switches off. Assert the same state
 on both billing segments and exactly one physical command at that quarter
-in the 192-quarter document.
+in the 192-quarter document accepted by the HA parser.
 [Second-day contract test](../tests/app/contract/test_contract_bonuses.py)
 
 ### X12: Combined PV and battery export earns bonus after converter losses

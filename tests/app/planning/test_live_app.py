@@ -1385,14 +1385,23 @@ def test_repeated_live_replanning_crosses_outage_and_restart_without_reusing_aut
                 plan = await _assert_measured_day(session, url, current, measured_soc)
                 origins[plan["plan_id"]] = read_plan(tmp_path, plan["plan_id"])
             assert len(origins) == 2
+            recovered_id = plan["plan_id"]
+            recovered_until = datetime.fromisoformat(plan["valid_until"])
+            async with session.get(url + "/v1/ha/plan-status") as response:
+                assert response.status == 200
+                assert (await response.json())["plan_id"] == recovered_id
 
-        current = first + timedelta(hours=48)
+        current += (recovered_until - current) / 2
+        assert current < recovered_until
         async with running_app(tmp_path, FutureSource(), ProcessSolver()) as (session, url):
             async with session.get(url + "/v1/snapshot") as response:
                 restored = await response.json()
             assert restored["measurement_config"] == configuration
             assert restored["plan"] is None
             assert restored["planning"]["reason"] == "waiting_for_measurements"
+            async with session.get(url + "/v1/ha/plan-status") as response:
+                assert response.status == 200
+                assert (await response.json())["plan_id"] is None
             await send(session, url, configuration, now=current, soc=50)
             plan = await _assert_measured_day(session, url, current, 50)
             assert plan["plan_id"] not in origins

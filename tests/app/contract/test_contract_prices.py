@@ -830,8 +830,8 @@ def test_truncated_tariffs_limit_real_worker_coverage_and_command_expiry(
     expiry = NOW + timedelta(minutes=12)
     full_forecast = Future(
         tuple(
-            Interval(NOW + timedelta(minutes=15 * idx), 0.25, 999, 999, load_kwh=0.4)
-            for idx in range(192)
+            Interval(NOW + timedelta(minutes=15 * interval_index), 0.25, 999, 999, load_kwh=0.4)
+            for interval_index in range(192)
         )
     )
     tariffs = replace(price_series(prices, kind=PriceKind.FORECAST), expires_at=expiry)
