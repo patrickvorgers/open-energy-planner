@@ -180,14 +180,19 @@ export function optionLabel(value) { const text = value.replaceAll("_", " "); re
 const MILLISECONDS_PER_DAY = 86400000;
 export function nextDate(value) { return new Date(Date.parse(value + "T00:00:00Z") + MILLISECONDS_PER_DAY).toISOString().slice(0, 10); }
 /** Match installation-local wall time, rejecting DST gaps and choosing the first occurrence of a fold. */
+function localTimeError(code, text) {
+    const error = new Error(message(text));
+    error.code = code;
+    return error;
+}
 export function localInstant(value) {
     const wall = value.length === 10 ? value + "T00:00:00" : value.length === 16 ? value + ":00" : value;
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(wall)) throw new Error(message("Choose a valid date and time."));
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(wall)) throw localTimeError("invalid-date-time", "Choose a valid date and time.");
     const target = Date.parse(wall + "Z");
     const format = new Intl.DateTimeFormat("sv-SE", {timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"});
     const local = (instant) => format.format(new Date(instant)).replace(" ", "T");
     const offsets = new Set([-MILLISECONDS_PER_DAY, 0, MILLISECONDS_PER_DAY].map((delta) => Date.parse(local(target + delta) + "Z") - target - delta));
     const candidates = [...offsets].map((offset) => target - offset).filter((instant) => local(instant) === wall).sort((left, right) => left - right);
-    if (!candidates.length) throw new Error(message("This time does not exist in the Home Assistant installation timezone."));
+    if (!candidates.length) throw localTimeError("nonexistent-local-time", "This time does not exist in the Home Assistant installation timezone.");
     return new Date(candidates[0]).toISOString();
 }

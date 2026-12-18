@@ -293,10 +293,12 @@ function appendTemporaryIndicator(container, notice) {
 }
 
 /** Keep actionable resource identities visible as inert paragraphs, without raw diagnostic dumps. */
-function appendExplanation(container, message) {
-    for (const paragraph of message.split("\n\n")) {
+function appendExplanation(container, source) {
+    const complete = translate(source);
+    const paragraphs = complete === source ? source.split("\n\n").map(paragraph => translate(paragraph)) : complete.split("\n\n");
+    for (const text of paragraphs) {
         const element = document.createElement("p");
-        element.textContent = translate(paragraph);
+        element.textContent = text;
         element.style.overflowWrap = "anywhere";
         container.append(element);
     }

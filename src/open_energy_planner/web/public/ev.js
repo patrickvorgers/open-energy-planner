@@ -24,9 +24,10 @@ const validationMessages = new Map([
     "Invalid EV physical quantity", "Unknown vehicle",
 ].map(text => [text, text]));
 const preparationMessages = new Map([
-    "Choose at least one repeat weekday.", "Choose a valid date and time.",
-    "This time does not exist in the Home Assistant installation timezone.",
-].map(text => [text, text]));
+    ["Choose at least one repeat weekday.", "Choose at least one repeat weekday."],
+    ["invalid-date-time", "Choose a valid date and time."],
+    ["nonexistent-local-time", "This time does not exist in the Home Assistant installation timezone."],
+]);
 /** Only explicit app-owned messages may enter visible request diagnostics. */
 class EVRequestError extends Error {
     constructor(publicMessage) { super(); this.publicMessage = publicMessage; }
@@ -145,7 +146,7 @@ function requestForm(card, vehicle, draft) {
             const body = {request_id: draft.id, vehicle_id: vehicle.id, target_soc: inputNumber(target), departure: date.value === localDateTime(draft.departure) ? draft.departure : localInstant(date.value), repeat_weekdays: draft.repeat ? draft.days : []};
             if (draft.version) body.expected_version = draft.version;
             mutate("v1/ev/requests", body, status, () => drafts.delete(vehicle.id));
-        } catch (error) { status.textContent = message(preparationMessages.get(error?.message) || "Charging request could not be prepared. Check target, departure and repeat weekdays."); }
+        } catch (error) { status.textContent = message(preparationMessages.get(error?.code || error?.message) || "Charging request could not be prepared. Check target, departure and repeat weekdays."); }
     };
     card.append(form);
 }

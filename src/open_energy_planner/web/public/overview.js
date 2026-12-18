@@ -127,13 +127,27 @@ function deviceFill(color, state) {
     return brush.createPattern(tile, "repeat");
 }
 
+const EVIDENCE_TITLE_SUFFIXES = [": Whole-period forecast", ": Starting conditions", ": Remaining energy valuation", ": Whole-period plan", ": Planned battery", ": Solar"];
+const GENERATED_EVIDENCE_NAME = /^(Solar|Battery|Inverter|Export bonus) (\d+)$/;
+/** Translate generated evidence names while preserving configured device and source names. */
+function evidenceGeneratedName(value) {
+    const match = GENERATED_EVIDENCE_NAME.exec(value);
+    return match ? message(`${match[1]} {0}`, match[2]) : value;
+}
+/** Separate product title text from a user-supplied name prefix. */
+function evidenceTitle(title) {
+    const suffix = EVIDENCE_TITLE_SUFFIXES.find(item => title.endsWith(item));
+    if (suffix) return evidenceGeneratedName(title.slice(0, -suffix.length)) + message(suffix);
+    const exact = message(title);
+    return exact === title ? evidenceGeneratedName(title) : exact;
+}
 /** Create one labelled inverter group in the order its first fact card appears. */
-function evidenceGroup(parent, {title, id}, groups) {
+function evidenceGroup(parent, {title, id, localized}, groups) {
     if (groups.has(id)) return groups.get(id);
-    const section = document.createElement("section"), heading = document.createElement("h4"), grid = document.createElement("div");
+    const section = document.createElement("section"), heading = document.createElement("h4"), grid = document.createElement("div"), text = localized ? title : evidenceTitle(title);
     section.className = "evidence-inverter-group";
-    section.setAttribute("aria-label", message(title));
-    heading.textContent = message(title); grid.className = "evidence-grid";
+    section.setAttribute("aria-label", text);
+    heading.textContent = text; grid.className = "evidence-grid";
     section.append(heading, grid); parent.append(section); groups.set(id, grid);
     return grid;
 }
@@ -149,15 +163,15 @@ function evidenceFactValue(fact) {
 /** Draw a card without interpreting domain labels or observations as markup. */
 function evidenceCard(card) {
     const article = document.createElement("article"), heading = document.createElement(card.group ? "h5" : "h4"), list = document.createElement("dl");
-    article.className = "evidence-card"; heading.textContent = message(card.title); article.append(heading);
+    article.className = "evidence-card"; heading.textContent = card.localized ? card.title : evidenceTitle(card.title); article.append(heading);
     for (const fact of card.facts) {
         const term = document.createElement("dt"), value = document.createElement("dd");
-        term.textContent = message(fact.label); value.textContent = evidenceFactValue(fact);
+        term.textContent = card.localized ? fact.label : message(fact.label); value.textContent = evidenceFactValue(fact);
         list.append(term, value);
     }
     article.append(list);
     for (const observation of card.observations) {
-        const text = document.createElement("p"); text.className = "evidence-observation"; text.textContent = message(observation); article.append(text);
+        const text = document.createElement("p"); text.className = "evidence-observation"; text.textContent = card.localized ? observation : message(observation); article.append(text);
     }
     return article;
 }
@@ -1313,7 +1327,7 @@ function showChartRangeCosts({start, end}) {
 }
 /** Use the same labelled facts as the original-plan evidence, without parsing command prose. */
 function intervalCard(title, rows, group) {
-    return {title: message(title), facts: rows.map(([label, value, unit = ""]) => ({label: message(label), value, unit})), observations: [], ...(group ? {group} : {})};
+    return {title, localized: true, facts: rows.map(([label, value, unit = ""]) => ({label, value, unit})), observations: [], ...(group ? {group} : {})};
 }
 /** Present archived interval values and group technical evidence by inverter identity. */
 function renderIntervalValues(step, evidence) {
@@ -1469,7 +1483,7 @@ function ownsEvidenceRead(pending, id) {
 function renderOriginalEvidence(evidence) {
     planEvidence = evidence;
     $("evidence-period").textContent = planEvidence?.period ? message("From {0} to {1}: {2} hours: All totals below cover this whole period.", when(planEvidence.period.start), when(planEvidence.period.end), number(planEvidence.period.duration_h)) : "";
-    $("plan-evidence-status").textContent = planEvidence?.issue || "";
+    $("plan-evidence-status").textContent = message(planEvidence?.issue || "");
     evidenceCards($("plan-evidence"), planEvidence?.summary || []);
     inspect();
 }
@@ -1732,7 +1746,7 @@ function appendIntervalSolarEvidence(plan, step, command, inverterGroups, device
         const name = plan.comparison_names?.[source] || message("Solar {0}", index + 1);
         const production = message(enabled === false ? "Curtailment requested" : enabled === true ? "Production allowed" : "Fixed production");
         const inverter = plan.input_snapshot?.problem?.pv_sources?.find((unit) => unit.source_id === source)?.inverter_id;
-        deviceValues.push(intervalCard(name, [["Solar production", production]], inverterGroups.get(inverter)));
+        deviceValues.push(intervalCard(name, [[message("Solar production"), production]], inverterGroups.get(inverter)));
     }
 }
 
@@ -1744,13 +1758,13 @@ function appendIntervalBatteryEvidence({plan, flow, command, intervalIndex, batt
         const text = target?.mode === "follow_grid_target" ? message("Zero on the meter (local regulation)") : target?.power_w != null ? message("{0} W fixed power (+ discharge)", Math.round(target.power_w)) : message("No command");
         const inverter = identities.find((unit) => unit.device_id === battery.device_id)?.inverter_id;
         const group = inverterGroups.get(inverter);
-        deviceValues.push(intervalCard(name, [["Control", text], ["Stored energy", battery.end_kwh, "kWh"]], group));
+        deviceValues.push(intervalCard(name, [[message("Control"), text], [message("Stored energy"), battery.end_kwh, "kWh"]], group));
         const attribution = plan.battery_flow_attribution?.[intervalIndex]?.[battery.device_id];
         for (const {key, title, routes} of BATTERY_FLOW_GROUPS) {
             const values = batteryRouteValues(battery, attribution, key);
             const facts = routes.filter(([route]) => values?.[route] >= BATTERY_FLOW_DISPLAY_MIN)
                 .map(([route, label]) => [label, values[route], "kWh"]);
-            if (facts.length) batteryFlowValues.push(intervalCard(`${name}: ${message(title)}`, facts, group));
+            if (facts.length) batteryFlowValues.push(intervalCard(`${name}: ${title}`, facts, group));
         }
     }
 }
@@ -1812,7 +1826,7 @@ function originalApplianceValues(plan, index) {
         const energy = task.interval_kwh[index];
         if (energy > 0) {
             const name = plan.comparison_names?.[task.entity_id] || message("Appliance");
-            applianceValues.push(intervalCard(name, [["Planned energy", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
+            applianceValues.push(intervalCard(name, [[message("Planned energy"), energy, "kWh"], [message("Cycle starts"), when(task.start)], [message("Cycle ends"), when(task.end)]]));
         }
     }
     return applianceValues;
@@ -1870,12 +1884,12 @@ function originalIntervalEvidence(plan, step, index, context) {
         ...intervalEreEvidence(plan, flow, {time, end, index, rates, currency}),
         ...rates,
         values: [
-            intervalCard("Energy flows", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
-            intervalCard("Electricity rates", [
-                ["Import", prices.buy_price, `${currency}/kWh`],
-                ["Export", prices.sell_price, `${currency}/kWh`],
-                ["Market price evidence", tariff ? message(optionLabel(tariff.price_kind || "unknown")) : null],
-                ["Native resolution", tariff?.native_resolution_minutes, message("minutes")],
+            intervalCard(message("Energy flows"), [[message("Grid import"), imported, "kWh"], [message("Grid export"), exported, "kWh"], [message("Household demand: AC"), step.load_kwh, "kWh"], [message("Available solar: DC"), step.pv_kwh, "kWh"]]),
+            intervalCard(message("Electricity rates"), [
+                [message("Import"), prices.buy_price, `${currency}/kWh`],
+                [message("Export"), prices.sell_price, `${currency}/kWh`],
+                [message("Market price evidence"), tariff ? message(optionLabel(tariff.price_kind || "unknown")) : null],
+                [message("Native resolution"), tariff?.native_resolution_minutes, message("minutes")],
             ]),
             ...applianceValues, ...deviceValues
         ],
@@ -1891,8 +1905,8 @@ function attachOriginalBalanceCards(intervals, balances, inverterGroups) {
             const recorded = group.series.filter(series => series.type === "bar")
                 .map(series => [series.name, series.intervals[index]?.value, "kW"]);
             const facts = recorded.filter(([, value]) => Number.isFinite(value) && Math.abs(value) >= BATTERY_FLOW_DISPLAY_MIN);
-            if (recorded.every(([, value]) => value == null)) facts.push(["Physical evidence", null]);
-            if (facts.length) step.balances.push(intervalCard("AC/DC flows and losses", facts, inverter));
+            if (recorded.every(([, value]) => value == null)) facts.push([message("Physical evidence"), null]);
+            if (facts.length) step.balances.push(intervalCard(message("AC/DC flows and losses"), facts, inverter));
         });
     }
 }
@@ -1910,7 +1924,7 @@ function prepareOriginalPlanEvidence(plan, currency) {
     clearLinkedInspection();
     const intervals = plan.input_snapshot?.problem?.intervals || [];
     const inverterGroups = new Map((plan.input_snapshot?.problem?.inverters || []).map((inverter, index) =>
-        [inverter.inverter_id, {id: inverter.inverter_id, title: plan.comparison_names?.[inverter.inverter_id] || message("Inverter {0}", index + 1)} ]));
+        [inverter.inverter_id, {id: inverter.inverter_id, localized: true, title: plan.comparison_names?.[inverter.inverter_id] || message("Inverter {0}", index + 1)} ]));
     const points = {buy, sell, spot, bonusSell, demandForecast, solarForecast};
     const context = {intervals, currency, bonusRules, batteryLabels, identities, inverterGroups, points};
     intervals.forEach((step, index) => inspectSteps.push(originalIntervalEvidence(plan, step, index, context)));

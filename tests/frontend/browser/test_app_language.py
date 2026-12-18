@@ -1,6 +1,6 @@
 """Exercise the language setting through the real workspace and ingress pages."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -272,6 +272,113 @@ def test_planning_cost_breakdown_and_readiness_are_dutch(app_page):
             ),
         ]
     )
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_dutch_notifications_translate_recovery_and_publication_paragraphs(app_page):
+    """Server planning notices keep every paragraph and lifecycle variant in Dutch."""
+    from open_energy_planner.runtime.diagnostics.planning_notifications import (
+        PlanningStatus,
+        planning_notifications,
+    )
+
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    since = datetime(2026, 12, 18, 9, tzinfo=UTC)
+    blocked = planning_notifications(
+        PlanningStatus("not_ready", "inputs_unavailable", since), lambda _reason: None
+    )[0]
+    result = {
+        "notifications": [blocked.document("planning", stale=False, fallback=True)],
+        "unavailable_sources": [],
+    }
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
+    page.goto(url + "/quality")
+    page.locator(".notification-toggle").click()
+    popup = page.locator("#notification-center-panel")
+    expect(popup).to_contain_text("Wachten op actuele planningsinvoer")
+    expect(popup).to_contain_text(
+        "De actuele planningsinvoer is niet beschikbaar voor de laatste controle voor publicatie."
+    )
+    expect(popup).to_contain_text(
+        "OEP controleert binnenkomende gegevens automatisch opnieuw en kan het opnieuw proberen "
+        "zodra bruikbare invoer beschikbaar is."
+    )
+    expect(popup).to_contain_text(
+        "Zolang deze situatie blijft bestaan, kan geen nieuw energieplan worden gepubliceerd."
+    )
+    expect(popup).not_to_contain_text("final publication check")
+    expect(popup).not_to_contain_text("while this condition remains")
+
+    recovering = planning_notifications(
+        PlanningStatus("calculating", None, since, block_reason="inputs_unavailable"),
+        lambda _reason: None,
+    )[0]
+    result.update(notifications=[recovering.document("planning", stale=False, fallback=True)])
+    page.reload()
+    page.locator(".notification-toggle").click()
+    popup = page.locator("#notification-center-panel")
+    expect(popup).to_contain_text("Nieuw energieplan berekenen")
+    expect(popup).to_contain_text(
+        "De invoer is weer bruikbaar. Een nieuw energieplan wordt berekend en gecontroleerd. "
+        "Dit kan een paar minuten duren. De planning is nog niet met succes voltooid."
+    )
+    expect(popup).not_to_contain_text("The inputs are usable again")
+
+
+def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
+    """Completed requests, expired history and disconnected points use Dutch status labels."""
+    page, url = app_page
+    headers, _before = configure_ev(page, url)
+    document = page.request.get(url + "/v1/ev", headers=headers).json()
+    point = document["points"][0]
+    point.update(status="request_finished", session_request_status="completed")
+    document["points"].append(
+        {
+            **point,
+            "id": "synthetic-disconnected",
+            "name": "Garage",
+            "status": "disconnected",
+            "session_request_status": None,
+            "vehicle_id": None,
+            "recognition": None,
+        }
+    )
+    page.route(
+        "**/v1/ev",
+        lambda route: (
+            route.fulfill(json=document) if route.request.method == "GET" else route.fallback()
+        ),
+    )
+    page.route(
+        "**/v1/ev/requests",
+        lambda route: route.fulfill(
+            json={
+                "requests": [
+                    {
+                        "vehicle_name": "Auto",
+                        "status": "expired",
+                        "target_soc": 70,
+                        "departure": "2026-12-18T07:00:00+01:00",
+                        "repeat_weekdays": [],
+                    }
+                ],
+                "next_cursor": None,
+            }
+        ),
+    )
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.goto(url + "/ev")
+    page.locator("#token").fill(TOKEN)
+    page.locator("#connect button").click()
+    expect(page.locator("#sessions")).to_contain_text(
+        "Het laadverzoek van deze verbinding is Voltooid. "
+        "Het start niet automatisch opnieuw op deze verbinding."
+    )
+    expect(page.locator("#sessions")).to_contain_text("Losgekoppeld")
+    expect(page.locator("#request-history")).to_contain_text("Verlopen")
+    expect(page.locator("#sessions")).not_to_contain_text("Disconnected")
+    expect(page.locator("#request-history")).not_to_contain_text("Expired")
 
 
 def test_editor_cancel_labels_stay_translated_after_initialization(app_page):

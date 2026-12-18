@@ -16,6 +16,7 @@ let historyProblem = "", loadProblem = "", liveProblem = "", pageIndex = 0, requ
 let historyCursor, pendingSnapshot;
 const historyWarning = (available, lost) => lost ? message("Some activity updates could not be recorded. History may be incomplete. Energy planning continues independently.") : available === false ? message("Activity history cannot currently be saved. Energy planning continues independently.") : "";
 const label = value => value.charAt(0).toUpperCase() + value.slice(1).replaceAll(/[_-]/g, " ");
+const appActivityLabels = new Set(["Household consumption", "Live weather", "Archived plan", "Solar production"]);
 const moduleName = value => value.split(":").map(part => message(label(part))).join(": ");
 const clock = value => when(value, {hour:"2-digit", minute:"2-digit"});
 const matches = row => localDate(new Date(row.started_at)) === activityDay.value.start && (!find("activity-type").value || row.kind === find("activity-type").value);
@@ -40,7 +41,7 @@ async function api(path) {
 /** Use only known provider display names as a fallback when the activity has no subject. */
 function activitySubject(context, module, source) {
     if (context.plan_generated_at) return message("Plan {0}", planName({generated_at:context.plan_generated_at, strategy:context.plan_strategy}));
-    if (context.label) return message(context.label);
+    if (context.label) return module !== "appliances" && module !== "solar" && appActivityLabels.has(context.label) ? message(context.label) : context.label;
     if (module !== "prices" || !source) return "";
     const provider = priceSourceName(source);
     return provider !== source ? provider : "";

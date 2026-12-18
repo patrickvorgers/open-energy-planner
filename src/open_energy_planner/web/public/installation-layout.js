@@ -214,7 +214,7 @@ function panelSummaries(groups) {
     for (const group of groups) {
         const section = document.createElement("section"), title = document.createElement("h3"), facts = document.createElement("dl");
         section.className = "solar-panel-summary";
-        title.textContent = message(group.getAttribute("aria-label"));
+        title.textContent = group.getAttribute("aria-label");
         facts.className = "settings-summary";
         section.append(title, facts);
         panelLists.set(group, facts);

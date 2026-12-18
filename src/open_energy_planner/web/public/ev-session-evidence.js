@@ -34,7 +34,7 @@ function appendVehicle(card, vehicle) {
 /** Show forecast and execution outcomes separately from the recognized vehicle. */
 function appendSessionOutcomes(card, point) {
     if (point.status === "request_finished") {
-        card.append(node("p", message("This connection's charging request is {0}. It will not restart automatically on this connection.", message(point.session_request_status))));
+        card.append(node("p", message("This connection's charging request is {0}. It will not restart automatically on this connection.", message(optionLabel(point.session_request_status)))));
     }
     const recognition = recognitionLabels[point.recognition?.origin];
     if (recognition) card.append(node("p", message("Vehicle recognition: {0}.", recognition)));

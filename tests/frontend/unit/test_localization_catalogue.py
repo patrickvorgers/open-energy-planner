@@ -220,6 +220,29 @@ def test_every_literal_message_and_html_marker_has_a_dutch_translation():
     assert not missing, f"Missing Dutch translations: {missing}"
 
 
+def test_ev_request_and_charge_point_statuses_are_in_the_dutch_catalogue():
+    """Every emitted request and charge-point status has a Dutch label."""
+    catalogue = _catalogue()
+    statuses = (
+        "Planned",
+        "Completed",
+        "Cancelled",
+        "Expired",
+        "Disconnected",
+        "Energy source unavailable",
+        "Telemetry unavailable",
+        "Connection unknown",
+        "Vehicle unknown",
+        "Measurement only",
+        "Request missing",
+        "Ready",
+        "Soc or limits unavailable",
+        "Request finished",
+    )
+    missing = [status for status in statuses if status not in catalogue]
+    assert not missing, f"Missing Dutch EV statuses: {missing}"
+
+
 def test_dutch_catalogue_preserves_placeholders_and_plain_prose():
     """Placeholders must survive translation and Dutch values use plain punctuation."""
     for source, dutch in _catalogue().items():

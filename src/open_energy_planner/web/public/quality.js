@@ -46,7 +46,7 @@ function renderModelWithoutArchive(row) {
     const article = document.createElement("article");
     const heading = document.createElement("h2");
     article.className = "chart-card";
-    heading.textContent = message(row.label);
+    heading.textContent = row.label;
     article.append(heading);
     paragraph(article, message("Current model status: No midnight graph is available for this device on the selected day."));
     renderCurrentModel(article, row, expandedModels.has(row.id));

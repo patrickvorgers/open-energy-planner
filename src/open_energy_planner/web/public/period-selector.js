@@ -37,12 +37,13 @@ function button(text, name, action) {
     element.onclick = action;
     return element;
 }
-/** Assemble the modal once. The selector keeps ownership of draft dates and callbacks. */
+/** Choose day or period wording for the shared modal controls. */
 function unitLabels(dayOnly) {
     return dayOnly
         ? {choose: "Choose day", select: "Select day", standard: "Standard days", apply: "Apply day", previous: "Previous day", next: "Next day"}
         : {choose: "Choose period", select: "Select period", standard: "Standard periods", apply: "Apply period", previous: "Previous period", next: "Next period"};
 }
+/** Assemble the modal once. The selector keeps ownership of draft dates and callbacks. */
 function buildDialog(dayOnly, describedBy, moveMonth, editDate) {
     const labels = unitLabels(dayOnly);
     const dialog = make("dialog", "period-dialog");

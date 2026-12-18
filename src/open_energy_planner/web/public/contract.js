@@ -131,8 +131,9 @@ function showSavedRules(result) {
 }
 
 function dateField(parent, title, value, help) {
-    if (value?.includes("T") && localInstant(localDate(value)) !== new Date(value).toISOString()) help += " " + message("Existing time {0} is retained until you change this date.", when(value));
-    const input = field(parent, title, value ? (value.length === 10 ? value : localDate(value)) : "", help);
+    let hint = help ? message(help) : "";
+    if (value?.includes("T") && localInstant(localDate(value)) !== new Date(value).toISOString()) hint += " " + message("Existing time {0} is retained until you change this date.", when(value));
+    const input = field(parent, title, value ? (value.length === 10 ? value : localDate(value)) : "", hint);
     input.type = "date";
     input.dataset.original = value || "";
     input.dataset.originalDate = input.value;
