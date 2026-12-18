@@ -3745,6 +3745,10 @@ def test_coderabbit_quota_accepts_a_standalone_final_status(with_acknowledgement
             "\nYour [plan]",
             "\nRate limit exceeded\n\nYour [plan]",
         ),
+        acknowledged_plan_quota("Reviews are available now.").replace(
+            "\nYour [plan]",
+            "\n<DETAILS>\n\nYour [plan]",
+        ),
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
         acknowledged_plan_quota("Reviews are available now.")
         .split("\n\nYour [plan]", 1)[0]

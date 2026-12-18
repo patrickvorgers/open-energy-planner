@@ -181,9 +181,9 @@ def _write_summary(number, head, base, reason):
         contents = (
             f"## Owner review exception\n\n{header}Owner account ID: `{OWNER_REVIEW_ACCOUNT_ID}`\n\n"
             f"Reason: <code>{escape(reason)}</code>\n\n{lines}"
-            f"The required `{REQUIRED_CI_CHECK}` check was recorded on this exact PR head. "
-            "Candidate CI was skipped. Review the findings and merge manually with the exact "
-            "expected head and base.\n"
+            f"The workflow will record the required `{REQUIRED_CI_CHECK}` check on this exact "
+            "PR head before it finishes. Candidate CI was skipped. Review the findings and merge "
+            "manually with the exact expected head and base.\n"
         )
     else:
         contents = (
@@ -227,10 +227,11 @@ def main():
         request = ReviewRequest(repository, number, head, base)
         if reason:
             check(request, client, granting_exception=True)
+            _write_summary(number, head, base, reason)
             _record_owner_ci_exception(client, request, reason)
         else:
             check(request, client)
-        _write_summary(number, head, base, reason)
+            _write_summary(number, head, base, reason)
     except VerificationError as error:
         print(f"Review-state check failed: {error}. No review or PR state was changed.")
         return 1

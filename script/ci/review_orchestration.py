@@ -505,7 +505,7 @@ def _quota_plan_prefix(prefix):
     return all(
         not line.strip()
         or (
-            not line.lstrip().startswith((">", "```", "~~~", "<details", "---"))
+            not line.lstrip().startswith((">", "```", "~~~", "<", "---"))
             and not re.search(CODERABBIT_MODERN_STATUS_PHRASE, line, re.IGNORECASE)
             and not re.search(
                 r"rate limit exceeded|you're currently rate limited|"
