@@ -70,8 +70,9 @@ function renderSources() {
 /** Resolve stable source families independently of display labels. */
 function subjectOf(source) {return source.scope || (source.id === "household" ? "household" : source.measurement_boundary || source.solarSelection || solarIds.has(source.id) ? "solar" : "devices");}
 
-/** Translate only a solar title that the API marked as an app-generated fallback. */
+/** Translate app-owned titles while retaining configured source names. */
 function sourceTitle(source) {
+    if (subjectOf(source) === "household") return message(source.title || source.label);
     const match = source.generated_name ? /^Solar (\d+)$/.exec(source.title) : null;
     return match ? message("Solar {0}", match[1]) : source.title || source.label;
 }

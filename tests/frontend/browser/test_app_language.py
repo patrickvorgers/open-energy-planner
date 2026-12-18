@@ -306,6 +306,119 @@ def test_dutch_plan_evidence_translates_only_marked_generated_names(app_page, na
         ).to_be_visible()
 
 
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+@pytest.mark.parametrize("case", ["sensor", "waiting", "expired"])
+def test_dutch_measurement_notices_translate_dynamic_sensor_and_cause(app_page, case):
+    """Measurement notices keep the sensor identity while translating the cause and guidance."""
+    from datetime import timedelta
+
+    from open_energy_planner.home_assistant.notifications import explain_measurement_problem
+    from open_energy_planner.home_assistant.observation_wire import (
+        parse_configuration,
+        parse_report,
+    )
+    from open_energy_planner.home_assistant.observations import SourceSpec
+    from open_energy_planner.runtime.diagnostics.input_expiry import required_measurement_notice
+    from open_energy_planner.runtime.diagnostics.planning_notifications import (
+        PlanningStatus,
+        planning_notifications,
+    )
+
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    now = datetime(2026, 12, 18, 9, tzinfo=UTC)
+    config = parse_configuration(
+        {
+            "bindings": [
+                {"key": "battery.soc", "entity_id": "sensor.batterij", "quantity": "soc"},
+                {"key": "grid.power", "entity_id": "sensor.net", "quantity": "power"},
+            ]
+        }
+    )
+    if case == "sensor":
+        report = parse_report(
+            {
+                "config_revision": config.revision,
+                "captured_at": now.isoformat(),
+                "readings": [],
+                "issues": [
+                    {"key": "battery.soc", "entity_id": "sensor.batterij", "reason": "unavailable"},
+                    {"key": "grid.power", "entity_id": "sensor.net", "reason": "missing_entity"},
+                ],
+            },
+            config,
+            now,
+        )
+        reason = "required_measurement_unavailable"
+        block = explain_measurement_problem(
+            reason, config, report, now, {"sensor.batterij": "Batterijsensor"}
+        )
+        expected = (
+            (
+                "Batterijsensor (sensor.batterij): Home Assistant meldt onbekend of niet beschikbaar "
+                "in plaats van een bruikbare waarde."
+            ),
+            (
+                "Controleer deze sensor in Home Assistant en de selectie in de installatie-instellingen. "
+                "De planning probeert het automatisch opnieuw zodra bruikbare metingen binnenkomen."
+            ),
+        )
+        english = (
+            "Home Assistant reports unknown",
+            "Check this sensor",
+            "Required measurement is unavailable",
+        )
+    elif case == "waiting":
+        reason = "report_expired"
+        block = explain_measurement_problem(reason, config, None, now)
+        expected = (
+            (
+                "De Open Energy Planner-integratie heeft geen actueel meetrapport geleverd. "
+                "Rapporten moeten minder dan 5 minuten oud zijn. Controleer of de Open Energy "
+                "Planner-integratie is geladen en verbonden. Dit gaat over de communicatie tussen "
+                "Home Assistant en deze app, niet over de leeftijd van een ongewijzigde sensorwaarde. "
+                "De planning probeert het automatisch opnieuw."
+            ),
+        )
+        english = ("The Open Energy Planner integration has not supplied", "5 minutes")
+    else:
+        reason = "required_measurement_expired"
+        binding = SourceSpec("battery.soc", "sensor.batterij", "soc", True, 1, 60, None)
+        block = required_measurement_notice(binding, now + timedelta(seconds=60))
+        expected = (
+            (
+                "De vastgelegde metingen voor Laadniveau van de batterij (sensor.batterij) zijn "
+                "verlopen voordat het plan kon worden gepubliceerd. De planning probeert het "
+                "automatisch opnieuw. Als dit blijft gebeuren, controleer dan deze sensoren en hun "
+                "koppelingen in de installatie."
+            ),
+        )
+        english = ("The captured readings for", "Battery state of charge")
+    notice = planning_notifications(
+        PlanningStatus("not_ready", reason, now, block_text=block), lambda _reason: None
+    )[0].document("planning", stale=False, fallback=True)
+    page.route(
+        "**/v1/notifications",
+        lambda route: route.fulfill(json={"notifications": [notice], "unavailable_sources": []}),
+    )
+    page.goto(url + "/quality")
+    page.locator(".notification-toggle").click()
+    popup = page.locator("#notification-center-panel")
+    title = {
+        "sensor": "Vereiste meting is niet beschikbaar",
+        "waiting": "Wachten op metingen van Home Assistant",
+        "expired": "Vereiste planningsmeting is verlopen",
+    }[case]
+    expect(popup).to_contain_text(title)
+    for text in expected:
+        expect(popup).to_contain_text(text)
+    expect(popup).to_contain_text(
+        "Zolang deze situatie blijft bestaan, kan geen nieuw energieplan worden gepubliceerd."
+    )
+    for text in english:
+        expect(popup).not_to_contain_text(text)
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 def test_planning_cost_breakdown_and_readiness_are_dutch(app_page):
     """Planning and its expanded cost breakdown keep no English financial labels in Dutch."""
