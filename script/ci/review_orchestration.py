@@ -150,6 +150,10 @@ CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
 CODERABBIT_NO_LEARNING = (
     "> I couldn't check this conversation for new learnings, so no new learning was saved."
 )
+CODERABBIT_SERVICE_NOTICE = (
+    "For public repositories, Jira and Linear integrations are disabled when set to `Auto`. "
+    "Set each integration to `Enabled` to use it."
+)
 CODERABBIT_LEARNING_HEADER = "<details>\n<summary>Learnings added</summary>\n"
 CODERABBIT_PLAN_INTRO = (
     r"Your \[plan\]\([^)]+\) includes PR reviews "
@@ -503,12 +507,7 @@ def _quota_plan_prefix(prefix):
             details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
         )
     return all(
-        not line.strip()
-        or (
-            not line.lstrip().startswith((">", "```", "~~~", "<details", "---"))
-            and not re.search(CODERABBIT_MODERN_STATUS_PHRASE, line, re.IGNORECASE)
-        )
-        for line in note.splitlines()
+        not line.strip() or line.strip() == CODERABBIT_SERVICE_NOTICE for line in note.splitlines()
     )
 
 
