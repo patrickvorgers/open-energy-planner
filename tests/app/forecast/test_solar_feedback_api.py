@@ -183,6 +183,36 @@ def test_quality_feedback_snapshot_binding_and_fail_closed_admission(
             assert source["alternatives"][0]["coverage"]["paired_hours"] == 0
 
 
+@pytest.mark.parametrize(("generated", "title"), [(True, "Solar 1"), (False, "Solar")])
+def test_original_forecast_quality_resolves_marked_generated_solar_labels(
+    tmp_path, generated, title
+):
+    """Marked captured fallbacks use an indexed display name while literal names stay literal."""
+    from datetime import UTC, datetime
+
+    from open_energy_planner.forecast_quality.evidence import ForecastEvidenceArchives, evidence
+    from open_energy_planner.forecast_quality.history import HistoryArchive
+    from open_energy_planner.home_assistant.names import display_plan
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    seed(tmp_path)
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        plan = repository.get_plan("synthetic-feedback-plan")
+        demand = SqlDocuments(repository.engine, "demand")
+        solar = SqlDocuments(repository.engine, "solar")
+        plan["comparison_names"] = {"roof": "Solar"}
+        if generated:
+            plan["comparison_generated_names"] = ["roof"]
+        result = evidence(
+            display_plan(plan, {"entities": []}),
+            ForecastEvidenceArchives(HistoryArchive(demand), demand, solar),
+            datetime(2026, 6, 17, tzinfo=UTC),
+            solar_feedback={},
+        )
+    assert result["series"][0]["title"] == title
+
+
 @pytest.mark.parametrize("active", [True, False])
 def test_repeated_quality_views_reuse_active_feedback_but_replay_historical_links(
     tmp_path, monkeypatch, active

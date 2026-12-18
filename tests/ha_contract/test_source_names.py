@@ -205,6 +205,44 @@ def test_vehicle_names_prefer_devices_over_shared_account_entries():
     }
 
 
+def test_configured_label_clears_generated_marker_for_shared_identity():
+    """A later configured label for the same identity must not retain a fallback marker."""
+    from types import SimpleNamespace
+
+    thermal = {"stores": [{"id": "shared", "energy_entity": "sensor.tank"}]}
+    ev = {"vehicles": [], "points": []}
+    installation = SimpleNamespace(
+        batteries=(SimpleNamespace(device_id="shared", energy_entity="sensor.battery"),)
+    )
+    catalogue = {"entities": [{"entity_id": "sensor.battery", "energy_name": "House battery"}]}
+    assert comparison_name_records(
+        catalogue, thermal, ev, installation, SimpleNamespace(sources=())
+    ) == ({"shared": "House battery"}, [])
+
+
+def test_unresolved_vehicle_labels_are_marked_as_generated():
+    """Blank or self-referencing vehicle names use the marked app fallback."""
+    from types import SimpleNamespace
+
+    catalogue = {
+        "entities": [
+            {
+                "entity_id": "sensor.car",
+                "name": "sensor.car",
+                "integration_name": "  ",
+            }
+        ]
+    }
+    ev = {"vehicles": [{"id": "car", "soc_entity": "sensor.car"}], "points": []}
+    assert comparison_name_records(
+        catalogue,
+        {"stores": []},
+        ev,
+        SimpleNamespace(batteries=()),
+        SimpleNamespace(sources=()),
+    ) == ({"car": "Vehicle"}, ["car"])
+
+
 def test_incomplete_balance_does_not_hide_current_battery_name():
     """Incomplete Energy setup cannot turn valid presentation metadata into an archived label."""
     metadata, _settings = energy_installation()

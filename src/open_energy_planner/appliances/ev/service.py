@@ -383,9 +383,8 @@ class EVService:
             "requests": [
                 {
                     **request_document(row),
-                    "vehicle_name": names.get(
-                        cars.get(row["vehicle_id"], {}).get("soc_entity"), "Removed vehicle"
-                    ),
+                    "vehicle_name": names.get(cars.get(row["vehicle_id"], {}).get("soc_entity"))
+                    or ("Vehicle" if row["vehicle_id"] in cars else "Removed vehicle"),
                 }
                 for row in page
             ],
@@ -770,7 +769,7 @@ class EVService:
         return [
             {
                 **car,
-                "name": vehicle_names.get(car["soc_entity"], "Vehicle"),
+                "name": vehicle_names.get(car["soc_entity"]) or "Vehicle",
                 "actual": readings.get(car["id"]),
                 "next_departure": (active_request(self.state, car["id"]) or {}).get(
                     "departure", departure(car, now, timezone).isoformat()

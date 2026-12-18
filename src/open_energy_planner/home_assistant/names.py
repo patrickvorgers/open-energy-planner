@@ -28,7 +28,7 @@ def vehicle_source_names(catalogue):
             {"entity_id": row["entity_id"], "device_name": row.get("device_name")}, None
         )
         or row.get("integration_name", "").strip()
-        or source_name(row, "Vehicle")
+        or source_name(row, None)
         for row in (catalogue or {}).get("entities", ())
     }
 
@@ -134,6 +134,8 @@ def comparison_name_records(catalogue, thermal_state, ev_state, installation, so
         labels[identity] = fallback if label is None else label
         if label is None:
             generated.add(identity)
+        else:
+            generated.discard(identity)
 
     for row in consumers:
         add(row["entity_id"], names, row["entity_id"], "Appliance")

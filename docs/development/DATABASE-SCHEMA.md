@@ -288,7 +288,7 @@ New plans capture `comparison_names` and optional `comparison_generated_names`.
 The first maps stable device and source identities to display labels. The second
 lists identities whose captured label is an app-owned fallback such as `Battery`
 or `Solar` because no Home Assistant name resolved. Configured literal names are
-not listed. Display copies omit unmarked generated fallback entries from
+not listed. Display copies omit marked, unresolved generated fallback entries from
 `comparison_names`, so presentation can supply its localized indexed fallback
 without changing the archived document. Older plans without the list keep their
 archived comparison names literal. These display labels are outside the solver
