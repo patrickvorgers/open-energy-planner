@@ -118,8 +118,9 @@ def test_history_authentication_background_sampling_and_safe_failures(tmp_path, 
 
 
 def test_history_waits_for_ha_timezone_and_uses_its_calendar(tmp_path, monkeypatch):
-    """An unavailable HA timezone never becomes UTC, and Auckland's next day owns the returned month."""
+    """An unavailable HA timezone never becomes UTC and defers the startup refresh until ready."""
     import open_energy_planner.storage.api as storage_api
+    from open_energy_planner.storage.adapters.usage import StorageUsage
 
     class Clock(datetime):
         """Place the app at an instant that crosses the Auckland date boundary."""
@@ -130,9 +131,14 @@ def test_history_waits_for_ha_timezone_and_uses_its_calendar(tmp_path, monkeypat
             return datetime(2026, 11, 17, 23, 30, tzinfo=UTC)
 
     monkeypatch.setattr(storage_api, "datetime", Clock)
+    monkeypatch.setattr(storage_api, "SAMPLE_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(
+        "open_energy_planner.storage.adapters.usage_history.storage_usage",
+        lambda _engine: StorageUsage("sqlite", database_bytes=2048),
+    )
 
     async def scenario():
-        """Admit actual HA metadata before selecting the installation-local month window."""
+        """Admit actual HA metadata before selecting the local month and refreshing startup size."""
         token = "storage-calendar-test-token-0123456789"
         headers = {"Authorization": f"Bearer {token}"}
         async with TestClient(
@@ -151,6 +157,80 @@ def test_history_waits_for_ha_timezone_and_uses_its_calendar(tmp_path, monkeypat
             ready = await (await client.get("/v1/storage/history", headers=headers)).json()
             assert ready["timezone"] == "Pacific/Auckland"
             assert ready["end"] == "2026-11-18" and ready["start"] == "2026-10-18"
+            for _ in range(200):
+                if ready["samples"]:
+                    break
+                await asyncio.sleep(0.01)
+                ready = await (await client.get("/v1/storage/history", headers=headers)).json()
+            assert len(ready["samples"]) == 1
+            sample = ready["samples"][0]
+            assert sample["day"] == "2026-11-18"
+            assert sample["timezone"] == "Pacific/Auckland"
+            assert sample["database_bytes"] == 2048
+            assert sample["observed_at"] == "2026-11-17T23:30:00.000000+00:00"
+
+    asyncio.run(scenario())
+
+
+def test_startup_refresh_replaces_existing_today_observation_before_daily_hour(
+    tmp_path, monkeypatch
+):
+    """A started app replaces today's saved observation at the real time before 04:00."""
+    import open_energy_planner.storage.api as storage_api
+    from open_energy_planner.storage.adapters.lifecycle.schema import STORAGE_SAMPLES
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+    from open_energy_planner.storage.adapters.usage import StorageUsage
+
+    class Clock(datetime):
+        """Place startup before the daily 04:00 sample hour on an existing local date."""
+
+        @classmethod
+        def now(cls, tz=None):
+            """Return an early UTC instant for the real app lifecycle and HTTP routes."""
+            return datetime(2026, 11, 17, 2, 30, tzinfo=UTC)
+
+    monkeypatch.setattr(storage_api, "datetime", Clock)
+    monkeypatch.setattr(
+        "open_energy_planner.storage.adapters.usage_history.storage_usage",
+        lambda _engine: StorageUsage("sqlite", database_bytes=4096),
+    )
+    repository = SqlPlanRepository(tmp_path)
+    try:
+        with repository.engine.begin() as connection:
+            connection.execute(
+                STORAGE_SAMPLES.insert().values(
+                    day="2026-11-17",
+                    observed_at="2026-11-17T04:00:00.000000+00:00",
+                    timezone="UTC",
+                    backend="mysql",
+                    database_bytes=1024,
+                    database_estimated=True,
+                )
+            )
+    finally:
+        repository.close()
+
+    async def scenario():
+        """Start the real app and verify its first refresh updates the stored current day."""
+        token = "storage-startup-test-token-0123456789"
+        headers = {"Authorization": f"Bearer {token}"}
+        async with TestClient(TestServer(create_app(tmp_path, token))) as client:
+            for _ in range(200):
+                response = await client.get("/v1/storage/history", headers=headers)
+                body = await response.json()
+                if body["samples"] and body["samples"][0]["database_bytes"] == 4096:
+                    break
+                await asyncio.sleep(0.01)
+            assert response.headers["Cache-Control"] == "no-store"
+            assert len(body["samples"]) == 1
+            sample = body["samples"][0]
+            assert sample["day"] == "2026-11-17"
+            assert sample["observed_at"] == "2026-11-17T02:30:00.000000+00:00"
+            assert sample["timezone"] == "UTC"
+            assert sample["backend"] == "sqlite"
+            assert sample["database_bytes"] == 4096
+            assert sample["database_estimated"] is False
+            assert body["latest"] == sample
 
     asyncio.run(scenario())
 
@@ -167,8 +247,8 @@ def test_shutdown_drains_daily_measurement_before_repository_close(
     order = []
     original_close = SqlPlanRepository.close
 
-    def sample(_self, _now, _timezone):
-        """Hold the off-loop sampler until shutdown is actively waiting on it."""
+    def refresh(_self, _now, _timezone):
+        """Hold the off-loop startup refresh until shutdown is actively waiting on it."""
         entered.set()
         assert release.wait(10)
         order.append("measurement finished")
@@ -180,7 +260,7 @@ def test_shutdown_drains_daily_measurement_before_repository_close(
         order.append("repository closed")
         original_close(self)
 
-    monkeypatch.setattr(StorageHistory, "sample", sample)
+    monkeypatch.setattr(StorageHistory, "refresh", refresh)
     monkeypatch.setattr(SqlPlanRepository, "close", close)
 
     async def scenario():

@@ -21,8 +21,25 @@ class StorageHistory:
         """Share the app's single active engine and mutation guard."""
         self.engine = engine
 
+    def _write_observation(self, connection, day, now, timezone, *, replace):
+        """Measure inside the caller's guard and insert or replace one local date."""
+        usage = storage_usage(self.engine)
+        values = {
+            "observed_at": now.astimezone(UTC).isoformat(timespec="microseconds"),
+            "timezone": timezone,
+            "backend": usage.backend,
+            "database_bytes": usage.database_bytes,
+            "database_estimated": usage.database_estimated,
+        }
+        if replace:
+            connection.execute(
+                STORAGE_SAMPLES.update().where(STORAGE_SAMPLES.c.day == day).values(**values)
+            )
+        else:
+            connection.execute(STORAGE_SAMPLES.insert().values(day=day, **values))
+
     def sample(self, clock: Callable[[], datetime], timezone: str | None):
-        """Measure once after 04:00 local, including a late startup on the current day.
+        """Measure once after 04:00 local when the current local date has no observation.
 
         Missing installation timezone defers sampling. Offline days are never
         backfilled. Failed/unknown size probes retain null, never a fictional zero.
@@ -40,23 +57,40 @@ class StorageHistory:
                 if local.hour < DAILY_SAMPLE_HOUR:
                     return
                 day = local.date().isoformat()
-                if connection.scalar(
+                existing = connection.scalar(
                     select(STORAGE_SAMPLES.c.day).where(STORAGE_SAMPLES.c.day == day)
-                ):
-                    return
-                usage = storage_usage(self.engine)
-                connection.execute(
-                    STORAGE_SAMPLES.insert().values(
-                        day=day,
-                        observed_at=now.astimezone(UTC).isoformat(timespec="microseconds"),
-                        timezone=timezone,
-                        backend=usage.backend,
-                        database_bytes=usage.database_bytes,
-                        database_estimated=usage.database_estimated,
-                    )
                 )
+                if existing is not None:
+                    return
+                self._write_observation(connection, day, now, timezone, replace=False)
         except SQLAlchemyError:
             raise OSError("Daily database measurement could not be saved") from None
+
+    def refresh(self, clock: Callable[[], datetime], timezone: str | None):
+        """Always replace the current local date's observation after an app startup.
+
+        A missing installation timezone defers the refresh until the worker can
+        use the installation timezone. Startup creates today's observation before
+        04:00 and replaces an existing observation with the new measurement. The
+        engine guard orders the lookup, measurement and write against all other
+        app writers. Read the observation clock after acquiring that guard so a
+        wait across midnight cannot backdate a measurement. Only one writable app
+        process is supported.
+        """
+        if not timezone:
+            return
+        try:
+            with lifecycle_transaction(self.engine) as connection:
+                now = clock()
+                day = now.astimezone(ZoneInfo(timezone)).date().isoformat()
+                existing = connection.scalar(
+                    select(STORAGE_SAMPLES.c.day).where(STORAGE_SAMPLES.c.day == day)
+                )
+                self._write_observation(
+                    connection, day, now, timezone, replace=existing is not None
+                )
+        except SQLAlchemyError:
+            raise OSError("Startup database measurement could not be saved") from None
 
     def read(self, start: str | None, end: str):
         """Read ordered local sampling dates inclusively, without measuring on page refresh."""
