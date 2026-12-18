@@ -381,7 +381,7 @@ export const dutch = {
     "minutes": "minuten",
     "{0} Showing the previously loaded plan. The update is not available yet.": "{0} Je ziet het eerder geladen plan. De update is nog niet beschikbaar.",
     "{0} W fixed power (+ discharge)": "{0} W vast vermogen (+ ontladen)",
-    "{0} hr hold": "{0} uur vasthouden",
+    "{0}hr hold": "{0} uur vasthouden",
     "{0} interval(s) have incomplete physical evidence.": "{0} interval(len) hebben onvolledige fysieke gegevens.",
     "{0} interval(s) have missing or inconsistent physical evidence. Their balance bars are unavailable. No losses or flows are invented.": "{0} interval(len) hebben ontbrekende of tegenstrijdige fysieke gegevens. De balansbalken daarvoor zijn niet beschikbaar. Er worden geen verliezen of stromen verzonnen.",
     "Cannot read this view: The plan identity does not match. Please retry.": "Deze weergave kan niet worden gelezen: De planidentiteit komt niet overeen. Probeer het opnieuw.",

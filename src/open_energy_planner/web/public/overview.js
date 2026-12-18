@@ -202,7 +202,7 @@ function tooltipSeriesLabel(item) {
     const end = Date.parse(calibration.hold_until);
     if (Number.isFinite(end) && item.parsed.x >= end) return name;
     const hold = Number.isFinite(calibration.hold_hours)
-        ? `, ${message("{0} hr hold", calibration.hold_hours.toLocaleString())}` : "";
+        ? `, ${message("{0}hr hold", calibration.hold_hours.toLocaleString())}` : "";
     return `${name} (${message("Calibration")}${hold})`;
 }
 

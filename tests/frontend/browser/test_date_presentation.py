@@ -176,7 +176,7 @@ def test_system_date_format_calendar_headings_keep_home_assistant_language(app_p
         }""",
         utc,
     )
-    heading = page.get_by_role("list", name="Chart calendar days").get_by_role("listitem")
+    heading = page.get_by_role("list", name="Kalenderdagen van de grafiek").get_by_role("listitem")
     expect(heading).to_have_count(1)
     expect(heading).to_have_attribute("aria-label", "maandag 1 juni 2026")
     expect(heading.locator("strong")).to_have_text("ma")
