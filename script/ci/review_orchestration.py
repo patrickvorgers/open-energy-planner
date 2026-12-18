@@ -482,7 +482,7 @@ def _closed_quota_learning_details(note):
 
 
 def _quota_plan_prefix(prefix):
-    """Permit only the provider acknowledgement and its supported optional learning note."""
+    """Permit the acknowledgement, plain notices and its supported optional learning note."""
     if not prefix:
         return True
     acknowledgement, _, note = prefix.partition("\n")
@@ -495,10 +495,19 @@ def _quota_plan_prefix(prefix):
     note = note.strip("\n")
     if not note:
         return True
-    divider, _, details = note.partition("\n")
-    details = details.strip("\n")
-    return divider == "---" and (
-        details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
+    if note.startswith("---\n"):
+        divider, _, details = note.partition("\n")
+        details = details.strip("\n")
+        return divider == "---" and (
+            details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
+        )
+    return all(
+        not line.strip()
+        or (
+            not line.lstrip().startswith((">", "```", "<details", "---"))
+            and not re.search(CODERABBIT_MODERN_STATUS_PHRASE, line, re.IGNORECASE)
+        )
+        for line in note.splitlines()
     )
 
 
@@ -535,8 +544,13 @@ def quota_reply(body, created):
     if message == body:
         return _unmarked_quota_reply(body, message, created)
     prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
-    observed = re.fullmatch(CODERABBIT_QUOTA_STATUS, conclusion.removeprefix(CODERABBIT_PLAN_INTRO))
-    if observed is not None and _quota_plan_prefix(prefix.strip("\n")):
+    observed = re.search(CODERABBIT_QUOTA_STATUS, conclusion)
+    if (
+        observed is not None
+        and not conclusion[observed.end() :].strip()
+        and not conclusion.lstrip().startswith(">")
+        and _quota_plan_prefix(prefix.strip("\n"))
+    ):
         return _observed_quota_reply(observed, created)
     # A malformed plan reply must not acquire authority through legacy substring matching.
     if _malformed_quota_message(message):
