@@ -685,6 +685,73 @@ def test_editor_cancel_labels_stay_translated_after_initialization(app_page):
         expect(page.locator(button)).to_have_text("Annuleren")
 
 
+@pytest.mark.parametrize("language", ["nl", "en"])
+def test_contract_rate_examples_fit_narrow_sidebar_in_both_languages(app_page, language):
+    """Rate examples fit the narrow contract card without a horizontal scrollbar in Dutch or English."""
+    page, url = app_page
+    labels = {
+        "nl": {
+            "token": "API-token van de installatie",
+            "connect": "Verbinden",
+            "edit": "Prijsregel bewerken",
+            "contract_start": "Contract begint",
+            "rule_start": "Prijsregel begint",
+            "import_formula": "Importformule",
+            "export_formula": "Terugleverformule",
+            "bonus": "Terugleverbonus meenemen",
+            "extra_rate": "Extra teruglevertarief",
+            "cap": "Jaarlijks terugleverplafond (kWh)",
+            "preview": "Tarieven bekijken",
+            "wrapping_header": "Afnamekosten",
+            "headers": ["Marktprijs", "Afnamekosten", "Basis-teruglevering", "Extra bonus"],
+        },
+        "en": {
+            "token": "Installation API token",
+            "connect": "Connect",
+            "edit": "Edit price rule",
+            "contract_start": "Contract starts",
+            "rule_start": "Price rule starts",
+            "import_formula": "Import formula",
+            "export_formula": "Export formula",
+            "bonus": "Include export bonus",
+            "extra_rate": "Extra export rate",
+            "cap": "Annual export cap (kWh)",
+            "preview": "Preview rates",
+            "wrapping_header": "Import cost",
+            "headers": ["Spot", "Import cost", "Base export", "Extra bonus"],
+        },
+    }[language]
+    page.add_init_script(f"localStorage.setItem('oep.app-language.standalone', '{language}')")
+    discover(page, url)
+    page.goto(url + "/contract")
+    page.get_by_label(labels["token"], exact=True).fill(TOKEN)
+    page.get_by_role("button", name=labels["connect"], exact=True).click()
+    edit = page.get_by_role("button", name=labels["edit"], exact=True)
+    if edit.is_visible():
+        edit.click()
+    page.get_by_label(labels["contract_start"], exact=True).fill("2026-01-01")
+    page.get_by_label(labels["rule_start"], exact=True).fill("2026-01-01")
+    page.get_by_label(labels["import_formula"], exact=True).fill("(market + 0.10) * 1.21")
+    page.get_by_label(labels["export_formula"], exact=True).fill("market - 0.02")
+    page.get_by_role("checkbox", name=labels["bonus"], exact=True).check()
+    page.get_by_label(labels["extra_rate"], exact=True).fill("0.10 * max(market, 0)")
+    page.get_by_label(labels["cap"], exact=True).fill("7500")
+    page.get_by_role("button", name=labels["preview"], exact=True).click()
+    preview = page.locator("#contract-preview .price-preview:visible")
+    expect(preview).to_be_visible()
+    expect(preview.locator("th")).to_have_text(labels["headers"])
+    assert preview.evaluate("element => element.scrollWidth <= element.clientWidth")
+    header = preview.get_by_role("columnheader", name=labels["wrapping_header"], exact=True)
+    lines = header.evaluate(
+        """element => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return range.getClientRects().length;
+        }"""
+    )
+    assert lines == (2 if language == "nl" else 1)
+
+
 def test_apply_switches_a_tab_that_loaded_before_another_tab_saved_language(app_page):
     """Applying the saved Dutch choice updates a tab that still displays English."""
     page, url = app_page
