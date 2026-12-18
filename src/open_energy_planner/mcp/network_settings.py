@@ -1,14 +1,13 @@
 """Manage the HTTPS network policy from authenticated Home Assistant ingress."""
 
 import logging
-import os
 
 from aiohttp import web
 
 from ..ingress import prefix
 from ..runtime.diagnostics.logging import request_error_message
 from ..runtime.settings_reads import mark_command_free
-from ..supervisor import primary_network_addresses
+from ..supervisor import primary_network_addresses, supervisor_access
 from .access import NO_STORE
 from .network_access import INVALID_NETWORK_POLICY, network_document, suggested_local_networks
 
@@ -48,8 +47,8 @@ def register_network(app, network):
             policy = network_document(network.read())
         except (OSError, ValueError):
             raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
-        if not policy["networks"] and (token := os.environ.get("SUPERVISOR_TOKEN")):
-            suggestions = suggested_local_networks(await primary_network_addresses(token))
+        if not policy["networks"] and supervisor_access():
+            suggestions = suggested_local_networks(await primary_network_addresses())
             if suggestions:
                 policy["suggested_networks"] = suggestions
         return web.json_response(policy, headers=NO_STORE)

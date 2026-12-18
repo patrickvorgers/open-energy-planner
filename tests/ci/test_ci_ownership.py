@@ -309,7 +309,7 @@ def _platform_endpoint(node):
     """Identify a literal platform socket or credential boundary in parsed source."""
     if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
         return None
-    if node.value in {"SUPERVISOR_TOKEN", "supervisor/api"}:
+    if node.value in {"SUPERVISOR_TOKEN", "SUPERVISOR_SOCKET", "supervisor/api"}:
         return node.value
     return node.value if node.value.startswith("http://supervisor") else None
 

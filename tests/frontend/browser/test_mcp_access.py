@@ -96,7 +96,7 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
 
     from open_energy_planner.mcp import network_settings
 
-    async def primary_addresses(_token):
+    async def primary_addresses():
         """Return synthetic primary-interface data in Supervisor's address format."""
         return ["192.168.10.31/24", "192.168.10.32/24", "fe80::31/64", "fd12:3456::31/64"]
 

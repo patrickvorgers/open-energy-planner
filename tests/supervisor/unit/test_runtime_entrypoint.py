@@ -4,12 +4,12 @@ import sys
 
 import pytest
 
-from open_energy_planner import app
+from open_energy_planner import app, supervisor
 from open_energy_planner.runtime import entrypoint
 
 
-@pytest.mark.parametrize("supervised", [False, True])
-def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_path, supervised):
+@pytest.mark.parametrize("mode", ["none", "token", "socket"])
+def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_path, mode):
     """Demo startup preserves the web address and configures a separate MCP listener only under Supervisor."""
     calls = []
     application = object()
@@ -19,9 +19,8 @@ def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_p
         calls.append((directory, token, options))
         return application
 
-    def mapped_port(supervisor_token, internal_port):
+    def mapped_port(internal_port):
         """Confirm that Supervisor supplies the host mapping for the separate MCP port."""
-        assert supervisor_token == "local-supervisor-fixture"
         assert internal_port == 8100
         return 61542
 
@@ -32,10 +31,14 @@ def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_p
         entrypoint.web, "run_app", lambda result, **options: calls.append((result, options))
     )
     monkeypatch.setenv("OEP_API_TOKEN", "explicit-local-test-token")
-    if supervised:
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    monkeypatch.delenv("SUPERVISOR_SOCKET", raising=False)
+    if mode == "token":
         monkeypatch.setenv("SUPERVISOR_TOKEN", "local-supervisor-fixture")
-    else:
-        monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    elif mode == "socket":
+        monkeypatch.setenv("SUPERVISOR_SOCKET", "/run/supervisor/api/supervisor.sock")
+        monkeypatch.setattr(supervisor, "_socket_usable", lambda _: True)
+    supervised = mode != "none"
     monkeypatch.setattr(
         sys,
         "argv",
