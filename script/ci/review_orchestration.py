@@ -507,6 +507,12 @@ def _quota_plan_prefix(prefix):
         or (
             not line.lstrip().startswith((">", "```", "~~~", "<details", "---"))
             and not re.search(CODERABBIT_MODERN_STATUS_PHRASE, line, re.IGNORECASE)
+            and not re.search(
+                r"rate limit exceeded|you're currently rate limited|"
+                r"you've used all free oss reviews for now|\breview finding\b|\[p[0-9]+\]",
+                line,
+                re.IGNORECASE,
+            )
         )
         for line in note.splitlines()
     )

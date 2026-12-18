@@ -69,11 +69,11 @@ def check(request, client, *, granting_exception=False):
     comparison = require_included_base(repository, head, base, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
+    if granting_exception:
+        changed_files(repository, number, current, client)
     accepted_scan = None
     if current.get("user", {}).get("login") != "dependabot[bot]":
-        if granting_exception:
-            changed_files(repository, number, current, client)
-        else:
+        if not granting_exception:
             require_review_evidence(checks, ReviewTarget(repository, number, head, base, client))
         accepted_scan = require_repowise_disposition(
             DispositionRequest(
@@ -159,6 +159,7 @@ def _record_owner_ci_exception(client, request, reason):
     payload = {
         "name": REQUIRED_CI_CHECK,
         "head_sha": request.head,
+        "external_id": f"owner-ci-exception:{request.number}:{request.head}:{request.base}",
         "status": "completed",
         "conclusion": "success",
         "output": {"title": title, "summary": summary},

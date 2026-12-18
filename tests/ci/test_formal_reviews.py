@@ -641,6 +641,10 @@ def test_candidate_keeps_non_provider_gates_with_owner_run(candidate, blocked):
 
 def _owner_exception_client(candidate, fault):
     """Build an owner exception client with the selected failing non-provider check."""
+    if fault in {"inventory", "dependabot_inventory"}:
+        candidate[1]["changed_files"] = 151
+    if fault == "dependabot_inventory":
+        candidate[1]["user"]["login"] = "dependabot[bot]"
     reviews = [{"id": "PRR_99", "state": "CHANGES_REQUESTED"}] if fault == "objection" else []
     client = OwnerEvidence(candidate, [], [review_page(reviews)])
     if fault == "thread":
@@ -691,6 +695,8 @@ def _configure_owner_exception_environment(monkeypatch, fault):
         "objection",
         "thread",
         "repowise",
+        "inventory",
+        "dependabot_inventory",
     ],
 )
 def test_issue_owner_exception_only_from_trusted_original_dispatch(
@@ -715,6 +721,7 @@ def test_issue_owner_exception_only_from_trusted_original_dispatch(
             {
                 "name": "Quality and integration (AMD64)",
                 "head_sha": HEAD,
+                "external_id": f"owner-ci-exception:12:{HEAD}:{BASE}",
                 "status": "completed",
                 "conclusion": "success",
                 "output": {

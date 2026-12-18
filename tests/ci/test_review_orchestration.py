@@ -3736,6 +3736,15 @@ def test_coderabbit_quota_accepts_a_standalone_final_status(with_acknowledgement
         ),
         acknowledged_plan_quota("Reviews are available now.").split("\n\nYour [plan]", 1)[0]
         + "\n\nNot the current status: Reviews are available now.",
+        acknowledged_plan_quota("More reviews will be available in 18 minutes.").replace(
+            "\nYour [plan]",
+            "\nPartial review finding: [P1] The changed handler deletes user data before "
+            "validation.\n\nYour [plan]",
+        ),
+        acknowledged_plan_quota("Reviews are available now.").replace(
+            "\nYour [plan]",
+            "\nRate limit exceeded\n\nYour [plan]",
+        ),
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
         acknowledged_plan_quota("Reviews are available now.")
         .split("\n\nYour [plan]", 1)[0]
