@@ -48,10 +48,62 @@ const language = resolveLanguage(preference, hass.locale?.language, globalThis.n
 
 const catalogue = appLanguages[language].messages;
 
+/** Fill placeholders in one localized or source template. */
+function fill(template, values) {
+    return values.length ? template.replace(/\{(\d+)\}/g, (match, index) => values[Number(index)] ?? match) : template;
+}
+
+function directMessage(english, ...values) {
+    const template = Object.hasOwn(catalogue, english) ? catalogue[english] : english;
+    return fill(template, values);
+}
+
+/** Translate app-owned measurement roles inside a comma-separated server list. */
+function translatedMeasurementRoles(sensors) {
+    return sensors.split(", ").map(entry => {
+        const match = /^(.*) \(([^()]+)\)$/.exec(entry);
+        return match ? `${directMessage(match[1])} (${match[2]})` : directMessage(entry);
+    }).join(", ");
+}
+
+const DYNAMIC_MESSAGES = [
+    {
+        pattern: /^The captured readings for (.+) expired before the plan could be published\. Planning retries automatically\. If this keeps happening, check these sensors and their bindings in Installation\.$/,
+        template: "The captured readings for {0} expired before the plan could be published. Planning retries automatically. If this keeps happening, check these sensors and their bindings in Installation.",
+        values: match => [translatedMeasurementRoles(match[1])],
+    },
+    {
+        pattern: /^The Open Energy Planner integration has not supplied a current measurement report\. Reports must be less than (\d+) minutes old\. Check that the Open Energy Planner integration is loaded and connected\. This concerns communication between Home Assistant and this app, not the age of an unchanged sensor value\. Planning retries automatically\.$/,
+        template: "The Open Energy Planner integration has not supplied a current measurement report. Reports must be less than {0} minutes old. Check that the Open Energy Planner integration is loaded and connected. This concerns communication between Home Assistant and this app, not the age of an unchanged sensor value. Planning retries automatically.",
+        values: match => [match[1]],
+    },
+];
+
+/** Translate controlled server sentences that embed a sensor identity or measurement role. */
+function translateParagraph(paragraph) {
+    return Object.hasOwn(catalogue, paragraph) ? catalogue[paragraph] : translateDynamic(paragraph);
+}
+
+function translateDynamic(english) {
+    if (typeof english !== "string") return english;
+    const paragraphs = english.split("\n\n");
+    if (paragraphs.length > 1) return paragraphs.map(translateParagraph).join("\n\n");
+    const separator = english.lastIndexOf(": ");
+    if (separator > 0) {
+        const problem = english.slice(separator + 2);
+        if (Object.hasOwn(catalogue, problem)) return english.slice(0, separator + 2) + catalogue[problem];
+    }
+    for (const rule of DYNAMIC_MESSAGES) {
+        const match = rule.pattern.exec(english);
+        if (match && Object.hasOwn(catalogue, rule.template)) return directMessage(rule.template, ...rule.values(match));
+    }
+    return english;
+}
+
 /** Return the localized message or its English source text, filling optional `{0}` style values. */
 export function message(english, ...values) {
-    const template = Object.hasOwn(catalogue, english) ? catalogue[english] : english;
-    return values.length ? template.replace(/\{(\d+)\}/g, (match, index) => values[Number(index)] ?? match) : template;
+    if (values.length || Object.hasOwn(catalogue, english)) return directMessage(english, ...values);
+    return translateDynamic(english);
 }
 
 /** Return the selected app override, or undefined when following the installation language. */

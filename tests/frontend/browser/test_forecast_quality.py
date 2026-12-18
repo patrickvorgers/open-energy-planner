@@ -1427,6 +1427,56 @@ def _assert_current_solar_model(page, capture):
     )
 
 
+def test_dutch_quality_translates_household_title_status_and_controlled_warning(app_page):
+    """Dutch household evidence translates its title, accuracy status and controlled-use warning."""
+    page, url = app_page
+    body, _rows, _start = _serve_incomplete_household_day(page)
+    body["series"][0]["daily"]["evaluation_issue"] = (
+        "Controlled EV/appliance schedules alter household timing. "
+        "This comparison does not score model accuracy"
+    )
+    body["current_models"]["household"]["model_selection"] = {
+        "status": "collecting_forward_accuracy"
+    }
+    page.unroute("**/v1/models")
+    page.route(
+        "**/v1/models",
+        lambda route: route.fulfill(
+            json={
+                "explanation": "",
+                "issue": None,
+                "models": [
+                    {
+                        "label": "Household",
+                        "scope": "demand",
+                        "active_model": "consumer-composite-v1",
+                        "active_model_label": "consumer-composite-v1",
+                        "status": "collecting_forward_accuracy",
+                        "completed_windows": 0,
+                    }
+                ],
+            }
+        ),
+    )
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.goto(url + "/quality")
+    page.get_by_label("API-token van de installatie", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Verbinden", exact=True).click()
+    expect(page.locator("#quality-status")).to_contain_text("Dag")
+    charts = page.locator("#quality-charts")
+    expect(charts.locator("h2")).to_have_text("Huishoudelijk verbruik")
+    expect(charts.locator(".quality-current-summary")).to_contain_text(
+        "Dagelijkse nauwkeurigheid: Nauwkeurigheid van eerdere voorspellingen verzamelen"
+    )
+    expect(charts.locator(".balance-warning")).to_have_text(
+        "Geplande laad- en apparaatprogramma's veranderen de timing van het huishoudelijk "
+        "verbruik. Deze vergelijking beoordeelt de nauwkeurigheid van het model niet."
+    )
+    expect(charts).not_to_contain_text("Household consumption")
+    expect(charts).not_to_contain_text("Collecting forward accuracy")
+    expect(charts).not_to_contain_text("Controlled EV/appliance schedules")
+
+
 def test_dutch_quality_translates_app_owned_model_labels(app_page):
     """Dutch quality captions, comparison rows and chart labels translate model descriptions."""
     page, url = app_page
