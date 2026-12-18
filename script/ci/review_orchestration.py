@@ -152,13 +152,14 @@ CODERABBIT_NO_LEARNING = (
 )
 CODERABBIT_LEARNING_HEADER = "<details>\n<summary>Learnings added</summary>\n"
 CODERABBIT_PLAN_INTRO = (
-    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
-    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+    r"Your \[plan\]\([^)]+\) includes PR reviews "
+    r"subject to \[rate limits\]\([^)]+\)\. "
 )
 CODERABBIT_MODERN_STATUS_PHRASE = r"Reviews are available now|More reviews will be available in"
 CODERABBIT_QUOTA_STATUS = (
     r"Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\."
 )
+CODERABBIT_QUOTA_LINE = re.compile(rf"(?:{CODERABBIT_PLAN_INTRO})?(?:{CODERABBIT_QUOTA_STATUS})")
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
     r"\[Add credits\]\(https://app\.greptile\.com/-/switch-tenant\?"
@@ -504,7 +505,7 @@ def _quota_plan_prefix(prefix):
     return all(
         not line.strip()
         or (
-            not line.lstrip().startswith((">", "```", "<details", "---"))
+            not line.lstrip().startswith((">", "```", "~~~", "<details", "---"))
             and not re.search(CODERABBIT_MODERN_STATUS_PHRASE, line, re.IGNORECASE)
         )
         for line in note.splitlines()
@@ -544,10 +545,9 @@ def quota_reply(body, created):
     if message == body:
         return _unmarked_quota_reply(body, message, created)
     prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
-    observed = re.search(CODERABBIT_QUOTA_STATUS, conclusion)
+    observed = CODERABBIT_QUOTA_LINE.fullmatch(conclusion.strip())
     if (
         observed is not None
-        and not conclusion[observed.end() :].strip()
         and not conclusion.lstrip().startswith(">")
         and _quota_plan_prefix(prefix.strip("\n"))
     ):

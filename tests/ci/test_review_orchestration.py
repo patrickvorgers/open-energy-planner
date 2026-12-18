@@ -3626,6 +3626,15 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
     assert client.state()["resume"] == state["resume"]
 
 
+def test_coderabbit_plain_notice_filter_rejects_tilde_fences():
+    """A tilde code fence cannot make a status sentence look like a plain notice."""
+    answer = acknowledged_plan_quota("Reviews are available now.").replace(
+        "\nYour [plan]",
+        "\n~~~\nYour [plan]",
+    )
+    assert review.quota_reply(answer, NOW) == ("unknown", None)
+
+
 @pytest.mark.parametrize(
     ("sentence", "status", "minutes"),
     [
@@ -3713,6 +3722,8 @@ def test_coderabbit_quota_accepts_a_standalone_final_status(with_acknowledgement
             "Reviews are available now.",
             acknowledgement="@review-publisher I’ll verify More reviews will be available in 8 minutes.",
         ),
+        acknowledged_plan_quota("Reviews are available now.").split("\n\nYour [plan]", 1)[0]
+        + "\n\nNot the current status: Reviews are available now.",
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
         acknowledged_plan_quota("Reviews are available now.")
         .split("\n\nYour [plan]", 1)[0]
