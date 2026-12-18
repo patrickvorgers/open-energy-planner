@@ -181,7 +181,8 @@ def test_ha_app_package_enables_trusted_bootstrap_without_user_settings(tmp_path
     config = json.loads((output / "config.yaml").read_text())
     assert config["homeassistant_api"] and config["hassio_api"] and config["ingress"]
     assert config["hassio_role"] == "default"
-    assert config["supervisor_api_tcp"] is False
+    # Keep Supervisor's default TCP token for the non-root fallback when the socket is inaccessible.
+    assert "supervisor_api_tcp" not in config
     assert config["ingress_port"] == 8099
     assert config["options"] == {}
     assert config["schema"] == {
@@ -259,9 +260,10 @@ def test_supervisor_database_options_keep_credentials_private(tmp_path, monkeypa
 
 
 def test_supervisor_access_selects_socket_first_and_keeps_tcp_fallback(monkeypatch):
-    """Prefer the per-app socket; keep the legacy token path only when no socket is provided."""
+    """Prefer a usable per-app socket and use the legacy token when the app user cannot open it."""
     from open_energy_planner import supervisor
 
+    socket_path = "/run/supervisor/api/supervisor.sock"
     monkeypatch.delenv("SUPERVISOR_SOCKET", raising=False)
     monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
     assert supervisor.supervisor_access() is None
@@ -274,15 +276,31 @@ def test_supervisor_access_selects_socket_first_and_keeps_tcp_fallback(monkeypat
     )
     assert access.headers() == {"Authorization": "Bearer synthetic-supervisor-token"}
     assert access.url("/discovery") == "http://supervisor/discovery"
-    monkeypatch.setenv("SUPERVISOR_SOCKET", "/run/supervisor/api/supervisor.sock")
+    monkeypatch.setenv("SUPERVISOR_SOCKET", socket_path)
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda path: True)
     access = supervisor.supervisor_access()
     assert (access.base_url, access.token, access.socket_path) == (
         "http://localhost",
         None,
-        "/run/supervisor/api/supervisor.sock",
+        socket_path,
     )
     assert access.headers() == {}
     assert access.url("/discovery") == "http://localhost/discovery"
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda path: False)
+    access = supervisor.supervisor_access()
+    assert (access.base_url, access.token, access.socket_path) == (
+        "http://supervisor",
+        "synthetic-supervisor-token",
+        None,
+    )
+    assert access.headers() == {"Authorization": "Bearer synthetic-supervisor-token"}
+    monkeypatch.delenv("SUPERVISOR_TOKEN")
+    access = supervisor.supervisor_access()
+    assert (access.base_url, access.token, access.socket_path) == (
+        "http://localhost",
+        None,
+        socket_path,
+    )
 
 
 @pytest.mark.parametrize("transport", ["socket", "token"])

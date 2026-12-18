@@ -217,6 +217,7 @@ def test_restarting_app_reannounces_without_replacing_installation_identity(tmp_
 
         monkeypatch.setattr(supervisor, "UnixConnector", lambda path: ("unix", path))
         monkeypatch.setattr(supervisor, "ClientSession", session_factory)
+        monkeypatch.setattr(supervisor, "_socket_usable", lambda _path: True)
         monkeypatch.setattr(discovery, "AsyncZeroconf", lambda: zeroconf)
         monkeypatch.setattr(discovery.socket, "gethostbyname", lambda _host: "192.0.2.10")
         monkeypatch.setattr(discovery.web, "TCPSite", lambda *_args, **_options: site)

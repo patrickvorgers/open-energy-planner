@@ -56,14 +56,26 @@ class SupervisorAccess:
         return ClientSession(timeout=timeout)
 
 
+def _socket_usable(socket_path):
+    """Check whether the current app user can connect to the Supervisor socket."""
+    return os.access(socket_path, os.W_OK)
+
+
 def supervisor_access():
-    """Prefer the per-app Supervisor socket and fall back to the legacy TCP token."""
+    """Prefer the per-app Supervisor socket and fall back to the legacy TCP token.
+
+    Supervisor creates the app socket for the root container user, while the app
+    drops root before serving requests. A token remains available on the legacy
+    TCP API for a runtime user that cannot open the socket.
+    """
     socket_path = os.environ.get(SOCKET_ENV)
-    if socket_path:
-        return SupervisorAccess(SOCKET_BASE_URL, socket_path=socket_path)
     token = os.environ.get(TOKEN_ENV)
+    if socket_path and (not token or _socket_usable(socket_path)):
+        return SupervisorAccess(SOCKET_BASE_URL, socket_path=socket_path)
     if token:
         return SupervisorAccess(TCP_BASE_URL, token=token)
+    if socket_path:
+        return SupervisorAccess(SOCKET_BASE_URL, socket_path=socket_path)
     return None
 
 

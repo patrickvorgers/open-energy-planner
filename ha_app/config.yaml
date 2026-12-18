@@ -22,7 +22,6 @@
   "homeassistant_api": true,
   "hassio_api": true,
   "hassio_role": "default",
-  "supervisor_api_tcp": false,
   "discovery": [
     "open_energy_planner"
   ],
