@@ -62,20 +62,19 @@ def _socket_usable(socket_path):
 
 
 def supervisor_access():
-    """Prefer the per-app Supervisor socket and fall back to the legacy TCP token.
+    """Prefer the usable per-app Supervisor socket, else fall back to the legacy TCP token.
 
     Supervisor creates the app socket for the root container user, while the app
     drops root before serving requests. A token remains available on the legacy
-    TCP API for a runtime user that cannot open the socket.
+    TCP API for a runtime user that cannot open the socket. No access is reported
+    when neither transport is usable.
     """
     socket_path = os.environ.get(SOCKET_ENV)
     token = os.environ.get(TOKEN_ENV)
-    if socket_path and (not token or _socket_usable(socket_path)):
+    if socket_path and _socket_usable(socket_path):
         return SupervisorAccess(SOCKET_BASE_URL, socket_path=socket_path)
     if token:
         return SupervisorAccess(TCP_BASE_URL, token=token)
-    if socket_path:
-        return SupervisorAccess(SOCKET_BASE_URL, socket_path=socket_path)
     return None
 
 

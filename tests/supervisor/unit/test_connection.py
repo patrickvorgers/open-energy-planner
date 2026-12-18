@@ -260,7 +260,7 @@ def test_supervisor_database_options_keep_credentials_private(tmp_path, monkeypa
 
 
 def test_supervisor_access_selects_socket_first_and_keeps_tcp_fallback(monkeypatch):
-    """Prefer a usable per-app socket and use the legacy token when the app user cannot open it."""
+    """Prefer a usable socket, fall back to the token, and report no access when neither is usable."""
     from open_energy_planner import supervisor
 
     socket_path = "/run/supervisor/api/supervisor.sock"
@@ -277,7 +277,7 @@ def test_supervisor_access_selects_socket_first_and_keeps_tcp_fallback(monkeypat
     assert access.headers() == {"Authorization": "Bearer synthetic-supervisor-token"}
     assert access.url("/discovery") == "http://supervisor/discovery"
     monkeypatch.setenv("SUPERVISOR_SOCKET", socket_path)
-    monkeypatch.setattr(supervisor, "_socket_usable", lambda path: True)
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda _: True)
     access = supervisor.supervisor_access()
     assert (access.base_url, access.token, access.socket_path) == (
         "http://localhost",
@@ -286,7 +286,7 @@ def test_supervisor_access_selects_socket_first_and_keeps_tcp_fallback(monkeypat
     )
     assert access.headers() == {}
     assert access.url("/discovery") == "http://localhost/discovery"
-    monkeypatch.setattr(supervisor, "_socket_usable", lambda path: False)
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda _: False)
     access = supervisor.supervisor_access()
     assert (access.base_url, access.token, access.socket_path) == (
         "http://supervisor",
@@ -295,6 +295,8 @@ def test_supervisor_access_selects_socket_first_and_keeps_tcp_fallback(monkeypat
     )
     assert access.headers() == {"Authorization": "Bearer synthetic-supervisor-token"}
     monkeypatch.delenv("SUPERVISOR_TOKEN")
+    assert supervisor.supervisor_access() is None
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda _: True)
     access = supervisor.supervisor_access()
     assert (access.base_url, access.token, access.socket_path) == (
         "http://localhost",

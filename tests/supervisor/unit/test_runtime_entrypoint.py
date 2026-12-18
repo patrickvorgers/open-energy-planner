@@ -4,7 +4,7 @@ import sys
 
 import pytest
 
-from open_energy_planner import app
+from open_energy_planner import app, supervisor
 from open_energy_planner.runtime import entrypoint
 
 
@@ -37,6 +37,7 @@ def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_p
         monkeypatch.setenv("SUPERVISOR_TOKEN", "local-supervisor-fixture")
     elif mode == "socket":
         monkeypatch.setenv("SUPERVISOR_SOCKET", "/run/supervisor/api/supervisor.sock")
+        monkeypatch.setattr(supervisor, "_socket_usable", lambda _: True)
     supervised = mode != "none"
     monkeypatch.setattr(
         sys,
