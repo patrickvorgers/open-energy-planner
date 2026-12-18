@@ -676,8 +676,8 @@ resolved comments are allowed. Use a completed current-head provider review, inc
 
 ### Owner-only review exception
 
-Use this route when a review provider cannot finish and the repository owner
-has evaluated all available findings. Dispatch the exception yourself. Coding
+Use this route when the repository owner has evaluated all available findings
+and wants to merge without candidate CI. Dispatch the exception yourself. Coding
 agents must leave the exception field empty. Open **Actions → Formal review state
 (trusted main) → Run workflow** on `main`. Fill in the PR number and both current
 SHAs. In **Owner review exception reason**, enter one public line explaining
@@ -685,18 +685,21 @@ the exception. Only the repository owner's configured GitHub account ID
 (`10108665`, `patrickvorgers`) can authorize it. A rerun cannot authorize an
 exception. Leave the reason empty to run the ordinary review-state check.
 
-The trusted workflow records the reason in the run summary. Candidate admission
-and the final review-state check verify the successful original dispatch through
-the GitHub Actions API. The evidence binds the repository, workflow, owner, PR,
-head and base. A changed head or base needs a new review or a new exception.
-PR comments and labels cannot authorize an exception.
+The trusted workflow still checks the exact RepoWise disposition, Quick checks,
+verified commits, CodeQL, formal objections, unresolved threads and the 150-file
+limit. It records the reason in the run summary. When those checks pass, it
+writes a successful `Quality and integration (AMD64)` check to the exact frozen
+PR head with the skip reason. Candidate admission and the final review-state
+check verify the successful original dispatch through the GitHub Actions API.
+The evidence binds the repository, workflow, owner, PR, head and base. A changed
+head or base needs a new review or a new exception. PR comments and labels
+cannot authorize an exception.
 
-The exception satisfies only the completed-provider-review requirement. The
-ordinary Ready or `ci: run` route still checks the exact RepoWise disposition,
-Quick checks, verified commits, CodeQL, formal objections and unresolved
-threads. Candidate CI must pass before the owner can merge. The workflow never
-marks the PR Ready, starts a candidate, submits a review or modifies branch
-protection. Use the usual pre-merge snapshot with the reason field empty.
+The exception satisfies the completed-provider-review requirement and replaces
+the required candidate check for manual merge. The operator must still evaluate
+all findings, including outside-diff comments, and use the exact expected-head
+merge guard. The workflow never marks the PR Ready, starts a candidate, submits
+a review or modifies branch protection.
 
 ### Formal change requests and individual recovery
 
@@ -1707,8 +1710,11 @@ This is an operator merge procedure, not server-enforced branch protection.
 Require an actual successful `Quality and integration (AMD64)` result for the
 latest requested PR candidate, its base-selected route and intended base,
 together with latest-head review and verified commits. A missing, skipped, pending
-or cancelled result does not satisfy the merge policy. A subsequent source change requires renewed review and
-another candidate run. Test failures may require another correction cycle.
+or cancelled result does not satisfy the merge policy, unless the repository
+owner dispatched **Formal review state (trusted main)** with an exception reason
+and all non-provider checks passed. A subsequent source change requires renewed
+review and another candidate run or owner exception. Test failures may require
+another correction cycle.
 
 ## Reuse an identical tested merge on main
 
