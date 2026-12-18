@@ -115,7 +115,7 @@ def derive(problem, future_tariffs=()):
             TerminalValuation(
                 unit.device_id,
                 reserve,
-                min(volume, unit.battery.capacity_kwh - reserve),
+                min(volume, max(0, unit.battery.charging_limit_kwh - reserve)),
                 average,
                 window_start,
                 window_end,

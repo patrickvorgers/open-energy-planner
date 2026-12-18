@@ -20,6 +20,7 @@ from open_energy_planner.installation.model import (
     Installation,
     InstallationProblem,
     InstalledBattery,
+    PVUnit,
 )
 from open_energy_planner.installation.storage import parse
 from open_energy_planner.installation.validation import validate
@@ -979,6 +980,133 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
         [0] * (release_index - 1)
     )
     assert battery[release_index].discharge_kwh == pytest.approx(1)
+
+
+def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_release():
+    """An 80% ceiling yields to calibration, then forces expensive post-release imports.
+
+    Interval 0 buys 1 kWh at 0.10. Interval 2 costs 20, so the released battery
+    discharges 0.2 kWh instead of importing there. Interval 3 costs 0.01, but
+    the battery is already at its 0.8 kWh ceiling, so post-release cheap charging
+    cannot replace the 0.2 kWh that interval 4 imports at 10. The battery also
+    discharges 0.8 kWh for interval 4, leaving no excess after the release.
+    Expected cost: 1*0.10 + 0.2*10 = 2.10.
+    """
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index),
+            0.25,
+            {0: 0.1, 2: 20, 3: 0.01}.get(index, 10),
+            0,
+            load_kwh={2: 0.2, 4: 1}.get(index, 0),
+        )
+        for index in range(5)
+    )
+    unit = BatteryState(
+        "battery",
+        "inv",
+        Battery(1, 0, charge_limit_w=4000, maximum_kwh=0.8),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(minutes=30),
+    )
+    inputs = InstallationProblem(steps, (SolarInverter("inv", 4000, 1),), (unit,), (), 4000, 4000)
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    costs = validate(inputs, result.plan)
+    assert costs.cash_cost == pytest.approx(2.1, abs=1e-6)
+    cells = [flow.batteries[0] for flow in result.plan.flows]
+    assert [cell.charge_kwh for cell in cells] == pytest.approx([1, 0, 0, 0, 0], abs=1e-6)
+    assert [cell.end_kwh for cell in cells] == pytest.approx([1, 1, 0.8, 0.8, 0], abs=1e-6)
+    assert result.plan.calibration_starts == (("battery", 1),)
+
+
+def test_clipping_after_calibration_release_uses_the_configured_maximum_soc():
+    """A released calibration allows PV clipping with the battery saturated at 80%."""
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index),
+            0.25,
+            {0: 0.1, 2: 10, 3: 0.01}.get(index, 0),
+            0,
+            load_kwh=0.2 if index == 2 else 0,
+            pv_kwh=2 if index == 4 else 0,
+            pv_sources=(("pv", 2 if index == 4 else 0),),
+        )
+        for index in range(5)
+    )
+    unit = BatteryState(
+        "battery",
+        "inv",
+        Battery(1, 0, charge_limit_w=4000, discharge_limit_w=1000, maximum_kwh=0.8),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(minutes=30),
+    )
+    inputs = InstallationProblem(
+        steps,
+        (SolarInverter("inv", 4000, 1, True),),
+        (unit,),
+        (PVUnit("pv", "inv", False),),
+        4000,
+        4000,
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    validate(inputs, result.plan)
+    flows = result.plan.flows
+    assert [flow.batteries[0].end_kwh for flow in flows] == pytest.approx(
+        [1, 1, 0.8, 0.8, 0.8], abs=1e-6
+    )
+    assert flows[4].inverters[0].clipping is True
+    assert flows[4].grid_export == pytest.approx(1, abs=1e-6)
+
+
+def test_calibration_release_allows_gradual_discharge_above_the_maximum_soc():
+    """A full 10 kWh battery with an 8 kWh ceiling discharges gradually at 1 kW.
+
+    Four cheap quarters buy 2.5 kWh each at 0.10, costing 10*0.10 = 1.00.
+    After the hold, the battery serves eight 0.25 kWh loads from 10 down to
+    its 8 kWh ceiling within the 1 kW limit. Later quarters cost 10 per kWh,
+    but post-release charging cannot replace the calibration imports: the
+    battery is above its ceiling and only discharges, so no cost is added.
+    """
+    steps = tuple(
+        Interval(
+            NOW + timedelta(minutes=15 * index),
+            0.25,
+            0.1 if index < 4 else 10,
+            0,
+            load_kwh=0.25 if index >= 5 else 0,
+        )
+        for index in range(13)
+    )
+    unit = BatteryState(
+        "battery",
+        "inv",
+        Battery(
+            10,
+            0,
+            charge_limit_w=10000,
+            discharge_limit_w=1000,
+            maximum_kwh=8,
+        ),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=NOW + timedelta(hours=1, minutes=15),
+    )
+    inputs = InstallationProblem(steps, (SolarInverter("inv", 10000, 1),), (unit,), (), 10000, 4000)
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    costs = validate(inputs, result.plan)
+    assert costs.cash_cost == pytest.approx(1.0, abs=1e-6)
+    assert result.plan.calibration_starts == (("battery", 4),)
+    cells = [flow.batteries[0] for flow in result.plan.flows]
+    assert [cell.charge_kwh for cell in cells[:4]] == pytest.approx([2.5] * 4, abs=1e-6)
+    assert [cell.end_kwh for cell in cells[5:]] == pytest.approx(
+        [9.75, 9.5, 9.25, 9, 8.75, 8.5, 8.25, 8], abs=1e-6
+    )
+    assert all(cell.charge_kwh == pytest.approx(0, abs=1e-6) for cell in cells[4:])
 
 
 @pytest.mark.parametrize(

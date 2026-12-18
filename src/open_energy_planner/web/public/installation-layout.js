@@ -21,7 +21,11 @@ function summaryFact(list, title, value) {
     row.append(term, detail); list.append(row);
 }
 
-const summaryFormatters = {minimum_soc: percentage, wear_cost_per_kwh: configuredRate};
+const summaryFormatters = {
+    minimum_soc: percentage,
+    maximum_soc: percentage,
+    wear_cost_per_kwh: configuredRate,
+};
 
 /** Distinguish a nonzero tolerance below display precision from a disabled tolerance. */
 function toleranceLabel(value, displayStep, format) {

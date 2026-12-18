@@ -103,7 +103,9 @@ Permission to curtail production is explicit. A negative export price alone does
 
 ## Batteries
 
-Energy supplies each battery's usable capacity, state-of-charge source and normalized power links. Missing capacity, SoC or power configuration must be corrected there. OEP needs the battery's charging/discharging limits, reserve, conversion assumptions and connection to a standalone or shared inverter.
+Energy supplies each battery's usable capacity, state-of-charge source and normalized power links. Missing capacity, SoC or power configuration must be corrected there. OEP needs the battery's charging/discharging limits, reserve, charge ceiling, conversion assumptions and connection to a standalone or shared inverter.
+
+**Maximum state of charge (%)** sets the highest charge level that planning may use. It defaults to **100.0%** and accepts values from the configured minimum up to **100.0%**. The planner never charges above it. If the measured state of charge is already above the configured maximum, planning can discharge toward the limit but does not add charge until the battery is at or below it. This is a planning limit, not a battery-management-system protection setting. During periodic battery calibration, planning may charge above the configured maximum to reach **100.0%**, because calibration requires a measured full charge. Normal charging still respects the configured maximum.
 
 [![Battery settings populated with a synthetic battery, its planning reserve and charge/discharge limits.](../assets/installation-battery.png)](../assets/installation-battery.png)
 

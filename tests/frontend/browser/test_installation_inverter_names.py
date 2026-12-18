@@ -165,7 +165,8 @@ def test_rename_standalone_battery_inverter_preserves_its_link(app_page):
     )
     for left, right in (
         ("charge_efficiency_percent", "discharge_efficiency_percent"),
-        ("wear_cost_per_kwh", "calibration_enabled"),
+        ("minimum_soc", "maximum_soc"),
+        ("recover_reserve", "wear_cost_per_kwh"),
     ):
         assert_installation_columns(
             battery.locator(f'label:has([data-key="{left}"])'),

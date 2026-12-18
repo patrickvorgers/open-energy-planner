@@ -14,7 +14,7 @@ scenarios that still need an executable fixture or an independent oracle.
 
 | Behavior | Checks through the solver or planning service | Evidence |
 | --- | --- | --- |
-| Battery economics and physical topology | Exact arbitrage, negative prices, losses, wear and terminal value. Multiple batteries, shared import/export limits, independent states, AC/DC routes and invalid flows. | [Economic cases](../tests/app/solver_regression/test_planner_scenarios.py), [shared AC bus](../tests/app/solver_regression/test_shared_ac_bus.py), [mixed hybrid](../tests/app/solver_regression/test_mixed_hybrid.py) |
+| Battery economics and physical topology | Exact arbitrage, negative prices, losses, wear, terminal value and the per-battery maximum state of charge ceiling. Multiple batteries, shared import/export limits, independent states, AC/DC routes and invalid flows. | [Economic cases](../tests/app/solver_regression/test_planner_scenarios.py), [shared AC bus](../tests/app/solver_regression/test_shared_ac_bus.py), [mixed hybrid](../tests/app/solver_regression/test_mixed_hybrid.py) |
 | PV, contracts and export compensation | Curtailment requires control permission and forecast production. Effective prices change dispatch. Bonus quota is chronological and stored energy cannot masquerade as direct PV. | [Economic cases](../tests/app/solver_regression/test_planner_scenarios.py), [contract tariffs](../tests/app/contract/test_contract_prices.py), [export bonus](../tests/app/contract/test_export_bonuses.py) |
 | Horizon, timing and strategy | Mixed-resolution horizons, 192 control quarters, both Amsterdam clock changes, independent cash and minimum imported energy. The clock-change tests use the real worker and parse the resulting HA command document. | [Horizon cases](../tests/app/solver_regression/test_horizon_scenarios.py), [time grid](../tests/app/planning/test_planning_policy.py), [worker publication](../tests/app/planning/test_planning_pipeline.py), [consumption strategy](../tests/app/planning/test_consumption_strategy.py) |
 | Reserve, EV and calibration | Resource-constrained reserve recovery, competing EVs, hard EV targets, early departure, calibration hold, and a real-worker calibration witness. | [Reserve](../tests/app/installation/test_reserve_recovery.py), [EV](../tests/app/ev/test_ev_solver.py), [calibration](../tests/app/installation/test_battery_calibration.py), [worker witness](../tests/app/planning/test_calibration_ev_witness.py) |
@@ -217,6 +217,31 @@ HA parser must retain only these priced intervals and limit execution to
 the provider expiry at 12:12 UTC even if the command document includes a
 later priced quarter.
 [Short-horizon worker tests](../tests/app/contract/test_contract_prices.py)
+
+### X14: Battery maximum state of charge caps charging
+
+A lossless 1 kWh battery with 4 kW limits has an 80% charge ceiling, leaving
+0.8 kWh usable for charging. In three quarter-hour intervals with purchase
+prices of EUR 0.10, 0.20 and 0.50/kWh, the last interval has 1 kWh of demand
+and there is no solar, reserve, wear or terminal value. Without a ceiling the
+battery buys 1 kWh at EUR 0.10 and costs EUR 0.10. With the ceiling it buys
+0.8 kWh in the first quarter and 0.2 kWh in the last, costing
+`0.8*0.10 + 0.2*0.50 = 0.18 EUR`. The battery ends the quarters at 0.8, 0.8
+and 0 kWh with commands -3200, 0 and +3200 W.
+
+In a second case the same 80% battery starts at a measured 0.9 kWh. Quarter
+prices are EUR 1.00, 0.10 and 0.50/kWh with demand of 0.2, 0 and 0.8 kWh.
+The battery may discharge 0.2 kWh to 0.7 in the first quarter, charge only
+0.1 kWh to 0.8 in the second and discharge 0.8 kWh in the third. The independent
+cash cost is `0.1*0.10 = 0.01 EUR`, with commands +800, -400 and +3200 W.
+Starting above the ceiling never permits charging above it. The independent
+validator rejects a submitted flow that charges above the ceiling.
+
+During active periodic calibration the 80% ceiling yields to the full-charge
+requirement. Starting at 0.7 kWh, calibration charges 0.3 kWh to reach 1 kWh
+and validate the negative-price cash cost `-0.3*1 = -0.30 EUR`. After calibration
+releases, normal charging returns to the configured ceiling.
+[Charge ceiling tests](../tests/app/solver_regression/test_planner_scenarios.py)
 
 ### Repeat the coverage review
 

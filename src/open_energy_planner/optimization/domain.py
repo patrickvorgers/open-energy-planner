@@ -99,9 +99,17 @@ class Battery:
     discharge_efficiency: float = 1
     wear_cost_per_kwh: float = 0
     recover_reserve: bool = False
+    maximum_kwh: float | None = None
 
     def __post_init__(self) -> None:
         """Validate energy bounds, nonnegative ratings/fees and efficiencies in (0, 1]."""
+        self._validate_bounds()
+        if type(self.recover_reserve) is not bool:
+            raise TypeError("Reserve recovery must be boolean")
+        self._validate_efficiencies()
+
+    def _validate_bounds(self) -> None:
+        """Require nonnegative ratings and ordered energy bounds within physical capacity."""
         for name in (
             "capacity_kwh",
             "initial_kwh",
@@ -111,14 +119,26 @@ class Battery:
             "wear_cost_per_kwh",
         ):
             nonnegative(name, getattr(self, name))
-        stored_energy = (self.minimum_kwh, self.initial_kwh)
-        if self.capacity_kwh <= 0 or any(stored > self.capacity_kwh for stored in stored_energy):
+        maximum_kwh = self.charging_limit_kwh
+        nonnegative("maximum_kwh", maximum_kwh)
+        if (
+            self.capacity_kwh <= 0
+            or self.minimum_kwh > maximum_kwh
+            or maximum_kwh > self.capacity_kwh
+            or self.initial_kwh > self.capacity_kwh
+        ):
             raise ValueError("Invalid battery energy bounds")
-        if type(self.recover_reserve) is not bool:
-            raise TypeError("Reserve recovery must be boolean")
+
+    def _validate_efficiencies(self) -> None:
+        """Keep both conversion efficiencies finite and inside (0, 1]."""
         for efficiency in (self.charge_efficiency, self.discharge_efficiency):
             if not isfinite(efficiency) or not 0 < efficiency <= 1:
                 raise ValueError("Efficiency must lie in (0, 1]")
+
+    @property
+    def charging_limit_kwh(self) -> float:
+        """Return the configured charge ceiling or the physical capacity when unset."""
+        return self.capacity_kwh if self.maximum_kwh is None else self.maximum_kwh
 
 
 @dataclass(frozen=True, slots=True)

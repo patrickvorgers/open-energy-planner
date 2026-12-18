@@ -38,6 +38,13 @@ def _comparison_settings(record, optional_curves):
     return normalized
 
 
+def _battery_comparison_settings(record):
+    """Treat legacy batteries without maximum_soc as the original 100% ceiling."""
+    normalized = _comparison_settings(record, _BATTERY_LIMIT_FIELDS)
+    normalized.setdefault("maximum_soc", 100)
+    return normalized
+
+
 @dataclass(frozen=True, kw_only=True)
 class ForecastModelSources:
     """Identify the live definitions used to match each plan to its model comparison family."""
@@ -149,13 +156,10 @@ def register(app, runtime: ModelSelection, sources: ForecastModelSources, lock, 
             }
             == converters
             and [
-                _comparison_settings(row, _BATTERY_LIMIT_FIELDS)
+                _battery_comparison_settings(row)
                 for row in original["comparison_bindings"]["batteries"]
             ]
-            == [
-                _comparison_settings(asdict(row), _BATTERY_LIMIT_FIELDS)
-                for row in current.batteries
-            ]
+            == [_battery_comparison_settings(asdict(row)) for row in current.batteries]
         )
 
     def matches_current_plan(original):

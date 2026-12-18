@@ -141,6 +141,8 @@ const help = {
         "Choose its own AC inverter or the named shared hybrid. This determines losses and shared limits.",
     minimum_soc:
         "Hard planning reserve in percent. Physical battery protection remains local.",
+    maximum_soc:
+        "Highest charge level in percent that planning may charge to. Periodic calibration may still charge to 100%. Physical battery protection remains local.",
     recover_reserve:
         "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.",
     wear_cost_per_kwh:
@@ -834,6 +836,13 @@ function addBattery(old = {}) {
         old.minimum_soc ?? 10,
         { type: "number", max: "100", required: true },
     );
+    field(
+        node,
+        "Maximum state of charge (%)",
+        "maximum_soc",
+        old.maximum_soc ?? 100,
+        { type: "number", max: "100", required: true },
+    );
     field(node, "Restore minimum reserve immediately", "recover_reserve", old.recover_reserve ?? false,
           { type: "checkbox" });
     field(
@@ -1005,6 +1014,7 @@ function batteryDefinition(draft, old, converter) {
         charge_limit_w: watts(draft.charge, old.charge_limit_w),
         discharge_limit_w: watts(draft.discharge, old.discharge_limit_w),
         minimum_soc: draft.minimum_soc,
+        maximum_soc: draft.maximum_soc,
         recover_reserve: draft.recover_reserve,
         calibration_enabled: draft.calibration_enabled,
         calibration_interval_days: draft.calibration_interval_days,

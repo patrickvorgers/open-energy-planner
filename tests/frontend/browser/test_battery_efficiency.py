@@ -178,6 +178,35 @@ def test_conversion_entry_uses_whole_percentages_and_two_kw_decimals(app_page):
     assert curve[2] == inverter["charge_stages"][-1]
 
 
+def test_maximum_battery_state_of_charge_is_editable_and_saved(app_page):
+    """Show the 100.0% default, save a lower charge ceiling and keep it after reload."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, 1, shared_converter=False)
+    installation_area(page, 2, edit=True)
+    editor = page.locator("#battery-rows > fieldset").first
+    maximum = editor.get_by_label("Maximum state of charge (%)", exact=True)
+    expect(maximum).to_have_value("100.0")
+    expect(maximum).to_have_attribute("max", "100")
+    maximum.fill("80")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["installation"]["batteries"][0]
+    assert saved["maximum_soc"] == 80
+    assert saved["minimum_soc"] == 10
+    page.reload()
+    connect(page)
+    installation_area(page, 2)
+    expect(
+        page.locator("#installation-summary dt", has_text="Maximum state of charge").locator("..")
+    ).to_contain_text("80.0%")
+    installation_area(page, 2, edit=True)
+    expect(
+        page.locator("#battery-rows > fieldset").first.get_by_label(
+            "Maximum state of charge (%)", exact=True
+        )
+    ).to_have_value("80.0")
+
+
 def _assert_battery_meter_labels(page, editor):
     """Distinguish the HA display name from the separate energy meter names."""
     expect(page.locator("#installation-battery option").first).to_have_text("Home battery bank")
