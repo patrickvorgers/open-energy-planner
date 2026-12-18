@@ -86,8 +86,9 @@ Settings > Data storage reads the active engine through authenticated
 Its `observed_at` is the UTC probe completion time with microseconds.
 On opening the page, the Database card uses the latest saved daily observation
 returned by the history endpoint, including its backend and estimation status.
-No saved observation means unknown size. Available space still uses live volume
-evidence. An explicit Refresh switches the card and graph to the same live size
+The daily worker refreshes the current day's stored observation at app startup,
+so this saved view includes the startup measurement. No saved observation means
+unknown size. Available space still uses live volume evidence. An explicit Refresh switches the card and graph to the same live size
 response, marked **Current**. Period changes retain that live snapshot until the
 next Refresh. Reopening the page returns to the saved daily view.
 If a live view crosses local midnight, later observations wait for Refresh so the
@@ -144,20 +145,24 @@ startup creates it without rewriting existing evidence.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `day` | String(10), PK | ISO installation-local sampling date. Ordered and queried inclusively by calendar date. |
-| `observed_at` | UTC microseconds | Actual UTC observation timestamp with microseconds. Late starts keep their real time. |
+| `observed_at` | UTC microseconds | Actual UTC observation timestamp with microseconds. Startup refreshes keep their real time. |
 | `timezone` | `String(128)` | Home Assistant installation timezone at observation. Synthetic mode uses UTC. |
 | `backend` | `String(32)` | Active SQLAlchemy dialect: sqlite, postgresql, mariadb or mysql. |
 | `database_bytes` | `BigInteger`, **nullable** | Nonnegative measured logical bytes using the capacity read model above. Null means unavailable, never zero. The named `oep_storage_nonnegative_bytes` check rejects negative sizes. |
 | `database_estimated` | `Boolean` | True for estimated MariaDB/MySQL table/index statistics. |
 
-The daily worker checks every sixty seconds and samples after 04:00 in the
-installation timezone. It waits for HA timezone evidence. A late startup records
-only the current day, never an invented observation for offline days. Unknown size
-is retained once as null. Failed SQL writes retry on the next worker poll.
-Shutdown drains a pending write before closing the active engine or migrating.
-The observation clock is read after acquiring the shared engine guard. A wait
-across local midnight therefore uses the new date and its 04:00 eligibility.
-One writable app process is supported, as for other lifecycle writers.
+The worker refreshes the current installation-local date once on app startup,
+even before 04:00 or when that date already has a row. It waits for HA timezone
+evidence and never invents observations for offline days. After the startup
+refresh, the worker checks every sixty seconds and samples after 04:00 in the
+installation timezone when the current date has no row. Unknown size is retained
+as null. Failed SQL writes retry on the next worker poll, and a failed startup
+refresh keeps retrying until it succeeds. Shutdown drains a pending write before
+closing the active engine or migrating. The observation clock is read after
+acquiring the shared engine guard. A wait across local midnight therefore uses
+the new date. A startup refresh records that new date immediately, while the
+daily sample waits for 04:00. One writable app process is supported, as for
+other lifecycle writers.
 
 Authenticated `GET /v1/storage/history?period=month` returns `period`, inclusive
 ISO `start` and `end` dates, the current `timezone`, `sample_hour` and ordered
