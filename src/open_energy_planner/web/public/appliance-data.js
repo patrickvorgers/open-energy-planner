@@ -1,3 +1,5 @@
+import {message} from "./app-language.js";
+
 const READ_TIMEOUT_MILLISECONDS = 30000;
 /** Bound authenticated GETs through response decoding. Preserve write acknowledgement and HTTP status handling. */
 export async function applianceApi(token, path, body, method = body ? "POST" : "GET") {
@@ -13,7 +15,7 @@ export async function readApplianceEvidence(token) {
 }
 /** Limit profile inspection to followed cycle devices, including those still scanning without a profile or shift permission. */
 export function followedDevices(data, consumers) {
-    if (!Array.isArray(consumers.charging_meters) || !Array.isArray(consumers.thermal_meters)) throw new Error("Specialized-meter membership unavailable.");
+    if (!Array.isArray(consumers.charging_meters) || !Array.isArray(consumers.thermal_meters)) throw new Error(message("Specialized-meter membership unavailable."));
     const specialized = new Set([...consumers.charging_meters, ...consumers.thermal_meters]);
     const selected = new Set(consumers.selected.map(item => item.entity_id));
     return data.devices.filter(device => selected.has(device.entity_id) &&

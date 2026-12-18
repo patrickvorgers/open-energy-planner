@@ -1,3 +1,4 @@
+import {message} from "./app-language.js";
 import {createPeriodSelector} from "./period-selector.js";
 /** Read-only activity history with installation-local dates and cursor-based live updates. */
 import {when, localDate, useHomeAssistantTimezone, planName, planStrategy} from "./display.js";
@@ -10,12 +11,12 @@ const activityDay = createPeriodSelector(find("activity-period"), {dayOnly: true
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 let token = "", rows = new Map(), running = [], scheduled = [], health = [], next, generation = 0, loading = false;
 const pageSize = 25;
-const historyFailure = "Activity history could not be loaded. Check the connection and try Refresh.";
+const historyFailure = message("Activity history could not be loaded. Check the connection and try Refresh.");
 let historyProblem = "", loadProblem = "", liveProblem = "", pageIndex = 0, requestedPage = 0, pageCursors = [undefined], pendingUpdates = new Map();
 let historyCursor, pendingSnapshot;
-const historyWarning = (available, lost) => lost ? "Some activity updates could not be recorded. History may be incomplete. Energy planning continues independently." : available === false ? "Activity history cannot currently be saved. Energy planning continues independently." : "";
+const historyWarning = (available, lost) => lost ? message("Some activity updates could not be recorded. History may be incomplete. Energy planning continues independently.") : available === false ? message("Activity history cannot currently be saved. Energy planning continues independently.") : "";
 const label = value => value.charAt(0).toUpperCase() + value.slice(1).replaceAll(/[_-]/g, " ");
-const moduleName = value => value.split(":").map(label).join(": ");
+const moduleName = value => value.split(":").map(part => message(label(part))).join(": ");
 const clock = value => when(value, {hour:"2-digit", minute:"2-digit"});
 const matches = row => localDate(new Date(row.started_at)) === activityDay.value.start && (!find("activity-type").value || row.kind === find("activity-type").value);
 const newestFirst = (left, right) => right.started_at.localeCompare(left.started_at) || right.id.localeCompare(left.id);
@@ -38,8 +39,8 @@ async function api(path) {
 
 /** Use only known provider display names as a fallback when the activity has no subject. */
 function activitySubject(context, module, source) {
-    if (context.plan_generated_at) return `Plan ${planName({generated_at:context.plan_generated_at, strategy:context.plan_strategy})}`;
-    if (context.label) return context.label;
+    if (context.plan_generated_at) return message("Plan {0}", planName({generated_at:context.plan_generated_at, strategy:context.plan_strategy}));
+    if (context.label) return message(context.label);
     if (module !== "prices" || !source) return "";
     const provider = priceSourceName(source);
     return provider !== source ? provider : "";
@@ -49,12 +50,13 @@ function activitySubject(context, module, source) {
 function activityTitle(row) {
     const [module, source] = row.owner.split(":");
     const context = row.context || {};
-    const period = context.start && context.end ? `${when(context.start)} to ${when(context.end)}` : "";
+    const period = context.start && context.end ? message("{0} to {1}", when(context.start), when(context.end)) : "";
+    const title = message(row.title);
     if (module === "planning" && context.plan_generated_at && period) {
-        return `${row.title}: Plan ${period}: ${planStrategy(context.plan_strategy)}`;
+        return message("{0}: Plan {1}: {2}", title, period, planStrategy(context.plan_strategy));
     }
     const parts = [activitySubject(context, module, source), period].filter(Boolean);
-    return parts.length ? `${row.title}: ${parts.join(", ")}` : row.title;
+    return parts.length ? message("{0}: {1}", title, parts.join(", ")) : title;
 }
 
 /** Offer owned read-only destinations, never a URL supplied by an event or provider. */
@@ -78,7 +80,7 @@ function activityLink(row) {
     const link = document.createElement("a"), target = new URL(base + destination[0], location.href);
     if (row.context?.plan_id) target.searchParams.set("plan", row.context.plan_id);
     if (new URL(location.href).searchParams.get("embedded") === "1") target.searchParams.set("embedded", "1");
-    link.href = target.href; link.textContent = destination[1];
+    link.href = target.href; link.textContent = message(destination[1]);
     return link;
 }
 
@@ -91,15 +93,15 @@ function activityRow(row) {
     time.textContent = clock(row.started_at);
     title.textContent = activityTitle(row);
     title.title = title.textContent;
-    type.className = "activity-type"; type.textContent = label(row.kind);
+    type.className = "activity-type"; type.textContent = message(label(row.kind));
     state.className = "activity-state"; state.dataset.state = row.state;
-    state.textContent = row.recovered ? "Recovered" : label(row.state);
+    state.textContent = row.recovered ? message("Recovered") : message(label(row.state));
     summary.append(time, title, type, state); item.append(summary);
-    for (const text of [title.textContent, row.detail, `Module: ${moduleName(row.owner)}`, row.finished_at ? `Finished: ${when(row.finished_at)}` : "In progress"]) {
+    for (const text of [title.textContent, message(row.detail), message("Module: {0}", moduleName(row.owner)), row.finished_at ? message("Finished: {0}", when(row.finished_at)) : message("In progress")]) {
         const paragraph = document.createElement("p"); paragraph.textContent = text; item.append(paragraph);
     }
     if (row.context?.waiting_start && row.context.waiting_end) {
-        const paragraph = document.createElement("p"); paragraph.textContent = `Processing stopped at: ${when(row.context.waiting_start)} to ${when(row.context.waiting_end)}`; item.append(paragraph);
+        const paragraph = document.createElement("p"); paragraph.textContent = message("Processing stopped at: {0} to {1}", when(row.context.waiting_start), when(row.context.waiting_end)); item.append(paragraph);
     }
     const link = activityLink(row);
     if (link) { const paragraph = document.createElement("p"); paragraph.append(link); item.append(paragraph); }
@@ -109,7 +111,7 @@ function activityRow(row) {
 /** Keep each source's own state and safe explanation available inside its group. */
 function moduleStatus(row, name) {
     const item = document.createElement("details"), title = document.createElement("summary"), detail = document.createElement("p");
-    item.className = "activity-row"; item.dataset.owner = row.owner; title.textContent = `${name}: ${label(row.state)}`; detail.textContent = row.detail; item.append(title, detail); return item;
+    item.className = "activity-row"; item.dataset.owner = row.owner; title.textContent = message("{0}: {1}", message(name), message(label(row.state))); detail.textContent = message(row.detail); item.append(title, detail); return item;
 }
 
 /** Keep existing weather owner identifiers stable while showing their shared responsibility. */
@@ -122,12 +124,12 @@ function modulePath(owner) {
 
 /** Nest producer namespaces without inventing an aggregate health state. */
 function moduleBranch(node, path, expanded) {
-    const part = path.at(-1), name = label(path.length === 2 && path[0] === "prices" ? priceSourceName(part) : part);
+    const part = path.at(-1), name = message(label(path.length === 2 && path[0] === "prices" ? priceSourceName(part) : part));
     if (!node.children.size) return moduleStatus(node.row, name);
     const group = document.createElement("section"), heading = document.createElement(`h${Math.min(path.length + 2, 6)}`), children = document.createElement("ul");
     group.className = "activity-health-group"; group.setAttribute("aria-label", name); heading.textContent = name; children.className = "activity-list";
     if (node.row) {
-        const overview = document.createElement("li"); overview.append(moduleStatus(node.row, "Overview")); children.append(overview);
+        const overview = document.createElement("li"); overview.append(moduleStatus(node.row, message("Overview"))); children.append(overview);
     }
     for (const [key, child] of [...node.children].sort(([left], [right]) => left.localeCompare(right))) {
         const item = document.createElement("li"); item.append(moduleBranch(child, [...path, key], expanded)); children.append(item);
@@ -161,7 +163,7 @@ function renderHistory() {
     const visible = visibleHistoryRows();
     find("activity-previous").disabled = loading || pageIndex === 0;
     find("activity-next").disabled = loading || !next;
-    find("activity-page").textContent = `Page ${pageIndex + 1}`;
+    find("activity-page").textContent = message("Page {0}", pageIndex + 1);
     list.setAttribute("aria-busy", String(loading));
     let restoreFocus;
     list.replaceChildren(...visible.map(row => {
@@ -173,7 +175,7 @@ function renderHistory() {
     restoreFocus?.focus({preventScroll:true});
     if (!visible.length) {
         const empty = document.createElement("li"); empty.className = "activity-empty";
-        empty.textContent = loading ? "Loading activities." : "No activities recorded for this selection.";
+        empty.textContent = loading ? message("Loading activities.") : message("No activities recorded for this selection.");
         list.append(empty);
     }
 }
@@ -184,7 +186,7 @@ function renderUpcoming(kind) {
     find("activity-upcoming").replaceChildren(...upcoming.map(row => {
         const item = document.createElement("p"); item.className = "activity-row"; item.textContent = `${clock(row.due_at)}: ${activityTitle(row)}`; return item;
     }));
-    if (!upcoming.length) find("activity-upcoming").textContent = "No known scheduled work in this window.";
+    if (!upcoming.length) find("activity-upcoming").textContent = message("No known scheduled work in this window.");
 }
 
 /** Group producers by responsibility and prefer configured producers to their placeholders. */
@@ -219,7 +221,7 @@ function renderModuleHealth() {
 
 /** Render the selected local day, the independent schedule and the current producer status. */
 function render() {
-    find("activity-status").textContent = loadProblem || liveProblem || historyProblem || (loading ? "Loading activity history." : "");
+    find("activity-status").textContent = loadProblem || liveProblem || historyProblem || (loading ? message("Loading activity history.") : "");
     const kind = find("activity-type").value;
     find("activity-refresh").disabled = loading;
     renderHistory();
@@ -284,7 +286,7 @@ async function load(page = 0) {
     loading = true;
     loadProblem = "";
     render();
-    find("activity-status").textContent = "Loading activity history.";
+    find("activity-status").textContent = message("Loading activity history.");
     try {
         // A reset with newer activity needs a fresh read after the in-flight response settles.
         do {
@@ -347,16 +349,16 @@ function applySnapshot(snapshot) {
 }
 
 /** Render after applying an ordered live batch, or retain visible data if updates are unavailable. */
-function renderEventBatch(message) {
-    if (message.unavailable) {
-        liveProblem = "Live updates unavailable. Displayed information may be out of date.";
-        if (message.unauthorized) find("connect").hidden = false;
+function renderEventBatch(batch) {
+    if (batch.unavailable) {
+        liveProblem = message("Live updates unavailable. Displayed information may be out of date.");
+        if (batch.unauthorized) find("connect").hidden = false;
         render();
         return;
     }
     liveProblem = "";
-    if (message.reset) applySnapshot(message.snapshot);
-    for (const event of message.events || []) applyEvent(event);
+    if (batch.reset) applySnapshot(batch.snapshot);
+    for (const event of batch.events || []) applyEvent(event);
     render();
 }
 observeEvents(renderEventBatch);
@@ -392,7 +394,7 @@ async function initializeActivity() {
             connectEvents(base);
             load();
         } else {
-            loadProblem = "Connect to read activity history.";
+            loadProblem = message("Connect to read activity history.");
             render();
         }
     } catch {

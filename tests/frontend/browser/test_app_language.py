@@ -1,12 +1,14 @@
 """Exercise the language setting through the real workspace and ingress pages."""
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
 
 from tests.frontend.browser.ev_request_fixture import configure_ev
-from tests.frontend.browser.helpers import discover, open_primary_navigation
+from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigation
+from tests.frontend.browser.test_planning_returns import comparison_response
 from tests.frontend.browser.test_unsaved_navigation import add_vehicle_draft
 
 
@@ -170,8 +172,8 @@ def test_language_storage_refusal_preserves_charging_request_draft(app_page):
     page.goto(url + "/workspace?page=%2Fev")
     content = page.frame_locator("#workspace-content")
     card = content.locator("#vehicle-controls > article").first
-    card.get_by_role("button", name="Plan charging request", exact=True).click()
-    target = card.get_by_label("Target state of charge (%)", exact=True)
+    card.get_by_role("button", name="Laadverzoek plannen", exact=True).click()
+    target = card.get_by_label("Doel laadniveau (%)", exact=True)
     target.fill("65")
     page.evaluate("""() => {
         const save = Storage.prototype.setItem;
@@ -197,6 +199,79 @@ def test_language_storage_refusal_preserves_charging_request_draft(app_page):
     content.locator("#refresh-evidence").click()
     expect(content.locator("#refresh-evidence")).to_be_enabled()
     expect(target).to_have_value("65")
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+def test_planning_cost_breakdown_and_readiness_are_dutch(app_page):
+    """Planning and its expanded cost breakdown keep no English financial labels in Dutch."""
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.route(
+        "**/v1/planning-readiness",
+        lambda route: route.fulfill(
+            json={
+                "message": {
+                    "phase": "confirmed",
+                    "title": "Plan confirmed by Home Assistant",
+                    "detail": "",
+                    "active_plan": True,
+                    "plan_id": "browser-original-plan",
+                }
+            }
+        ),
+    )
+    page.route(
+        "**/v1/plans/*/comparison?view=simulations",
+        lambda route: comparison_response(route),
+    )
+    headers = {"Authorization": "Bearer " + TOKEN}
+    plans = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()
+    plan = page.request.get(
+        url + "/v1/plans/" + plans["plans"][0]["plan_id"], headers=headers
+    ).json()
+    page.clock.set_fixed_time(
+        datetime.fromisoformat(plan["input_snapshot"]["problem"]["intervals"][0]["start"])
+    )
+    page.goto(url + "/overview")
+    expect(page.locator("html")).to_have_attribute("lang", "nl")
+    page.get_by_label("API-token van de installatie", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Verbinden", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Verbonden")
+    expect(page.locator("#planning-readiness")).to_contain_text(
+        "Plan bevestigd door Home Assistant"
+    )
+    expect(page.locator(".planning-version > span")).to_have_text("Planversie")
+    expect(page.locator("#ems-costs > dl dt")).to_have_text(
+        [
+            "Verwachte economische kosten",
+            "Verwacht voordeel ten opzichte van zonder batterij",
+        ]
+    )
+    expect(page.locator(".scenario-period").first).to_contain_text("Van ")
+    page.locator("#ems-costs summary").click()
+    expect(page.locator("#ems-costs details dt")).to_have_text(
+        [
+            "Afnamekosten",
+            "Terugleveropbrengst",
+            "Bonusopbrengst",
+            "Netto stroomkosten",
+            "Slijtage",
+            "Waardeverandering batterij (geen geld)",
+        ]
+    )
+    expect(page.locator("#ems-costs details p")).to_have_text(
+        [
+            (
+                "Netto stroomkosten = afnamekosten - terugleveropbrengst - bonusopbrengst. "
+                "Getoonde bedragen zijn afgerond. Totalen gebruiken alle decimalen."
+            ),
+            (
+                "Economische kosten = netto stroomkosten + slijtage - waardeverandering batterij. "
+                "Een positieve waardeverandering verlaagt de economische kosten. "
+                "Waardeverandering van de batterij is geen geld."
+            ),
+        ]
+    )
 
 
 def test_editor_cancel_labels_stay_translated_after_initialization(app_page):
@@ -343,7 +418,7 @@ def _open_access_workspace(app_page):
     page, url = app_page
     page.goto(url + "/workspace?page=%2Faccess")
     content = page.frame_locator("#workspace-content")
-    expect(content.get_by_role("region", name="MCP access", exact=True)).to_be_visible()
+    expect(content.locator("#mcp-access")).to_be_visible()
     return page, content
 
 
@@ -451,6 +526,11 @@ def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
                 "Switch language and reload Access?",
                 "OEP could not confirm that it will survive a restart.",
                 "Cancel",
+                "Share exact solver inputs via MCP",
+                "HTTPS network access",
+                "Allowed local networks",
+                "Save network access",
+                "Storage could not confirm it will survive a restart.",
             ),
         ),
         (
@@ -462,6 +542,11 @@ def test_language_switch_protects_the_mcp_return_to_client_step(app_page):
                 "Taal wijzigen en Toegang herladen?",
                 "OEP kon niet bevestigen dat die na een herstart behouden blijft.",
                 "Annuleren",
+                "Exacte solver-invoer via MCP delen",
+                "HTTPS-netwerktoegang",
+                "Toegestane lokale netwerken",
+                "Netwerktoegang opslaan",
+                "Opslag kon niet bevestigen dat deze na een herstart behouden blijft.",
             ),
         ),
     ],
@@ -488,25 +573,36 @@ def test_language_switch_preserves_uncertain_access_policy_warning(
 
     page.route(url + "/v1/mcp-oauth/" + policy, respond)
     page, content = _open_access_workspace(app_page)
+    (
+        trigger,
+        target,
+        apply,
+        title,
+        message,
+        cancel,
+        sharing_label,
+        network_label,
+        networks_label,
+        save_label,
+        status_text,
+    ) = labels
     if policy == "solver-sharing":
-        toggle = content.get_by_role("switch", name="Share exact solver inputs via MCP")
+        toggle = content.get_by_role("switch", name=sharing_label)
         expect(toggle).to_be_checked()
         toggle.uncheck()
     else:
-        content.get_by_label("HTTPS network access").select_option("local")
-        content.get_by_label("Allowed local networks").fill("192.168.11.0/24")
-        content.get_by_role("button", name="Save network access").click()
+        content.get_by_label(network_label).select_option("local")
+        content.get_by_label(networks_label).fill("192.168.11.0/24")
+        content.get_by_role("button", name=save_label).click()
     status = content.locator(status_id)
-    expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
-
-    trigger, target, apply, title, message, cancel = labels
+    expect(status).to_contain_text(status_text)
     dialog = _open_language(page, trigger)
     dialog.get_by_role("radio", name=target, exact=True).check()
     dialog.get_by_role("button", name=apply, exact=True).click()
     warning = content.get_by_role("alertdialog", name=title)
     expect(warning).to_contain_text(message)
     warning.get_by_role("button", name=cancel, exact=True).click()
-    expect(status).to_contain_text("Storage could not confirm it will survive a restart.")
+    expect(status).to_contain_text(status_text)
     expect(content.locator("html")).to_have_attribute("lang", language)
 
 

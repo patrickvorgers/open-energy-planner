@@ -1,4 +1,5 @@
 /** Read frozen household and device demand. Missing archive evidence cannot become measured energy. */
+import {message} from "./app-language.js";
 export const MILLISECONDS_PER_HOUR = 3600000;
 export const TIMESTAMP_ROUNDOFF_MILLISECONDS = 1;
 export const BALANCE_TOLERANCE_KWH = 0.00001;
@@ -105,9 +106,9 @@ function vehicleEnergy(plan, index, sessionId) {
 function vehicleContributions(plan, workItems, {intervals, labels, chargerMeters, deviceColor}) {
     return workItems.map((work, index) => {
         const identity = chargerIdentity(work, chargerMeters);
-        const name = labels.get(identity) || labels.get(work.point_id) || `Charge point ${index + 1}`;
+        const name = labels.get(identity) || labels.get(work.point_id) || message("Charge point {0}", index + 1);
         return {
-            identity, legendName: name, state: "scheduled", name: `${name}: Scheduled`,
+            identity, legendName: name, state: "scheduled", name: message("{0}: Scheduled", name),
             color: deviceColor(identity),
             values: intervals.map((_interval, intervalIndex) => vehicleEnergy(plan, intervalIndex, work.session_id))
         };
@@ -130,9 +131,9 @@ function householdBalance(intervals, components) {
 /** Expose an appliance forecast already included in the original household demand. An unavailable household split leaves the contribution unknown. */
 function expectedDeviceContribution(component, base, {intervals, labels, deviceColor}) {
     const identity = component.entity_id;
-    const name = labels.get(identity) || "Appliance";
+    const name = labels.get(identity) || message("Appliance");
     return {
-        identity, legendName: name, state: "expected", name: `${name}: Expected`,
+        identity, legendName: name, state: "expected", name: message("{0}: Expected", name),
         color: deviceColor(identity), included: true,
         values: intervals.map((interval, index) => base[index] == null ? null : componentEnergy(component.steps, interval))
     };
@@ -141,9 +142,9 @@ function expectedDeviceContribution(component, base, {intervals, labels, deviceC
 /** Show each stored appliance interval's scheduled AC energy and preserve missing values as gaps. */
 function scheduledApplianceContribution(task, index, {intervals, labels, deviceColor}) {
     const identity = task.entity_id || task.task_id;
-    const name = labels.get(task.entity_id) || `Appliance ${index + 1}`;
+    const name = labels.get(task.entity_id) || message("Appliance {0}", index + 1);
     return {
-        identity, legendName: name, state: "scheduled", name: `${name}: Scheduled`,
+        identity, legendName: name, state: "scheduled", name: message("{0}: Scheduled", name),
         color: deviceColor(identity),
         values: intervals.map((_interval, intervalIndex) =>
             energy(task.interval_kwh?.[intervalIndex]) ? task.interval_kwh[intervalIndex] : null)

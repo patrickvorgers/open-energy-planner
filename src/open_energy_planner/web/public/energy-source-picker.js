@@ -1,3 +1,5 @@
+import {message} from "./app-language.js";
+
 /** Keep source identity, rather than display names, authoritative across all appliance categories. */
 export function assignedEnergySources(consumers) {
     if (consumers.issue === "consumer_configuration_unreadable") return new Set(consumers.options.map(source => source.entity_id));
@@ -19,7 +21,7 @@ function sourceChoice(source, assigned, unavailable, accept) {
     button.title = source.entity_id;
     button.disabled = assigned;
     name.textContent = source.name;
-    state.textContent = unavailable ? "Ownership unavailable" : assigned ? "Already added" : "Available";
+    state.textContent = message(unavailable ? "Ownership unavailable" : assigned ? "Already added" : "Available");
     button.append(name, state);
     button.onclick = () => accept(source);
     return button;
@@ -33,9 +35,9 @@ export function pickEnergySource(dialog, consumers, title) {
     dialog.replaceChildren(document.createElement("div"));
     const body = dialog.firstElementChild;
     body.id = "source-dialog-body";
-    body.innerHTML = '<header><h2 id="source-title"></h2><p>Choose a source from Home Assistant Energy.</p><div class="source-filters"><label>Search devices<input id="source-search" type="search" placeholder="Device name or sensor ID"></label><label>Show<select id="source-filter" aria-label="Show"><option value="available">Available</option><option value="added">Already added</option><option value="all">All sources</option></select></label></div><p id="source-count" role="status"></p></header><div id="source-results" class="source-results" role="region" aria-label="Energy sources" tabindex="0"></div><footer><p>Missing a device? Add its energy meter and device power consumption in Home Assistant Energy first.</p><div class="dialog-actions"><button type="button" id="close-sources">Cancel</button></div></footer>';
+    body.innerHTML = `<header><h2 id="source-title"></h2><p>${message("Choose a source from Home Assistant Energy.")}</p><div class="source-filters"><label>${message("Search devices")}<input id="source-search" type="search" placeholder="${message("Device name or sensor ID")}"></label><label>${message("Show")}<select id="source-filter" aria-label="${message("Show")}"><option value="available">${message("Available")}</option><option value="added">${message("Already added")}</option><option value="all">${message("All sources")}</option></select></label></div><p id="source-count" role="status"></p></header><div id="source-results" class="source-results" role="region" aria-label="${message("Energy sources")}" tabindex="0"></div><footer><p>${message("Missing a device? Add its energy meter and device power consumption in Home Assistant Energy first.")}</p><div class="dialog-actions"><button type="button" id="close-sources">${message("Cancel")}</button></div></footer>`;
     const find = id => body.querySelector(`#${id}`);
-    find("source-title").textContent = title;
+    find("source-title").textContent = message(title);
     let selected = null;
     /** Return the original source object only after an enabled choice is activated. */
     function accept(source) {
@@ -53,8 +55,8 @@ export function pickEnergySource(dialog, consumers, title) {
             count += 1;
             results.append(sourceChoice(source, assigned, unavailable, accept));
         }
-        if (!count) { const empty = document.createElement("p"); empty.textContent = "No matching devices. Try another search or change the filter."; results.append(empty); }
-        find("source-count").textContent = unavailable ? "Device assignments could not be read. Restore the saved database and reload before adding devices." : `${count} of ${consumers.options.length} sources shown. Devices already added in any appliance category cannot be selected again.`;
+        if (!count) { const empty = document.createElement("p"); empty.textContent = message("No matching devices. Try another search or change the filter."); results.append(empty); }
+        find("source-count").textContent = unavailable ? message("Device assignments could not be read. Restore the saved database and reload before adding devices.") : message("{0} of {1} sources shown. Devices already added in any appliance category cannot be selected again.", count, consumers.options.length);
         results.scrollTop = 0;
     }
     find("source-search").oninput = render; find("source-filter").onchange = render; find("close-sources").onclick = () => dialog.close();

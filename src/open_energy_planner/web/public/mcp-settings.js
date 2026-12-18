@@ -65,7 +65,7 @@ function bindAccessLanguageGuard(field, hasNetworkDraft) {
         const notices = accessReloadNotices(field, hasNetworkDraft);
         if (!notices.length) return;
         event.preventDefault();
-        if (await confirmAction({title: "Switch language and reload Access?", message: notices.join(" "), confirmLabel: "Switch language"})) {
+        if (await confirmAction({title: message("Switch language and reload Access?"), message: notices.join(" "), confirmLabel: message("Switch language")})) {
             event.detail.navigate();
         }
     });
@@ -81,10 +81,7 @@ function bindMcpSettings() {
     const prompt = field("setup-prompt"), localHost = field("local-host");
     const {discover: discoverOAuth, hasNetworkDraft} = bindOAuth(api, field);
     bindAccessLanguageGuard(field, hasNetworkDraft);
-    const promptText = () => url.value && (
-        "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " +
-        url.value + ". Use Streamable HTTP. Show me where to enter the Open Energy Planner read token privately in the client's settings. Do not ask me to paste it into this chat."
-    );
+    const promptText = () => url.value && message("Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: {0}. Use Streamable HTTP. Show me where to enter the Open Energy Planner read token privately in the client's settings. Do not ask me to paste it into this chat.", url.value);
     bindCopy(field("copy-url"), () => url.value, url, copyStatus, "URL");
     bindCopy(field("copy-prompt"), promptText, prompt, copyStatus, "Setup prompt");
 
@@ -127,9 +124,9 @@ function bindMcpSettings() {
     localHost.oninput = manualEndpoint;
 
     function render(state) {
-        issue.textContent = state.enabled ? "Replace token" : "Enable and create token";
+        issue.textContent = message(state.enabled ? "Replace token" : "Enable and create token");
         revoke.hidden = !state.enabled;
-        status.textContent = state.enabled ? "Manual MCP access is enabled." : "Manual MCP access is disabled.";
+        status.textContent = message(state.enabled ? "Manual MCP access is enabled." : "Manual MCP access is disabled.");
         field("new-token").value = state.token ?? "";
         field("token-result").hidden = !state.token;
     }
@@ -142,7 +139,7 @@ function bindMcpSettings() {
         try {
             render(await api("/v1/mcp-access", method, method === "POST" ? {} : undefined));
         } catch {
-            status.textContent = "Could not update MCP access. Reload the page and try again.";
+            status.textContent = message("Could not update MCP access. Reload the page and try again.");
         } finally {
             busy = false;
             issue.disabled = false;
@@ -178,7 +175,7 @@ async function loadAccess() {
     try {
         const available = await loadSettings();
         connect.hidden = available;
-        accessStatus.textContent = available ? "" : "MCP settings are unavailable. Check your connection and try again.";
+        accessStatus.textContent = available ? "" : message("MCP settings are unavailable. Check your connection and try again.");
         if (available) connect.reset();
     } finally {
         button.disabled = false;
@@ -194,5 +191,5 @@ api("setup/session").then(session => {
     installationTimezone = session.timezone;
     if (session.ingress) return loadAccess();
 }).catch(() => {
-    accessStatus.textContent = "Connection status is unavailable. Refresh to try again.";
+    accessStatus.textContent = message("Connection status is unavailable. Refresh to try again.");
 });

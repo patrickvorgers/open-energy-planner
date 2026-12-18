@@ -1,4 +1,5 @@
 /** Edit network policy through the authenticated installation connection. */
+import {message} from "./app-language.js";
 const NETWORK_PATH = "/v1/mcp-oauth/network";
 
 /** Bind the policy editor, returning its loader and an unsaved-draft check for navigation. */
@@ -41,7 +42,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         savedInput = networks.value;
         suggestion.hidden = !suggestedNetworks.length;
         showScope();
-        save.textContent = "Save network access";
+        save.textContent = message("Save network access");
     }
 
     scope.onchange = () => {
@@ -67,15 +68,15 @@ export function bindNetwork(api, field, refreshDiscovery) {
             const saved = await api(NETWORK_PATH, "PUT", body);
             render(saved);
             status.toggleAttribute("data-durability-uncertain", Boolean(saved.durability_uncertain));
-            status.textContent = saved.durability_uncertain
+            status.textContent = message(saved.durability_uncertain
                 ? "The new network access is active. Storage could not confirm it will survive a restart."
-                : "Network access saved.";
+                : "Network access saved.");
             void refreshDiscovery(saved);
         } catch (error) {
             invalid = localOnly && error.status === 400;
-            status.textContent = invalid
+            status.textContent = message(invalid
                 ? "Network access was not saved. Enter 1 to 16 private subnets with prefix lengths."
-                : "Could not save network access. Try again.";
+                : "Could not save network access. Try again.");
         } finally {
             form.elements.namedItem("network-controls").disabled = false;
             if (invalid) {
@@ -100,8 +101,8 @@ export function bindNetwork(api, field, refreshDiscovery) {
             networks.value = savedScope = savedInput = "";
             suggestion.hidden = true;
             showScope();
-            save.textContent = "Replace network access";
-            status.textContent = "The saved network settings could not be loaded. Choose a scope to replace them.";
+            save.textContent = message("Replace network access");
+            status.textContent = message("The saved network settings could not be loaded. Choose a scope to replace them.");
             return null;
         } finally {
             scope.disabled = false;

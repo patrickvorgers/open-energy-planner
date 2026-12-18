@@ -1,3 +1,4 @@
+import {message} from "./app-language.js";
 import {calendarTime} from "./chart_days.js";
 import {localDate, when} from "./display.js";
 
@@ -48,7 +49,7 @@ export function gridModeStrip(steps, positionTooltip) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "grid-mode-block";
-        button.setAttribute("aria-label", `${ZERO_GRID_LABEL}, ${when(start)} to ${when(end)}`);
+        button.setAttribute("aria-label", message("{0}, {1} to {2}", message(ZERO_GRID_LABEL), when(start), when(end)));
         button.hidden = true;
         block.button = button;
         track.append(button);
@@ -102,7 +103,7 @@ export function gridModeStrip(steps, positionTooltip) {
             track = document.createElement("div");
             track.className = "grid-mode-track";
             track.setAttribute("role", "group");
-            track.setAttribute("aria-label", ZERO_GRID_LABEL);
+            track.setAttribute("aria-label", message(ZERO_GRID_LABEL));
             chart.canvas.after(track);
             tooltip = document.createElement("div");
             tooltip.id = `${chart.canvas.id}-grid-mode-tooltip`;
@@ -110,7 +111,7 @@ export function gridModeStrip(steps, positionTooltip) {
             tooltip.setAttribute("role", "tooltip");
             tooltip.hidden = true;
             const title = document.createElement("strong");
-            title.textContent = ZERO_GRID_LABEL;
+            title.textContent = message(ZERO_GRID_LABEL);
             period = document.createElement("span");
             tooltip.append(title, period);
             document.body.append(tooltip);

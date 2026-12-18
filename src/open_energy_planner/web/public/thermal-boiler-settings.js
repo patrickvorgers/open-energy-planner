@@ -1,4 +1,5 @@
 /** Own the electric-boiler fields and its confirmed settings summary. */
+import {message} from "./app-language.js";
 import {sourceName} from "./display.js";
 import {settingsSummary} from "./appliance-settings-detail.js";
 import {assignedEnergySources} from "./energy-source-picker.js";
@@ -31,7 +32,7 @@ function validBoilerDraw({draw_profile_kwh: profile, enabled}) {
 /** Keep precise draft values while temperatures use one decimal when their editor is idle. */
 function numberInput(parent, store, field, changed) {
     const {key, label, help, min = 0, max, temperature = false, scale = 1, step = "any"} = field;
-    const wrapper = node("label", label), input = node("input");
+    const wrapper = node("label", message(label)), input = node("input");
     input.type = "number";
     input.required = true;
     input.min = min;
@@ -51,31 +52,31 @@ function numberInput(parent, store, field, changed) {
         changed();
     };
     input.onblur = show;
-    wrapper.append(input, node("small", help));
+    wrapper.append(input, node("small", message(help)));
     parent.append(wrapper);
 }
 
 /** Retain missing configured sources as disabled choices rather than silently substituting another sensor. */
 function sourceSelect(parent, store, {key, label, help, choices}, changed) {
-    const wrapper = node("label", label), select = node("select");
+    const wrapper = node("label", message(label)), select = node("select");
     select.required = true;
     select.dataset.field = key;
-    select.add(new Option("Select a source", ""));
+    select.add(new Option(message("Select a source"), ""));
     for (const [value, name] of choices) select.add(new Option(name, value));
     if (store[key] && !choices.some(([value]) => value === store[key])) {
-        const unavailable = new Option(`${store[key]}: Source unavailable`, store[key]);
+        const unavailable = new Option(message("{0}: Source unavailable", store[key]), store[key]);
         unavailable.disabled = true;
         select.add(unavailable);
     }
     select.value = store[key] || "";
     select.onchange = () => { store[key] = select.value; changed(); };
-    wrapper.append(select, node("small", help));
+    wrapper.append(select, node("small", message(help)));
     parent.append(wrapper);
     return select;
 }
 
 /** Offer eligible catalogue entities with their device context to distinguish similar sensors. */
-function metadata(current, predicate) { return (current?.catalogue?.entities || []).filter(predicate).map(source => [source.entity_id, `${sourceName(source, "Sensor")}: ${source.name} (${source.entity_id})`]); }
+function metadata(current, predicate) { return (current?.catalogue?.entities || []).filter(predicate).map(source => [source.entity_id, `${sourceName(source, message("Sensor"))}: ${source.name} (${source.entity_id})`]); }
 
 
 /** Admit Home Assistant temperature sensors and water heaters with a supported unit. */
@@ -93,7 +94,7 @@ function isBoilerPowerSensor(source) {
 function renderBoilerSources(editor, store, {current, energySources, changed, rerender, sync}) {
     const sources = node("div");
     sources.className = "settings-fields";
-    sources.append(node("h3", "Home Assistant sources"));
+    sources.append(node("h3", message("Home Assistant sources")));
     const assignedSources = assignedEnergySources(energySources);
     const savedMeter = current.configuration.stores.find(saved => saved.id === store.id)?.energy_entity;
     const choices = (current.energy_consumers || []).filter(source =>
@@ -127,10 +128,10 @@ function renderBoilerSources(editor, store, {current, energySources, changed, re
 
 /** Rebuild hourly inputs while restoring the previous disclosure state. */
 function renderBoilerDemandProfile(editor, store, profileOpen, changed) {
-    const profile = node("details"); profile.id = "thermal-demand-profile"; profile.open = profileOpen; profile.append(node("summary", "Expected hot-water heat demand by hour"), node("p", "Enter expected thermal kWh drawn during each local clock hour. These declared rates are assumptions, not measured hot-water use. At least one hour must be positive before enabling planning."));
+    const profile = node("details"); profile.id = "thermal-demand-profile"; profile.open = profileOpen; profile.append(node("summary", message("Expected hot-water heat demand by hour")), node("p", message("Enter expected thermal kWh drawn during each local clock hour. These declared rates are assumptions, not measured hot-water use. At least one hour must be positive before enabling planning.")));
     const hours = node("div"); hours.className = "workspace-grid";
     store.draw_profile_kwh.forEach((energy, hour) => {
-        const label = node("label", `${String(hour).padStart(2, "0")}:00 to ${String(hour + 1).padStart(2, "0")}:00 (thermal kWh)`), input = node("input"); input.type = "number"; input.min = 0; input.max = 100; input.step = "any"; input.required = true; input.dataset.hour = String(hour); input.value = energy ?? "";
+        const label = node("label", message("{0}:00 to {1}:00 (thermal kWh)", String(hour).padStart(2, "0"), String(hour + 1).padStart(2, "0"))), input = node("input"); input.type = "number"; input.min = 0; input.max = 100; input.step = "any"; input.required = true; input.dataset.hour = String(hour); input.value = energy ?? "";
         input.oninput = () => { store.draw_profile_kwh[hour] = input.value !== "" && input.validity.valid ? Number(input.value) : null; changed(); }; label.append(input); hours.append(label);
     });
     profile.append(hours); editor.append(profile);
@@ -172,11 +173,11 @@ export function renderBoilerEditor(editor, store, profileOpen, controls) {
     enabled.dataset.field = "enabled";
     enabled.checked = store.enabled;
     enabled.onchange = () => { store.enabled = enabled.checked; changed(); };
-    enabledLabel.append(enabled, node("span", "Allow heating schedules"));
+    enabledLabel.append(enabled, node("span", message("Allow heating schedules")));
     editor.append(enabledLabel);
     const physics = node("div");
     physics.className = "settings-fields";
-    physics.append(node("h3", "Boiler and limits"));
+    physics.append(node("h3", message("Boiler and limits")));
     for (const field of BOILER_FIELDS) numberInput(physics, store, field, changed);
     editor.append(physics);
     renderBoilerDemandProfile(editor, store, profileOpen, changed);
@@ -184,11 +185,11 @@ export function renderBoilerEditor(editor, store, profileOpen, controls) {
 
 /** Keep the approved saved view separate from editable assumptions and current Energy requests. */
 export function renderBoilerSummary(store, saved, summary, requestSummary) {
-    settingsSummary(summary, [["Home Assistant sources", [["Consumption meter", store.energy_entity, true], ["Water temperature", store.temperature_entity, true], ["Heater power", store.power_entity, true]]], ["Boiler and limits", [["Water volume", decimal(store.volume_litres) + " litres"], ["Heating power", decimal(store.heater_w / 1000, 3) + " kW"], ["Comfort temperature", decimal(store.minimum_c) + " °C"], ["Maximum temperature", decimal(store.maximum_c) + " °C"], ["Planning", store.enabled ? "Permitted" : "Paused"]]]]);
-    const assumptions = node("details"); assumptions.append(node("summary", "Heat-loss and hot-water assumptions"));
+    settingsSummary(summary, [["Home Assistant sources", [["Consumption meter", store.energy_entity, true], ["Water temperature", store.temperature_entity, true], ["Heater power", store.power_entity, true]]], ["Boiler and limits", [["Water volume", message("{0} litres", decimal(store.volume_litres))], ["Heating power", decimal(store.heater_w / 1000, 3) + " kW"], ["Comfort temperature", decimal(store.minimum_c) + " °C"], ["Maximum temperature", decimal(store.maximum_c) + " °C"], ["Planning", message(store.enabled ? "Permitted" : "Paused")]]]]);
+    const assumptions = node("details"); assumptions.append(node("summary", message("Heat-loss and hot-water assumptions")));
     const facts = node("div"); settingsSummary(facts, [["Declared assumptions", [["Surroundings temperature", decimal(store.ambient_c) + " °C"], ["Heat loss", decimal(store.loss_w_per_c, 3) + " W/°C"]]]]);
     const list = node("dl"); list.className = "settings-summary";
-    store.draw_profile_kwh.forEach((energy, hour) => { const row = node("div"); row.append(node("dt", `${String(hour).padStart(2, "0")}:00`), node("dd", decimal(energy, 3) + " thermal kWh")); list.append(row); });
-    assumptions.append(facts, node("p", "Expected heat drawn during each local clock hour. These are planning assumptions, not measured hot-water usage."), list); summary.append(assumptions);
-    settingsSummary(requestSummary, [["Saved request", [["Comfort request", saved ? decimal(saved.minimum_c) + " °C" : "Not saved yet"], ["Planning", saved ? saved.enabled ? "Permitted" : "Paused" : "Not saved yet"]]]]);
+    store.draw_profile_kwh.forEach((energy, hour) => { const row = node("div"); row.append(node("dt", `${String(hour).padStart(2, "0")}:00`), node("dd", message("{0} thermal kWh", decimal(energy, 3)))); list.append(row); });
+    assumptions.append(facts, node("p", message("Expected heat drawn during each local clock hour. These are planning assumptions, not measured hot-water usage.")), list); summary.append(assumptions);
+    settingsSummary(requestSummary, [["Saved request", [["Comfort request", saved ? decimal(saved.minimum_c) + " °C" : message("Not saved yet")], ["Planning", saved ? message(saved.enabled ? "Permitted" : "Paused") : message("Not saved yet")]]]]);
 }

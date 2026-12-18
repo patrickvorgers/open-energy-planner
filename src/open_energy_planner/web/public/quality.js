@@ -6,15 +6,16 @@ import {when, dateLabel, localDate, useHomeAssistantTimezone, watchSourceNames} 
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {currentModelRows, renderCurrentModel} from "./quality-models.js";
 import {qualityCalendarPage, readQualitySelection, saveQualitySelection} from "./quality-view-state.js";
+import {message} from "./app-language.js";
 bindSettingsActions();
 
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let qualityDays = [];
-const qualityDay = createPeriodSelector(find("quality-period"), {dayOnly: true, label: "Forecast day", onChange: show});
+const qualityDay = createPeriodSelector(find("quality-period"), {dayOnly: true, label: message("Forecast day"), onChange: show});
 let token = "", cursor = null, requestVersion = 0, historyVersion = 0, charts = [], displayedDay = null;
 /** Show missing or non-numeric measurements as unavailable instead of zero. */
-const quantity = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : "Unavailable";
+const quantity = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : message("Unavailable");
 let currentRows = new Map(), indexData = null;
 const expandedModels = new Set();
 const selectionKey = `forecast-quality-selection:${base}`;
@@ -28,7 +29,7 @@ function remember() {
 /** Never persist credentials or let an API error display stale evidence as current. */
 async function api(path) {
     const response = await fetch(base + path, {headers: token ? {Authorization: `Bearer ${token}`} : {}, redirect: "error", cache: "no-store"});
-    if (!response.ok) throw new Error(`Cannot read forecast quality (${response.status}).`);
+    if (!response.ok) throw new Error(message("Cannot read forecast quality ({0}).", response.status));
     return response.json();
 }
 /** Render all HA/model text through textContent, never HTML. */
@@ -45,9 +46,9 @@ function renderModelWithoutArchive(row) {
     const article = document.createElement("article");
     const heading = document.createElement("h2");
     article.className = "chart-card";
-    heading.textContent = row.label;
+    heading.textContent = message(row.label);
     article.append(heading);
-    paragraph(article, "Current model status: No midnight graph is available for this device on the selected day.");
+    paragraph(article, message("Current model status: No midnight graph is available for this device on the selected day."));
     renderCurrentModel(article, row, expandedModels.has(row.id));
     find("quality-models").append(article);
 }
@@ -63,7 +64,7 @@ function renderSources() {
     if (sources.length) return;
     const row = currentRows.get(selected);
     if (row && subjectOf(row) === subject) renderModelWithoutArchive(row);
-    if (displayedDay) paragraph(find("quality-charts"), "No midnight forecast was recorded for this day. New forecasts are captured automatically at the next midnight.");
+    if (displayedDay) paragraph(find("quality-charts"), message("No midnight forecast was recorded for this day. New forecasts are captured automatically at the next midnight."));
 }
 
 /** Resolve stable source families independently of display labels. */
@@ -71,7 +72,7 @@ function subjectOf(source) {return source.scope || (source.id === "household" ? 
 
 /** Identify the model fixed for a solar chart independently of the active model. */
 function showOriginalSolarModel(article, source, day) {
-    if (subjectOf(source) === "solar") paragraph(article, `Forecast used on ${dateLabel(day)}: ${source.model_label}`, "quality-original-model");
+    if (subjectOf(source) === "solar") paragraph(article, message("Forecast used on {0}: {1}", dateLabel(day), source.model_label), "quality-original-model");
 }
 
 /** Keep one selection per subject while the calendar day remains shared. */
@@ -85,7 +86,7 @@ function devices(data) {
     input.disabled = !available.size;
     find("quality-source-label").hidden = subject === "household";
     find("quality-appliance-settings").hidden = subject === "solar";
-    find("quality-source-title").textContent = subject === "solar" ? "Solar source" : "Device";
+    find("quality-source-title").textContent = message(subject === "solar" ? "Solar source" : "Device");
     input.setAttribute("aria-label", find("quality-source-title").textContent);
     for (const button of document.querySelectorAll("#quality-subjects button")) button.setAttribute("aria-pressed", String(button.dataset.subject === subject));
 }
@@ -100,7 +101,7 @@ function evidenceTimeFor(rows) {
         hours.push(instant); localHours.set(label, hours);
     }
     for (const hours of localHours.values()) {
-        if (hours.length > 1) hours.forEach((instant, occurrence) => hourOccurrences.set(instant, ` (${occurrence + 1} of ${hours.length})`));
+        if (hours.length > 1) hours.forEach((instant, occurrence) => hourOccurrences.set(instant, message(" ({0} of {1})", occurrence + 1, hours.length)));
     }
     /** Keep endpoint formatting while identifying repeated local wall times without timezone names. */
     return (value, options = {}) => when(value, options) + (hourOccurrences.get(Date.parse(value)) || "");
@@ -111,9 +112,9 @@ function renderDailyTotals(article, daily) {
     const totals = document.createElement("dl"); totals.className = "quality-daily quality-summary";
     const complete = daily.measured_kwh != null && !daily.evaluation_issue;
     for (const [label, value] of [
-        ["Day forecast", `${quantity(daily.predicted_kwh)} kWh`],
-        ["Measured", daily.measured_kwh == null ? "Awaiting complete day" : `${quantity(daily.measured_kwh)} kWh`],
-        ["Difference", complete ? `${quantity(daily.error_kwh)} kWh` : "Not scored yet"],
+        [message("Day forecast"), `${quantity(daily.predicted_kwh)} kWh`],
+        [message("Measured"), daily.measured_kwh == null ? message("Awaiting complete day") : `${quantity(daily.measured_kwh)} kWh`],
+        [message("Difference"), complete ? `${quantity(daily.error_kwh)} kWh` : message("Not scored yet")],
     ]) {
         const item = document.createElement("div"), term = document.createElement("dt"), description = document.createElement("dd");
         term.textContent = label; description.textContent = value; item.append(term, description); totals.append(item);
@@ -124,20 +125,22 @@ function renderDailyTotals(article, daily) {
 /** Explain the completeness of the archived measurement intervals. */
 function renderDailyCoverage(article, source, inProgress) {
     const measuredDay = source.coverage.hours > 0 && source.coverage.measured_hours === source.coverage.hours;
-    paragraph(article, !inProgress && measuredDay ? `Complete day: ${source.coverage.measured_hours} of ${source.coverage.hours} hours measured.` : `${inProgress ? "Day in progress" : "Incomplete measurements"}: ${source.coverage.measured_hours} of ${source.coverage.hours} hours measured. Daily accuracy waits for complete comparable evidence.`, "quality-coverage");
+    paragraph(article, !inProgress && measuredDay
+        ? message("Complete day: {0} of {1} hours measured.", source.coverage.measured_hours, source.coverage.hours)
+        : message("{0}: {1} of {2} hours measured. Daily accuracy waits for complete comparable evidence.", message(inProgress ? "Day in progress" : "Incomplete measurements"), source.coverage.measured_hours, source.coverage.hours), "quality-coverage");
     const issue = source.daily.evaluation_issue;
-    if (issue) paragraph(article, issue, "balance-warning");
+    if (issue) paragraph(article, message(issue), "balance-warning");
 }
 
 /** Compare the original forecast model with alternatives for the same day. */
 function modelComparison(source) {
-    const comparison = document.createElement("div"); comparison.className = "table-scroll quality-comparison"; comparison.tabIndex = 0; comparison.setAttribute("role", "region"); comparison.setAttribute("aria-label", "Model comparison for this day");
-    const modelsTable = document.createElement("table"), caption = document.createElement("caption"); caption.textContent = "Model comparison for this day"; modelsTable.append(caption);
+    const comparison = document.createElement("div"); comparison.className = "table-scroll quality-comparison"; comparison.tabIndex = 0; comparison.setAttribute("role", "region"); comparison.setAttribute("aria-label", message("Model comparison for this day"));
+    const modelsTable = document.createElement("table"), caption = document.createElement("caption"); caption.textContent = message("Model comparison for this day"); modelsTable.append(caption);
     const modelHead = document.createElement("tr");
-    for (const label of ["Model", "Day forecast (kWh)", "Difference (kWh)", "MAE (kWh/hour)"]) {const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = label; modelHead.append(cell);}
+    for (const label of [message("Model"), message("Day forecast (kWh)"), message("Difference (kWh)"), message("MAE (kWh/hour)")]) {const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = label; modelHead.append(cell);}
     const modelHeader = document.createElement("thead"); modelHeader.append(modelHead); modelsTable.append(modelHeader);
     const modelBody = document.createElement("tbody");
-    for (const [index, model] of [source, ...(source.alternatives || [])].entries()) {const line = document.createElement("tr"); for (const value of [model.model_label + (index ? "" : ": Original choice"), quantity(model.daily?.predicted_kwh), quantity(model.daily?.error_kwh), quantity(model.metrics.mae_kwh)]) {const cell = document.createElement("td"); cell.textContent = value; line.append(cell);} modelBody.append(line);}
+    for (const [index, model] of [source, ...(source.alternatives || [])].entries()) {const line = document.createElement("tr"); for (const value of [model.model_label + (index ? "" : message(": Original choice")), quantity(model.daily?.predicted_kwh), quantity(model.daily?.error_kwh), quantity(model.metrics.mae_kwh)]) {const cell = document.createElement("td"); cell.textContent = value; line.append(cell);} modelBody.append(line);}
     modelsTable.append(modelBody); comparison.append(modelsTable);
     return comparison;
 }
@@ -154,7 +157,7 @@ function graph(source, index, inProgress) {
     showOriginalSolarModel(article, source, displayedDay.day);
     renderDailyTotals(article, source.daily);
     renderDailyCoverage(article, source, inProgress);
-    canvas.id = `quality-chart-${index}`; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", `${source.title}: Original predicted and measured hourly energy`);
+    canvas.id = `quality-chart-${index}`; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", message("{0}: Original predicted and measured hourly energy", source.title));
     const plot = document.createElement("div"); plot.className = "chart-plot";
     wrap.className = "chart-wrap"; wrap.append(canvas); plot.append(wrap); article.append(plot); find("quality-charts").append(article);
     charts.push(qualityChart(canvas, plot, source, displayedDay, evidenceTime));
@@ -167,12 +170,12 @@ function graph(source, index, inProgress) {
 function dailyStatus(data, day) {
     if (!day) {
         return currentRows.size
-            ? "No daily forecasts available yet. Current model status is shown below."
-            : "No daily forecasts or current model status available yet.";
+            ? message("No daily forecasts available yet. Current model status is shown below.")
+            : message("No daily forecasts or current model status available yet.");
     }
-    const recorded = data.captured_at ? "Recorded" : "Unavailable";
-    const issues = data.issues.length ? `: ${data.issues.join(": ")}` : "";
-    return `Day ${dateLabel(data.day)}: Midnight forecast: ${recorded}: Evidence checked: ${when(data.as_of)}${issues}`;
+    const recorded = message(data.captured_at ? "Recorded" : "Unavailable");
+    const issues = data.issues.length ? `: ${data.issues.map(issue => message(issue)).join(": ")}` : "";
+    return message("Day {0}: Midnight forecast: {1}: Evidence checked: {2}{3}", dateLabel(data.day), recorded, when(data.as_of), issues);
 }
 
 /** Install one consistent day response and refresh the source choices in its timezone. */
@@ -180,8 +183,8 @@ function applyDayEvidence(data, selection, day) {
     useHomeAssistantTimezone(data.timezone);
     currentRows = currentModelRows(data.current_models, selection);
     find("quality-model-issue").textContent = selection.issue === "model_selection_archive_unreadable"
-        ? "Model selection archive is unreadable. Baseline retained. Inspect application logs."
-        : selection.issue || "";
+        ? message("Model selection archive is unreadable. Baseline retained. Inspect application logs.")
+        : selection.issue ? message(selection.issue) : "";
     solarIds = new Set((data.current_models?.solar?.configuration?.sources || []).map(source => source.source_id));
     displayedDay = day ? data : null;
     devices(data);
@@ -192,7 +195,7 @@ function applyDayEvidence(data, selection, day) {
 /** Discard evidence from the previous day before showing a load failure. */
 function showError(error) {
     clear();
-    find("quality-status").textContent = error.message;
+    find("quality-status").textContent = message(error.message);
 }
 
 /** Load the selected day and model choices while ignoring any superseded response. */
@@ -200,7 +203,7 @@ async function show() {
     const version = ++requestVersion;
     const day = qualityDay.value.start;
     clear();
-    find("quality-status").textContent = "Loading daily forecast evidence…";
+    find("quality-status").textContent = message("Loading daily forecast evidence…");
     try {
         const [data, selection] = await Promise.all([
             day ? api(`v1/forecast-quality/days/${encodeURIComponent(day)}`) : Promise.resolve(indexData),
@@ -237,7 +240,7 @@ async function load(older = false) {
     const version = ++historyVersion;
     const dayVersion = ++requestVersion;
     clear();
-    find("quality-status").textContent = "Loading forecast days…";
+    find("quality-status").textContent = message("Loading forecast days…");
     try {
         const page = await api("v1/forecast-quality/days" + (older && cursor ? `?before=${encodeURIComponent(cursor)}` : ""));
         if (version !== historyVersion) return;
@@ -253,4 +256,4 @@ find("connect").onsubmit = (event) => { event.preventDefault(); token = find("to
 find("quality-source").onchange = () => {selections[subject] = find("quality-source").value; remember(); renderSources();};
 for (const button of document.querySelectorAll("#quality-subjects button")) button.onclick = () => {subject = button.dataset.subject; devices(displayedDay || {}); remember(); renderSources();};
 find("quality-refresh").onclick = () => load(); find("quality-older").onclick = () => load(true);
-sessionResponse(base).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); watchSourceNames(() => sessionResponse(base).then(response => response.json()), show, session.source_names_revision); find("connect").hidden = Boolean(session.ingress); if (session.ingress) load(); }).catch((error) => { find("quality-status").textContent = error.message; });
+sessionResponse(base).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); watchSourceNames(() => sessionResponse(base).then(response => response.json()), show, session.source_names_revision); find("connect").hidden = Boolean(session.ingress); if (session.ingress) load(); }).catch((error) => { find("quality-status").textContent = message(error.message); });

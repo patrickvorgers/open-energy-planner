@@ -1,3 +1,5 @@
+import {message} from "./app-language.js";
+
 /** Edit a display name without changing the configured inverter reference. */
 
 let nextDialog = 0;
@@ -6,7 +8,7 @@ let nextDialog = 0;
 export function inverterConnectionSelect(parent) {
     const label = document.createElement("label");
     const caption = document.createElement("span");
-    caption.textContent = "Connected inverter";
+    caption.textContent = message("Connected inverter");
     const select = document.createElement("select");
     select.setAttribute("aria-label", caption.textContent);
     select.dataset.inverterConnection = "";
@@ -21,7 +23,7 @@ export function inverterRenameButton(parent, readName, saveName) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary";
-    button.textContent = "Rename inverter";
+    button.textContent = message("Rename inverter");
     button.setAttribute("aria-haspopup", "dialog");
     button.onclick = () => openRenameDialog(button, readName(), saveName);
     parent.append(button);
@@ -34,10 +36,10 @@ function openRenameDialog(button, currentName, saveName) {
     dialog.className = "installation-stage-dialog";
     const title = document.createElement("h3");
     title.id = "rename-inverter-" + (++nextDialog);
-    title.textContent = "Rename inverter";
+    title.textContent = message("Rename inverter");
     dialog.setAttribute("aria-labelledby", title.id);
     const label = document.createElement("label");
-    label.textContent = "Display name";
+    label.textContent = message("Display name");
     const name = document.createElement("input");
     name.type = "text";
     name.required = true;
@@ -73,7 +75,7 @@ function action(label, run) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary";
-    button.textContent = label;
+    button.textContent = message(label);
     button.onclick = run;
     return button;
 }

@@ -48,9 +48,10 @@ const language = resolveLanguage(preference, hass.locale?.language, globalThis.n
 
 const catalogue = appLanguages[language].messages;
 
-/** Return the localized message or its English source text. */
-export function message(english) {
-    return Object.hasOwn(catalogue, english) ? catalogue[english] : english;
+/** Return the localized message or its English source text, filling optional `{0}` style values. */
+export function message(english, ...values) {
+    const template = Object.hasOwn(catalogue, english) ? catalogue[english] : english;
+    return values.length ? template.replace(/\{(\d+)\}/g, (match, index) => values[Number(index)] ?? match) : template;
 }
 
 /** Return the selected app override, or undefined when following the installation language. */
@@ -63,7 +64,7 @@ export function localizePage() {
     document.documentElement.lang = language;
     document.documentElement.dataset.appLanguagePreference = preference;
     for (const element of document.querySelectorAll("[data-i18n]")) {
-        const source = element.dataset.i18n || element.textContent.trim();
+        const source = element.dataset.i18n || element.textContent.replace(/\s+/g, " ").trim();
         const translation = message(source);
         if (translation === source) continue;
         if (element.tagName === "OPTION" && !element.hasAttribute("value")) element.setAttribute("value", element.value);
@@ -71,6 +72,9 @@ export function localizePage() {
     }
     for (const element of document.querySelectorAll("[data-i18n-label]")) {
         element.setAttribute("aria-label", message(element.getAttribute("aria-label")));
+    }
+    for (const element of document.querySelectorAll("[data-i18n-title]")) {
+        element.setAttribute("title", message(element.getAttribute("title")));
     }
     const prefix = "Open Energy Planner: ";
     if (document.title.startsWith(prefix)) document.title = prefix + message(document.title.slice(prefix.length));

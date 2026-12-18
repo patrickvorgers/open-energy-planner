@@ -1,9 +1,10 @@
+import {message} from "./app-language.js";
 import {percentage} from "./display.js";
 import {mountRouteInspector, solarStartsOnDc} from "./installation-energy-route.js";
 import {inverterStages, sharedSolarStagesRow} from "./installation-power-stages.js";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
-const formatting = {charge: "Charge", discharge: "Discharge"};
+const formatting = {charge: message("Charge"), discharge: message("Discharge")};
 const dcRailInset = 6;
 const dcArrowClearance = 14;
 const junctionRise = 10;
@@ -56,7 +57,7 @@ function readRows(kind, container, selector) {
         const value = key => readValue(row, key);
         const inverter = kind === "solar" ? sharedSolarStagesRow(row, rows) : row;
         return {
-            kind, index, name: choices[index]?.dataset.name || `${kind === "solar" ? "Solar source" : "Battery"} ${index + 1}`,
+            kind, index, name: choices[index]?.dataset.name || message(kind === "solar" ? "Solar source {0}" : "Battery {0}", index + 1),
             connection: value(kind === "solar" ? "inverter_id" : "connection")?.trim(),
             hybrid: value("hybrid"),
             standaloneInverter: row.dataset.standaloneInverter,
@@ -266,19 +267,19 @@ function highlightRoute(board, branches, wiring, steps, source, target) {
 function converterAcEdges(converter, bidirectional) {
     const discharge = converter.dischargeStages?.length === 0 ? converter.efficiency : null;
     if (!bidirectional) {
-        return element("div", "installation-diagram-edges", efficiencyEdge(discharge, "DC to AC", true));
+        return element("div", "installation-diagram-edges", efficiencyEdge(discharge, message("DC to AC"), true));
     }
     const charge = converter.chargeStages?.length === 0 ? converter.efficiency : null;
-    return doubleEdge(charge, discharge, {charge:"AC to DC", discharge:"DC to AC"});
+    return doubleEdge(charge, discharge, {charge:message("AC to DC"), discharge:message("DC to AC")});
 }
 
 /** Render one inverter and the batteries that share its DC side. */
 function converterBranch(converter, navigate) {
     const bidirectional = converter.batteries.length > 0;
     const ac = converterAcEdges(converter, bidirectional);
-    const identity = converter.sources[0] ? converter.sources[0].name + " inverter"
-        : bidirectional ? "Battery inverter" : "Solar inverter";
-    const detail = converter.hybrid ? "Hybrid inverter: DC bus" : bidirectional ? "Battery inverter: DC bus" : "Solar inverter";
+    const identity = converter.sources[0] ? message("{0} inverter", converter.sources[0].name)
+        : message(bidirectional ? "Battery inverter" : "Solar inverter");
+    const detail = message(converter.hybrid ? "Hybrid inverter: DC bus" : bidirectional ? "Battery inverter: DC bus" : "Solar inverter");
     const node = diagramNode("inverter", converter.displayName || identity, detail);
     node.classList.add("installation-diagram-converter");
     const branch = element("div", "installation-diagram-branch", ac, node);
@@ -288,7 +289,7 @@ function converterBranch(converter, navigate) {
             const edges = doubleEdge(battery.charge, battery.discharge);
             batteryEdges.push(edges);
             return element("div", "installation-diagram-battery", edges,
-                deviceCard(battery, "Battery storage", navigate));
+                deviceCard(battery, message("Battery storage"), navigate));
         });
         branch.append(element("div", "installation-diagram-batteries", ...batteries));
     }
@@ -515,7 +516,7 @@ function batteryBusApproach(inverter, firstY, rail, junction) {
 /** Let users fix a missing converter link without showing a nonexistent electrical route. */
 function unresolvedBatteries(batteries, navigate) {
     return element("div", "installation-diagram-unresolved", ...batteries.map(battery =>
-        deviceCard(battery, "Inverter connection unresolved", navigate)));
+        deviceCard(battery, message("Inverter connection unresolved"), navigate)));
 }
 
 /** Use centered inverter inputs, separating paths that share the same row and side. */
@@ -580,10 +581,10 @@ function drawWires(board, svg, grid, branches, sources) {
 /** Label the forecast conversion on its departure from the AC-metered PV card. */
 function solarForecastEfficiency(inverter) {
     const stages = inverter.dischargeStages;
-    if (!stages) return "Unavailable";
-    if (stages.length > 1) return "Curve";
+    if (!stages) return message("Unavailable");
+    if (stages.length > 1) return message("Curve");
     const efficiency = stages[0]?.efficiency ?? inverter.efficiency;
-    return efficiency === null ? "Unavailable" : percentage(efficiency * 100);
+    return efficiency === null ? message("Unavailable") : percentage(efficiency * 100);
 }
 
 /** Position the annotation on its own branch, without adding a route conversion. */
@@ -597,9 +598,9 @@ function drawSolarForecastLabel(board, location, center, bottom) {
 
 /** Keep the PV card focused on its output, with shared inverter names where useful. */
 function solarSourceCard(source, inverter, connectedToDc, navigate) {
-    const type = inverter.hybrid ? "Hybrid PV" : "Solar PV";
-    const output = connectedToDc ? "DC output" : "AC output";
-    const node = deviceCard(source, `${type}: ${output}`, navigate);
+    const type = message(inverter.hybrid ? "Hybrid PV" : "Solar PV");
+    const output = message(connectedToDc ? "DC output" : "AC output");
+    const node = deviceCard(source, message("{0}: {1}", type, output), navigate);
     node.dataset.connection = connectedToDc ? "dc" : "ac";
     if (!connectedToDc && inverter.displayName && inverter.sources.length > 1) {
         node.querySelector(".installation-diagram-label").append(element("small", "", inverter.displayName));
@@ -609,7 +610,7 @@ function solarSourceCard(source, inverter, connectedToDc, navigate) {
 
 /** Explain the forecast conversion separately from an AC source's physical output. */
 function solarForecastBadge(inverter) {
-    return element("span", "installation-diagram-forecast-label", `DC to AC: ${solarForecastEfficiency(inverter)}`);
+    return element("span", "installation-diagram-forecast-label", message("DC to AC: {0}", solarForecastEfficiency(inverter)));
 }
 
 /** Connect each source card to its physical AC or hybrid DC destination. */
@@ -617,7 +618,7 @@ function solarConnections(topology, branches, grid, navigate) {
     return topology.solar.map(source => {
         const inverter = topology.converters.find(candidate => candidate.sources.includes(source));
         if (!inverter) {
-            const node = deviceCard(source, "Conflicting inverter settings", navigate);
+            const node = deviceCard(source, message("Conflicting inverter settings"), navigate);
             node.dataset.connection = "unresolved";
             return {node, target: null};
         }
@@ -654,7 +655,7 @@ export class InstallationDiagram {
         const topology = collectTopology(config, names);
         const svg = document.createElementNS(svgNamespace, "svg");
         svg.setAttribute("aria-hidden", "true");
-        const grid = diagramNode("home", "Home and grid", "Shared AC bus");
+        const grid = diagramNode("home", message("Home and grid"), message("Shared AC bus"));
         grid.classList.add("installation-diagram-grid");
         const converters = topology.converters.filter(converter => converter.batteries.length
             || converter.sources.some(source => solarStartsOnDc(source, converter)));

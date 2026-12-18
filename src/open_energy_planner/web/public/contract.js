@@ -22,14 +22,14 @@ const locationEditors = new WeakMap();
 let installationPlace = {};
 const activeStarts = {};
 const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
-const say = (message) => { find("contract-status").textContent = message; saveState.update(message); };
+const say = (text) => { const localized = message(text); find("contract-status").textContent = localized; saveState.update(localized); };
 
 async function api(path, method = "GET", body) {
     const response = await fetch(base + path, {
         method, headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
         body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store",
     });
-    if (!response.ok) throw new Error(response.status === 401 ? "The installation token was rejected." : `${response.status}: ${await response.text()}`);
+    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${await response.text()}`);
     return response.json();
 }
 
@@ -45,15 +45,16 @@ function changed(event) {
 }
 
 function field(parent, title, value, help, choices) {
+    const titleText = message(title), helpText = message(help);
     const label = document.createElement("label");
-    label.append(document.createTextNode(title));
+    label.append(document.createTextNode(titleText));
     const input = document.createElement(choices ? "select" : "input");
-    input.setAttribute("aria-label", title);
+    input.setAttribute("aria-label", titleText);
     if (choices) for (const choice of choices) {
-        const option = document.createElement("option"); option.value = choice; option.textContent = optionLabel(choice); input.append(option);
+        const option = document.createElement("option"); option.value = choice; option.textContent = message(optionLabel(choice)); input.append(option);
     }
     input.value = value ?? "";
-    const hint = document.createElement("small"); hint.textContent = help;
+    const hint = document.createElement("small"); hint.textContent = helpText;
     label.append(input, hint); parent.append(label); input.addEventListener("input", changed);
     return input;
 }
@@ -61,7 +62,7 @@ function field(parent, title, value, help, choices) {
 /** Group related editors without changing stored values or input event ownership. */
 function fieldGroup(parent, title) {
     const heading = document.createElement("h3"), group = document.createElement("div");
-    heading.textContent = title; group.className = "settings-fields";
+    heading.textContent = message(title); group.className = "settings-fields";
     parent.append(heading, group); return group;
 }
 
@@ -71,9 +72,9 @@ function row(parent, collection, title, savedStart) {
     details.className = "contract-rule"; details.open = true; details.dataset.savedStart = savedStart || "";
     details.append(summary);
     const box = document.createElement("fieldset");
-    const legend = document.createElement("legend"); legend.textContent = title; box.append(legend);
+    const legend = document.createElement("legend"); legend.textContent = message(title); box.append(legend);
     const inputs = {};
-    const remove = document.createElement("button"); remove.type = "button"; remove.className = "secondary"; remove.textContent = `Remove ${title.toLowerCase()}`;
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "secondary"; remove.textContent = message("Remove {0}", message(title).toLowerCase());
     remove.onclick = () => removeRule(collection, inputs, title);
     box.append(remove); details.append(box); parent.append(details); collection.push(inputs);
     details.addEventListener("input", () => { details.dataset.dirty = "true"; refreshRows(collection, title); });
@@ -92,7 +93,7 @@ function refreshRows(collection, title, collapse = false) {
     for (const inputs of collection) {
         const details = inputs.effective_from.closest("details"), start = details.dataset.savedStart;
         const status = savedRuleStatus(start, title);
-        details.querySelector("summary").textContent = `${title}: ${inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : "Start date required"}: ${status}${details.dataset.dirty ? ": Unsaved changes" : ""}`;
+        details.querySelector("summary").textContent = message("{0}: {1}: {2}{3}", message(title), inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Start date required"), message(status), details.dataset.dirty ? message(": Unsaved changes") : "");
         if (collapse) details.open = status === "Active" || !start;
     }
 }
@@ -123,14 +124,14 @@ function showSavedRules(result) {
     const values = result.periods || [], title = "Price rule";
     activeStarts[title] = values.filter((value) => Date.parse(value.effective_from) <= Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from)).at(-1)?.effective_from;
     const nextStart = values.filter(value => Date.parse(value.effective_from) > Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from))[0]?.effective_from;
-    find("rule-context").textContent = `In effect: ${activeStarts[title] ? dateLabel(activeStarts[title]) : "No rule"}${nextStart ? `: Next change: ${dateLabel(nextStart)}` : ""}`;
+    find("rule-context").textContent = message("In effect: {0}{1}", activeStarts[title] ? dateLabel(activeStarts[title]) : message("No rule"), nextStart ? message(": Next change: {0}", dateLabel(nextStart)) : "");
     periods.forEach((inputs, index) => recordSavedRule(inputs, values[index], result.bonuses || []));
     refreshRows(periods, title);
     for (const inputs of periods) inputs.effective_from.closest("details").open = true;
 }
 
 function dateField(parent, title, value, help) {
-    if (value?.includes("T") && localInstant(localDate(value)) !== new Date(value).toISOString()) help += ` Existing time ${when(value)} is retained until you change this date.`;
+    if (value?.includes("T") && localInstant(localDate(value)) !== new Date(value).toISOString()) help += " " + message("Existing time {0} is retained until you change this date.", when(value));
     const input = field(parent, title, value ? (value.length === 10 ? value : localDate(value)) : "", help);
     input.type = "date";
     input.dataset.original = value || "";
@@ -141,7 +142,7 @@ function dateValue(input) { return input.value === input.dataset.originalDate &&
 /** Native dialogs handle Escape, focus containment and return focus to the information button. */
 function information(parent, dialogId, label) {
     const button = document.createElement("button"); button.type = "button"; button.className = "info-button";
-    button.textContent = "i"; button.setAttribute("aria-label", label); button.setAttribute("aria-haspopup", "dialog"); button.setAttribute("aria-controls", dialogId);
+    button.textContent = "i"; button.setAttribute("aria-label", message(label)); button.setAttribute("aria-haspopup", "dialog"); button.setAttribute("aria-controls", dialogId);
     button.onclick = () => find(dialogId).showModal(); parent.append(button);
 }
 for (const setting of document.querySelectorAll("[data-battery-help]")) {
@@ -172,7 +173,7 @@ function addPriceRuleDates(box, inputs, value, previous) {
     const contractStart = value.contract_start ?? (previous && dateValue(previous.contract_start));
     inputs.contract_start = dateField(dates, "Contract starts", contractStart ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
     inputs.contract_start.required = true;
-    inputs.effective_from = dateField(dates, "Price rule starts", value.effective_from ?? (previous ? "" : localDate()), `The whole rule starts at 00:00 in ${timezone}, independently of the contract start. Leave existing timestamps unchanged to retain their original instant.`);
+    inputs.effective_from = dateField(dates, "Price rule starts", value.effective_from ?? (previous ? "" : localDate()), message("The whole rule starts at 00:00 in {0}, independently of the contract start. Leave existing timestamps unchanged to retain their original instant.", timezone));
     inputs.effective_from.required = true;
     const updateMinimum = () => { inputs.effective_from.min = inputs.contract_start.value; };
     inputs.contract_start.addEventListener("input", updateMinimum);
@@ -214,19 +215,19 @@ const comparisonChoices = [
 function comparisonEditor(parent, value) {
     const enabled = document.createElement("input"), label = document.createElement("label");
     enabled.type = "checkbox"; enabled.checked = Boolean(value);
-    label.append(enabled, document.createTextNode("Enable price condition")); parent.append(label);
+    label.append(enabled, document.createTextNode(message("Enable price condition"))); parent.append(label);
     const group = document.createElement("fieldset"); group.className = "settings-fields";
-    const legend = document.createElement("legend"); legend.textContent = "Price condition"; group.append(legend); parent.append(group);
+    const legend = document.createElement("legend"); legend.textContent = message("Price condition"); group.append(legend); parent.append(group);
     const expression = field(group, "Price expression", value?.expression ?? "market", "Arithmetic expression in EUR/kWh, using the same market formula syntax as prices.");
     const comparison = field(group, "Comparison", value?.operator ?? "greater_than", "Choose how the expression must compare with the threshold.", comparisonChoices.map(([key]) => key));
-    for (const option of comparison.options) option.textContent = comparisonChoices.find(([key]) => key === option.value)[1];
+    for (const option of comparison.options) option.textContent = message(comparisonChoices.find(([key]) => key === option.value)[1]);
     const threshold = field(group, "Threshold (€/kWh)", value?.threshold ?? "0", "Exact decimal EUR/kWh boundary. Configuration precision is preserved. No tolerance is added.");
     threshold.type = "number"; threshold.step = "any";
     const preview = document.createElement("p"); preview.setAttribute("role", "status"); group.append(preview);
     const update = () => {
         group.hidden = !enabled.checked;
         for (const input of [expression, comparison, threshold]) input.disabled = !enabled.checked;
-        preview.textContent = `Bonus applies when ${expression.value || "the expression"} is ${comparison.selectedOptions[0].textContent.toLowerCase()} ${threshold.value || "0"} €/kWh. The draft is validated automatically after typing.`;
+        preview.textContent = message("Bonus applies when {0} is {1} {2} €/kWh. The draft is validated automatically after typing.", expression.value || message("the expression"), comparison.selectedOptions[0].textContent.toLowerCase(), threshold.value || "0");
     };
     enabled.addEventListener("change", () => { update(); changed(); });
     for (const input of [expression, comparison, threshold]) input.addEventListener("input", update);
@@ -237,20 +238,21 @@ function comparisonEditor(parent, value) {
 /** Twelve compact local ranges. Disabled months remain explicit null entries. */
 function monthlyEditor(parent, schedule) {
     const details = document.createElement("details"); details.className = "monthly-window";
-    const summary = document.createElement("summary"); summary.textContent = "Monthly hours"; details.append(summary);
-    const help = document.createElement("p"); help.textContent = "Start is included, end is excluded. Unchecked months pay no bonus. Night windows continue into the following day, including the next month. The opening date selects the month. Both repeated autumn hours count. Missing spring hours do not exist."; details.append(help);
+    const summary = document.createElement("summary"); summary.textContent = message("Monthly hours"); details.append(summary);
+    const help = document.createElement("p"); help.textContent = message("Start is included, end is excluded. Unchecked months pay no bonus. Night windows continue into the following day, including the next month. The opening date selects the month. Both repeated autumn hours count. Missing spring hours do not exist."); details.append(help);
     const grid = document.createElement("div"); grid.className = "monthly-window-grid"; details.append(grid);
     const headings = document.createElement("div"); headings.className = "monthly-window-row";
-    for (const title of ["Month", "Start", "End"]) { const heading = document.createElement("strong"); heading.textContent = title; headings.append(heading); } grid.append(headings);
+    for (const title of ["Month", "Start", "End"]) { const heading = document.createElement("strong"); heading.textContent = message(title); headings.append(heading); } grid.append(headings);
     const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
     const rows = months.map((month, index) => {
         const row = document.createElement("div"); row.className = "monthly-window-row"; grid.append(row);
         const entry = schedule ? schedule[index] : {start_time: "06:00", end_time: "22:00"};
         const label = document.createElement("label"), enabled = document.createElement("input");
-        enabled.type = "checkbox"; enabled.checked = entry !== null; enabled.setAttribute("aria-label", `${month} enabled`);
-        label.append(enabled, document.createTextNode(month)); row.append(label);
-        const start = field(row, `${month} start`, entry?.start_time ?? "06:00", "");
-        const end = field(row, `${month} end`, entry?.end_time ?? "22:00", "");
+        const monthName = message(month);
+        enabled.type = "checkbox"; enabled.checked = entry !== null; enabled.setAttribute("aria-label", message("{0} enabled", monthName));
+        label.append(enabled, document.createTextNode(monthName)); row.append(label);
+        const start = field(row, message("{0} start", monthName), entry?.start_time ?? "06:00", "");
+        const end = field(row, message("{0} end", monthName), entry?.end_time ?? "22:00", "");
         for (const input of [start, end]) { input.parentElement.firstChild.remove(); input.placeholder = "HH:MM"; input.required = true; input.pattern = "[0-9]{2}:[0-9]{2}"; }
         const update = () => { start.disabled = end.disabled = !enabled.checked; };
         enabled.addEventListener("change", () => { update(); changed(); }); update();
@@ -278,14 +280,14 @@ function monthlyEditor(parent, schedule) {
  */
 function addBonusEditor(parent, period, value, isEnabled) {
     const section = document.createElement("section"); section.className = "bonus-settings";
-    section.setAttribute("aria-label", "Export bonus settings"); parent.append(section);
+    section.setAttribute("aria-label", message("Export bonus settings")); parent.append(section);
     const label = document.createElement("label"), enabled = document.createElement("input");
     enabled.type = "checkbox"; enabled.checked = isEnabled;
-    label.append(enabled, document.createTextNode("Include export bonus")); section.append(label);
+    label.append(enabled, document.createTextNode(message("Include export bonus"))); section.append(label);
     const box = document.createElement("fieldset"); box.className = "bonus-editor";
-    const legend = document.createElement("legend"); legend.textContent = "Export bonus"; box.append(legend); section.append(box);
+    const legend = document.createElement("legend"); legend.textContent = message("Export bonus"); box.append(legend); section.append(box);
     information(legend, "export-bonus-help", "Export bonus example");
-    const explanation = document.createElement("p"); explanation.textContent = "These settings apply only to the extra export bonus. The base export formula stays in Import and export above."; box.append(explanation);
+    const explanation = document.createElement("p"); explanation.textContent = message("These settings apply only to the extra export bonus. The base export formula stays in Import and export above."); box.append(explanation);
     const inputs = {effective_from: period.effective_from, contract_start: period.contract_start};
     const identity = document.createElement("input"); identity.type = "hidden"; identity.value = value.rule_id || ""; identity.dataset.contractStart = period.contract_start.value; box.append(identity); inputs.rule_id = identity;
     const rates = document.createElement("div"); rates.className = "settings-fields"; box.append(rates);
@@ -293,20 +295,20 @@ function addBonusEditor(parent, period, value, isEnabled) {
     inputs.cap_kwh = field(rates, "Annual export cap (kWh)", value.cap_kwh, "All exported kWh count towards this cap, including unpaid export. A new price rule does not reset used volume.");
     const protectionLabel = document.createElement("label"), protection = document.createElement("input");
     protection.type = "checkbox"; protection.checked = value.prevent_battery_export === true;
-    protectionLabel.append(protection, document.createTextNode("Prevent battery export during paid window")); box.append(protectionLabel);
-    const protectionHelp = document.createElement("p"); protectionHelp.textContent = "Allows planned battery self-consumption, but prevents battery discharge together with grid export during this window while bonus allowance remains. Once the allowance is used, battery export is allowed from the next planning interval. A renewed allowance activates protection again. Physical enforcement requires your own inverter or Home Assistant control."; box.append(protectionHelp);
+    protectionLabel.append(protection, document.createTextNode(message("Prevent battery export during paid window"))); box.append(protectionLabel);
+    const protectionHelp = document.createElement("p"); protectionHelp.textContent = message("Allows planned battery self-consumption, but prevents battery discharge together with grid export during this window while bonus allowance remains. Once the allowance is used, battery export is allowed from the next planning interval. A renewed allowance activates protection again. Physical enforcement requires your own inverter or Home Assistant control."); box.append(protectionHelp);
     inputs.prevent_battery_export = protection;
     protection.addEventListener("change", changed);
     conditionEditors.set(inputs, comparisonEditor(box, value.price_condition));
 
-    const zone = document.createElement("p"); zone.textContent = `Timezone: ${timezone}: Change it in Home Assistant installation settings.`; box.append(zone);
+    const zone = document.createElement("p"); zone.textContent = message("Timezone: {0}: Change it in Home Assistant installation settings.", timezone); box.append(zone);
     const contractDay = period.contract_start.value.slice(5);
     const savedDay = value.reset_month ? `${String(value.reset_month).padStart(2, "0")}-${String(value.reset_day).padStart(2, "0")}` : "01-01";
     const timing = document.createElement("div"); timing.className = "settings-fields"; box.append(timing);
     inputs.reset_basis = field(timing, "Annual reset", savedDay === "01-01" ? "calendar_year" : "contract_anniversary", "Calendar year starts on 1 January. Contract anniversary uses Contract starts, never this price rule's effective date.", ["calendar_year", "contract_anniversary"]);
-    inputs.reset_basis.options[0].textContent = "Calendar year (1 January)"; inputs.reset_basis.options[1].textContent = "Contract anniversary";
+    inputs.reset_basis.options[0].textContent = message("Calendar year (1 January)"); inputs.reset_basis.options[1].textContent = message("Contract anniversary");
     if (savedDay !== "01-01" && savedDay !== contractDay) {
-        const existing = document.createElement("option"); existing.value = "existing"; existing.textContent = `Existing reset (${savedDay})`; inputs.reset_basis.append(existing); inputs.reset_basis.value = "existing";
+        const existing = document.createElement("option"); existing.value = "existing"; existing.textContent = message("Existing reset ({0})", savedDay); inputs.reset_basis.append(existing); inputs.reset_basis.value = "existing";
     }
     inputs.reset_basis.dataset.savedDay = savedDay;
     inputs.window = field(timing, "Paid window", value.window ?? "always", "Always, fixed local hours, sunrise to sunset, or different clock hours per month.", ["always", "clock", "daylight", "monthly_schedule"]);
@@ -344,7 +346,7 @@ function readAnnualReset(inputs, value, validate) {
     if (basis === "existing") reset = inputs.reset_basis.dataset.savedDay;
     else if (basis !== "calendar_year") reset = inputs.contract_start.value.slice(5);
     if (validate && !/^\d{2}-\d{2}$/.test(reset || "")) {
-        throw new Error("Enter the original contract start before choosing its anniversary.");
+        throw new Error(message("Enter the original contract start before choosing its anniversary."));
     }
     return (reset || "01-01").split("-").map(Number);
 }
@@ -370,7 +372,7 @@ function readBonus(inputs, validate = true) {
     delete value.contract_start;
     [value.reset_month, value.reset_day] = readAnnualReset(inputs, value, validate);
     delete value.reset_basis;
-    if (validate && !value.cap_kwh) throw new Error("Enter the bonus export cap.");
+    if (validate && !value.cap_kwh) throw new Error(message("Enter the bonus export cap."));
     value.cap_kwh = value.cap_kwh === "" && !validate ? undefined : Number(value.cap_kwh);
     readBonusWindow(value, inputs);
     return value;
@@ -379,10 +381,10 @@ function readBonus(inputs, validate = true) {
 /** Validate supplier and price dates before calculating any bonus payload. */
 function validatePriceRuleDates() {
     for (const inputs of periods) {
-        if (!dateValue(inputs.contract_start)) throw new Error("Enter Contract starts for every price rule.");
-        if (!dateValue(inputs.effective_from)) throw new Error("Enter Price rule starts for every price rule.");
+        if (!dateValue(inputs.contract_start)) throw new Error(message("Enter Contract starts for every price rule."));
+        if (!dateValue(inputs.effective_from)) throw new Error(message("Enter Price rule starts for every price rule."));
         if (inputs.effective_from.value < inputs.contract_start.value) {
-            throw new Error("Price rule starts must be on or after Contract starts.");
+            throw new Error(message("Price rule starts must be on or after Contract starts."));
         }
     }
 }
@@ -426,9 +428,9 @@ function payload() {
 
 function table(title, headings, rows) {
     const section = document.createElement("div"); section.className = "table-scroll";
-    const grid = document.createElement("table"); const caption = document.createElement("caption"); caption.textContent = title; grid.append(caption);
+    const grid = document.createElement("table"); const caption = document.createElement("caption"); caption.textContent = message(title); grid.append(caption);
     const header = document.createElement("tr");
-    for (const heading of headings) { const cell = document.createElement("th"); cell.textContent = heading; header.append(cell); }
+    for (const heading of headings) { const cell = document.createElement("th"); cell.textContent = message(heading); header.append(cell); }
     const head = document.createElement("thead"); head.append(header); grid.append(head);
     const body = document.createElement("tbody");
     for (const values of rows) { const line = document.createElement("tr"); for (const value of values) { const cell = document.createElement("td"); cell.textContent = value; line.append(cell); } body.append(line); }
@@ -452,7 +454,7 @@ function renderRulePreview(samples, bonus, index, enabled) {
         if (enabled) amounts.push(money(bonus?.samples.find(sample => sample.market === item.market)?.extra_rate));
         return amounts;
     });
-    const block = table(`Price rule ${index + 1}: EUR/kWh`, headings, rows);
+    const block = table(message("Price rule {0}: EUR/kWh", index + 1), headings, rows);
     block.classList.add("rule-preview", "price-preview");
     block.dataset.periodIndex = String(index);
     block.hidden = index !== selectedPeriod;
@@ -462,10 +464,10 @@ function renderRulePreview(samples, bonus, index, enabled) {
 /** Explain whether an annual draft has measured, pending or unavailable volume evidence. */
 function draftBudgetDescription(budget, historyPending) {
     if (!budget.issue) {
-        return `Measured export: ${budget.used_kwh.toFixed(2)} kWh: Remaining: ${budget.remaining_kwh.toFixed(2)} kWh: Measured through: ${when(budget.measured_at)}: Future exports are not included.`;
+        return message("Measured export: {0} kWh: Remaining: {1} kWh: Measured through: {2}: Future exports are not included.", budget.used_kwh.toFixed(2), budget.remaining_kwh.toFixed(2), when(budget.measured_at));
     }
-    if (historyPending) return "Reading Home Assistant history for all configured export meters…";
-    return `Measured budget unavailable: ${optionLabel(budget.issue)}. Complete history or a confirmed starting volume is required after saving.`;
+    if (historyPending) return message("Reading Home Assistant history for all configured export meters…");
+    return message("Measured budget unavailable: {0}. Complete history or a confirmed starting volume is required after saving.", message(optionLabel(budget.issue)));
 }
 
 /** Keep draft volume advice with the rule that owns the bonus boundary. */
@@ -475,7 +477,7 @@ function renderDraftBudget(budget, bonusStart, historyPending) {
     note.className = "rule-preview bonus-preview draft-budget-preview";
     note.dataset.periodIndex = String(index);
     note.hidden = !editing || index !== selectedPeriod;
-    note.textContent = `Draft annual budget: Current period since ${when(budget.period_start)}: Maximum: ${budget.cap_kwh} kWh: ` + draftBudgetDescription(budget, historyPending);
+    note.textContent = message("Draft annual budget: Current period since {0}: Maximum: {1} kWh: {2}", when(budget.period_start), budget.cap_kwh, draftBudgetDescription(budget, historyPending));
     find("contract-preview").append(note);
 }
 
@@ -512,14 +514,14 @@ async function preview() {
         if (!ownsPreview()) return;
         previewed = -1;
         find("save-contract").disabled = true;
-        say(`${error.message}. Changes remain unsaved.`);
+        say(message("{0}. Changes remain unsaved.", error.message));
     }
 }
 
 /** Append one text-only label/value fact to saved contract or budget evidence. */
 function contractFact(parent, label, value) {
     const item = document.createElement("div"), title = document.createElement("dt"), detail = document.createElement("dd");
-    title.textContent = label; detail.textContent = value; item.append(title, detail); parent.append(item);
+    title.textContent = message(label); detail.textContent = value; item.append(title, detail); parent.append(item);
 }
 
 const budgetDrafts = new Map();
@@ -532,27 +534,27 @@ async function refreshConfirmedBudget(error = null) {
     if (budgetReadVersion !== nextVersion) return;
     const status = find("budget-status");
     if (error !== null) {
-        status.textContent = refreshed ? error.message : `${error.message}. ${status.textContent}`;
+        status.textContent = refreshed ? message(error.message) : message("{0}. {1}", message(error.message), status.textContent);
     } else if (!refreshed) {
-        status.textContent = `Opening volume saved. ${status.textContent}`;
+        status.textContent = message("Opening volume saved. {0}", status.textContent);
     }
 }
 
 /** Bind the opening control to the exact reference returned by this budget read. */
 function addBudgetConfirmation(panel, budget, contractVersion, refresh) {
     const anchor = budget.confirmation;
-    const used = field(panel, "Export before reference (kWh)", "", `Enter only export from ${when(budget.period_start)} until ${when(budget.statistics.reference_at)}. Export after this reference is already measured by Home Assistant statistics.sum.`);
+    const used = field(panel, "Export before reference (kWh)", "", message("Enter only export from {0} until {1}. Export after this reference is already measured by Home Assistant statistics.sum.", when(budget.period_start), when(budget.statistics.reference_at)));
     used.type = "number"; used.min = "0"; used.step = "any";
     used.setAttribute("form", "bonus-budget-actions");
     const draftKey = JSON.stringify({rule_id: budget.rule_id, ...anchor});
     used.value = budgetDrafts.get(draftKey) ?? "";
     used.oninput = () => budgetDrafts.set(draftKey, used.value);
-    const confirm = document.createElement("button"); confirm.type = "button"; confirm.textContent = "Confirm opening volume";
+    const confirm = document.createElement("button"); confirm.type = "button"; confirm.textContent = message("Confirm opening volume");
     confirm.setAttribute("form", "bonus-budget-actions");
     confirm.onclick = async () => {
         if (budgetConfirmationPending) return;
         if (!used.value.trim() || !used.validity.valid) {
-            find("budget-status").textContent = "Enter a nonnegative confirmed used volume.";
+            find("budget-status").textContent = message("Enter a nonnegative confirmed used volume.");
             used.focus();
             return;
         }
@@ -577,16 +579,16 @@ function addBudgetConfirmation(panel, budget, contractVersion, refresh) {
 }
 
 const OPENING_ORIGINS = {
-    home_assistant_history: "Automatically derived from Home Assistant history",
-    manual_confirmation: "Manually confirmed",
-    unknown: "Origin unknown",
+    home_assistant_history: message("Automatically derived from Home Assistant history"),
+    manual_confirmation: message("Manually confirmed"),
+    unknown: message("Origin unknown"),
 };
 
 /** Show the fixed opening facts recorded for this reset period. */
 function appendOpeningFacts(facts, budget) {
     const opening = budget.opening;
     if (!opening) return;
-    contractFact(facts, "Export before reference", opening.used_kwh == null ? "Confirmation required" : `${money(opening.used_kwh)} kWh`);
+    contractFact(facts, "Export before reference", opening.used_kwh == null ? message("Confirmation required") : `${money(opening.used_kwh)} kWh`);
     contractFact(facts, "Opening as of", when(opening.measured_at));
     contractFact(facts, "Opening origin", OPENING_ORIGINS[opening.source] || OPENING_ORIGINS.unknown);
     contractFact(facts, "Export since opening", `${money(budget.export_since_opening_kwh)} kWh`);
@@ -597,19 +599,19 @@ function appendOpeningMethod(details, budget) {
     const opening = budget.opening;
     if (!opening) return;
     const explanation = document.createElement("p");
-    explanation.textContent = budget.statistics ? `Annual export uses Home Assistant long-term statistics.sum. The reference endpoint is ${when(budget.statistics.reference_at)}. Only export before that endpoint needs manual confirmation when the period boundary is missing. Physical meter resets do not reset statistics.sum.` : "Historical opening evidence is retained with its original calculation basis.";
+    explanation.textContent = message(budget.statistics ? "Annual export uses Home Assistant long-term statistics.sum. The reference endpoint is {0}. Only export before that endpoint needs manual confirmation when the period boundary is missing. Physical meter resets do not reset statistics.sum." : "Historical opening evidence is retained with its original calculation basis.", budget.statistics ? when(budget.statistics.reference_at) : "");
     const calculation = document.createElement("p");
     calculation.hidden = budget.used_kwh == null;
-    calculation.textContent = `Total used = opening ${money(opening.used_kwh)} + measured export since opening ${money(budget.export_since_opening_kwh)} = ${money(budget.used_kwh)} kWh.`;
+    calculation.textContent = message("Total used = opening {0} + measured export since opening {1} = {2} kWh.", money(opening.used_kwh), money(budget.export_since_opening_kwh), money(budget.used_kwh));
     details.append(explanation, calculation);
     if (opening.recorded_at) {
         const recorded = document.createElement("p");
-        recorded.textContent = `Origin recorded: ${when(opening.recorded_at)}`;
+        recorded.textContent = message("Origin recorded: {0}", when(opening.recorded_at));
         details.append(recorded);
     }
     if (opening.history_digest) {
         const digest = document.createElement("p");
-        digest.textContent = `History digest: ${opening.history_digest}`;
+        digest.textContent = message("History digest: {0}", opening.history_digest);
         digest.className = "evidence-reference";
         details.append(digest);
     }
@@ -619,7 +621,7 @@ function appendOpeningMethod(details, budget) {
 function appendStatisticsFacts(facts, statistics) {
     if (!statistics) return;
     for (const series of statistics.series) {
-        contractFact(facts, series.statistic_id, `Reference sum: ${money(series.reference_sum)} kWh: Latest sum: ${money(series.latest_sum)} kWh`);
+        contractFact(facts, series.statistic_id, message("Reference sum: {0} kWh: Latest sum: {1} kWh", money(series.reference_sum), money(series.latest_sum)));
     }
     contractFact(facts, "Statistics measured through", when(statistics.latest_at));
 }
@@ -629,7 +631,7 @@ function appendBudgetMeters(details, budget) {
     for (const meter of budget.meters || []) {
         const item = document.createElement("p");
         const before = budget.opening?.meters?.find(value => value.entity_id === meter.entity_id);
-        item.textContent = `${meter.entity_id}: ${money(meter.meter_kwh)} kWh at ${when(meter.measured_at)}` + (before ? `: Opening meter ${money(before.meter_kwh)} kWh` : "");
+        item.textContent = message("{0}: {1} kWh at {2}{3}", meter.entity_id, money(meter.meter_kwh), when(meter.measured_at), before ? message(": Opening meter {0} kWh", money(before.meter_kwh)) : "");
         details.append(item);
     }
 }
@@ -637,7 +639,7 @@ function appendBudgetMeters(details, budget) {
 /** Render original opening evidence separately from the current budget totals. */
 function appendBudgetOpening(panel, budget) {
     const details = document.createElement("details"), summary = document.createElement("summary");
-    summary.textContent = "Opening evidence and grid export meters";
+    summary.textContent = message("Opening evidence and grid export meters");
     const openingFacts = document.createElement("dl");
     openingFacts.className = "settings-summary";
     appendOpeningFacts(openingFacts, budget);
@@ -647,8 +649,8 @@ function appendBudgetOpening(panel, budget) {
     appendBudgetMeters(details, budget);
 
     const initialization = document.createElement("details"), initializationTitle = document.createElement("summary"), initializationText = document.createElement("p");
-    initializationTitle.textContent = "How is the starting value set?";
-    initializationText.textContent = "For every export meter, the annual boundary sum is subtracted from the latest completed Home Assistant statistics sum. When the boundary is missing, enter only the total exported between the annual period start and the displayed reference endpoint. The measured sum difference after that reference is added automatically. Enter zero only if that missing period had no export. Each annual period gets its own reference.";
+    initializationTitle.textContent = message("How is the starting value set?");
+    initializationText.textContent = message("For every export meter, the annual boundary sum is subtracted from the latest completed Home Assistant statistics sum. When the boundary is missing, enter only the total exported between the annual period start and the displayed reference endpoint. The measured sum difference after that reference is added automatically. Enter zero only if that missing period had no export. Each annual period gets its own reference.");
     initialization.append(initializationTitle, initializationText);
     panel.append(initialization, details);
 }
@@ -658,8 +660,8 @@ function appendBudgetIssue(panel, budget, contractVersion, refresh) {
     if (!budget.issue) return;
     const issue = document.createElement("p");
     issue.setAttribute("role", "status");
-    const guidance = budget.confirmation ? "Enter the export before the validated reference below. Export after that reference is already measured." : "Opening confirmation needs a validated history reference first. Check the selected grid export meters and Home Assistant statistics for missing hours or corrected readings. Other contract settings remain editable. Refresh reads the latest result and does not repair statistics.";
-    issue.textContent = `Budget unavailable: ${optionLabel(budget.issue)}. ${guidance}`;
+    const guidance = budget.confirmation ? message("Enter the export before the validated reference below. Export after that reference is already measured.") : message("Opening confirmation needs a validated history reference first. Check the selected grid export meters and Home Assistant statistics for missing hours or corrected readings. Other contract settings remain editable. Refresh reads the latest result and does not repair statistics.");
+    issue.textContent = message("Budget unavailable: {0}. {1}", message(optionLabel(budget.issue)), guidance);
     panel.append(issue);
     if (budget.confirmation) addBudgetConfirmation(panel, budget, contractVersion, refresh);
 }
@@ -671,7 +673,7 @@ function appendUsageMeter(panel, budget) {
     meter.min = 0;
     meter.max = budget.cap_kwh;
     meter.value = Math.min(budget.used_kwh, budget.cap_kwh);
-    meter.setAttribute("aria-label", "Export counted towards annual cap");
+    meter.setAttribute("aria-label", message("Export counted towards annual cap"));
     panel.append(meter);
 }
 
@@ -680,18 +682,18 @@ function renderBudgetPanel(budget, contractVersion, refresh) {
     const panel = document.createElement("div"), facts = document.createElement("dl");
     facts.className = "settings-summary";
     const period = document.createElement("p"); period.className = "budget-period";
-    period.textContent = `Current annual period: ${budget.period_start ? dateLabel(budget.period_start) : "Unavailable"}`;
+    period.textContent = message("Current annual period: {0}", budget.period_start ? dateLabel(budget.period_start) : message("Unavailable"));
     const remaining = document.createElement("p"); remaining.className = "budget-remaining";
     const amount = document.createElement("strong"), unit = document.createElement("small");
     amount.textContent = money(budget.remaining_kwh);
-    unit.textContent = " kWh remaining this annual period";
+    unit.textContent = message(" kWh remaining this annual period");
     remaining.append(amount, unit);
     panel.append(period, remaining);
     appendUsageMeter(panel, budget);
-    contractFact(facts, "Counter since", budget.period_start ? when(budget.period_start) : "Unavailable");
+    contractFact(facts, "Counter since", budget.period_start ? when(budget.period_start) : message("Unavailable"));
     contractFact(facts, "Annual cap", `${money(budget.cap_kwh)} kWh`);
-    contractFact(facts, "Used export", budget.used_kwh == null ? "Unavailable" : `${money(budget.used_kwh)} kWh`);
-    contractFact(facts, "Measured through", budget.measured_at ? when(budget.measured_at) : "Unavailable");
+    contractFact(facts, "Used export", budget.used_kwh == null ? message("Unavailable") : `${money(budget.used_kwh)} kWh`);
+    contractFact(facts, "Measured through", budget.measured_at ? when(budget.measured_at) : message("Unavailable"));
     panel.append(facts);
     appendBudgetOpening(panel, budget);
     appendBudgetIssue(panel, budget, contractVersion, refresh);
@@ -700,12 +702,12 @@ function renderBudgetPanel(budget, contractVersion, refresh) {
 
 /** Give pending history precedence over ordinary or manual refresh advice. */
 function budgetReadMessage(active, refreshed) {
-    if (!active.length) return "No active saved bonus. Save a price rule with a bonus to establish its budget automatically.";
-    if (!refreshed) return "Measured export volumes are independent of proposed plans.";
+    if (!active.length) return message("No active saved bonus. Save a price rule with a bonus to establish its budget automatically.");
+    if (!refreshed) return message("Measured export volumes are independent of proposed plans.");
     if (active.some(budget => budget.issue)) {
-        return "Budget refreshed. History or opening evidence still needs attention below. Refresh reads the latest result. Home Assistant history is requested automatically.";
+        return message("Budget refreshed. History or opening evidence still needs attention below. Refresh reads the latest result. Home Assistant history is requested automatically.");
     }
-    return "Budget refreshed. Measured export volumes are independent of proposed plans.";
+    return message("Budget refreshed. Measured export volumes are independent of proposed plans.");
 }
 
 /** Render only active saved budgets. Opening actions run on explicit user clicks. */
@@ -718,7 +720,7 @@ function renderActiveBudgets(result, refresh, refreshed) {
     if (!active.length) {
         const inactive = document.createElement("p");
         inactive.className = "settings-tag";
-        inactive.textContent = "Inactive";
+        inactive.textContent = message("Inactive");
         panels.append(inactive);
     }
     for (const budget of active) {
@@ -733,19 +735,19 @@ async function budgets(refreshed = false) {
     const readVersion = ++budgetReadVersion;
     const refresh = find("refresh-budget");
     refresh.disabled = true;
-    find("budget-status").textContent = "Reading the latest bonus budget...";
+    find("budget-status").textContent = message("Reading the latest bonus budget...");
     try {
         const result = await api("v1/contracts/budgets");
         if (readVersion !== budgetReadVersion) return false;
         renderActiveBudgets(result, refresh, refreshed);
         if (result.history_pending) {
-            find("budget-status").textContent = "Reading Home Assistant history for the saved bonus. The budget updates automatically when it arrives.";
+            find("budget-status").textContent = message("Reading Home Assistant history for the saved bonus. The budget updates automatically when it arrives.");
             budgetTimer = setTimeout(() => budgets(), BONUS_HISTORY_REFRESH_MS);
         }
         return true;
     } catch (error) {
         if (readVersion === budgetReadVersion) {
-            find("budget-status").textContent = `Budget refresh failed: ${error.message}. Your unsaved edits are retained. Try Refresh budget again.`;
+            find("budget-status").textContent = message("Budget refresh failed: {0}. Your unsaved edits are retained. Try Refresh budget again.", message(error.message));
         }
         return false;
     } finally {
@@ -757,9 +759,9 @@ async function budgets(refreshed = false) {
 function prepareContractEditor(result, setup) {
     timezone = setup.catalogue?.data?.timezone;
     installationPlace = {country: setup.catalogue?.data?.country};
-    if (!timezone) throw new Error("Connect Home Assistant before editing contract dates: its installation timezone is required.");
+    if (!timezone) throw new Error(message("Connect Home Assistant before editing contract dates: its installation timezone is required."));
     useHomeAssistantTimezone(timezone);
-    if (!result.contract_id) throw new Error("The app contract identity is unavailable. Reload before editing.");
+    if (!result.contract_id) throw new Error(message("The app contract identity is unavailable. Reload before editing."));
     const options = setup.market_area_options || [], automatic = setup.market_area_hint;
     validateMarketArea(result.market_area, options);
     contractId = result.contract_id;
@@ -767,17 +769,17 @@ function prepareContractEditor(result, setup) {
     periods.length = 0;
     for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
     renderMarketArea(result.market_area, options, automatic);
-    find("contract-market-area").textContent = result.market_area || automatic || "Choose area";
+    find("contract-market-area").textContent = result.market_area || automatic || message("Choose area");
     find("contract-timezone").textContent = timezone;
 }
 
 /** Reject an absent bidding area or a saved area from another country. */
 function validateMarketArea(saved, options) {
     if (!options.length) {
-        throw new Error("No supported bidding areas are known for the Home Assistant country. Check the country in Home Assistant. No area is guessed.");
+        throw new Error(message("No supported bidding areas are known for the Home Assistant country. Check the country in Home Assistant. No area is guessed."));
     }
     if (saved && !options.includes(saved)) {
-        throw new Error(`Saved bidding area ${saved} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.`);
+        throw new Error(message("Saved bidding area {0} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.", saved));
     }
 }
 
@@ -790,13 +792,13 @@ function renderMarketArea(saved, options, automatic) {
         area.id = "market-area";
         area.value = automatic;
         const info = document.createElement("p");
-        info.textContent = `Bidding area: ${automatic}: Determined automatically from Home Assistant.`;
+        info.textContent = message("Bidding area: {0}: Determined automatically from Home Assistant.", automatic);
         target.append(area, info);
         return;
     }
     const area = field(target, "Bidding area", saved || "", "Choose the area for this connection. Check your grid operator or energy supplier, contract, invoice or customer portal if unsure. Only areas belonging to the Home Assistant country are offered. Source coverage is checked separately.", ["", ...options]);
     area.id = "market-area";
-    area.options[0].textContent = "Choose bidding area";
+    area.options[0].textContent = message("Choose bidding area");
     area.required = true;
 }
 
@@ -836,7 +838,7 @@ async function load() {
     clearTimeout(previewTimer);
     try {
         const result = await api("v1/contracts");
-        if (result.issue) throw new Error(`Recover stored contract evidence before editing: ${result.issue}`);
+        if (result.issue) throw new Error(message("Recover stored contract evidence before editing: {0}", result.issue));
         prepareContractEditor(result, await api("v1/setup"));
         renderSavedRules(result);
         find("contract-editor").hidden = false;
@@ -879,7 +881,7 @@ find("delete-period").onclick = async () => {
     if (periods.length <= 1) { say("Keep at least one price rule. Edit it or add a replacement first."); return; }
     const selected = periods[selectedPeriod];
     const openingVersion = version;
-    if (!await confirmAction({title: "Delete price rule?", message: `Price rule starting ${selected.effective_from.value} will be removed.\n\nThe preceding rule extends until the next rule. Deleting the first rule removes coverage before the next rule. Save contract applies this change. Original plans remain unchanged.`, confirmLabel: "Delete price rule", returnFocus: find("contract-more").querySelector("summary")})) return;
+    if (!await confirmAction({title: message("Delete price rule?"), message: message("Price rule starting {0} will be removed.\n\nThe preceding rule extends until the next rule. Deleting the first rule removes coverage before the next rule. Save contract applies this change. Original plans remain unchanged.", selected.effective_from.value), confirmLabel: message("Delete price rule"), returnFocus: find("contract-more").querySelector("summary")})) return;
     if (priceRuleEditPending() || version !== openingVersion || periods[selectedPeriod] !== selected || periods.length <= 1) return;
     removeRule(periods, selected, "Price rule"); editing = true; syncEditor();
 };
@@ -902,7 +904,7 @@ find("contract-editor").onsubmit = async (event) => {
         if (revision === savedRevision) { previewed = -1; showSavedRules(result); editing = false; saveState.loaded(); selectPeriod(selectedPeriod); say("Contract saved. New planning and affected cost evaluations use this revision. Original plans are preserved."); }
         else say("Previous draft saved. Your newer edits remain unsaved. Preview them before saving.");
         await budgets();
-    } catch (error) { say(`${error.message}. Your edits are retained.`); }
+    } catch (error) { say(message("{0}. Your edits are retained.", error.message)); }
     finally { busy = false; saveState.end(); syncEditor(); if (revision !== savedRevision) previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS); }
 };
 
@@ -942,7 +944,7 @@ function syncEditor() {
     find("contract-identity").hidden = !editing || find("market-area")?.type === "hidden";
     find("contract-summary").hidden = editing;
     find("contract-example-links").hidden = editing;
-    find("contract-terms-state").textContent = editing ? "Draft terms" : "Saved terms";
+    find("contract-terms-state").textContent = message(editing ? "Draft terms" : "Saved terms");
     find("preview-contract").hidden = !editing;
     for (const block of document.querySelectorAll(".draft-budget-preview")) {
         block.hidden = !editing || Number(block.dataset.periodIndex) !== selectedPeriod;
@@ -990,11 +992,11 @@ function appendBonusTerms(summary, bonus) {
     const comparison = comparisonChoices.find(([key]) => key === condition?.operator)?.[1];
     const facts = [
         ["Extra rate", bonus.rate_formula.value],
-        ["Price condition", condition ? `${condition.expression}: ${comparison} ${condition.threshold}` : "None"],
-        ["Paid window", bonus.window.value === "clock" ? `${bonus.start_time.value}–${bonus.end_time.value}` : optionLabel(bonus.window.value)],
-        ["Annual cap", bonus.cap_kwh.value ? `${money(Number(bonus.cap_kwh.value))} kWh` : "Not configured"],
+        ["Price condition", condition ? message("{0}: {1} {2}", condition.expression, message(comparison), condition.threshold) : message("None")],
+        ["Paid window", bonus.window.value === "clock" ? `${bonus.start_time.value}–${bonus.end_time.value}` : message(optionLabel(bonus.window.value))],
+        ["Annual cap", bonus.cap_kwh.value ? `${money(Number(bonus.cap_kwh.value))} kWh` : message("Not configured")],
         ["Annual reset", bonus.reset_basis.selectedOptions[0].textContent],
-        ["Battery export during paid window", bonus.prevent_battery_export.checked ? "Prevented in planning" : "Allowed"],
+        ["Battery export during paid window", message(bonus.prevent_battery_export.checked ? "Prevented in planning" : "Allowed")],
     ];
     if (bonus.window.value === "daylight") {
         facts.splice(3, 0, ["Reference location", locationLabel(locationEditors.get(bonus).read())]);
@@ -1010,15 +1012,15 @@ function renderContractSummary() {
     const editor = bonusEditors.get(inputs);
     const facts = [
         ["Contract starts", dateLabel(inputs.contract_start.value)],
-        ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : "Not set"],
+        ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : message("Not set")],
         ["Import formula", inputs.import_formula.value],
         ["Export formula", inputs.export_formula.value],
-        ["Export bonus", editor.enabled.checked ? "Included" : "Off"],
+        ["Export bonus", message(editor.enabled.checked ? "Included" : "Off")],
     ];
     for (const [label, value] of facts) contractFact(summary, label, value);
     if (editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
     const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;
-    find("selected-rule-until").textContent = selectedEnd ? `Until ${dateLabel(selectedEnd)} (exclusive)` : "No end date";
+    find("selected-rule-until").textContent = selectedEnd ? message("Until {0} (exclusive)", dateLabel(selectedEnd)) : message("No end date");
 }
 
 find("show-price-examples").onclick = () => find("price-rule-help").showModal();

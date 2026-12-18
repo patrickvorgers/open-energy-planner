@@ -1,4 +1,5 @@
 import {money, when} from "./display.js";
+import {message} from "./app-language.js";
 
 const names = {energy_price_forecast_eu: "EnergyPriceForecast EU", epex_predictor: "EpexPredictor", jeroen_nl: "Jeroen.nl", nord_pool: "Nord Pool"};
 const name = source => names[source] || source;
@@ -91,7 +92,7 @@ export class PriceSourceSettings {
 
     /** Build one bucket, preserving inactive stored choices and source horizon limits. */
     #appendControl(container, row, settings, retained) {
-        const label = text("label", `Forecast preference: ${row.lead_start_hours}–${row.lead_end_hours} hours ahead`, container);
+        const label = text("label", message("Forecast preference: {0}–{1} hours ahead", row.lead_start_hours, row.lead_end_hours), container);
         const select = document.createElement("select");
         select.id = `price-source-${this.controls.length}`;
         select.setAttribute("aria-label", label.textContent);
@@ -99,15 +100,15 @@ export class PriceSourceSettings {
         select.dataset.pricePreference = "true";
         select.setAttribute("data-view-control", "");
         if (retained) {
-            const option = text("option", "Automatic: Keep saved preference", select);
+            const option = text("option", message("Automatic: Keep saved preference"), select);
             option.value = RETAIN_SAVED_SOURCE;
             option.disabled = true;
             select.dataset.retainedSource = retained;
         }
-        for (const [value, title] of [["", "Automatic"], ...settings.available_sources.map(source => [source, name(source)])]) {
+        for (const [value, title] of [["", message("Automatic")], ...settings.available_sources.map(source => [source, name(source)])]) {
             const horizon = settings.source_horizons_hours?.[value];
             const unsupported = value && horizon != null && row.lead_end_hours > horizon;
-            const option = text("option", unsupported ? `${title}: Up to ${horizon} hours` : title, select);
+            const option = text("option", unsupported ? message("{0}: Up to {1} hours", title, horizon) : title, select);
             option.value = value;
             option.disabled = Boolean(unsupported);
         }
@@ -115,7 +116,7 @@ export class PriceSourceSettings {
         label.append(select);
         this.controls.push(select);
         if (retained) {
-            text("small", `The saved source ${name(retained)} is not supported in this market. Automatic applies until replaced.`, label);
+            text("small", message("The saved source {0} is not supported in this market. Automatic applies until replaced.", name(retained)), label);
         }
     }
 
@@ -155,11 +156,11 @@ function renderPublishedSource(prices) {
             waiting_for_publication: "Waiting for Home Assistant to receive published prices",
             request_failed: "Price request failed: Retrying automatically with cached prices retained",
         };
-        const selected = route?.selected === "home_assistant_nord_pool" ? "Home Assistant Nord Pool"
-            : route?.selected === "nord_pool_direct" ? "Nord Pool directly" : "Checking Home Assistant";
+        const selected = route?.selected === "home_assistant_nord_pool" ? message("Home Assistant Nord Pool")
+            : route?.selected === "nord_pool_direct" ? message("Nord Pool directly") : message("Checking Home Assistant");
         if (route) {
-            const message = `Published source: Automatic: ${selected}: ${routeReasons[route.reason] || "Checking source availability"}`;
-            if (source.textContent !== message) source.textContent = message;
+            const status = message("Published source: Automatic: {0}: {1}", selected, message(routeReasons[route.reason] || "Checking source availability"));
+            if (source.textContent !== status) source.textContent = status;
         }
     }
 }
@@ -169,8 +170,8 @@ function renderPublishedCoverage(prices) {
     if (!coverage) return;
     const publishedUntil = contiguousPublishedUntil(prices.entries || []);
     coverage.textContent = publishedUntil
-        ? `Known prices from now until ${when(publishedUntil)}. Forecasts fill only unpublished hours.`
-        : "No published Nord Pool prices available from now. Forecasts fill unpublished hours.";
+        ? message("Known prices from now until {0}. Forecasts fill only unpublished hours.", when(publishedUntil))
+        : message("No published Nord Pool prices available from now. Forecasts fill unpublished hours.");
 }
 
 function contiguousPublishedUntil(entries) {
@@ -190,31 +191,31 @@ function renderForecastComparisons(prices) {
     container.replaceChildren();
     for (const row of prices.forecast_selection || []) {
         const item = document.createElement("li");
-        text("h3", `${row.lead_start_hours}–${row.lead_end_hours} hours ahead`, item);
+        text("h3", message("{0}–{1} hours ahead", row.lead_start_hours, row.lead_end_hours), item);
         renderForecastUse(item, row);
-        text("p", `Automatic recommendation: ${name(row.recommended_source || row.preferred_source) || "Collecting evidence"}`, item);
+        text("p", message("Automatic recommendation: {0}", name(row.recommended_source || row.preferred_source) || message("Collecting evidence")), item);
         renderForecastAssessment(item, row, prices.selection_policy);
         item.append(renderMatchedPredictions(row, expanded[container.children.length] || false));
-        if (row.selection_issue) text("p", "Forecast comparison storage unavailable: The preference may be defaulted after restart", item);
+        if (row.selection_issue) text("p", message("Forecast comparison storage unavailable: The preference may be defaulted after restart"), item);
         container.append(item);
     }
 }
 
 function renderForecastUse(item, row) {
     const active = (row.active_sources || []).map(name);
-    if (row.published_prices_used) active.unshift("Nord Pool (published)");
-    const mode = row.selection_mode === "manual" ? "Manual" : "Automatic";
-    text("p", `Active: ${active.join(", ") || "Unavailable"}`, item);
-    text("p", `Mode: ${mode}: Preference: ${name(row.preferred_source) || "Unavailable"}`, item);
+    if (row.published_prices_used) active.unshift(message("Nord Pool (published)"));
+    const mode = message(row.selection_mode === "manual" ? "Manual" : "Automatic");
+    text("p", message("Active: {0}", active.join(", ") || message("Unavailable")), item);
+    text("p", message("Mode: {0}: Preference: {1}", mode, name(row.preferred_source) || message("Unavailable")), item);
 }
 
 function renderForecastAssessment(item, row, policy) {
-    text("p", reasons[row.usage_reason] || "Waiting for prices", item);
+    text("p", message(reasons[row.usage_reason] || "Waiting for prices"), item);
     if (row.reason && row.reason !== row.usage_reason) {
-        text("p", `Automatic assessment: ${reasons[row.reason] || row.reason}`, item);
+        text("p", message("Automatic assessment: {0}", message(reasons[row.reason] || row.reason)), item);
     }
     if (row.challenger) {
-        text("p", `Challenger: ${name(row.challenger)}: ${row.streak}/${policy?.consecutive_days ?? "?"} daily assessments`, item);
+        text("p", message("Challenger: {0}: {1}/{2} daily assessments", name(row.challenger), row.streak, policy?.consecutive_days ?? "?"), item);
     }
 }
 
@@ -223,17 +224,17 @@ function renderMatchedPredictions(row, open) {
         primary_source: row.primary_source, alternative_source: row.alternative_source, ...row,
     }];
     const detail = document.createElement("details");
-    text("summary", "Forecast quality: Matched original predictions", detail);
+    text("summary", message("Forecast quality: Matched original predictions"), detail);
     detail.open = open;
     for (const pair of comparisons) {
         const group = text("dl", "", detail);
         group.className = "settings-summary";
         for (const [title, value] of [
-            [name(pair.primary_source) || "Primary", formatComparisonError(pair.primary_mae)],
-            [name(pair.alternative_source) || "Alternative", formatComparisonError(pair.alternative_mae)],
-            ["Matched hours", pair.matched_hours ?? 0],
-            ["Settled days", pair.settled_days ?? 0],
-            ["Assessed", pair.assessed_on ? `${pair.assessed_on} UTC` : "Not yet assessed"],
+            [name(pair.primary_source) || message("Primary"), formatComparisonError(pair.primary_mae)],
+            [name(pair.alternative_source) || message("Alternative"), formatComparisonError(pair.alternative_mae)],
+            [message("Matched hours"), pair.matched_hours ?? 0],
+            [message("Settled days"), pair.settled_days ?? 0],
+            [message("Assessed"), pair.assessed_on ? `${pair.assessed_on} UTC` : message("Not yet assessed")],
         ]) {
             const entry = text("div", "", group);
             text("dt", title, entry);
@@ -244,7 +245,7 @@ function renderMatchedPredictions(row, open) {
 }
 
 function formatComparisonError(mae) {
-    return mae == null ? "Not yet measured" : `${money(mae * CENTS_PER_EURO)} ct/kWh MAE`;
+    return mae == null ? message("Not yet measured") : `${money(mae * CENTS_PER_EURO)} ct/kWh MAE`;
 }
 
 function renderForecastProvenance(prices) {
@@ -252,15 +253,15 @@ function renderForecastProvenance(prices) {
     if (!provenance) return;
     const expandedSources = new Set([...provenance.querySelectorAll("details[open]")].map(detail => detail.dataset.source));
     provenance.replaceChildren();
-    text("p", "Available forecasts can fill unpublished hours. Actual use is shown in the horizon blocks below.", provenance);
+    text("p", message("Available forecasts can fill unpublished hours. Actual use is shown in the horizon blocks below."), provenance);
     const sources = text("ul", "", provenance);
     sources.className = "price-source-status";
     const statuses = forecastSources(prices);
-    if (!statuses.length) text("p", "No forecast source status available.", provenance);
+    if (!statuses.length) text("p", message("No forecast source status available."), provenance);
     for (const source of statuses) {
         renderForecastSource(source, sources, expandedSources.has(source.source_id));
     }
-    for (const [source, issue] of Object.entries(prices.issues || {})) text("p", `${name(source)}: ${issue}`, provenance);
+    for (const [source, issue] of Object.entries(prices.issues || {})) text("p", message("{0}: {1}", name(source), message(issue)), provenance);
 }
 
 /** Keep configuration order and include reported sources no longer in the available choices. */
@@ -274,11 +275,11 @@ function renderForecastSource(source, sources, open) {
     const item = text("li", "", sources);
     const identity = text("div", "", item);
     text("strong", name(source.source_id), identity);
-    text("small", source.available ? "Available" : "Unavailable", identity);
+    text("small", message(source.available ? "Available" : "Unavailable"), identity);
     const dates = text("dl", "", item);
     for (const [label, value] of [
-        ["Forecast issued", source.issued_at ? when(source.issued_at) : "Not known"],
-        ["Last forecast interval ends", source.covered_until ? when(source.covered_until) : "Not known"],
+        [message("Forecast issued"), source.issued_at ? when(source.issued_at) : message("Not known")],
+        [message("Last forecast interval ends"), source.covered_until ? when(source.covered_until) : message("Not known")],
     ]) {
         const field = text("div", "", dates);
         text("dt", label, field);
@@ -287,10 +288,10 @@ function renderForecastSource(source, sources, open) {
     const details = text("details", "", item);
     details.dataset.source = source.source_id;
     details.open = open;
-    text("summary", "Details", details).setAttribute("aria-label", `Details: ${name(source.source_id)}`);
-    text("p", `Received: ${source.received_at ? when(source.received_at) : "Not known"}`, details);
-    text("p", "Received shows when the forecast was imported. The last interval does not guarantee uninterrupted coverage.", details);
-    if (!source.issued_at) text("p", "No forecast issue time is available from this source.", details);
+    text("summary", message("Details"), details).setAttribute("aria-label", message("Details: {0}", name(source.source_id)));
+    text("p", message("Received: {0}", source.received_at ? when(source.received_at) : message("Not known")), details);
+    text("p", message("Received shows when the forecast was imported. The last interval does not guarantee uninterrupted coverage."), details);
+    if (!source.issued_at) text("p", message("No forecast issue time is available from this source."), details);
 }
 
 function renderQuality(prices) {

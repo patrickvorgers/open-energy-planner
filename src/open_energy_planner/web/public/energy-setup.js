@@ -1,3 +1,4 @@
+import {message} from "./app-language.js";
 import {sourceName} from "./display.js";
 
 const ENERGY_SETTINGS = "/config/energy";
@@ -5,14 +6,14 @@ const MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/
 const BATTERY_EDITOR_YEAR = 2026;
 const BATTERY_EDITOR_MONTH = 12;
 const BATTERY_FIELDS = {
-    charge_energy_entity: "Under Energy charged into the battery, select the cumulative charging energy meter, typically in kWh.",
-    power_entity: "Under Battery power, select the sensor that measures live charging and discharging power in W or kW.",
-    soc_entity: "Under Battery state of charge sensor, select the sensor that reports how full the battery is in percent.",
-    capacity_kwh: "Under Battery capacity, choose Enter manually and enter the total usable capacity in kWh.",
+    charge_energy_entity: message("Under Energy charged into the battery, select the cumulative charging energy meter, typically in kWh."),
+    power_entity: message("Under Battery power, select the sensor that measures live charging and discharging power in W or kW."),
+    soc_entity: message("Under Battery state of charge sensor, select the sensor that reports how full the battery is in percent."),
+    capacity_kwh: message("Under Battery capacity, choose Enter manually and enter the total usable capacity in kWh."),
 };
 const ENERGY_PROBLEMS = {
-    missing: "Set up the Electricity section in Home Assistant Energy. Add grid import and any solar or grid export meters you use. Each battery needs both a charge energy meter and a discharge energy meter.",
-    incomplete: "The electricity balance is incomplete or unsupported. Check meter selections and units. Each battery needs both a charge energy meter and a discharge energy meter. Include grid export when solar or batteries are present. Use up to 16 meter channels.",
+    missing: message("Set up the Electricity section in Home Assistant Energy. Add grid import and any solar or grid export meters you use. Each battery needs both a charge energy meter and a discharge energy meter."),
+    incomplete: message("The electricity balance is incomplete or unsupported. Check meter selections and units. Each battery needs both a charge energy meter and a discharge energy meter. Include grid export when solar or batteries are present. Use up to 16 meter channels."),
 };
 
 /** Reuse the official My link when the app cannot see the host Home Assistant. */
@@ -50,8 +51,8 @@ function missingEnergyFields(hints, entities) {
     const batteries = hints.batteries.flatMap(battery => missingBatteryFields(battery, entities));
     if (hints.energy_status === "ready" && hints.grid_power_entities?.length === 0) {
         return [{
-            name: "Electricity grid",
-            fields: ["Select the net grid power sensor that measures live import and export in W or kW."],
+            name: message("Electricity grid"),
+            fields: [message("Select the net grid power sensor that measures live import and export in W or kW.")],
         }, ...batteries];
     }
     return batteries;
@@ -67,7 +68,7 @@ function energySourceItem(source, directEditor) {
     const instructions = document.createElement("ul");
     instructions.replaceChildren(...source.fields.map(text => {
         const instruction = document.createElement("li");
-        instruction.textContent = text;
+        instruction.textContent = message(text);
         return instruction;
     }));
     item.append(instructions);
@@ -76,8 +77,8 @@ function energySourceItem(source, directEditor) {
 
 function batteryEditorLink(source) {
     const link = document.createElement("a");
-    link.textContent = "Edit battery";
-    link.setAttribute("aria-label", `Edit battery: ${source.name}`);
+    link.textContent = message("Edit battery");
+    link.setAttribute("aria-label", message("Edit battery: {0}", source.name));
     link.href = `${ENERGY_SETTINGS}/electricity/battery/${encodeURIComponent(source.battery)}`;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
@@ -92,12 +93,12 @@ function renderEnergySetupHelp(panel, missing, version, balanceProblem) {
     sourceList.hidden = !missing.length;
     panel.querySelector("#energy-setup-link").href = version ? ENERGY_SETTINGS : MY_ENERGY_SETTINGS;
     const balance = panel.querySelector("#energy-setup-balance");
-    balance.textContent = balanceProblem ?? "";
+    balance.textContent = balanceProblem ? message(balanceProblem) : "";
     balance.hidden = !balanceProblem;
     const instructions = panel.querySelector("#energy-setup-directions");
-    instructions.textContent = missing.some(source => source.battery) && !directEditor
+    instructions.textContent = message(missing.some(source => source.battery) && !directEditor
         ? "Complete the fields below. Edit each listed battery under Home battery storage."
-        : "Complete the required settings in Home Assistant.";
+        : "Complete the required settings in Home Assistant.");
     panel.hidden = false;
 }
 
@@ -108,5 +109,5 @@ export function showEnergySetupHelp(panel, catalogue, ingress) {
     const missing = missingEnergyFields(suggestions, entities);
     if (energyStatus === "ready" && !missing.length) return null;
     renderEnergySetupHelp(panel, missing, homeAssistantVersion(ingress), ENERGY_PROBLEMS[energyStatus]);
-    return "Installation is waiting for your Home Assistant Energy settings.";
+    return message("Installation is waiting for your Home Assistant Energy settings.");
 }

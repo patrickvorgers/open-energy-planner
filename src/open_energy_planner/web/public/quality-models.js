@@ -1,6 +1,7 @@
 /** Combine current model readiness and comparison evidence under stable forecast source IDs. */
 import {money, when, dateLabel, optionLabel, percentage} from "./display.js";
 import {appendSolarSelection, appendSolarTraining} from "./quality-solar-model.js";
+import {message} from "./app-language.js";
 
 const HISTORY_IMPORT_MESSAGES = {
     recorder_unavailable: "Home Assistant Recorder is unavailable. Check Recorder; the next background history check retries.",
@@ -28,7 +29,7 @@ function addSolarModelRows(rows, solar) {
         rows.set(id, {
             id,
             scope: "solar",
-            label: solar.source_names?.[id] || `Solar ${index + 1}`,
+            label: solar.source_names?.[id] || message("Solar {0}", index + 1),
             active: solar.source_model_labels?.[id] || solar.source_models?.[id],
             readiness: solarReadiness(choice, training, calibration),
             solarSelection: choice,
@@ -73,7 +74,7 @@ function addWaitingDeviceRows(rows, consumers, deviceLabel) {
             scope: "devices",
             label: deviceLabel(id),
             readiness: result?.status || "waiting_for_history",
-            issue: consumers.history_issues?.[id] || result?.detail || consumers.issue || "Waiting for usable historical evidence",
+            issue: consumers.history_issues?.[id] || result?.detail || consumers.issue || message("Waiting for usable historical evidence"),
         });
     }
 }
@@ -111,7 +112,7 @@ export function currentModelRows(current = {}, selection = {}) {
         rows.set("household", {
             id: "household",
             scope: "household",
-            label: "Household consumption",
+            label: message("Household consumption"),
             active: household.model,
             readiness: household.status,
             issue: household.issue,
@@ -135,31 +136,36 @@ function solarSelectionReason(solar) {
 
 /** Explain the existing selection status without making a new model or metering decision. */
 function selectionReason(row) {
-    if (row.solarSelection) return solarSelectionReason(row.solarSelection);
-    if (row.issue) return Object.hasOwn(HISTORY_IMPORT_MESSAGES, row.issue) ? HISTORY_IMPORT_MESSAGES[row.issue] : row.issue;
+    if (row.solarSelection) return message(solarSelectionReason(row.solarSelection));
+    if (row.issue) return message(Object.hasOwn(HISTORY_IMPORT_MESSAGES, row.issue) ? HISTORY_IMPORT_MESSAGES[row.issue] : row.issue);
     const statuses = {training_history_required: "Collecting training history", learned_preferred: "Learned model has consistent decision benefit", collecting_decision_evidence: "Collecting realized decision evidence", no_consistent_decision_benefit: "Baseline retained: No consistent decision benefit"};
-    return statuses[row.selection?.status] || (row.dailySelection ? `Daily accuracy: ${optionLabel(row.dailySelection.status)}` : `Readiness: ${row.readiness ? optionLabel(row.readiness) : "Not known"}`);
+    return statuses[row.selection?.status]
+        ? message(statuses[row.selection.status])
+        : row.dailySelection
+            ? message("Daily accuracy: {0}", message(optionLabel(row.dailySelection.status)))
+            : message("Readiness: {0}", row.readiness ? message(optionLabel(row.readiness)) : message("Not known"));
 }
 
 /** Append text-only current evidence, explicitly separate from the chart's frozen midnight model. */
 export function renderCurrentModel(parent, row, expanded = false) {
     const current = document.createElement("section"), active = document.createElement("p"), reason = document.createElement("p");
-    current.className = "quality-current-summary"; current.setAttribute("aria-label", "Current forecast model");
-    const activeLabel = row.scope === "solar" ? "Active forecast model now" : row.scope === "devices" ? "Component forecast model" : "Active forecast model";
-    active.textContent = `${activeLabel}: ${row.active || "Waiting for forecast"}`;
+    current.className = "quality-current-summary"; current.setAttribute("aria-label", message("Current forecast model"));
+    const activeLabel = message(row.scope === "solar" ? "Active forecast model now" : row.scope === "devices" ? "Component forecast model" : "Active forecast model");
+    active.textContent = message("{0}: {1}", activeLabel, row.active || message("Waiting for forecast"));
     reason.textContent = selectionReason(row);
     current.append(active, reason);
     (parent.querySelector(".quality-original-model") || parent.querySelector("h2"))?.after(current);
     const details = document.createElement("details"), summary = document.createElement("summary");
     details.className = "quality-current-model"; details.dataset.modelSource = row.id; details.open = expanded;
-    summary.textContent = "Current model and learning"; details.append(summary);
+    summary.textContent = message("Current model and learning"); details.append(summary);
     const paragraph = (value, parent = details) => { const node = document.createElement("p"); node.textContent = value; parent.append(node); };
     const comparison = title => {
         const section = document.createElement("section"), heading = document.createElement("h4");
-        section.className = "quality-comparison"; section.setAttribute("aria-label", title);
-        heading.textContent = title; section.append(heading); details.append(section); return section;
+        const translatedTitle = message(title);
+        section.className = "quality-comparison"; section.setAttribute("aria-label", translatedTitle);
+        heading.textContent = translatedTitle; section.append(heading); details.append(section); return section;
     };
-    paragraph("Current status observed now. The graph retains the original model and forecast fixed at the selected day's midnight.");
+    paragraph(message("Current status observed now. The graph retains the original model and forecast fixed at the selected day's midnight."));
     appendModelOverview(details, row, paragraph);
     appendCurrentWeather(row, paragraph, comparison);
     appendDailySelection(row, paragraph);
@@ -172,38 +178,38 @@ export function renderCurrentModel(parent, row, expanded = false) {
 /** Report imported cumulative readings without treating availability as complete coverage. */
 function recorderOverview(history) {
     return [
-        ["Recorder availability", history.available_from_month ? `From month ${history.available_from_month.slice(0, 7)}` : "Not yet discovered"],
-        ["Imported years", history.loaded_years?.length ? history.loaded_years.join(", ") : "None yet"],
-        ["Received cumulative readings", history.hours == null ? "Not known" : history.hours.toLocaleString()],
-        ["Import range ends", history.loaded_through ? `${when(history.loaded_through)} (exclusive)` : "Not yet received"],
+        [message("Recorder availability"), history.available_from_month ? message("From month {0}", history.available_from_month.slice(0, 7)) : message("Not yet discovered")],
+        [message("Imported years"), history.loaded_years?.length ? history.loaded_years.join(", ") : message("None yet")],
+        [message("Received cumulative readings"), history.hours == null ? message("Not known") : history.hours.toLocaleString()],
+        [message("Import range ends"), history.loaded_through ? message("{0} (exclusive)", when(history.loaded_through)) : message("Not yet received")],
     ];
 }
 
 /** Summarize the preferred model and available comparison counts. */
 function selectionOverview(model) {
-    const preferences = {learned: "Learned", baseline: "Baseline"};
+    const preferences = {learned: message("Learned"), baseline: message("Baseline")};
     const complete = model.completed_windows != null && model.required_windows != null;
     return [
-        ["Selection preference", Object.hasOwn(preferences, model.preferred) ? preferences[model.preferred] : "Not known"],
-        ["Completed comparisons", complete ? `${model.completed_windows} of ${model.required_windows} required` : "Not known"],
+        [message("Selection preference"), Object.hasOwn(preferences, model.preferred) ? preferences[model.preferred] : message("Not known")],
+        [message("Completed comparisons"), complete ? message("{0} of {1} required", model.completed_windows, model.required_windows) : message("Not known")],
     ];
 }
 
 /** Collect an overview from only the readiness and evidence present for a source. */
 function modelOverview(row) {
-    const values = [["Readiness", row.readiness ? optionLabel(row.readiness) : "Not known"]];
-    if (row.solarLearningStart) values.push(["Learning data from", when(row.solarLearningStart)]);
+    const values = [[message("Readiness"), row.readiness ? message(optionLabel(row.readiness)) : message("Not known")]];
+    if (row.solarLearningStart) values.push([message("Learning data from"), when(row.solarLearningStart)]);
     if (row.solarHistory) values.push(...recorderOverview(row.solarHistory));
     if (row.selection) values.push(...selectionOverview(row.selection));
-    if (row.temperature != null) values.push(["Temperature features", row.temperature ? "Used" : "Not used"]);
+    if (row.temperature != null) values.push([message("Temperature features"), message(row.temperature ? "Used" : "Not used")]);
     return values;
 }
 
 /** Present retained history without interpreting availability as measured coverage. */
 function appendRecorderStatus(history, paragraph) {
-    paragraph("Recorder availability is month-level evidence, not the first complete measured hour. Missing production or weather hours remain unknown.");
+    paragraph(message("Recorder availability is month-level evidence, not the first complete measured hour. Missing production or weather hours remain unknown."));
     const issue = history.issue;
-    if (issue) paragraph(Object.hasOwn(HISTORY_IMPORT_MESSAGES, issue) ? HISTORY_IMPORT_MESSAGES[issue] : "History import is temporarily unavailable. Last accepted history is retained.");
+    if (issue) paragraph(message(Object.hasOwn(HISTORY_IMPORT_MESSAGES, issue) ? HISTORY_IMPORT_MESSAGES[issue] : "History import is temporarily unavailable. Last accepted history is retained."));
 }
 
 /** Render the source summary and explain Recorder limits where history is shown. */
@@ -224,9 +230,9 @@ function appendModelOverview(details, row, paragraph) {
 function appendCurrentWeather(row, paragraph, comparison) {
     if (row.solarWeatherService) {
         const weather = row.solarWeatherService, service = comparison("Current forecast weather");
-        paragraph(`Weather model: ${weather.model === "ecmwf_ifs" ? "ECMWF IFS" : optionLabel(weather.model)}. Selection: ${weather.selection === "latest_available" ? "Newest available forecast run" : optionLabel(weather.selection)}.`, service);
-        paragraph(`Run initialized: ${weather.initialized_at ? when(weather.initialized_at) : "Not supplied"}. Actual receipt: ${when(weather.received_at)}.`, service);
-        paragraph(`Provider publication: ${weather.available_at ? when(weather.available_at) : "Not known"}. Initialization and receipt do not establish a publication time.`, service);
+        paragraph(message("Weather model: {0}. Selection: {1}.", message(weather.model === "ecmwf_ifs" ? "ECMWF IFS" : optionLabel(weather.model)), message(weather.selection === "latest_available" ? "Newest available forecast run" : optionLabel(weather.selection))), service);
+        paragraph(message("Run initialized: {0}. Actual receipt: {1}.", weather.initialized_at ? when(weather.initialized_at) : message("Not supplied"), when(weather.received_at)), service);
+        paragraph(message("Provider publication: {0}. Initialization and receipt do not establish a publication time.", weather.available_at ? when(weather.available_at) : message("Not known")), service);
     }
 }
 
@@ -242,83 +248,91 @@ function appendDailyAccuracy(learning, paragraph) {
     if (learning.required_windows == null) {
         const historical = (learning.windows || []).filter(window => window.source === "historical_replay").length;
         const completed = learning.completed_windows;
-        paragraph(`Daily accuracy: ${completed} complete local day${completed === 1 ? "" : "s"}, including ${historical} historical replay${historical === 1 ? "" : "s"}. Selection: ${optionLabel(learning.status)}.`);
+        const status = message(optionLabel(learning.status));
+        const accuracy = completed === 1
+            ? historical === 1
+                ? message("Daily accuracy: {0} complete local day, including {1} historical replay. Selection: {2}.", completed, historical, status)
+                : message("Daily accuracy: {0} complete local day, including {1} historical replays. Selection: {2}.", completed, historical, status)
+            : historical === 1
+                ? message("Daily accuracy: {0} complete local days, including {1} historical replay. Selection: {2}.", completed, historical, status)
+                : message("Daily accuracy: {0} complete local days, including {1} historical replays. Selection: {2}.", completed, historical, status);
+        paragraph(accuracy);
         if (learning.historical_seasons) {
             const seasons = Object.entries(learning.historical_seasons);
-            paragraph(`Historical test days by season: ${seasons.map(([season, count]) => `${optionLabel(season)}: ${count}`).join(", ")}.`);
+            paragraph(message("Historical test days by season: {0}.", seasons.map(([season, count]) => message("{0}: {1}", message(optionLabel(season)), count)).join(", ")));
         }
-        paragraph("The model with the lowest average hourly error is selected. Each comparison uses the same measured hours. Original forecasts replace replays for the same day when available.");
-        if (learning.replay_issue) paragraph("Historical replay evidence is temporarily unavailable.");
+        paragraph(message("The model with the lowest average hourly error is selected. Each comparison uses the same measured hours. Original forecasts replace replays for the same day when available."));
+        if (learning.replay_issue) paragraph(message("Historical replay evidence is temporarily unavailable."));
     } else {
-        paragraph(`Daily accuracy: ${learning.completed_windows} of ${learning.required_windows} complete local days. Selection: ${optionLabel(learning.status)}.`);
-        paragraph("Original forecasts are frozen before midnight in the Home Assistant timezone. Models use the same measured hours. Missing measurements do not count as zero consumption. A simpler profile remains active until another model consistently improves accuracy.");
-        paragraph(`Each compared day must improve the baseline by more than ${percentage(learning.required_relative_benefit_percent)} and ${learning.required_absolute_benefit_kwh?.toLocaleString(undefined, {maximumFractionDigits: 3}) ?? "Unknown"} kWh per hour.`);
+        paragraph(message("Daily accuracy: {0} of {1} complete local days. Selection: {2}.", learning.completed_windows, learning.required_windows, message(optionLabel(learning.status))));
+        paragraph(message("Original forecasts are frozen before midnight in the Home Assistant timezone. Models use the same measured hours. Missing measurements do not count as zero consumption. A simpler profile remains active until another model consistently improves accuracy."));
+        paragraph(message("Each compared day must improve the baseline by more than {0} and {1} kWh per hour.", percentage(learning.required_relative_benefit_percent), learning.required_absolute_benefit_kwh?.toLocaleString(undefined, {maximumFractionDigits: 3}) ?? message("Unknown")));
     }
 }
 
 /** Format per-model energy errors with the same locale and precision for both measures. */
 function formatDailyModelErrors(errors) {
-    return Object.entries(errors).map(([model, value]) => `${optionLabel(model)}: ${value.toLocaleString(undefined, {maximumFractionDigits: 4})} kWh`).join(", ");
+    return Object.entries(errors).map(([model, value]) => message("{0}: {1} kWh", message(optionLabel(model)), value.toLocaleString(undefined, {maximumFractionDigits: 4}))).join(", ");
 }
 
 /** Present retained comparison days in their supplied order, identifying historical replays. */
 function appendDailyWindows(windows, paragraph) {
     for (const window of windows) {
         const errors = formatDailyModelErrors(window.mae_kwh);
-        paragraph(`${dateLabel(window.day)}${window.source === "historical_replay" ? " (historical replay)" : ""}: Mean absolute hourly error: ${errors}.`);
+        paragraph(message("{0}{1}: Mean absolute hourly error: {2}.", dateLabel(window.day), window.source === "historical_replay" ? message(" (historical replay)") : "", errors));
         const totals = formatDailyModelErrors(window.daily_energy_error_kwh || {});
-        if (totals) paragraph(`${dateLabel(window.day)}: Absolute daily energy error: ${totals}.`);
+        if (totals) paragraph(message("{0}: Absolute daily energy error: {1}.", dateLabel(window.day), totals));
     }
 }
 
 /** Show retained comparison windows and the reasons that other evidence is unavailable. */
 function appendDailyComparisons(learning, paragraph) {
-    if (learning.pending_until) paragraph(`Pending measured day ends: ${when(learning.pending_until)}`);
+    if (learning.pending_until) paragraph(message("Pending measured day ends: {0}", when(learning.pending_until)));
     appendDailyWindows(learning.windows || [], paragraph);
-    if (learning.excluded_reason === "controlled_use") paragraph("Days with planned device operation are excluded from spontaneous-use comparisons. A planned shift does not prove a behavior forecast was wrong.");
-    if (learning.excluded_reason === "control_history_unavailable") paragraph("Published control history is unavailable. The simpler model remains active until intervention evidence can be checked.");
+    if (learning.excluded_reason === "controlled_use") paragraph(message("Days with planned device operation are excluded from spontaneous-use comparisons. A planned shift does not prove a behavior forecast was wrong."));
+    if (learning.excluded_reason === "control_history_unavailable") paragraph(message("Published control history is unavailable. The simpler model remains active until intervention evidence can be checked."));
     if (learning.training_quality) {
         const quality = learning.training_quality;
-        paragraph(`Weather candidate training coverage: ${quality.used_hours} of ${quality.source_hours} measured hours have complete inputs.`);
-        for (const period of quality.excluded_periods || []) paragraph(`Excluded training hours: ${when(period.start)} to ${when(period.end)}: ${optionLabel(period.reason)}.`);
+        paragraph(message("Weather candidate training coverage: {0} of {1} measured hours have complete inputs.", quality.used_hours, quality.source_hours));
+        for (const period of quality.excluded_periods || []) paragraph(message("Excluded training hours: {0} to {1}: {2}.", when(period.start), when(period.end), message(optionLabel(period.reason))));
     }
 }
 
 /** Distinguish measured training coverage from hours excluded for missing inputs. */
 function appendWeatherTrainingQuality(quality, paragraph) {
-    paragraph(`Training coverage: ${quality.used_hours} of ${quality.source_hours} measured hours have complete inputs.`);
+    paragraph(message("Training coverage: {0} of {1} measured hours have complete inputs.", quality.used_hours, quality.source_hours));
     const exclusions = {previous_day_incomplete: "A complete preceding day of measurements is unavailable", temperature_unavailable: "Temperature was unavailable at training time"};
     for (const period of quality.excluded_periods || []) {
-        paragraph(`Excluded training hours: ${when(period.start)} to ${when(period.end)}: ${exclusions[period.reason] || "Required input is unavailable"}.`);
+        paragraph(message("Excluded training hours: {0} to {1}: {2}.", when(period.start), when(period.end), message(exclusions[period.reason] || "Required input is unavailable")));
     }
 }
 
 /** Explain the candidate's readiness, fair comparisons and retained simpler model. */
 function appendWeatherLearning(learning, paragraph) {
     const reasons = {training_history_required: "Collecting at least 28 days of complete device and temperature history.", model_runtime_unavailable: "The candidate model is unavailable. The simpler forecast remains in use.", weather_forecast_unavailable: "The candidate needs a complete temperature forecast within its observed training range. The simpler forecast remains in use.", forward_archive_required: "Waiting for saved forward comparisons.", comparison_evidence_unreadable: "Saved comparison evidence is unavailable. The simpler forecast remains in use.", collecting_forward_accuracy: "Collecting later measurements for predictions saved before the measured day.", no_consistent_accuracy_benefit: "The simpler model is retained because the candidate did not consistently improve accuracy.", accuracy_validated: "The nonlinear candidate improved all required forward comparisons. Household activation still requires the existing decision comparison."};
-    paragraph(`Weather candidate: Machine learning: ${learning.completed_windows} of ${learning.required_windows} complete forward days.`);
-    paragraph(reasons[learning.status] || "Waiting for candidate evidence.");
+    paragraph(message("Weather candidate: Machine learning: {0} of {1} complete forward days.", learning.completed_windows, learning.required_windows));
+    paragraph(message(reasons[learning.status] || "Waiting for candidate evidence."));
     if (learning.training_quality) appendWeatherTrainingQuality(learning.training_quality, paragraph);
-    paragraph("Each comparison uses the same measured hours for the candidate, Ridge or the current simpler model, and the weekday profile. Missing measurements remain unknown. Cold spells and defrost peaks are not trimmed.");
-    paragraph(`The candidate must improve each simpler model by more than ${percentage(learning.required_relative_benefit_percent)} and ${learning.required_absolute_benefit_kwh?.toLocaleString(undefined, {maximumFractionDigits: 3}) ?? "Unknown"} kWh per hour in every required day.`);
-    if (learning.pending_until) paragraph(`Pending measured day ends: ${when(learning.pending_until)}`);
-    if (learning.excluded_window) paragraph(`Excluded comparison: ${when(learning.excluded_window.start)}: Complete measured hours are unavailable.`);
-    for (const window of learning.windows || []) paragraph(`${when(window.start)} to ${when(window.end)}: Mean absolute error per hour: Candidate ${window.mae_kwh.candidate.toLocaleString(undefined, {maximumFractionDigits: 3})} kWh: Simpler model ${window.mae_kwh.simpler.toLocaleString(undefined, {maximumFractionDigits: 3})} kWh: Weekday profile ${window.mae_kwh.profile.toLocaleString(undefined, {maximumFractionDigits: 3})} kWh.`);
-    paragraph("This predicts consumption. Home Assistant retains control of operating mode, comfort and safety.");
+    paragraph(message("Each comparison uses the same measured hours for the candidate, Ridge or the current simpler model, and the weekday profile. Missing measurements remain unknown. Cold spells and defrost peaks are not trimmed."));
+    paragraph(message("The candidate must improve each simpler model by more than {0} and {1} kWh per hour in every required day.", percentage(learning.required_relative_benefit_percent), learning.required_absolute_benefit_kwh?.toLocaleString(undefined, {maximumFractionDigits: 3}) ?? message("Unknown")));
+    if (learning.pending_until) paragraph(message("Pending measured day ends: {0}", when(learning.pending_until)));
+    if (learning.excluded_window) paragraph(message("Excluded comparison: {0}: Complete measured hours are unavailable.", when(learning.excluded_window.start)));
+    for (const window of learning.windows || []) paragraph(message("{0} to {1}: Mean absolute error per hour: Candidate {2} kWh: Simpler model {3} kWh: Weekday profile {4} kWh.", when(window.start), when(window.end), window.mae_kwh.candidate.toLocaleString(undefined, {maximumFractionDigits: 3}), window.mae_kwh.simpler.toLocaleString(undefined, {maximumFractionDigits: 3}), window.mae_kwh.profile.toLocaleString(undefined, {maximumFractionDigits: 3})));
+    paragraph(message("This predicts consumption. Home Assistant retains control of operating mode, comfort and safety."));
 }
 
 /** Explain known evidence failures while preserving unrecognized diagnostic text. */
 function selectionIssue(issue) {
-    if (Object.hasOwn(HISTORY_IMPORT_MESSAGES, issue)) return HISTORY_IMPORT_MESSAGES[issue];
+    if (Object.hasOwn(HISTORY_IMPORT_MESSAGES, issue)) return message(HISTORY_IMPORT_MESSAGES[issue]);
     if (issue === "Available PV needs uncurtailed, independent production evidence") {
-        return "Model comparison needs independent evidence of available solar production, including production prevented by curtailment.";
+        return message("Model comparison needs independent evidence of available solar production, including production prevented by curtailment.");
     }
-    return issue;
+    return message(issue);
 }
 
 /** Show simulated costs and terminal-stock corrections as decision evidence. */
 function appendDecisionCosts(window, currency, paragraph) {
-    paragraph(`${when(window.start)} to ${when(window.end)}: Simulated baseline cost: ${money(window.baseline.economic_cost)} ${currency}: Candidate: ${money(window.candidate.economic_cost)} ${currency}: Baseline grid import: ${window.baseline.corrected_import_kwh.toLocaleString()} kWh: Candidate: ${window.candidate.corrected_import_kwh.toLocaleString()} kWh, including the existing terminal-stock correction. These are simulated decisions, not measured savings.`);
+    paragraph(message("{0} to {1}: Simulated baseline cost: {2} {6}: Candidate: {3} {6}: Baseline grid import: {4} kWh: Candidate: {5} kWh, including the existing terminal-stock correction. These are simulated decisions, not measured savings.", when(window.start), when(window.end), money(window.baseline.economic_cost), money(window.candidate.economic_cost), window.baseline.corrected_import_kwh.toLocaleString(), window.candidate.corrected_import_kwh.toLocaleString(), currency));
 }
 
 /** Show distinct selection issues and retained decision windows for the current model. */
@@ -329,8 +343,8 @@ function appendModelWindows(row, paragraph) {
     for (const issue of issues) {
         if (issue) paragraph(selectionIssue(issue));
     }
-    for (const [label, value] of [["Pending comparison ends", model?.pending_until], ["Last evaluated", model?.evaluated_at]]) {
-        if (value) paragraph(`${label}: ${when(value)}`);
+    for (const [label, value] of [[message("Pending comparison ends"), model?.pending_until], [message("Last evaluated"), model?.evaluated_at]]) {
+        if (value) paragraph(message("{0}: {1}", label, when(value)));
     }
     for (const window of model?.windows || []) appendDecisionCosts(window, model.currency, paragraph);
 }

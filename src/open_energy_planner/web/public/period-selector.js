@@ -38,15 +38,20 @@ function button(text, name, action) {
     return element;
 }
 /** Assemble the modal once. The selector keeps ownership of draft dates and callbacks. */
+function unitLabels(dayOnly) {
+    return dayOnly
+        ? {choose: "Choose day", select: "Select day", standard: "Standard days", apply: "Apply day", previous: "Previous day", next: "Next day"}
+        : {choose: "Choose period", select: "Select period", standard: "Standard periods", apply: "Apply period", previous: "Previous period", next: "Next period"};
+}
 function buildDialog(dayOnly, describedBy, moveMonth, editDate) {
-    const unit = dayOnly ? "day" : "period";
+    const labels = unitLabels(dayOnly);
     const dialog = make("dialog", "period-dialog");
-    dialog.setAttribute("aria-label", message("Choose " + unit));
+    dialog.setAttribute("aria-label", message(labels.choose));
     const heading = make("header", "period-dialog-heading");
-    heading.append(make("h2", "", "Select " + unit), button("×", "Close date selector", () => dialog.close()));
+    heading.append(make("h2", "", labels.select), button("×", "Close date selector", () => dialog.close()));
     const layout = make("div", "period-dialog-layout"), shortcuts = make("div", "period-shortcuts");
     shortcuts.setAttribute("role", "group");
-    shortcuts.setAttribute("aria-label", message("Standard " + unit + "s"));
+    shortcuts.setAttribute("aria-label", message(labels.standard));
     const calendar = make("div", "period-calendar"), monthHeading = make("div", "period-month"), monthTitle = make("strong");
     const previousMonth = button("‹", "Previous month", () => moveMonth(-1)), nextMonth = button("›", "Next month", () => moveMonth(1));
     monthHeading.append(previousMonth, monthTitle, nextMonth);
@@ -72,7 +77,7 @@ function buildDialog(dayOnly, describedBy, moveMonth, editDate) {
     if (describedBy) from.setAttribute("aria-describedby", describedBy);
     to.closest("label").hidden = dayOnly;
     to.required = !dayOnly;
-    const apply = make("button", "", "Apply " + unit);
+    const apply = make("button", "", labels.apply);
     apply.type = "submit";
     form.append(error, apply);
     calendar.append(monthHeading, weekdays, days, instruction, form);
@@ -126,14 +131,15 @@ function periodLength(dayOnly, preset, start, end) {
 }
 
 /** Assemble the date navigation and trigger before the selection state is published. */
-function buildPeriodControl(host, {unit, label, describedBy}, {navigate, open}) {
-    const choose = message("Choose " + unit);
+function buildPeriodControl(host, {dayOnly, label, describedBy}, {navigate, open}) {
+    const labels = unitLabels(dayOnly);
+    const choose = message(labels.choose);
     const control = make("div", "period-control");
     control.setAttribute("role", "group");
     control.setAttribute("aria-label", message(label));
-    const previous = button("‹", "Previous " + unit, () => navigate(-1));
-    const next = button("›", "Next " + unit, () => navigate(1));
-    const trigger = button(choose, choose, open);
+    const previous = button("‹", labels.previous, () => navigate(-1));
+    const next = button("›", labels.next, () => navigate(1));
+    const trigger = button(choose, labels.choose, open);
     trigger.classList.add("period-trigger");
     trigger.setAttribute("aria-haspopup", "dialog");
     if (describedBy) trigger.setAttribute("aria-describedby", describedBy);
@@ -164,8 +170,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     let start = null, end = null, minimum = null, maximum = null, available = null, preset = "custom";
     let month = null, anchor = null, disabled = true, openingPreset = "custom", committed = false;
     let draftEdited = false;
-    const unit = dayOnly ? "day" : "period";
-    const {choose, previous, next, trigger} = buildPeriodControl(host, {unit, label, describedBy}, {navigate, open});
+    const {choose, previous, next, trigger} = buildPeriodControl(host, {dayOnly, label, describedBy}, {navigate, open});
     const {dialog, shortcuts, monthTitle, previousMonth, nextMonth, days, instruction, form, from, to, error}
         = buildDialog(dayOnly, describedBy, moveMonth, editDate);
     const presets = buildPresetButtons(shortcuts, periodPresets(dayOnly), selectPreset);

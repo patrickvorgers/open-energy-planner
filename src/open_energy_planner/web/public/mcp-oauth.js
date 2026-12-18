@@ -1,4 +1,5 @@
 /** Discover and approve read-only OAuth access through the paired Home Assistant origin. */
+import {message} from "./app-language.js";
 import {when} from "./display.js";
 import {bindCopy} from "./mcp-copy.js";
 import {bindNetwork} from "./mcp-network.js";
@@ -68,9 +69,9 @@ function bindConsent(api, field) {
             back.href = result.redirect;
             back.hidden = false;
             actions.hidden = true;
-            status.textContent = allow ? "Read-only access approved." : "Access denied.";
+            status.textContent = message(allow ? "Read-only access approved." : "Access denied.");
         } catch {
-            status.textContent = "Could not complete the request. Try again or restart the connection in your client.";
+            status.textContent = message("Could not complete the request. Try again or restart the connection in your client.");
         } finally {
             approve.disabled = deny.disabled = false;
         }
@@ -81,17 +82,17 @@ function bindConsent(api, field) {
         if (!handle) return;
         panel.hidden = false;
         actions.hidden = true;
-        status.textContent = "Loading the connection request.";
+        status.textContent = message("Loading the connection request.");
         try {
             const request = await api(CONSENT_PATH + "?request=" + encodeURIComponent(handle));
-            client.textContent = request.client_name + " requests read-only access. Return address: " + request.redirect_uri;
+            client.textContent = message("{0} requests read-only access. Return address: {1}", request.client_name, request.redirect_uri);
             status.textContent = "";
             approve.onclick = () => decide(handle, true);
             deny.onclick = () => decide(handle, false);
             actions.hidden = false;
         } catch {
             clearConsent(handle);
-            status.textContent = "This request is unavailable. Restart the connection in your client.";
+            status.textContent = message("This request is unavailable. Restart the connection in your client.");
         }
     };
 }
@@ -109,9 +110,8 @@ export function bindOAuth(api, field) {
     const {load: loadNetwork, hasDraft: hasNetworkDraft} = bindNetwork(api, field, policy => refresh(installationProof, policy));
 
     bindCopy(field("https-copy"), () => url.value, url, copyStatus, "HTTPS URL");
-    bindCopy(field("https-prompt"), () => url.value && (
-        "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
-        ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
+    bindCopy(field("https-prompt"), () => url.value && message(
+        "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: {0}. Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant.", url.value
     ), prompt, copyStatus, "HTTPS setup prompt");
     /** Load each HTTPS panel independently once an installation proof is available. */
     const discover = async (proof, timezone) => {
@@ -150,12 +150,12 @@ function bindSolverSharing(api, field) {
             const settings = await api(SOLVER_SHARING_PATH, "PUT", {enabled: toggle.checked});
             toggle.checked = settings.enabled;
             status.toggleAttribute("data-durability-uncertain", Boolean(settings.durability_uncertain));
-            status.textContent = settings.durability_uncertain
+            status.textContent = message(settings.durability_uncertain
                 ? "The change is active. Storage could not confirm it will survive a restart."
-                : settings.enabled ? "Solver input sharing is on." : "Solver input sharing is off.";
+                : settings.enabled ? "Solver input sharing is on." : "Solver input sharing is off.");
             toggle.disabled = false;
         } catch {
-            status.textContent = "Could not confirm the change. Check the current setting or reload.";
+            status.textContent = message("Could not confirm the change. Check the current setting or reload.");
             await load();
         }
     };
@@ -170,7 +170,7 @@ function bindAuthorizedClients(api, field) {
     const revoke = field("https-revoke");
     let timezone;
 
-    function render(clients, message) {
+    function render(clients, notice) {
         const rows = clients.map(client => {
             const row = document.createElement("li");
             row.textContent = typeof client === "string" ? client : client.name;
@@ -184,7 +184,7 @@ function bindAuthorizedClients(api, field) {
         });
         list.replaceChildren(...rows);
         list.hidden = revoke.hidden = !rows.length;
-        status.textContent = message ?? (rows.length ? "" : "No authorized clients.");
+        status.textContent = notice != null ? message(notice) : (rows.length ? "" : message("No authorized clients."));
     }
 
     revoke.onclick = async () => {
@@ -193,7 +193,7 @@ function bindAuthorizedClients(api, field) {
             await api(CONSENT_PATH, "DELETE", {});
             render([], "All OAuth clients disconnected.");
         } catch {
-            status.textContent = "Could not disconnect OAuth clients. Try again.";
+            status.textContent = message("Could not disconnect OAuth clients. Try again.");
         } finally {
             revoke.disabled = false;
         }
@@ -205,7 +205,7 @@ function bindAuthorizedClients(api, field) {
             const {clients} = await api(CONSENT_PATH);
             render(clients);
         } catch {
-            status.textContent = "Authorized clients could not be loaded. Reload to try again.";
+            status.textContent = message("Authorized clients could not be loaded. Reload to try again.");
         }
     };
 }
@@ -222,10 +222,10 @@ function bindDiscovery(field) {
         field("https-copy-status").textContent = "";
         field("https-setup-prompt").hidden = true;
         if (location.protocol !== "https:") {
-            status.textContent = "Open Home Assistant through HTTPS to connect a client.";
+            status.textContent = message("Open Home Assistant through HTTPS to connect a client.");
             return;
         }
-        status.textContent = "Checking whether MCP is reachable at your Home Assistant address.";
+        status.textContent = message("Checking whether MCP is reachable at your Home Assistant address.");
         const endpoint = await discover(proof).catch(() => null);
         if (current !== request) return;
         if (endpoint) {
@@ -233,9 +233,9 @@ function bindDiscovery(field) {
             status.textContent = "";
             address.hidden = false;
         } else {
-            status.textContent = policy?.local_only
+            status.textContent = message(policy?.local_only
                 ? "MCP is unavailable from this connection. Use an allowed local network and check that Home Assistant can verify the client address."
-                : "MCP is not reachable over HTTPS at this address. Check how your HTTPS proxy routes to Home Assistant or connect manually.";
+                : "MCP is not reachable over HTTPS at this address. Check how your HTTPS proxy routes to Home Assistant or connect manually.");
         }
     };
 }

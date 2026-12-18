@@ -119,21 +119,21 @@ export class SaveBar {
         document.addEventListener("input", edit);
         document.addEventListener("change", edit);
         this.form.addEventListener("invalid", () => {
-            this.detail = "Complete the highlighted fields."; this.update();
+            this.detail = message("Complete the highlighted fields."); this.update();
         }, true);
     }
     /** Compare the current draft with confirmed persistence, only after loading. */
     get dirty() { return this.ready && JSON.stringify(this.read()) !== this.baseline; }
     /** Ask once for a stable draft. Consent permits only the immediate app navigation, never a later browser unload. */
     async leave(navigate) {
-        if (this.busy) { this.update("Wait for the current save or refresh to finish before leaving this page."); return; }
+        if (this.busy) { this.update(message("Wait for the current save or refresh to finish before leaving this page.")); return; }
         if (this.navigationPending) return;
         this.navigationPending = true;
         const draft = JSON.stringify(this.read());
         try {
             const accepted = await confirmAction({title: "Leave without saving?", message: "Your unsaved changes on this page will be discarded. Saved settings will stay unchanged.", confirmLabel: "Discard and leave"});
             if (!accepted) return;
-            if (this.busy || JSON.stringify(this.read()) !== draft) { this.update("Settings changed while confirmation was open. Review your changes before leaving."); return; }
+            if (this.busy || JSON.stringify(this.read()) !== draft) { this.update(message("Settings changed while confirmation was open. Review your changes before leaving.")); return; }
             this.allowUnload = true;
             try { if (navigate() === false) this.allowUnload = false; }
             catch (error) { this.allowUnload = false; throw error; }
@@ -150,10 +150,10 @@ export class SaveBar {
     }
     /** Render state and failure detail without changing the persistence baseline. */
     update(detail) {
-        if (detail !== undefined) this.detail = detail;
-        const [state, message] = this.presentation();
+        if (detail !== undefined) this.detail = message(detail);
+        const [state, text] = this.presentation();
         this.bar.dataset.saveState = state;
-        this.status.textContent = [message, this.detail].filter(Boolean).join(" ");
+        this.status.textContent = [message(text), this.detail].filter(Boolean).join(" ");
         this.save.disabled = state !== "dirty" || !this.canSave();
         this.discard.disabled = state !== "dirty";
     }
@@ -173,7 +173,7 @@ export class SaveBar {
     /** Lock editing for a write/reload. Every begin must be paired with end in finally. */
     begin(activity = "Saving changes…") {
         this.busy = true;
-        this.activity = activity;
+        this.activity = message(activity);
         this.detail = "";
         this.locked.clear();
         this.lock();
@@ -188,9 +188,9 @@ export class SaveBar {
     /** Ignore busy refreshes. Refuse dirty drafts unless discard is explicit. Keep failures by the actions. */
     async refresh(load, {discard = false} = {}) {
         if (this.busy) return;
-        if (this.dirty && !discard) { this.update("Save or discard your changes before reloading settings."); return; }
-        this.begin(discard ? "Discarding changes…" : "Refreshing settings…");
-        try { await load(); } catch (error) { this.update(error.message); }
+        if (this.dirty && !discard) { this.update(message("Save or discard your changes before reloading settings.")); return; }
+        this.begin(discard ? message("Discarding changes…") : message("Refreshing settings…"));
+        try { await load(); } catch (error) { this.update(message(error.message)); }
         finally { this.end(); }
     }
 }

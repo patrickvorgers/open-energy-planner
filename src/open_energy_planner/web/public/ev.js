@@ -1,4 +1,5 @@
 /** Complete charging requests share one app-owned lifecycle with native HA controls. */
+import {message} from "./app-language.js";
 import {when, percentage, percentageInput, inputNumber, localInstant, localDateTime, useHomeAssistantTimezone} from "./display.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {confirmAction} from "./confirmation.js";
@@ -21,17 +22,17 @@ const validationMessages = new Map([
     "Charging request changed. Refresh before saving", "Charging request no longer exists",
     "This vehicle already has a planned charging request", "Charging request changed. Refresh before cancelling",
     "Invalid EV physical quantity", "Unknown vehicle",
-].map(message => [message, message]));
+].map(text => [text, text]));
 const preparationMessages = new Map([
     "Choose at least one repeat weekday.", "Choose a valid date and time.",
     "This time does not exist in the Home Assistant installation timezone.",
-].map(message => [message, message]));
+].map(text => [text, text]));
 /** Only explicit app-owned messages may enter visible request diagnostics. */
 class EVRequestError extends Error {
     constructor(publicMessage) { super(); this.publicMessage = publicMessage; }
 }
 /** Keep arbitrary transport and preparation exception values outside the page. */
-function requestMessage(error) { return error instanceof EVRequestError ? error.publicMessage : READ_FAILURE; }
+function requestMessage(error) { return message(error instanceof EVRequestError ? error.publicMessage : READ_FAILURE); }
 /** Cancel superseded read bodies without cancelling a potentially durable write. */
 function abortReads() { for (const controller of activeReads) controller.abort(); }
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -83,7 +84,7 @@ function button(label, action, secondary = false) {
     const control = node("button", label); control.type = "button"; if (secondary) control.className = "secondary"; control.onclick = action; return control;
 }
 /** Repetition is explicit and independent of vehicle defaults. */
-function repeatText(days) { return days.length ? `Repeats: ${days.map(day => weekdays[day]).join(", ")}` : "Does not repeat"; }
+function repeatText(days) { return days.length ? message("Repeats: {0}", days.map(day => message(weekdays[day])).join(", ")) : message("Does not repeat"); }
 /** Render the state accepted for the current browser generation. */
 function renderSessions() {
     renderChargingSessions(find("sessions"), current);
@@ -99,17 +100,17 @@ async function mutate(path, body, status, afterSave) {
     if (busy) return; busy = true; generation += 1; abortReads(); find("refresh-evidence").disabled = true;
     setRequestControlsDisabled(true);
     let accepted = false;
-    const confirmation = path.endsWith("/cancel") ? "Charging request cancelled." : "Charging request saved. A plan does not confirm physical charging.";
+    const confirmation = message(path.endsWith("/cancel") ? "Charging request cancelled." : "Charging request saved. A plan does not confirm physical charging.");
     try {
         const result = await api(path, body); accepted = true; afterSave();
-        find("request-history").replaceChildren(node("p", "Refreshing charging request history.")); find("more-history").hidden = true;
+        find("request-history").replaceChildren(node("p", message("Refreshing charging request history."))); find("more-history").hidden = true;
         current = result; useHomeAssistantTimezone(current.timezone); renderSessions(); renderControls();
         find("status").textContent = confirmation;
         await load(true); find("status").textContent = confirmation;
     } catch (error) {
         if (accepted) {
-            find("status").textContent = `${confirmation} Refresh charging evidence to reload the latest status and history.`;
-            find("request-history").replaceChildren(node("p", "Charging request history is unavailable. Refresh charging evidence to reload it.")); find("more-history").hidden = true;
+            find("status").textContent = message("{0} Refresh charging evidence to reload the latest status and history.", confirmation);
+            find("request-history").replaceChildren(node("p", message("Charging request history is unavailable. Refresh charging evidence to reload it."))); find("more-history").hidden = true;
         }
         else status.textContent = requestMessage(error);
     } finally {
@@ -120,23 +121,23 @@ async function mutate(path, body, status, afterSave) {
 /** Submit all overrides together without changing configuration defaults. */
 function requestForm(card, vehicle, draft) {
     const form = node("form"); form.className = "ev-request-form";
-    const targetLabel = node("label", "Target state of charge (%)"), target = node("input");
+    const targetLabel = node("label", message("Target state of charge (%)")), target = node("input");
     target.type = "number"; target.min = 0; target.max = 100; target.step = "any"; target.required = true;
     if (typeof draft.target === "string") target.value = draft.target; else percentageInput(target, draft.target);
     target.oninput = () => { draft.target = target.value; }; targetLabel.append(target);
-    const dateLabel = node("label", "Ready by"), date = node("input"); date.type = "datetime-local"; date.required = true; date.value = draft.local; date.oninput = () => { draft.local = date.value; }; dateLabel.append(date);
-    const repeatLabel = node("label"), repeat = node("input"); repeat.type = "checkbox"; repeat.checked = draft.repeat; repeatLabel.append(repeat, node("span", "Repeat on selected weekdays"));
-    const choices = node("fieldset"); choices.className = "ev-request-weekdays"; choices.hidden = !draft.repeat; choices.append(node("legend", "Repeat weekdays"));
+    const dateLabel = node("label", message("Ready by")), date = node("input"); date.type = "datetime-local"; date.required = true; date.value = draft.local; date.oninput = () => { draft.local = date.value; }; dateLabel.append(date);
+    const repeatLabel = node("label"), repeat = node("input"); repeat.type = "checkbox"; repeat.checked = draft.repeat; repeatLabel.append(repeat, node("span", message("Repeat on selected weekdays")));
+    const choices = node("fieldset"); choices.className = "ev-request-weekdays"; choices.hidden = !draft.repeat; choices.append(node("legend", message("Repeat weekdays")));
     weekdays.forEach((day, index) => {
         const label = node("label"), check = node("input"); check.type = "checkbox"; check.checked = draft.days.includes(index);
-        check.onchange = () => { draft.days = check.checked ? [...draft.days, index].sort() : draft.days.filter(selected => selected !== index); }; label.append(check, node("span", day)); choices.append(label);
+        check.onchange = () => { draft.days = check.checked ? [...draft.days, index].sort() : draft.days.filter(selected => selected !== index); }; label.append(check, node("span", message(day))); choices.append(label);
     });
     repeat.onchange = () => { draft.repeat = repeat.checked; choices.hidden = !repeat.checked; };
     const status = node("p"); status.setAttribute("role", "status");
     const actions = node("div"); actions.className = "ev-request-actions";
-    const save = node("button", draft.version ? "Save changes" : "Plan charging request"); save.type = "submit";
-    actions.append(save, button("Cancel changes", () => { drafts.delete(vehicle.id); renderControls(); }, true));
-    form.append(targetLabel, dateLabel, repeatLabel, choices, node("p", "These values apply to this charging request. Vehicle defaults remain unchanged."), actions, status);
+    const save = node("button", message(draft.version ? "Save changes" : "Plan charging request")); save.type = "submit";
+    actions.append(save, button(message("Cancel changes"), () => { drafts.delete(vehicle.id); renderControls(); }, true));
+    form.append(targetLabel, dateLabel, repeatLabel, choices, node("p", message("These values apply to this charging request. Vehicle defaults remain unchanged.")), actions, status);
     form.onsubmit = event => {
         event.preventDefault();
         try {
@@ -144,7 +145,7 @@ function requestForm(card, vehicle, draft) {
             const body = {request_id: draft.id, vehicle_id: vehicle.id, target_soc: inputNumber(target), departure: date.value === localDateTime(draft.departure) ? draft.departure : localInstant(date.value), repeat_weekdays: draft.repeat ? draft.days : []};
             if (draft.version) body.expected_version = draft.version;
             mutate("v1/ev/requests", body, status, () => drafts.delete(vehicle.id));
-        } catch (error) { status.textContent = preparationMessages.get(error?.message) || "Charging request could not be prepared. Check target, departure and repeat weekdays."; }
+        } catch (error) { status.textContent = message(preparationMessages.get(error?.message) || "Charging request could not be prepared. Check target, departure and repeat weekdays."); }
     };
     card.append(form);
 }
@@ -152,7 +153,7 @@ function requestForm(card, vehicle, draft) {
 async function cancel(vehicle, status) {
     if (busy) return;
     const request = vehicle.charging_request;
-    if (await confirmAction({title: "Cancel charging request?", message: `${vehicle.name}: Cancel charging to ${percentage(request.target_soc)} by ${when(request.departure)}${request.repeat_weekdays.length ? " and stop its repeating schedule" : ""}? The request remains in history.`, confirmLabel: "Cancel charging request"}))
+    if (await confirmAction({title: message("Cancel charging request?"), message: message("{0}: Cancel charging to {1} by {2}{3}? The request remains in history.", vehicle.name, percentage(request.target_soc), when(request.departure), request.repeat_weekdays.length ? message(" and stop its repeating schedule") : ""), confirmLabel: message("Cancel charging request")}))
         await mutate("v1/ev/cancel", {vehicle_id: vehicle.id, request_id: request.id, expected_version: request.version}, status, () => {});
 }
 /** Show a coherent request card instead of per-field Apply and Reset actions. */
@@ -160,7 +161,7 @@ function renderControls() {
     const host = find("vehicle-controls");
     host.replaceChildren();
     for (const vehicle of current.vehicles) host.append(requestCard(vehicle));
-    if (!current.vehicles.length) host.append(node("p", "Add vehicles in Appliances settings before planning a charging request."));
+    if (!current.vehicles.length) host.append(node("p", message("Add vehicles in Appliances settings before planning a charging request.")));
     if (busy) setRequestControlsDisabled(true);
 }
 
@@ -172,7 +173,7 @@ function requestCard(vehicle) {
     const draft = drafts.get(vehicle.id);
     if (draft) requestForm(card, vehicle, draft);
     else if (vehicle.charging_request) appendSavedRequest(card, vehicle);
-    else card.append(node("p", "No planned charging request."), button("Plan charging request", () => edit(vehicle)));
+    else card.append(node("p", message("No planned charging request.")), button(message("Plan charging request"), () => edit(vehicle)));
     return card;
 }
 
@@ -181,8 +182,8 @@ function appendSavedRequest(card, vehicle) {
     const request = vehicle.charging_request;
     const status = node("p"); status.setAttribute("role", "status");
     const actions = node("div"); actions.className = "ev-request-actions";
-    actions.append(button("Edit charging request", () => edit(vehicle), true), button("Cancel charging request", () => cancel(vehicle, status), true));
-    card.append(node("p", `Planned charging request: Target: ${percentage(request.target_soc)}: Ready by: ${when(request.departure)}`), node("p", repeatText(request.repeat_weekdays)), actions, status);
+    actions.append(button(message("Edit charging request"), () => edit(vehicle), true), button(message("Cancel charging request"), () => cancel(vehicle, status), true));
+    card.append(node("p", message("Planned charging request: Target: {0}: Ready by: {1}", percentage(request.target_soc), when(request.departure))), node("p", repeatText(request.repeat_weekdays)), actions, status);
 }
 
 /** Freeze request controls while a potentially durable write is unsettled. */
@@ -212,10 +213,10 @@ function showHistoryPage(result, cursor, requested) {
     const host = find("request-history"), more = find("more-history");
     if (!cursor) host.replaceChildren();
     for (const request of result.requests) {
-        const status = request.status.replace(/^./, letter => letter.toUpperCase());
-        host.append(node("p", `${request.vehicle_name}: ${status}: Target: ${percentage(request.target_soc)}: Ready by: ${when(request.departure)}: ${repeatText(request.repeat_weekdays)}`));
+        const status = message(request.status.replace(/^./, letter => letter.toUpperCase()));
+        host.append(node("p", message("{0}: {1}: Target: {2}: Ready by: {3}: {4}", request.vehicle_name, status, percentage(request.target_soc), when(request.departure), repeatText(request.repeat_weekdays))));
     }
-    if (!cursor && !result.requests.length) host.append(node("p", "No charging requests yet."));
+    if (!cursor && !result.requests.length) host.append(node("p", message("No charging requests yet.")));
     more.hidden = !result.next_cursor;
     more.onclick = () => loadHistory(result.next_cursor, requested).catch(error => {
         if (requested === generation) find("status").textContent = requestMessage(error);
@@ -229,7 +230,7 @@ async function readCohort(previous, requested) {
     const data = await api("v1/ev");
     if (requested !== generation) return;
     current = data; useHomeAssistantTimezone(current.timezone); find("connect").hidden = true;
-    find("status").textContent = current.issue || "Connected. Recognized arrivals use the saved charging target and departure automatically.";
+    find("status").textContent = message(current.issue || "Connected. Recognized arrivals use the saved charging target and departure automatically.");
     renderSessions();
     renderControls();
     await loadHistory(null, requested);
@@ -260,9 +261,9 @@ document.addEventListener("oep-before-navigation", async event => {
     if (!drafts.size) return;
     event.preventDefault();
     const accepted = await confirmAction({
-        title: "Discard charging request changes?",
-        message: "The charging request changes have not been saved. Leave this page and discard them?",
-        confirmLabel: "Discard changes",
+        title: message("Discard charging request changes?"),
+        message: message("The charging request changes have not been saved. Leave this page and discard them?"),
+        confirmLabel: message("Discard changes"),
     });
     if (!accepted) return;
     allowDraftUnload = true;
