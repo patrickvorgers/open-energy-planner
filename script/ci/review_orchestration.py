@@ -150,15 +150,20 @@ CODERABBIT_QUOTA_ACKNOWLEDGEMENT = (
 CODERABBIT_NO_LEARNING = (
     "> I couldn't check this conversation for new learnings, so no new learning was saved."
 )
+CODERABBIT_SERVICE_NOTICE = (
+    "For public repositories, Jira and Linear integrations are disabled when set to `Auto`. "
+    "Set each integration to `Enabled` to use it."
+)
 CODERABBIT_LEARNING_HEADER = "<details>\n<summary>Learnings added</summary>\n"
 CODERABBIT_PLAN_INTRO = (
-    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
-    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+    r"Your \[plan\]\([^)]+\) includes PR reviews "
+    r"subject to \[rate limits\]\([^)]+\)\. "
 )
 CODERABBIT_MODERN_STATUS_PHRASE = r"Reviews are available now|More reviews will be available in"
 CODERABBIT_QUOTA_STATUS = (
     r"Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\."
 )
+CODERABBIT_QUOTA_LINE = rf"(?:{CODERABBIT_PLAN_INTRO})?(?:{CODERABBIT_QUOTA_STATUS})"
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
     r"\[Add credits\]\(https://app\.greptile\.com/-/switch-tenant\?"
@@ -482,7 +487,7 @@ def _closed_quota_learning_details(note):
 
 
 def _quota_plan_prefix(prefix):
-    """Permit only the provider acknowledgement and its supported optional learning note."""
+    """Permit the acknowledgement, plain notices and its supported optional learning note."""
     if not prefix:
         return True
     acknowledgement, _, note = prefix.partition("\n")
@@ -495,10 +500,14 @@ def _quota_plan_prefix(prefix):
     note = note.strip("\n")
     if not note:
         return True
-    divider, _, details = note.partition("\n")
-    details = details.strip("\n")
-    return divider == "---" and (
-        details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
+    if note.startswith("---\n"):
+        divider, _, details = note.partition("\n")
+        details = details.strip("\n")
+        return divider == "---" and (
+            details == CODERABBIT_NO_LEARNING or _closed_quota_learning_details(details)
+        )
+    return all(
+        not line.strip() or line.strip() == CODERABBIT_SERVICE_NOTICE for line in note.splitlines()
     )
 
 
@@ -535,8 +544,12 @@ def quota_reply(body, created):
     if message == body:
         return _unmarked_quota_reply(body, message, created)
     prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
-    observed = re.fullmatch(CODERABBIT_QUOTA_STATUS, conclusion.removeprefix(CODERABBIT_PLAN_INTRO))
-    if observed is not None and _quota_plan_prefix(prefix.strip("\n")):
+    observed = re.fullmatch(CODERABBIT_QUOTA_LINE, conclusion.strip())
+    if (
+        observed is not None
+        and not conclusion.lstrip().startswith(">")
+        and _quota_plan_prefix(prefix.strip("\n"))
+    ):
         return _observed_quota_reply(observed, created)
     # A malformed plan reply must not acquire authority through legacy substring matching.
     if _malformed_quota_message(message):

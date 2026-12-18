@@ -3626,6 +3626,39 @@ def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
     assert client.state()["resume"] == state["resume"]
 
 
+def test_coderabbit_plain_notice_filter_rejects_tilde_fences():
+    """A tilde code fence cannot make a status sentence look like a plain notice."""
+    answer = acknowledged_plan_quota("Reviews are available now.").replace(
+        "\nYour [plan]",
+        "\n~~~\nYour [plan]",
+    )
+    assert review.quota_reply(answer, NOW) == ("unknown", None)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "status", "minutes"),
+    [
+        ("More reviews will be available in 18 minutes.", "limited", 18),
+        ("Reviews are available now.", "available", None),
+    ],
+)
+def test_coderabbit_quota_status_allows_plain_service_notices(sentence, status, minutes):
+    """Plain notice lines before the final status sentence do not hide quota evidence."""
+    answer = acknowledged_plan_quota(
+        sentence,
+        acknowledgement=CURRENT_QUOTA_ACKNOWLEDGEMENT,
+    ).replace(
+        "\nYour [plan]",
+        "\nFor public repositories, Jira and Linear integrations are disabled when "
+        "set to `Auto`. Set each integration to `Enabled` to use it.\n\n"
+        "Your [plan]",
+    )
+    deadline = NOW + timedelta(minutes=minutes) if minutes is not None else None
+    assert review.quota_reply(answer, NOW) == (status, deadline)
+    changed_url = answer.replace("docs.coderabbit.ai", "example.invalid")
+    assert review.quota_reply(changed_url, NOW) == (status, deadline)
+
+
 @pytest.mark.parametrize(
     "acknowledgement",
     [
@@ -3689,6 +3722,13 @@ def test_coderabbit_quota_accepts_a_standalone_final_status(with_acknowledgement
             "Reviews are available now.",
             acknowledgement="@review-publisher I’ll verify More reviews will be available in 8 minutes.",
         ),
+        acknowledged_plan_quota("Reviews are available now.").split("\n\nYour [plan]", 1)[0]
+        + "\n\nNot the current status: Reviews are available now.",
+        acknowledged_plan_quota("More reviews will be available in 18 minutes.").replace(
+            "\nYour [plan]",
+            "\nPartial review finding: [P1] The changed handler deletes user data before "
+            "validation.\n\nYour [plan]",
+        ),
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
         acknowledged_plan_quota("Reviews are available now.")
         .split("\n\nYour [plan]", 1)[0]
@@ -3716,7 +3756,6 @@ def test_unrecognized_coderabbit_plan_acknowledgement_cannot_select_review(answe
         "wrong-bot",
         "wrong-actor-type",
         "quote",
-        "different-url",
         "before-request",
         "old-id",
         "duplicate",
@@ -3742,7 +3781,6 @@ def test_coderabbit_plan_limit_requires_exact_fresh_unambiguous_metadata(change)
     variants = {
         "wrong-actor-type": exact,
         "quote": "> " + exact,
-        "different-url": exact.replace("docs.coderabbit.ai", "example.invalid"),
         "generic": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
         "More reviews will be available in 5 minutes.",
         "zero": NEW_PLAN_QUOTA.format(minutes="0"),
