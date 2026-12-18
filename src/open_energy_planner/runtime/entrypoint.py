@@ -9,7 +9,7 @@ from aiohttp import web
 from open_energy_planner.runtime.diagnostics.logging import configure_logging
 
 from ..app import create_app
-from ..supervisor import mcp_host_port
+from ..supervisor import mcp_host_port, supervisor_access
 from .maintenance import create_managed_app
 
 DEFAULT_APP_PORT = 8099
@@ -73,13 +73,12 @@ def _managed_application(args, prices):
     from ..weather.provider import live_weather_factory
     from ..weather.satellite import satellite_factory
 
-    supervisor = os.environ.get("SUPERVISOR_TOKEN")
     ingress_options = {"ingress_peer": None, "mcp_port": None, "mcp_host_port": None}
-    if supervisor:
+    if supervisor_access():
         ingress_options = {
             "ingress_peer": SUPERVISOR_INGRESS_PEER,
             "mcp_port": SUPERVISOR_MCP_PORT,
-            "mcp_host_port": partial(mcp_host_port, supervisor, SUPERVISOR_MCP_PORT),
+            "mcp_host_port": partial(mcp_host_port, SUPERVISOR_MCP_PORT),
         }
     return create_managed_app(
         args.data,

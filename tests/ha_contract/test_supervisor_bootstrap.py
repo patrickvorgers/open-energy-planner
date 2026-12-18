@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sys
 
 import pytest
 from aiohttp import web
@@ -46,9 +47,9 @@ def _assert_supervisor_diagnostics(caplog, failure, recovery, requests, connecti
     )
     expected = {
         "unknown_command": ("installation cannot be verified", "restart Home Assistant Core"),
-        "auth_invalid": ("Supervisor token and permissions", "restart the app"),
+        "auth_invalid": ("Supervisor API access and permissions", "restart the app"),
     }
-    rejected_auth = ("Supervisor token and permissions", "authentication rejected")
+    rejected_auth = ("Supervisor API access and permissions", "authentication rejected")
     forbidden = {
         "handshake": rejected_auth,
         "auth_malformed": rejected_auth,
@@ -110,6 +111,7 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
         requests = []
         connections = []
         pairing = Pairing(tmp_path, "test-installation")
+        access = supervisor.SupervisorAccess("http://supervisor", token=token)
 
         async def info(request):
             """Require the normal app identity request to retain its authenticated transport."""
@@ -159,7 +161,7 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
             if failure in {"challenge_timeout", "auth_timeout"}:
                 monkeypatch.setattr(supervisor, "SUPERVISOR_TIMEOUT_SECONDS", 0.25)
             endpoint = supervisor.SupervisorEndpoint("127.0.0.1", 8099, "a" * 64)
-            task = asyncio.create_task(supervisor.connect(pairing, token, endpoint))
+            task = asyncio.create_task(supervisor.connect(pairing, access, endpoint))
             try:
                 async with asyncio.timeout(3):
                     while not any(expected in record.message for record in caplog.records):
@@ -204,8 +206,18 @@ def test_restarting_app_reannounces_without_replacing_installation_identity(tmp_
             setattr(zeroconf, method, AsyncMock())
         site = MagicMock()
         site.start = AsyncMock()
+        monkeypatch.setenv("SUPERVISOR_SOCKET", "/run/supervisor/api/supervisor.sock")
         monkeypatch.setenv("SUPERVISOR_TOKEN", "private-supervisor-token")
-        monkeypatch.setattr(discovery, "ClientSession", lambda **_options: client)
+        session_options = []
+
+        def session_factory(**options):
+            """Capture transport options while using the shared fake client session."""
+            session_options.append(options)
+            return client
+
+        monkeypatch.setattr(supervisor, "UnixConnector", lambda path: ("unix", path))
+        monkeypatch.setattr(supervisor, "ClientSession", session_factory)
+        monkeypatch.setattr(supervisor, "_socket_usable", lambda _path: True)
         monkeypatch.setattr(discovery, "AsyncZeroconf", lambda: zeroconf)
         monkeypatch.setattr(discovery.socket, "gethostbyname", lambda _host: "192.0.2.10")
         monkeypatch.setattr(discovery.web, "TCPSite", lambda *_args, **_options: site)
@@ -229,6 +241,12 @@ def test_restarting_app_reannounces_without_replacing_installation_identity(tmp_
                 await lifetime.aclose()
             assert pairing.peer == peer and peer_file.read_bytes() == original_peer
         assert client.post.call_count == 2
+        assert len(session_options) == 2
+        for options in session_options:
+            assert options["connector"] == ("unix", "/run/supervisor/api/supervisor.sock")
+        for call in client.post.call_args_list:
+            assert call.args[0] == "http://localhost/discovery"
+            assert "Authorization" not in call.kwargs["headers"]
         first, second = [call.kwargs["json"] for call in client.post.call_args_list]
         assert first != second, (
             "Supervisor would suppress an identical publication after HA missed the first"
@@ -248,6 +266,11 @@ def test_restarting_app_reannounces_without_replacing_installation_identity(tmp_
             supervisor.SupervisorEndpoint(config["host"], config["port"], config["fingerprint"])
             for config in (first["config"], second["config"])
         ]
+        assert [call.args[1].socket_path for call in bootstrap.call_args_list] == [
+            "/run/supervisor/api/supervisor.sock",
+            "/run/supervisor/api/supervisor.sock",
+        ]
+        assert all(call.args[1].token is None for call in bootstrap.call_args_list)
         assert not any(
             secret in str([first, second])
             for secret in (
@@ -257,5 +280,96 @@ def test_restarting_app_reannounces_without_replacing_installation_identity(tmp_
                 "private-admin-token",
             )
         )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Requires POSIX Unix domain sockets")
+def test_app_socket_reaches_supervisor_api_and_websocket_without_token(tmp_path, monkeypatch):
+    """Call Supervisor HTTP and WebSocket endpoints over SUPERVISOR_SOCKET without an app token."""
+    from open_energy_planner import discovery
+
+    async def scenario():
+        """Exercise app info, network lookup, discovery announcement and bootstrap over one real socket."""
+        socket_path = str(tmp_path / "supervisor.sock")
+        announcements = []
+        commands = []
+        linked = asyncio.Event()
+
+        async def info(request):
+            """Require socket identity instead of an app-token header."""
+            assert "Authorization" not in request.headers
+            return web.json_response(
+                {"data": {"slug": "local_open_energy_planner", "network": {"8100/tcp": 61542}}}
+            )
+
+        async def interface(request):
+            """Return the connected primary interface over the socket."""
+            assert "Authorization" not in request.headers
+            return web.json_response(
+                {
+                    "data": {
+                        "connected": True,
+                        "ipv4": {"address": ["192.168.10.31/24"]},
+                        "ipv6": {"address": ["fd12:3456::31/64"]},
+                    }
+                }
+            )
+
+        async def discovery_endpoint(request):
+            """Accept the app discovery announcement without an Authorization header."""
+            assert "Authorization" not in request.headers
+            announcements.append(await request.json())
+            return web.json_response({"result": "ok", "data": {}})
+
+        async def websocket(request):
+            """Keep the auth exchange for protocol compatibility but expect no app token."""
+            connection = web.WebSocketResponse()
+            await connection.prepare(request)
+            await connection.send_json({"type": "auth_required"})
+            assert await connection.receive_json() == {"type": "auth", "access_token": ""}
+            await connection.send_json({"type": "auth_ok"})
+            commands.append(await connection.receive_json())
+            linked.set()
+            await connection.receive()
+            return connection
+
+        app = web.Application()
+        app.router.add_get("/addons/self/info", info)
+        app.router.add_get("/network/interface/default/info", interface)
+        app.router.add_post("/discovery", discovery_endpoint)
+        app.router.add_get("/core/websocket", websocket)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.UnixSite(runner, socket_path)
+        await site.start()
+        try:
+            monkeypatch.setenv("SUPERVISOR_SOCKET", socket_path)
+            monkeypatch.setenv("SUPERVISOR_TOKEN", "unused-private-token")
+            monkeypatch.setattr(supervisor, "PAIRING_RETRY_SECONDS", 0)
+            access = supervisor.supervisor_access()
+            assert access.socket_path == socket_path and access.token is None
+            assert await supervisor.mcp_host_port(8100) == 61542
+            assert await supervisor.primary_network_addresses() == [
+                "192.168.10.31/24",
+                "fd12:3456::31/64",
+            ]
+            data = tmp_path / "data"
+            data.mkdir()
+            pairing = Pairing(data, "socket-installation")
+            endpoint = supervisor.SupervisorEndpoint("127.0.0.1", 8099, "a" * 64)
+            await discovery._announce_supervisor(access, endpoint, pairing.instance_id)
+            assert announcements[0]["config"]["instance_id"] == "socket-installation"
+            task = asyncio.create_task(supervisor.connect(pairing, access, endpoint))
+            try:
+                await asyncio.wait_for(linked.wait(), 3)
+            finally:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert commands[0]["type"] == "open_energy_planner/supervisor_link"
+            assert pairing.ui_url == "/app/local_open_energy_planner"
+        finally:
+            await runner.cleanup()
 
     asyncio.run(scenario())

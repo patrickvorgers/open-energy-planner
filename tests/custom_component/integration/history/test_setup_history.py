@@ -409,7 +409,8 @@ async def _retry_supervisor_link(hass, root, url, monkeypatch):
         monkeypatch.setattr(supervisor, "SUPERVISOR_TIMEOUT_SECONDS", 2)
         monkeypatch.setattr(supervisor, "PAIRING_RETRY_SECONDS", 0)
         endpoint = supervisor.SupervisorEndpoint("127.0.0.1", gateway.port, gateway.pin)
-        task = asyncio.create_task(supervisor.connect(pairing, token, endpoint))
+        access = supervisor.SupervisorAccess("http://supervisor", token=token)
+        task = asyncio.create_task(supervisor.connect(pairing, access, endpoint))
         try:
             await asyncio.wait_for(linked.wait(), 10)
             paired = entry.runtime_data

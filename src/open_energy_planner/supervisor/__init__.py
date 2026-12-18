@@ -2,11 +2,12 @@
 
 import asyncio
 import logging
+import os
 import secrets
 from dataclasses import dataclass
 from itertools import count
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientSession, ClientTimeout, UnixConnector
 
 from open_energy_planner.runtime.diagnostics.logging import failure_reason
 
@@ -18,54 +19,109 @@ NETWORK_LOOKUP_TIMEOUT_SECONDS = 2
 MAX_TCP_PORT = 65535
 PAIRING_RETRY_SECONDS = 10
 INTEGRATION_DISCOVERY_RETRY_SECONDS = 30
+SOCKET_ENV = "SUPERVISOR_SOCKET"
+TOKEN_ENV = "SUPERVISOR_TOKEN"
+SOCKET_BASE_URL = "http://localhost"
+TCP_BASE_URL = "http://supervisor"
 
 LOG = logging.getLogger(__name__)
 
 
 class SupervisorAuthenticationRejected(ValueError):
-    """The Supervisor explicitly rejected the supplied app authentication token."""
+    """The Supervisor explicitly rejected the app authentication."""
 
 
-async def _supervisor_app_info(session, token):
-    """Read this app's own information through the authenticated Supervisor API."""
+@dataclass(frozen=True, slots=True)
+class SupervisorAccess:
+    """Reach the Supervisor API over the app socket or the legacy TCP token."""
+
+    base_url: str
+    token: str | None = None
+    socket_path: str | None = None
+
+    def url(self, path):
+        """Build an API URL for the selected transport."""
+        return self.base_url + path
+
+    def headers(self):
+        """Send the app token only on the legacy TCP transport."""
+        if self.socket_path is not None or not self.token:
+            return {}
+        return {"Authorization": "Bearer " + self.token}
+
+    def session(self, timeout):
+        """Open a session on the app socket when Supervisor provides one."""
+        if self.socket_path is not None:
+            return ClientSession(connector=UnixConnector(path=self.socket_path), timeout=timeout)
+        return ClientSession(timeout=timeout)
+
+
+def _socket_usable(socket_path):
+    """Check whether the current app user can connect to the Supervisor socket."""
+    return os.access(socket_path, os.W_OK)
+
+
+def supervisor_access():
+    """Prefer the usable per-app Supervisor socket, else fall back to the legacy TCP token.
+
+    Supervisor creates the app socket for the root container user, while the app
+    drops root before serving requests. A token remains available on the legacy
+    TCP API for a runtime user that cannot open the socket. No access is reported
+    when neither transport is usable.
+    """
+    socket_path = os.environ.get(SOCKET_ENV)
+    token = os.environ.get(TOKEN_ENV)
+    if socket_path and _socket_usable(socket_path):
+        return SupervisorAccess(SOCKET_BASE_URL, socket_path=socket_path)
+    if token:
+        return SupervisorAccess(TCP_BASE_URL, token=token)
+    return None
+
+
+async def _supervisor_app_info(session, access):
+    """Read this app's own information through the Supervisor API."""
     async with session.get(
-        "http://supervisor/addons/self/info",
-        headers={"Authorization": "Bearer " + token},
+        access.url("/addons/self/info"),
+        headers=access.headers(),
         allow_redirects=False,
     ) as response:
         response.raise_for_status()
         return (await response.json())["data"]
 
 
-async def _supervisor_ui_url(session, token):
-    """Read the installation link from the authenticated add-on identity."""
-    slug = (await _supervisor_app_info(session, token))["slug"]
+async def _supervisor_ui_url(session, access):
+    """Read the installation link from the Supervisor app identity."""
+    slug = (await _supervisor_app_info(session, access))["slug"]
     if not isinstance(slug, str) or not slug.replace("_", "").replace("-", "").isalnum():
         raise ValueError("Invalid Supervisor app identity")
     return "/app/" + slug
 
 
-async def mcp_host_port(token, container_port):
+async def mcp_host_port(container_port, *, access=None):
     """Read the chosen LAN port and leave it unknown when Supervisor cannot confirm it."""
+    access = access or supervisor_access()
+    if access is None:
+        return None
     try:
-        async with ClientSession(
-            timeout=ClientTimeout(total=NETWORK_LOOKUP_TIMEOUT_SECONDS)
-        ) as session:
-            network = (await _supervisor_app_info(session, token))["network"]
+        async with access.session(ClientTimeout(total=NETWORK_LOOKUP_TIMEOUT_SECONDS)) as session:
+            network = (await _supervisor_app_info(session, access))["network"]
     except (ClientError, TimeoutError, KeyError, TypeError, ValueError):
         return None
     port = network.get(f"{container_port}/tcp") if isinstance(network, dict) else None
     return port if type(port) is int and 1 <= port <= MAX_TCP_PORT else None
 
 
-async def primary_network_addresses(token):
+async def primary_network_addresses(*, access=None):
     """Read the host's active primary interface addresses with their real prefixes."""
+    access = access or supervisor_access()
+    if access is None:
+        return ()
     try:
         async with (
-            ClientSession(timeout=ClientTimeout(total=NETWORK_LOOKUP_TIMEOUT_SECONDS)) as session,
+            access.session(ClientTimeout(total=NETWORK_LOOKUP_TIMEOUT_SECONDS)) as session,
             session.get(
-                "http://supervisor/network/interface/default/info",
-                headers={"Authorization": "Bearer " + token},
+                access.url("/network/interface/default/info"),
+                headers=access.headers(),
                 allow_redirects=False,
             ) as response,
         ):
@@ -83,16 +139,19 @@ async def primary_network_addresses(token):
         return ()
 
 
-async def _authenticate_supervisor_websocket(websocket, token):
-    """Send the app token after the Supervisor challenge and require an auth_ok reply.
+async def _authenticate_supervisor_websocket(websocket, access):
+    """Complete the Supervisor challenge; a socket caller sends no app token.
+
+    The socket already identifies the app. Supervisor keeps the auth_required and
+    auth_ok exchange for protocol compatibility and ignores the token value there.
 
     Raises:
-        SupervisorAuthenticationRejected: Supervisor explicitly rejects the token.
+        SupervisorAuthenticationRejected: Supervisor explicitly rejects the connection.
         ValueError: The challenge or reply has an unexpected message type.
     """
     if (await websocket.receive_json())["type"] != "auth_required":
         raise ValueError("Unexpected Supervisor authentication handshake")
-    await websocket.send_json({"type": "auth", "access_token": token})
+    await websocket.send_json({"type": "auth", "access_token": access.token or ""})
     authentication = await websocket.receive_json()
     if authentication["type"] == "auth_invalid":
         raise SupervisorAuthenticationRejected
@@ -199,32 +258,34 @@ async def _refresh_link(websocket, pairing, endpoint, status):
         await asyncio.sleep(INTEGRATION_DISCOVERY_RETRY_SECONDS)
 
 
-async def connect(pairing, token, endpoint: SupervisorEndpoint, *, ui_url=None):
+async def connect(pairing, access: SupervisorAccess, endpoint: SupervisorEndpoint, *, ui_url=None):
     """Retry the custom integration bootstrap through Supervisor, retaining no user HA token.
 
-    The random proof travels only through Supervisor's authenticated WebSocket
-    proxy and the pinned TLS reply. Public discovery never carries this proof.
-    Repeated handshakes recover lost HA credentials without changing ownership.
+    The app reaches Supervisor over its own socket or, on an older Supervisor,
+    the legacy app-token TCP API. The random proof travels only through
+    Supervisor's authenticated WebSocket proxy and the pinned TLS reply. Public
+    discovery never carries this proof. Repeated handshakes recover lost HA
+    credentials without changing ownership.
     """
     pairing.supervisor_secret = secrets.token_urlsafe(CREDENTIAL_ENTROPY_BYTES)
     status = _LinkStatus()
-    async with ClientSession(timeout=ClientTimeout(total=SUPERVISOR_TIMEOUT_SECONDS)) as session:
+    async with access.session(ClientTimeout(total=SUPERVISOR_TIMEOUT_SECONDS)) as session:
         while True:
             try:
                 if not ui_url:
-                    pairing.ui_url = await _supervisor_ui_url(session, token)
+                    pairing.ui_url = await _supervisor_ui_url(session, access)
                 async with session.ws_connect(
-                    "http://supervisor/core/websocket",
+                    access.url("/core/websocket"),
                     heartbeat=WEBSOCKET_HEARTBEAT_SECONDS,
                     max_msg_size=MAX_SUPERVISOR_RESPONSE_BYTES,
                 ) as websocket:
                     async with asyncio.timeout(SUPERVISOR_TIMEOUT_SECONDS):
-                        await _authenticate_supervisor_websocket(websocket, token)
+                        await _authenticate_supervisor_websocket(websocket, access)
                     await _refresh_link(websocket, pairing, endpoint, status)
             except SupervisorAuthenticationRejected:
                 status.report_problem(
                     "Supervisor authentication rejected",
-                    "Automatic pairing is pending. Check the app's Supervisor token and permissions, then restart the app if they changed.",
+                    "Automatic pairing is pending. Check the app's Supervisor API access and permissions, then restart the app if they changed.",
                     boundary="Supervisor authentication unavailable",
                 )
             except (ClientError, TimeoutError, ValueError, KeyError, TypeError) as error:

@@ -181,6 +181,8 @@ def test_ha_app_package_enables_trusted_bootstrap_without_user_settings(tmp_path
     config = json.loads((output / "config.yaml").read_text())
     assert config["homeassistant_api"] and config["hassio_api"] and config["ingress"]
     assert config["hassio_role"] == "default"
+    # Keep Supervisor's default TCP token for the non-root fallback when the socket is inaccessible.
+    assert "supervisor_api_tcp" not in config
     assert config["ingress_port"] == 8099
     assert config["options"] == {}
     assert config["schema"] == {
@@ -257,6 +259,79 @@ def test_supervisor_database_options_keep_credentials_private(tmp_path, monkeypa
         configure_database_options(tmp_path)
 
 
+def test_supervisor_access_selects_socket_first_and_keeps_tcp_fallback(monkeypatch):
+    """Prefer a usable socket, fall back to the token, and report no access when neither is usable."""
+    from open_energy_planner import supervisor
+
+    socket_path = "/run/supervisor/api/supervisor.sock"
+    monkeypatch.delenv("SUPERVISOR_SOCKET", raising=False)
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    assert supervisor.supervisor_access() is None
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "synthetic-supervisor-token")
+    access = supervisor.supervisor_access()
+    assert (access.base_url, access.token, access.socket_path) == (
+        "http://supervisor",
+        "synthetic-supervisor-token",
+        None,
+    )
+    assert access.headers() == {"Authorization": "Bearer synthetic-supervisor-token"}
+    assert access.url("/discovery") == "http://supervisor/discovery"
+    monkeypatch.setenv("SUPERVISOR_SOCKET", socket_path)
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda _: True)
+    access = supervisor.supervisor_access()
+    assert (access.base_url, access.token, access.socket_path) == (
+        "http://localhost",
+        None,
+        socket_path,
+    )
+    assert access.headers() == {}
+    assert access.url("/discovery") == "http://localhost/discovery"
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda _: False)
+    access = supervisor.supervisor_access()
+    assert (access.base_url, access.token, access.socket_path) == (
+        "http://supervisor",
+        "synthetic-supervisor-token",
+        None,
+    )
+    assert access.headers() == {"Authorization": "Bearer synthetic-supervisor-token"}
+    monkeypatch.delenv("SUPERVISOR_TOKEN")
+    assert supervisor.supervisor_access() is None
+    monkeypatch.setattr(supervisor, "_socket_usable", lambda _: True)
+    access = supervisor.supervisor_access()
+    assert (access.base_url, access.token, access.socket_path) == (
+        "http://localhost",
+        None,
+        socket_path,
+    )
+
+
+@pytest.mark.parametrize("transport", ["socket", "token"])
+def test_supervisor_access_uses_the_socket_connector_only_for_the_socket(monkeypatch, transport):
+    """Bind the session to the app socket when present; keep TCP sessions unchanged."""
+    from open_energy_planner import supervisor
+
+    session = Mock()
+    connector = Mock()
+    monkeypatch.setattr(supervisor, "ClientSession", session)
+    monkeypatch.setattr(supervisor, "UnixConnector", connector)
+    timeout = object()
+    if transport == "socket":
+        access = supervisor.SupervisorAccess(
+            "http://localhost", socket_path="/run/supervisor/api/supervisor.sock"
+        )
+        access.session(timeout)
+        connector.assert_called_once_with(path="/run/supervisor/api/supervisor.sock")
+        session.assert_called_once_with(connector=connector.return_value, timeout=timeout)
+    else:
+        access = supervisor.SupervisorAccess(
+            "http://supervisor", token="synthetic-supervisor-token"
+        )
+        access.session(timeout)
+        connector.assert_not_called()
+        session.assert_called_once_with(timeout=timeout)
+
+
+@pytest.mark.parametrize("transport", ["token", "socket"])
 @pytest.mark.parametrize(
     "ports, expected",
     [
@@ -268,19 +343,40 @@ def test_supervisor_database_options_keep_credentials_private(tmp_path, monkeypa
         ({}, None),
     ],
 )
-def test_mcp_host_port_reads_the_supervisor_mapping(monkeypatch, ports, expected):
+def test_mcp_host_port_reads_the_supervisor_mapping(monkeypatch, ports, expected, transport):
     """Use only the TCP host port Supervisor reports for OEP's fixed container port."""
     from open_energy_planner import supervisor
 
-    async def app_info(_session, token):
-        """Supply the app info data used by the authenticated Supervisor client."""
-        assert token == "synthetic-supervisor-token"
+    async def app_info(_session, access):
+        """Supply the app info data used by the Supervisor client."""
+        if transport == "socket":
+            assert access.socket_path is not None and access.token is None
+        else:
+            assert access.token == "synthetic-supervisor-token" and access.socket_path is None
         return {"network": ports}
 
     monkeypatch.setattr(supervisor, "_supervisor_app_info", app_info)
-    assert asyncio.run(supervisor.mcp_host_port("synthetic-supervisor-token", 8100)) == expected
+    if transport == "socket":
+        access = supervisor.SupervisorAccess(
+            "http://localhost", socket_path="/run/supervisor/api/supervisor.sock"
+        )
+    else:
+        access = supervisor.SupervisorAccess(
+            "http://supervisor", token="synthetic-supervisor-token"
+        )
+    assert asyncio.run(supervisor.mcp_host_port(8100, access=access)) == expected
 
 
+def test_mcp_host_port_without_supervisor_access_is_unknown(monkeypatch):
+    """Leave the mapped port unknown when no Supervisor socket or token exists."""
+    from open_energy_planner import supervisor
+
+    monkeypatch.delenv("SUPERVISOR_SOCKET", raising=False)
+    monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    assert asyncio.run(supervisor.mcp_host_port(8100)) is None
+
+
+@pytest.mark.parametrize("transport", ["token", "socket"])
 @pytest.mark.parametrize(
     ("connected", "expected"),
     [
@@ -290,7 +386,7 @@ def test_mcp_host_port_reads_the_supervisor_mapping(monkeypatch, ports, expected
     ],
 )
 def test_mcp_network_suggestion_reads_only_the_connected_primary_interface(
-    monkeypatch, connected, expected
+    monkeypatch, connected, expected, transport
 ):
     """Use Supervisor's actual prefixes and leave the field empty when detection fails."""
     from open_energy_planner import supervisor
@@ -311,12 +407,29 @@ def test_mcp_network_suggestion_reads_only_the_connected_primary_interface(
     session.get.return_value = nullcontext(response)
     if connected is None:
         session.get.side_effect = ClientConnectionError
-    monkeypatch.setattr(supervisor, "ClientSession", Mock(return_value=nullcontext(session)))
+    client_session = Mock(return_value=nullcontext(session))
+    connector = Mock(return_value=Mock())
+    monkeypatch.setattr(supervisor, "ClientSession", client_session)
+    monkeypatch.setattr(supervisor, "UnixConnector", connector)
+    if transport == "socket":
+        access = supervisor.SupervisorAccess(
+            "http://localhost", socket_path="/run/supervisor/api/supervisor.sock"
+        )
+    else:
+        access = supervisor.SupervisorAccess(
+            "http://supervisor", token="synthetic-supervisor-token"
+        )
 
-    addresses = asyncio.run(supervisor.primary_network_addresses("synthetic-supervisor-token"))
+    addresses = asyncio.run(supervisor.primary_network_addresses(access=access))
     assert suggested_local_networks(addresses) == expected
     session.get.assert_called_once_with(
-        "http://supervisor/network/interface/default/info",
-        headers={"Authorization": "Bearer synthetic-supervisor-token"},
+        access.url("/network/interface/default/info"),
+        headers=access.headers(),
         allow_redirects=False,
     )
+    if transport == "socket":
+        connector.assert_called_once_with(path="/run/supervisor/api/supervisor.sock")
+        assert client_session.call_args.kwargs["connector"] is connector.return_value
+    else:
+        connector.assert_not_called()
+        assert "connector" not in client_session.call_args.kwargs
