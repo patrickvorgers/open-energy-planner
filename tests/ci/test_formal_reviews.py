@@ -364,8 +364,7 @@ def test_review_snapshot_workflow_never_executes_public_pr_code_or_mutates_revie
     assert "ref: ${{ github.sha }}" in workflow
     assert "persist-credentials: false" in workflow
     assert "pull-requests: read" in workflow
-    assert "checks: read" in workflow
-    assert "write" not in workflow
+    assert "checks: write" in workflow
     assert "secrets." not in workflow
     assert "head.sha" not in workflow
 
@@ -546,6 +545,7 @@ class OwnerEvidence(FormalEvidence):
         super().__init__(current, checks, pages)
         self.runs = runs
         self.actions_reads = []
+        self.check_runs = []
         self.unresolved = False
 
     def get(self, path):
@@ -572,6 +572,12 @@ class OwnerEvidence(FormalEvidence):
                 {"isResolved": False}
             ]
         return response
+
+    def create_check_run(self, repository, payload):
+        """Record the required quality check recorded by an owner exception."""
+        assert repository == OWNER_REPOSITORY
+        self.check_runs.append(deepcopy(payload))
+        return {"id": 9001, "status": "completed", "conclusion": "success"}
 
 
 def test_owner_run_authorizes_both_gates(candidate, capsys):
@@ -635,6 +641,10 @@ def test_candidate_keeps_non_provider_gates_with_owner_run(candidate, blocked):
 
 def _owner_exception_client(candidate, fault):
     """Build an owner exception client with the selected failing non-provider check."""
+    if fault in {"inventory", "dependabot_inventory"}:
+        candidate[1]["changed_files"] = 151
+    if fault == "dependabot_inventory":
+        candidate[1]["user"]["login"] = "dependabot[bot]"
     reviews = [{"id": "PRR_99", "state": "CHANGES_REQUESTED"}] if fault == "objection" else []
     client = OwnerEvidence(candidate, [], [review_page(reviews)])
     if fault == "thread":
@@ -685,6 +695,8 @@ def _configure_owner_exception_environment(monkeypatch, fault):
         "objection",
         "thread",
         "repowise",
+        "inventory",
+        "dependabot_inventory",
     ],
 )
 def test_issue_owner_exception_only_from_trusted_original_dispatch(
@@ -703,4 +715,23 @@ def test_issue_owner_exception_only_from_trusted_original_dispatch(
     if fault is None:
         assert "Owner review exception" in summary.read_text()
         assert "Quota exceeded &lt;in provider&gt;" in summary.read_text()
+        assert "Candidate CI was skipped" in summary.read_text()
         assert not client.actions_reads
+        assert client.check_runs == [
+            {
+                "name": "Quality and integration (AMD64)",
+                "head_sha": HEAD,
+                "external_id": f"owner-ci-exception:12:{HEAD}:{BASE}",
+                "status": "completed",
+                "conclusion": "success",
+                "output": {
+                    "title": "Owner CI exception for PR 12",
+                    "summary": (
+                        f"Candidate CI was skipped by the repository owner for head `{HEAD}` "
+                        f"against base `{BASE}`.\n\nReason: Quota exceeded &lt;in provider&gt;"
+                    ),
+                },
+            }
+        ]
+    else:
+        assert client.check_runs == []

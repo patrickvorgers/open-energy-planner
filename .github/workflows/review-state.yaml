@@ -19,14 +19,14 @@ on:
         required: true
         type: string
       owner_review_exception_reason:
-        description: Repository owner only. Reason for using candidate CI without a completed provider review.
+        description: Repository owner only. Reason for allowing manual merge without candidate CI.
         required: false
         type: string
 
 permissions:
   contents: read
   actions: read
-  checks: read
+  checks: write
   pull-requests: read
 
 jobs:
