@@ -179,12 +179,13 @@ export function optionLabel(value) { const text = value.replaceAll("_", " "); re
 
 const MILLISECONDS_PER_DAY = 86400000;
 export function nextDate(value) { return new Date(Date.parse(value + "T00:00:00Z") + MILLISECONDS_PER_DAY).toISOString().slice(0, 10); }
-/** Match installation-local wall time, rejecting DST gaps and choosing the first occurrence of a fold. */
+/** Build a localized date-time error with a stable code for callers. */
 function localTimeError(code, text) {
     const error = new Error(message(text));
     error.code = code;
     return error;
 }
+/** Match installation-local wall time, rejecting DST gaps and choosing the first occurrence of a fold. */
 export function localInstant(value) {
     const wall = value.length === 10 ? value + "T00:00:00" : value.length === 16 ? value + ":00" : value;
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(wall)) throw localTimeError("invalid-date-time", "Choose a valid date and time.");

@@ -327,12 +327,18 @@ def test_dutch_notifications_translate_recovery_and_publication_paragraphs(app_p
 
 
 def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
-    """Completed requests, expired history and disconnected points use Dutch status labels."""
+    """Completed requests, execution advice, expired history and disconnected labels are Dutch."""
+    from open_energy_planner.appliances.ev.notifications import EXECUTION_DEVIATION_ADVICE
+
     page, url = app_page
     headers, _before = configure_ev(page, url)
     document = page.request.get(url + "/v1/ev", headers=headers).json()
     point = document["points"][0]
-    point.update(status="request_finished", session_request_status="completed")
+    point.update(
+        status="request_finished",
+        session_request_status="completed",
+        execution_issue=EXECUTION_DEVIATION_ADVICE,
+    )
     document["points"].append(
         {
             **point,
@@ -340,6 +346,7 @@ def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
             "name": "Garage",
             "status": "disconnected",
             "session_request_status": None,
+            "execution_issue": None,
             "vehicle_id": None,
             "recognition": None,
         }
@@ -375,10 +382,63 @@ def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
         "Het laadverzoek van deze verbinding is Voltooid. "
         "Het start niet automatisch opnieuw op deze verbinding."
     )
+    expect(page.locator("#sessions")).to_contain_text(
+        "Gemeten laden wijkt af van het plan. Controleer de laadlimiet van het voertuig, "
+        "de status van het laadpunt en de laadautomatisering in Home Assistant. "
+        "OEP herplant, maar kan de fysieke oorzaak niet vaststellen."
+    )
     expect(page.locator("#sessions")).to_contain_text("Losgekoppeld")
     expect(page.locator("#request-history")).to_contain_text("Verlopen")
+    expect(page.locator("#sessions")).not_to_contain_text("Measured charging differs")
     expect(page.locator("#sessions")).not_to_contain_text("Disconnected")
     expect(page.locator("#request-history")).not_to_contain_text("Expired")
+
+
+@pytest.mark.parametrize("app_site", ["activity"], indirect=True)
+def test_dutch_activity_translates_marked_solar_fallback_only(app_page):
+    """A marked solar fallback is translated while a configured literal name stays intact."""
+    page, url = app_page
+    discover(page, url)
+    marked_id, literal_id = "1" * 32, "2" * 32
+
+    def history(route):
+        """Return two rows that differ only in the app-owned marker."""
+        body = route.fetch().json()
+        day = body.get("day", "2026-12-18")
+        rows = []
+        for index, (identity, context) in enumerate(
+            (
+                (marked_id, {"label": "Solar production", "app_owned": True}),
+                (literal_id, {"label": "Solar production"}),
+            )
+        ):
+            rows.append(
+                {
+                    "id": identity,
+                    "owner": "solar:training",
+                    "kind": "training",
+                    "title": "Update solar forecast",
+                    "state": "completed",
+                    "detail": "Synthetic solar forecast.",
+                    "started_at": f"{day}T12:0{index}:00+00:00",
+                    "finished_at": f"{day}T12:0{index + 1}:00+00:00",
+                    "recovered": False,
+                    "context": context,
+                }
+            )
+        body["activities"] = rows
+        body["next"] = None
+        route.fulfill(json=body)
+
+    page.route("**/v1/activities?**", history)
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.goto(url + "/activity")
+    page.get_by_label("API-token van de installatie", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Verbinden", exact=True).click()
+    marked = page.locator(f'#activity-list [data-activity-id="{marked_id}"] summary strong')
+    literal = page.locator(f'#activity-list [data-activity-id="{literal_id}"] summary strong')
+    expect(marked).to_have_text("Zonnevoorspelling bijwerken: Zonneproductie")
+    expect(literal).to_have_text("Zonnevoorspelling bijwerken: Solar production")
 
 
 def test_editor_cancel_labels_stay_translated_after_initialization(app_page):

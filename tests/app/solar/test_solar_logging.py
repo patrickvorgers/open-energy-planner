@@ -773,7 +773,7 @@ def test_changed_installation_discards_weather_without_recovery(tmp_path, monkey
 
 
 @pytest.mark.parametrize("failure_minute, expected_minute", [(0, 5), (10, 15), (14, 15), (15, 20)])
-@pytest.mark.parametrize("named_sources", [False, True])
+@pytest.mark.parametrize("named_sources", [False, True, "literal"])
 def test_failed_solar_forecast_exposes_its_known_retry_without_a_usable_forecast(
     tmp_path, monkeypatch, failure_minute, expected_minute, named_sources
 ):
@@ -788,15 +788,29 @@ def test_failed_solar_forecast_exposes_its_known_retry_without_a_usable_forecast
         SimpleNamespace(
             value={
                 "entities": [
-                    {"entity_id": "sensor.pv0", "energy_name": "East roof"},
-                    {"entity_id": "sensor.pv1", "device_name": "West roof"},
+                    {
+                        "entity_id": "sensor.pv0",
+                        "energy_name": "Solar production"
+                        if named_sources == "literal"
+                        else "East roof",
+                    },
+                    {
+                        "entity_id": "sensor.pv1",
+                        "device_name": "Solar production"
+                        if named_sources == "literal"
+                        else "West roof",
+                    },
                 ]
             }
         )
         if named_sources
         else None
     )
-    expected_context = {"label": "East roof, West roof" if named_sources else "Solar production"}
+    expected_context = {
+        "label": "Solar production" if named_sources is not True else "East roof, West roof"
+    }
+    if not named_sources:
+        expected_context["app_owned"] = True
     failed_at = START.replace(hour=12, minute=failure_minute)
     expected = START.replace(hour=12, minute=expected_minute)
     runtime.set_weather(SITE, weather(failed_at))

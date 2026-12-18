@@ -41,7 +41,7 @@ async function api(path) {
 /** Use only known provider display names as a fallback when the activity has no subject. */
 function activitySubject(context, module, source) {
     if (context.plan_generated_at) return message("Plan {0}", planName({generated_at:context.plan_generated_at, strategy:context.plan_strategy}));
-    if (context.label) return module !== "appliances" && module !== "solar" && appActivityLabels.has(context.label) ? message(context.label) : context.label;
+    if (context.label) return context.app_owned ? message(context.label) : module !== "appliances" && module !== "solar" && appActivityLabels.has(context.label) ? message(context.label) : context.label;
     if (module !== "prices" || !source) return "";
     const provider = priceSourceName(source);
     return provider !== source ? provider : "";

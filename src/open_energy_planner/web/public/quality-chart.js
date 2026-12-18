@@ -27,7 +27,7 @@ function forecastDataset(forecast, index) {
     const color = modelColor(forecast.model);
     const borderDash = index === 0 ? [] : index % 2 ? [8, 4] : [2, 4];
     return {
-        label: index ? forecast.model_label : message("{0}: Original choice", forecast.model_label),
+        label: index ? message(forecast.model_label) : message("{0}: Original choice", message(forecast.model_label)),
         type: "line", order: 0, borderColor: color, backgroundColor: color, borderWidth: 2.5,
         borderDash, pointRadius: 0, pointHitRadius: 8, fill: false, spanGaps: false, tension: 0,
         yAxisID: "y", data: intervalPoints(forecast.rows, "predicted_kwh"),
@@ -157,7 +157,7 @@ function intervalIndex(dataset, interval) {
 
 /** Present one selected model's interval evidence and original provenance. */
 function forecastEvidence(forecast, row, index) {
-    const name = index ? forecast.model_label : message("{0}: Original choice", forecast.model_label);
+    const name = index ? message(forecast.model_label) : message("{0}: Original choice", message(forecast.model_label));
     return [
         `${name}: ${evidenceNumber(row?.predicted_kwh)} kWh`,
         message("Difference: {0} kWh", evidenceNumber(row?.error_kwh)),
@@ -179,7 +179,7 @@ function weatherEvidence(source) {
 /** Keep coverage, scoring and source caveats attached to the original comparison. */
 function comparisonEvidence(source) {
     const lines = [
-        message("Original model: {0}", source.model_label),
+        message("Original model: {0}", message(source.model_label)),
         message("Measured hours: {0} of {1}: Comparable pairs: {2}", source.coverage.measured_hours, source.coverage.hours, source.coverage.paired_hours),
         message("MAE: {0} kWh/hour: Bias: {1} kWh/hour", evidenceNumber(source.metrics.mae_kwh), evidenceNumber(source.metrics.bias_kwh)),
         message("RMSE: {0} kWh/hour: WAPE: {1}", evidenceNumber(source.metrics.rmse_kwh), percentage(source.metrics.wape_percent)),

@@ -151,7 +151,7 @@ export function renderCurrentModel(parent, row, expanded = false) {
     const current = document.createElement("section"), active = document.createElement("p"), reason = document.createElement("p");
     current.className = "quality-current-summary"; current.setAttribute("aria-label", message("Current forecast model"));
     const activeLabel = message(row.scope === "solar" ? "Active forecast model now" : row.scope === "devices" ? "Component forecast model" : "Active forecast model");
-    active.textContent = message("{0}: {1}", activeLabel, row.active || message("Waiting for forecast"));
+    active.textContent = message("{0}: {1}", activeLabel, row.active ? message(row.active) : message("Waiting for forecast"));
     reason.textContent = selectionReason(row);
     current.append(active, reason);
     (parent.querySelector(".quality-original-model") || parent.querySelector("h2"))?.after(current);

@@ -72,7 +72,7 @@ function subjectOf(source) {return source.scope || (source.id === "household" ? 
 
 /** Identify the model fixed for a solar chart independently of the active model. */
 function showOriginalSolarModel(article, source, day) {
-    if (subjectOf(source) === "solar") paragraph(article, message("Forecast used on {0}: {1}", dateLabel(day), source.model_label), "quality-original-model");
+    if (subjectOf(source) === "solar") paragraph(article, message("Forecast used on {0}: {1}", dateLabel(day), message(source.model_label)), "quality-original-model");
 }
 
 /** Keep one selection per subject while the calendar day remains shared. */
@@ -140,7 +140,7 @@ function modelComparison(source) {
     for (const label of [message("Model"), message("Day forecast (kWh)"), message("Difference (kWh)"), message("MAE (kWh/hour)")]) {const cell = document.createElement("th"); cell.scope = "col"; cell.textContent = label; modelHead.append(cell);}
     const modelHeader = document.createElement("thead"); modelHeader.append(modelHead); modelsTable.append(modelHeader);
     const modelBody = document.createElement("tbody");
-    for (const [index, model] of [source, ...(source.alternatives || [])].entries()) {const line = document.createElement("tr"); for (const value of [model.model_label + (index ? "" : message(": Original choice")), quantity(model.daily?.predicted_kwh), quantity(model.daily?.error_kwh), quantity(model.metrics.mae_kwh)]) {const cell = document.createElement("td"); cell.textContent = value; line.append(cell);} modelBody.append(line);}
+    for (const [index, model] of [source, ...(source.alternatives || [])].entries()) {const line = document.createElement("tr"); for (const value of [message(model.model_label) + (index ? "" : message(": Original choice")), quantity(model.daily?.predicted_kwh), quantity(model.daily?.error_kwh), quantity(model.metrics.mae_kwh)]) {const cell = document.createElement("td"); cell.textContent = value; line.append(cell);} modelBody.append(line);}
     modelsTable.append(modelBody); comparison.append(modelsTable);
     return comparison;
 }

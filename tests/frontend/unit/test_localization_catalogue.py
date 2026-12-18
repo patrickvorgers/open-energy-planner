@@ -243,6 +243,23 @@ def test_ev_request_and_charge_point_statuses_are_in_the_dutch_catalogue():
     assert not missing, f"Missing Dutch EV statuses: {missing}"
 
 
+def test_evidence_values_forecast_models_and_ev_advice_are_in_dutch_catalogue():
+    """Server-owned evidence values, model descriptions and EV advice use Dutch entries."""
+    from open_energy_planner.appliances.ev.notifications import EXECUTION_DEVIATION_ADVICE
+    from open_energy_planner.forecast_quality.policy import FORECAST_MODELS
+
+    catalogue = _catalogue()
+    required = {
+        "Yes",
+        "No",
+        "Currency",
+        EXECUTION_DEVIATION_ADVICE,
+        *FORECAST_MODELS.values(),
+    }
+    missing = sorted(key for key in required if key not in catalogue)
+    assert not missing, f"Missing Dutch evidence translations: {missing}"
+
+
 def test_dutch_catalogue_preserves_placeholders_and_plain_prose():
     """Placeholders must survive translation and Dutch values use plain punctuation."""
     for source, dutch in _catalogue().items():

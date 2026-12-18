@@ -1427,6 +1427,46 @@ def _assert_current_solar_model(page, capture):
     )
 
 
+def test_dutch_quality_translates_app_owned_model_labels(app_page):
+    """Dutch quality captions, comparison rows and chart labels translate model descriptions."""
+    page, url = app_page
+    body, _rows, _start = _serve_incomplete_household_day(page)
+    source = body["series"][0]
+    source.update(
+        id="roof",
+        title="South roof",
+        scope="solar",
+        model="solar-xgboost-production-v2",
+        model_label="Machine learning",
+    )
+    alternative = deepcopy(source)
+    alternative.update(
+        model="pvwatts-calibrated-v1",
+        model_label="PVWatts forecast with learned corrections",
+    )
+    source["alternatives"] = [alternative]
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.goto(url + "/quality")
+    page.get_by_label("API-token van de installatie", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Verbinden", exact=True).click()
+    expect(page.locator("#quality-status")).to_contain_text("Dag")
+    page.get_by_role("button", name="Zonnepanelen", exact=True).click()
+    expect(page.locator("#quality-charts canvas")).to_have_count(1)
+    expect(page.locator("#quality-charts h2")).to_have_text("South roof")
+    original = page.locator(".quality-original-model")
+    expect(original).to_contain_text("Machinaal leren")
+    expect(original).not_to_contain_text("Machine learning")
+    comparison = page.locator(".quality-comparison table")
+    expect(comparison).to_contain_text("Machinaal leren: Oorspronkelijke keuze")
+    expect(comparison).to_contain_text("PVWatts-voorspelling met geleerde correcties")
+    expect(comparison).not_to_contain_text("Machine learning")
+    labels = page.locator("#quality-chart-0").evaluate(
+        "canvas => Chart.getChart(canvas).data.datasets.map(dataset => dataset.label)"
+    )
+    assert "Machinaal leren: Oorspronkelijke keuze" in labels
+    assert "PVWatts-voorspelling met geleerde correcties" in labels
+
+
 def _assert_original_solar_hour(page, url):
     """Verify original energy, alternative output and separate radiation for the same selected hour."""
     page.get_by_text("Current model and learning", exact=True).click()

@@ -69,6 +69,8 @@ def public_context(value):
         result["plan_id"] = plan_id
     if label := _context_label(value.get("label")):
         result["label"] = label
+        if value.get("app_owned") is True:
+            result["app_owned"] = True
     for start_field, end_field in (("start", "end"), ("waiting_start", "waiting_end")):
         result.update(_context_range(value, start_field, end_field))
     generated = context_instant(value.get("plan_generated_at"))
