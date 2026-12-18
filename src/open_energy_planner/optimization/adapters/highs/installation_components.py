@@ -6,7 +6,7 @@ from math import isclose
 
 import highspy
 
-from open_energy_planner.core.units import WATTS_PER_KW
+from open_energy_planner.core.units import WATTS_PER_KW, WHOLE_WATT_STEP_EPSILON_KWH
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
 from open_energy_planner.solar.calculation.model import SolarInverter
 
@@ -357,21 +357,30 @@ class BusBattery:
         return _StorageLimits(charge_limit, discharge_limit)
 
     def _add_storage_full_constraints(self, context, variables, step):
-        """Link the full indicator to the active ceiling and clipping-aware minimum charge."""
+        """Link full to the active ceiling within one whole-watt charge step."""
         battery = self.unit.battery
         add_constraint = context.native.addConstr
         interval_index = step.interval_index
         energy = variables["energy"][interval_index]
         full = variables["full"][interval_index]
+        minimum_step_kwh = battery.charge_efficiency * step.duration_hours / WATTS_PER_KW
         if self.unit.calibration_charge:
             active_full = context.native.addBinary()
             excess = battery.capacity_kwh - battery.charging_limit_kwh
             add_constraint(active_full <= full)
             add_constraint(active_full <= step.released)
             add_constraint(active_full >= full + step.released - 1)
-            add_constraint(energy >= battery.capacity_kwh * full - excess * active_full)
+            add_constraint(
+                energy
+                >= battery.capacity_kwh * full
+                - (excess + minimum_step_kwh - WHOLE_WATT_STEP_EPSILON_KWH) * active_full
+            )
         else:
-            add_constraint(energy >= battery.charging_limit_kwh * full)
+            add_constraint(
+                energy
+                >= (battery.charging_limit_kwh - minimum_step_kwh + WHOLE_WATT_STEP_EPSILON_KWH)
+                * full
+            )
         add_constraint(
             variables["charge"][interval_index]
             >= (

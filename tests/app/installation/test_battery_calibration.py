@@ -983,12 +983,20 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
 
 
 def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_release():
-    """An 80% ceiling yields to a full calibration hold, then returns after release."""
+    """An 80% ceiling yields to calibration, then forces expensive post-release imports.
+
+    Interval 0 buys 1 kWh at 0.10. Interval 2 costs 20, so the released battery
+    discharges 0.2 kWh instead of importing there. Interval 3 costs 0.01, but
+    the battery is already at its 0.8 kWh ceiling, so post-release cheap charging
+    cannot replace the 0.2 kWh that interval 4 imports at 10. The battery also
+    discharges 0.8 kWh for interval 4, leaving no excess after the release.
+    Expected cost: 1*0.10 + 0.2*10 = 2.10.
+    """
     steps = tuple(
         Interval(
             NOW + timedelta(minutes=15 * index),
             0.25,
-            {0: 0.1, 3: 0.01}.get(index, 10),
+            {0: 0.1, 2: 20, 3: 0.01}.get(index, 10),
             0,
             load_kwh={2: 0.2, 4: 1}.get(index, 0),
         )
@@ -1055,7 +1063,14 @@ def test_clipping_after_calibration_release_uses_the_configured_maximum_soc():
 
 
 def test_calibration_release_allows_gradual_discharge_above_the_maximum_soc():
-    """A full 10 kWh battery with an 8 kWh ceiling and 1 kW discharge limit can hold calibration."""
+    """A full 10 kWh battery with an 8 kWh ceiling discharges gradually at 1 kW.
+
+    Four cheap quarters buy 2.5 kWh each at 0.10, costing 10*0.10 = 1.00.
+    After the hold, the battery serves eight 0.25 kWh loads from 10 down to
+    its 8 kWh ceiling within the 1 kW limit. Later quarters cost 10 per kWh,
+    but post-release charging cannot replace the calibration imports: the
+    battery is above its ceiling and only discharges, so no cost is added.
+    """
     steps = tuple(
         Interval(
             NOW + timedelta(minutes=15 * index),

@@ -1,6 +1,7 @@
 """Named physical and time conversion factors shared by app calculations."""
 
 WATTS_PER_KW = 1000
+WHOLE_WATT_STEP_EPSILON_KWH = 1e-6
 SECONDS_PER_MINUTE = 60
 MINUTES_PER_HOUR = 60
 SECONDS_PER_HOUR = 3600

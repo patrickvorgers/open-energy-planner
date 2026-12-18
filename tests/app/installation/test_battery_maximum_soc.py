@@ -7,9 +7,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from open_energy_planner.installation.model import (
+    BatteryState,
     Installation,
     InstallationProblem,
     InstalledBattery,
+    PVUnit,
 )
 from open_energy_planner.installation.storage import parse
 from open_energy_planner.installation.validation import validate
@@ -134,6 +136,32 @@ def test_active_calibration_may_charge_to_full_capacity_above_the_maximum_soc():
     flow = result.plan.flows[0].batteries[0]
     assert flow.charge_kwh == pytest.approx(0.3)
     assert flow.end_kwh == pytest.approx(1)
+
+
+def test_near_ceiling_battery_is_saturated_for_clipping():
+    """A 0.7999 kWh battery with an 0.8 kWh ceiling cannot accept 1 W, so surplus PV clips."""
+    steps = (Interval(START, 0.25, 0, 0, 0, 1.1, pv_sources=(("pv", 1.1),)),)
+    unit = BatteryState(
+        "battery",
+        "inv",
+        Battery(1, 0.7999, charge_limit_w=4000, discharge_limit_w=4000, maximum_kwh=0.8),
+    )
+    inputs = InstallationProblem(
+        steps,
+        (SolarInverter("inv", 4000, 1, True),),
+        (unit,),
+        (PVUnit("pv", "inv", False),),
+        4000,
+        4000,
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    validate(inputs, result.plan)
+    flow = result.plan.flows[0]
+    assert flow.batteries[0].charge_kwh == pytest.approx(0)
+    assert flow.batteries[0].end_kwh == pytest.approx(0.7999, abs=1e-7)
+    assert flow.inverters[0].clipping is True
+    assert flow.grid_export == pytest.approx(1, abs=1e-6)
 
 
 def test_self_consumption_reference_respects_the_maximum_soc():

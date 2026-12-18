@@ -4,7 +4,7 @@ from dataclasses import dataclass, fields
 from datetime import timedelta
 from math import ceil, isfinite
 
-from open_energy_planner.core.units import WATTS_PER_KW
+from open_energy_planner.core.units import WATTS_PER_KW, WHOLE_WATT_STEP_EPSILON_KWH
 
 from ..appliances.ev.ere import credit_income
 from ..optimization.domain import Costs
@@ -274,9 +274,11 @@ class _ClippedStorage:
 
 
 def _storage_acceptance_saturated(connection, duration_hours, close):
-    """Clipping needs either a battery at its active ceiling or its full charge acceptance."""
+    """Clipping needs the battery at its ceiling, within one Watt-step, or at full acceptance."""
     flow = connection.flow
-    if flow.end_kwh >= connection.maximum_kwh or close(flow.end_kwh, connection.maximum_kwh):
+    minimum_step_kwh = connection.unit.battery.charge_efficiency * duration_hours / WATTS_PER_KW
+    saturated_kwh = connection.maximum_kwh - minimum_step_kwh + WHOLE_WATT_STEP_EPSILON_KWH
+    if flow.end_kwh >= saturated_kwh or close(flow.end_kwh, saturated_kwh):
         return True
     return any(
         close(flow.charge_kwh, watts * duration_hours / WATTS_PER_KW)
