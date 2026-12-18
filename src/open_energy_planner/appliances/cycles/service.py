@@ -45,6 +45,18 @@ PROGRESS_FIELDS = (
     "raw_history",
     "report_coverage",
 )
+LEARNING_PROFILE_FIELDS = (
+    "profile",
+    "learned_profile",
+    "additional_profile",
+    "recent_cycles",
+    "profile_sources",
+    "profile_basis",
+    "learning_source",
+    "learning_weight",
+    "first_detected_start",
+    "last_detected_end",
+)
 MAX_CORRELATION_LENGTH = 64
 MAX_CYCLE_OBSERVATIONS = 2048
 MAX_FEEDBACK_EVENTS = 1024
@@ -131,7 +143,7 @@ class ApplianceService:
 
     @property
     def planning_revision(self):
-        """Version task and program changes without counting progress in the same observed run."""
+        """Version tasks and settings without counting observation progress or learned cycle profiles."""
         return self.read_view().revision(include_observation_progress=False)
 
     def commit(self, candidate, *, extra=()):
@@ -1457,7 +1469,7 @@ class ApplianceView:
         )
 
     def revision(self, *, include_observation_progress):
-        """Keep observation progress out of frozen planning identity."""
+        """Keep observation progress and learned cycle profiles out of frozen planning identity."""
         devices = {
             entity: _fingerprint_settings(settings, include_observation_progress)
             for entity, settings in self.state["devices"].items()
@@ -1577,6 +1589,8 @@ def _fingerprint_settings(settings, include_observation_progress):
             "finish_time_zone",
             *PROGRESS_FIELDS,
         ) or key.startswith("hourly_"):
+            continue
+        if not include_observation_progress and key in LEARNING_PROFILE_FIELDS:
             continue
         if key == "observed_run" and not include_observation_progress and isinstance(value, dict):
             value = {

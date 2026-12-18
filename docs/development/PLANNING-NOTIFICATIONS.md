@@ -53,6 +53,19 @@ checks stay in `tests/documentation/`. Existing coordinator regression changes
 stay with `tests/app/planning/`. Forecast HTTP helpers come from
 `tests/app/forecast/support/`, and history setup comes from `tests/app/history/`.
 
+When scheduling revisions change between capture and publication, the planner
+discards the candidate and retries with current inputs. If the candidate has no
+EV work or EV power bounds, an EV revision change alone is coalesced into the
+next eligible round instead of discarding the candidate. The notification, activity
+log and application log name any confirmed categories among appliance scheduling,
+EV charging and heating. They also name the configured device entities proven by
+the compared snapshots, such as changed appliance tasks, EV point evidence, charging
+limits or thermal work. They use general device-scheduling wording when the
+comparison only detects a change in model shape. The identities describe input
+evidence. They do not infer an ended session or a different retry schedule. Cycle
+profile learning changes the read revision but not the planning revision, so it
+never invalidates a calculation.
+
 The initial composition change and CI ownership declaration require `full` under
 the immutable PR base policy. After that reviewed boundary is merged, changes in
 `notifications/` select `unit-app`, `unit-frontend` and `browser`, plus normal `ci`
