@@ -153,13 +153,21 @@ def register(app, engine, timezone):
         """Drain a running SQL write before the shared repository closes during shutdown or migration."""
 
         async def collect():
-            """Retry durable write failures without disturbing planning or exposing private errors."""
+            """Refresh on startup, then retry durable writes without exposing private errors."""
             diagnostics = BackgroundLog(_LOGGER, "Daily database measurement")
+            startup = True
             while True:
                 try:
-                    cancellation = await complete_write(
-                        history.sample, lambda: datetime.now(UTC), timezone()
-                    )
+                    zone = timezone()
+                    if startup and zone:
+                        cancellation = await complete_write(
+                            history.refresh, lambda: datetime.now(UTC), zone
+                        )
+                        startup = False
+                    else:
+                        cancellation = await complete_write(
+                            history.sample, lambda: datetime.now(UTC), zone
+                        )
                     if cancellation is not None:
                         raise cancellation
                     diagnostics.success("Daily database measurement worker is available.")

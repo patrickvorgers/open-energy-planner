@@ -127,6 +127,127 @@ def test_daily_measurement_calendar_restart_gaps_and_large_bytes(
 
 
 @pytest.mark.parametrize("backend,url", BACKENDS, ids=[name for name, _ in BACKENDS])
+def test_startup_refresh_replaces_today_before_schedule_and_keeps_failure_atomic(
+    backend, url, tmp_path, monkeypatch
+):
+    """Every startup refreshes the current date at its actual time and keeps failures atomic."""
+    engine = archive_engine(tmp_path, url)
+    SCHEMA.drop_all(engine)
+    repository = SqlPlanRepository(tmp_path, engine=engine)
+    store = StorageHistory(engine)
+    measurements = iter(
+        (
+            StorageUsage(
+                backend,
+                database_bytes=4096,
+                database_estimated=backend in ("mysql", "mariadb"),
+            ),
+            StorageUsage(
+                backend,
+                database_bytes=8192,
+                database_estimated=backend in ("mysql", "mariadb"),
+            ),
+        )
+    )
+    calls = []
+
+    def probe(_engine):
+        """Return successive synthetic observations without touching production data."""
+        calls.append(True)
+        return next(measurements)
+
+    monkeypatch.setattr("open_energy_planner.storage.adapters.usage_history.storage_usage", probe)
+    try:
+        store.refresh(lambda: datetime(2026, 11, 17, 1, 30, tzinfo=UTC), None)
+        assert calls == []
+        store.refresh(lambda: datetime(2026, 11, 17, 1, 30, tzinfo=UTC), "Europe/Amsterdam")
+        rows = store.read("2026-11-17", "2026-11-17")
+        assert len(rows) == 1
+        assert rows[0]["database_bytes"] == 4096
+        assert rows[0]["observed_at"] == "2026-11-17T01:30:00.000000+00:00"
+        assert rows[0]["timezone"] == "Europe/Amsterdam"
+        assert rows[0]["database_estimated"] == (backend in ("mysql", "mariadb"))
+
+        store.refresh(lambda: datetime(2026, 11, 17, 9, 15, tzinfo=UTC), "Europe/Amsterdam")
+        rows = store.read("2026-11-17", "2026-11-17")
+        assert len(rows) == 1
+        assert rows[0]["database_bytes"] == 8192
+        assert rows[0]["observed_at"] == "2026-11-17T09:15:00.000000+00:00"
+        store.sample(lambda: datetime(2026, 11, 17, 12, tzinfo=UTC), "Europe/Amsterdam")
+        assert store.read("2026-11-17", "2026-11-17") == rows
+
+        def failed(_engine):
+            """Reject a refresh with private driver details while preserving the saved row."""
+            raise OperationalError(
+                "private-startup-password", {}, Exception("private-startup-password")
+            )
+
+        monkeypatch.setattr(
+            "open_energy_planner.storage.adapters.usage_history.storage_usage", failed
+        )
+        with pytest.raises(OSError) as failure:
+            store.refresh(lambda: datetime(2026, 11, 17, 10, tzinfo=UTC), "Europe/Amsterdam")
+        assert "private-startup-password" not in "".join(traceback.format_exception(failure.value))
+        assert store.read("2026-11-17", "2026-11-17") == rows
+
+        monkeypatch.setattr(
+            "open_energy_planner.storage.adapters.usage_history.storage_usage",
+            lambda _: StorageUsage(backend, measurement_failed=True),
+        )
+        store.refresh(lambda: datetime(2026, 11, 17, 11, tzinfo=UTC), "Europe/Amsterdam")
+        rows = store.read("2026-11-17", "2026-11-17")
+        assert len(rows) == 1 and rows[0]["database_bytes"] is None
+        assert rows[0]["observed_at"] == "2026-11-17T11:00:00.000000+00:00"
+    finally:
+        repository.close()
+        SCHEMA.drop_all(engine)
+        engine.dispose()
+
+
+@pytest.mark.parametrize("backend,url", BACKENDS, ids=[name for name, _ in BACKENDS])
+def test_engine_guard_wait_during_startup_refresh_uses_new_local_day(
+    backend, url, tmp_path, monkeypatch
+):
+    """A refresh waiting for the engine guard records the new day after local midnight."""
+    engine = archive_engine(tmp_path, url)
+    SCHEMA.drop_all(engine)
+    repository = SqlPlanRepository(tmp_path, engine=engine)
+    store = StorageHistory(engine)
+    started, clock_read = Event(), Event()
+    now = datetime(2026, 11, 17, 23, 59, tzinfo=UTC)
+    monkeypatch.setattr(
+        "open_energy_planner.storage.adapters.usage_history.storage_usage",
+        lambda _: StorageUsage(backend, database_bytes=16384),
+    )
+
+    def clock():
+        """Observe the actual clock read independently of the adapter's date calculation."""
+        clock_read.set()
+        return now
+
+    def collect():
+        """Queue a real startup refresh behind an already-held shared engine guard."""
+        started.set()
+        store.refresh(clock, "UTC")
+
+    try:
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            with lifecycle_transaction(engine):
+                pending = workers.submit(collect)
+                assert started.wait(2)
+                assert not clock_read.wait(0.1)
+                now = datetime(2026, 11, 18, 0, 1, tzinfo=UTC)
+            pending.result(timeout=2)
+        rows = store.read(None, "2026-11-18")
+        assert len(rows) == 1 and rows[0]["day"] == "2026-11-18"
+        assert rows[0]["observed_at"] == "2026-11-18T00:01:00.000000+00:00"
+    finally:
+        repository.close()
+        SCHEMA.drop_all(engine)
+        engine.dispose()
+
+
+@pytest.mark.parametrize("backend,url", BACKENDS, ids=[name for name, _ in BACKENDS])
 def test_engine_guard_wait_cannot_backdate_a_daily_measurement(backend, url, tmp_path, monkeypatch):
     """Crossing midnight while another writer owns the engine defers measurement until the new day's 04:00."""
     engine = archive_engine(tmp_path, url)
