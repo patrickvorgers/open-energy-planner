@@ -159,7 +159,7 @@ CODERABBIT_MODERN_STATUS_PHRASE = r"Reviews are available now|More reviews will 
 CODERABBIT_QUOTA_STATUS = (
     r"Reviews are available now\.|More reviews will be available in ([1-9][0-9]{0,4}) (minutes)\."
 )
-CODERABBIT_QUOTA_LINE = re.compile(rf"(?:{CODERABBIT_PLAN_INTRO})?(?:{CODERABBIT_QUOTA_STATUS})")
+CODERABBIT_QUOTA_LINE = rf"(?:{CODERABBIT_PLAN_INTRO})?(?:{CODERABBIT_QUOTA_STATUS})"
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
     r"\[Add credits\]\(https://app\.greptile\.com/-/switch-tenant\?"
@@ -545,7 +545,7 @@ def quota_reply(body, created):
     if message == body:
         return _unmarked_quota_reply(body, message, created)
     prefix, _, conclusion = message.rstrip("\n").rpartition("\n")
-    observed = CODERABBIT_QUOTA_LINE.fullmatch(conclusion.strip())
+    observed = re.fullmatch(CODERABBIT_QUOTA_LINE, conclusion.strip())
     if (
         observed is not None
         and not conclusion.lstrip().startswith(">")
