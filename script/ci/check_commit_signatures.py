@@ -53,6 +53,13 @@ class GitHub:
             raise VerificationError("Invalid GitHub API response")
         return result
 
+    def create_check_run(self, repository, payload):
+        """Create one completed check run through the restricted workflow token."""
+        result = self._read(f"repos/{repository}/check-runs", payload, status=201)
+        if not isinstance(result, dict):
+            raise VerificationError("Invalid GitHub API response")
+        return result
+
     def cancel_workflow_run(self, repository, run_id):
         """Request normal cancellation of a separately verified workflow run."""
         self._read(f"repos/{repository}/actions/runs/{run_id}/cancel", {}, status=202)

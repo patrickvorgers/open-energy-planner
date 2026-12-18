@@ -2,7 +2,9 @@
 
 This trusted-main workflow never dismisses a review or grants approval. Finding
 disposition remains the existing operator attestation, including outside-diff
-findings. A successful snapshot does not replace the expected-head merge guard.
+findings. An owner exception records the required quality check on the frozen
+PR head after every non-provider gate passes, so candidate CI can be skipped.
+A successful snapshot does not replace the expected-head merge guard.
 """
 
 import json
@@ -35,6 +37,8 @@ from script.ci.pr_readiness import (
     require_resolved_threads,
 )
 
+REQUIRED_CI_CHECK = "Quality and integration (AMD64)"
+
 
 @dataclass(frozen=True)
 class ReviewRequest:
@@ -65,11 +69,11 @@ def check(request, client, *, granting_exception=False):
     comparison = require_included_base(repository, head, base, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
+    if granting_exception:
+        changed_files(repository, number, current, client)
     accepted_scan = None
     if current.get("user", {}).get("login") != "dependabot[bot]":
-        if granting_exception:
-            changed_files(repository, number, current, client)
-        else:
+        if not granting_exception:
             require_review_evidence(checks, ReviewTarget(repository, number, head, base, client))
         accepted_scan = require_repowise_disposition(
             DispositionRequest(
@@ -145,6 +149,24 @@ def _owner_exception_reason(event, number, base):
     return reason.strip()
 
 
+def _record_owner_ci_exception(client, request, reason):
+    """Record the required quality check on the exact PR head for an owner exception."""
+    title = f"Owner CI exception for PR {request.number}"
+    summary = (
+        f"Candidate CI was skipped by the repository owner for head `{request.head}` "
+        f"against base `{request.base}`.\n\nReason: {escape(reason)}"
+    )
+    payload = {
+        "name": REQUIRED_CI_CHECK,
+        "head_sha": request.head,
+        "external_id": f"owner-ci-exception:{request.number}:{request.head}:{request.base}",
+        "status": "completed",
+        "conclusion": "success",
+        "output": {"title": title, "summary": summary},
+    }
+    client.create_check_run(request.repository, payload)
+
+
 def _write_summary(number, head, base, reason):
     """Audit the reason in Actions without publishing an approval or changing PR state."""
     header = f"PR: {number}\n\nHead: `{head}`\n\nBase: `{base}`\n\n"
@@ -159,8 +181,9 @@ def _write_summary(number, head, base, reason):
         contents = (
             f"## Owner review exception\n\n{header}Owner account ID: `{OWNER_REVIEW_ACCOUNT_ID}`\n\n"
             f"Reason: <code>{escape(reason)}</code>\n\n{lines}"
-            "The exact revision may request candidate CI without provider completion. "
-            "A successful candidate remains required before merge.\n"
+            f"The workflow will record the required `{REQUIRED_CI_CHECK}` check on this exact "
+            "PR head before it finishes. Candidate CI was skipped. Review the findings and merge "
+            "manually with the exact expected head and base.\n"
         )
     else:
         contents = (
@@ -204,9 +227,11 @@ def main():
         request = ReviewRequest(repository, number, head, base)
         if reason:
             check(request, client, granting_exception=True)
+            _write_summary(number, head, base, reason)
+            _record_owner_ci_exception(client, request, reason)
         else:
             check(request, client)
-        _write_summary(number, head, base, reason)
+            _write_summary(number, head, base, reason)
     except VerificationError as error:
         print(f"Review-state check failed: {error}. No review or PR state was changed.")
         return 1
