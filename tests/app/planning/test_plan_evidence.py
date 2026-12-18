@@ -599,7 +599,25 @@ def test_evidence_marks_generated_fallbacks_only_when_no_name_is_configured():
         "generated_name" not in item["group"] for item in interval["cards"] if item.get("group")
     )
 
+    plan["comparison_names"] = {
+        "battery": "Battery",
+        "roof": "Solar",
+        "inv": "Inverter 1",
+    }
+    plan["comparison_generated_names"] = ["battery", "roof"]
+    captured = evidence(plan)
+    summary = {item["title"]: item for item in captured["summary"]}
+    assert summary["Battery 1: Whole-period plan"].get("generated_name") is True
+    assert summary["Solar 1: Whole-period forecast"].get("generated_name") is True
+    assert summary["Planning basis"].get("generated_name") is None
+    cards = {item["title"]: item for item in captured["intervals"][0]["cards"]}
+    assert cards["Battery 1: Planned battery"].get("generated_name") is True
+    assert cards["Solar 1: Solar"].get("generated_name") is True
+    assert cards["Battery 1: Planned battery"]["group"].get("generated_name") is None
+    assert cards["Battery 1: Planned battery"]["group"]["title"] == "Inverter 1"
+
     plan["comparison_names"] = {}
+    plan["comparison_generated_names"] = []
     generated = evidence(plan)
     summary = {item["title"]: item for item in generated["summary"]}
     assert summary["Planning basis"].get("generated_name") is None
@@ -634,6 +652,28 @@ def test_evidence_marks_generated_fallbacks_only_when_no_name_is_configured():
         "Battery 1: Remaining energy valuation",
         "Original expected financial components",
     }
+
+
+def test_generated_battery_duplicate_ordinal_preserves_configured_literal_battery():
+    """A generated fallback and a configured Battery 1 keep separate ownership with ordinals."""
+    plan = original_plan()
+    physics = plan["input_snapshot"]["problem"]
+    second = deepcopy(physics["batteries"][0])
+    second["device_id"] = "spare"
+    physics["batteries"].append(second)
+    physics["terminal_valuations"].append(
+        {**physics["terminal_valuations"][0], "device_id": "spare"}
+    )
+    plan["comparison_names"] = {"battery": "Battery", "spare": "Battery 1"}
+    plan["comparison_generated_names"] = ["battery"]
+    before = deepcopy(plan)
+    result = evidence(plan)
+    summary = {item["title"]: item for item in result["summary"]}
+    assert summary["Battery 1: 1: Whole-period plan"].get("generated_name") is True
+    assert summary["Battery 1: 2: Whole-period plan"].get("generated_name") is None
+    cards = {item["title"]: item for item in result["intervals"][0]["cards"]}
+    assert cards["Battery 1: 1: Planned battery"].get("generated_name") is True
+    assert plan == before
 
 
 def test_duplicate_battery_names_retain_archived_order_labels_and_independent_commands():

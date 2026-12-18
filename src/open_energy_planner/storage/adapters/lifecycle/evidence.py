@@ -15,6 +15,7 @@ CONTEXT_FIELDS = (
     "market_area",
     "comparison_bindings",
     "comparison_names",
+    "comparison_generated_names",
     "display_sources",
     "steps",
     "expected_flows",

@@ -100,6 +100,9 @@ def grid_quantities(flow):
 def evidence_names(plan, problem):
     """Keep original names and the frontend's archived-order ordinal for duplicate battery names."""
     names = dict(plan.get("comparison_names", {}))
+    captured_generated = set(plan.get("comparison_generated_names", ()))
+    for identity in captured_generated:
+        names.pop(identity, None)
     generated = set()
     labels = []
     for index, unit in enumerate(problem.batteries):

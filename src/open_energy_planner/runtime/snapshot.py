@@ -93,6 +93,7 @@ class SnapshotProjection:
                     "reference_forecast_issue",
                     "comparison_bindings",
                     "comparison_names",
+                    "comparison_generated_names",
                 }
             }
             if self.plan

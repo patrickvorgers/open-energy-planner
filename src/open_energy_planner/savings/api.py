@@ -93,6 +93,7 @@ PLAN_VIEW_FIELDS = (
     "battery_calibration",
     "independent_costs",
     "comparison_names",
+    "comparison_generated_names",
     "appliance_schedule",
     "ere",
 )

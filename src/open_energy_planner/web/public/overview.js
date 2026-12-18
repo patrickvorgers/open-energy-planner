@@ -128,12 +128,14 @@ function deviceFill(color, state) {
 }
 
 const EVIDENCE_TITLE_SUFFIXES = [": Whole-period forecast", ": Starting conditions", ": Remaining energy valuation", ": Whole-period plan", ": Planned battery", ": Solar"];
-const GENERATED_EVIDENCE_NAME = /^(Solar|Battery|Inverter|Export bonus) (\d+)$/;
+const GENERATED_EVIDENCE_NAME = /^(Solar|Battery|Inverter|Export bonus)(?: (\d+))?(: \d+)?$/;
 /** Translate only names that the evidence payload explicitly marks as app-generated. */
 function evidenceGeneratedName(value, generated) {
     if (!generated) return value;
     const match = GENERATED_EVIDENCE_NAME.exec(value);
-    return match ? message(`${match[1]} {0}`, match[2]) : message(value);
+    if (!match) return message(value);
+    const label = match[2] ? message(`${match[1]} {0}`, match[2]) : message(match[1]);
+    return label + (match[3] || "");
 }
 /** Separate product title text from an archived or explicitly generated name prefix. */
 function evidenceTitle(title, generated = false) {

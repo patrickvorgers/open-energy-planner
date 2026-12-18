@@ -1,11 +1,13 @@
 """Exercise the language setting through the real workspace and ingress pages."""
 
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
 
+from open_energy_planner.home_assistant.names import display_plan
 from open_energy_planner.savings.evidence import evidence as plan_evidence
 from tests.frontend.browser.ev_request_fixture import configure_ev
 from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigation
@@ -203,8 +205,8 @@ def test_language_storage_refusal_preserves_charging_request_draft(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
-@pytest.mark.parametrize("configured", [True, False])
-def test_dutch_plan_evidence_translates_only_marked_generated_names(app_page, configured):
+@pytest.mark.parametrize("name_case", ["configured", "generated", "captured", "duplicate"])
+def test_dutch_plan_evidence_translates_only_marked_generated_names(app_page, name_case):
     """Configured fallback-like names stay literal while only marked app fallbacks are translated."""
     page, url = app_page
     page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
@@ -215,12 +217,34 @@ def test_dutch_plan_evidence_translates_only_marked_generated_names(app_page, co
     plan = page.request.get(url + f"/v1/plans/{identity}/comparison", headers=headers).json()[
         "plan"
     ]
-    plan["comparison_names"] = (
-        {"battery": "Battery 1", "roof": "Solar 2", "inverter": "Inverter 1"} if configured else {}
-    )
-    projected = plan_evidence(plan)
+    names = {
+        "configured": {"battery": "Battery 1", "roof": "Solar 2", "inverter": "Inverter 1"},
+        "generated": {},
+        "captured": {"battery": "Battery", "roof": "Solar", "inverter": "Inverter 1"},
+        "duplicate": {"battery": "Battery", "spare": "Battery 1", "roof": "Solar 2"},
+    }
+    plan["comparison_names"] = names[name_case]
+    if name_case in {"captured", "duplicate"}:
+        plan["comparison_generated_names"] = (
+            ["battery", "roof"] if name_case == "captured" else ["battery"]
+        )
+    if name_case == "duplicate":
+        physics = plan["input_snapshot"]["problem"]
+        second = deepcopy(physics["batteries"][0])
+        second["device_id"] = "spare"
+        physics["batteries"].append(second)
+        valuations = physics.get("terminal_valuations") or []
+        if valuations:
+            physics["terminal_valuations"].append({**valuations[0], "device_id": "spare"})
+        for flow in plan.get("expected_flows", []):
+            flow.setdefault("batteries", []).append(
+                {"device_id": "spare", "charge_kwh": 0, "discharge_kwh": 0, "end_kwh": 2}
+            )
+    visible_plan = display_plan(plan, {"entities": []})
+    projected = plan_evidence(visible_plan)
     page.route(
-        "**/v1/plans/*/comparison?view=plan", lambda route: route.fulfill(json={"plan": plan})
+        "**/v1/plans/*/comparison?view=plan",
+        lambda route: route.fulfill(json={"plan": visible_plan}),
     )
     page.route(
         "**/v1/plans/*/comparison?view=evidence",
@@ -233,31 +257,42 @@ def test_dutch_plan_evidence_translates_only_marked_generated_names(app_page, co
     page.get_by_text("Dit plan begrijpen", exact=True).click()
     page.get_by_text("Details van het gekozen interval", exact=True).click()
     interval = page.locator("#interval-evidence")
-    if configured:
-        expect(interval.get_by_role("heading", name="Inverter 1", exact=True)).to_be_visible()
-        expect(
-            interval.get_by_role("heading", name="Battery 1: Geplande batterij", exact=True)
-        ).to_be_visible()
-        expect(
-            interval.get_by_role("heading", name="Solar 2: Zonnepanelen", exact=True)
-        ).to_be_visible()
-    else:
-        expect(interval.get_by_role("heading", name="Omvormer 1", exact=True)).to_be_visible()
-        expect(
-            interval.get_by_role("heading", name="Batterij 1: Geplande batterij", exact=True)
-        ).to_be_visible()
-        expect(
-            interval.get_by_role("heading", name="Zonnepaneel 1: Zonnepanelen", exact=True)
-        ).to_be_visible()
+    expected_group = "Inverter 1" if name_case in {"configured", "captured"} else "Omvormer 1"
+    expect(interval.get_by_role("heading", name=expected_group, exact=True)).to_be_visible()
+    expected_battery = (
+        "Batterij 1: 1: Geplande batterij"
+        if name_case == "duplicate"
+        else "Battery 1: Geplande batterij"
+        if name_case == "configured"
+        else "Batterij 1: Geplande batterij"
+    )
+    expect(interval.get_by_role("heading", name=expected_battery, exact=True)).to_be_visible()
+    expected_solar = (
+        "Solar 2: Zonnepanelen"
+        if name_case in {"configured", "duplicate"}
+        else "Zonnepaneel 1: Zonnepanelen"
+    )
+    expect(interval.get_by_role("heading", name=expected_solar, exact=True)).to_be_visible()
     page.get_by_text("Invoer en aannames voor dit plan", exact=True).click()
     summary = page.locator("#plan-evidence")
-    if configured:
+    if name_case == "configured":
         expect(
             summary.get_by_role("heading", name="Battery 1: Plan voor de hele periode", exact=True)
         ).to_be_visible()
         expect(
             summary.get_by_role(
                 "heading", name="Solar 2: Voorspelling voor de hele periode", exact=True
+            )
+        ).to_be_visible()
+    elif name_case == "duplicate":
+        expect(
+            summary.get_by_role(
+                "heading", name="Batterij 1: 1: Plan voor de hele periode", exact=True
+            )
+        ).to_be_visible()
+        expect(
+            summary.get_by_role(
+                "heading", name="Battery 1: 2: Plan voor de hele periode", exact=True
             )
         ).to_be_visible()
     else:
