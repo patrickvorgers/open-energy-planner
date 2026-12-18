@@ -129,22 +129,22 @@ function deviceFill(color, state) {
 
 const EVIDENCE_TITLE_SUFFIXES = [": Whole-period forecast", ": Starting conditions", ": Remaining energy valuation", ": Whole-period plan", ": Planned battery", ": Solar"];
 const GENERATED_EVIDENCE_NAME = /^(Solar|Battery|Inverter|Export bonus) (\d+)$/;
-/** Translate generated evidence names while preserving configured device and source names. */
-function evidenceGeneratedName(value) {
+/** Translate only names that the evidence payload explicitly marks as app-generated. */
+function evidenceGeneratedName(value, generated) {
+    if (!generated) return value;
     const match = GENERATED_EVIDENCE_NAME.exec(value);
-    return match ? message(`${match[1]} {0}`, match[2]) : value;
+    return match ? message(`${match[1]} {0}`, match[2]) : message(value);
 }
-/** Separate product title text from a user-supplied name prefix. */
-function evidenceTitle(title) {
+/** Separate product title text from an archived or explicitly generated name prefix. */
+function evidenceTitle(title, generated = false) {
     const suffix = EVIDENCE_TITLE_SUFFIXES.find(item => title.endsWith(item));
-    if (suffix) return evidenceGeneratedName(title.slice(0, -suffix.length)) + message(suffix);
-    const exact = message(title);
-    return exact === title ? evidenceGeneratedName(title) : exact;
+    if (suffix) return evidenceGeneratedName(title.slice(0, -suffix.length), generated) + message(suffix);
+    return generated ? evidenceGeneratedName(title, true) : message(title);
 }
 /** Create one labelled inverter group in the order its first fact card appears. */
-function evidenceGroup(parent, {title, id, localized}, groups) {
+function evidenceGroup(parent, {title, id, localized, generated_name: generated}, groups) {
     if (groups.has(id)) return groups.get(id);
-    const section = document.createElement("section"), heading = document.createElement("h4"), grid = document.createElement("div"), text = localized ? title : evidenceTitle(title);
+    const section = document.createElement("section"), heading = document.createElement("h4"), grid = document.createElement("div"), text = localized ? title : evidenceTitle(title, generated);
     section.className = "evidence-inverter-group";
     section.setAttribute("aria-label", text);
     heading.textContent = text; grid.className = "evidence-grid";
@@ -163,7 +163,7 @@ function evidenceFactValue(fact) {
 /** Draw a card without interpreting domain labels or observations as markup. */
 function evidenceCard(card) {
     const article = document.createElement("article"), heading = document.createElement(card.group ? "h5" : "h4"), list = document.createElement("dl");
-    article.className = "evidence-card"; heading.textContent = card.localized ? card.title : evidenceTitle(card.title); article.append(heading);
+    article.className = "evidence-card"; heading.textContent = card.localized ? card.title : evidenceTitle(card.title, card.generated_name); article.append(heading);
     for (const fact of card.facts) {
         const term = document.createElement("dt"), value = document.createElement("dd");
         term.textContent = card.localized ? fact.label : message(fact.label); value.textContent = evidenceFactValue(fact);

@@ -106,6 +106,11 @@ issue. Evidence reads do not solve, publish commands, change strategy or write
 new plan/evaluation versions. Existing immutable plan documents already retain
 the necessary source facts, so no database schema or archival rewrite is needed.
 The response names its projection version (`plan-facts-v1`) and original plan ID.
+A card or inverter group carries `generated_name: true` only when its leading
+name is an app-generated fallback because no configured name was archived.
+Without that marker the leading name is literal archived or configured text,
+even when it resembles a fallback name, and only product title suffixes and
+app-owned fact text may be translated.
 
 ## Reference balances and original price inputs
 

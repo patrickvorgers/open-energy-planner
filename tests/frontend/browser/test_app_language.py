@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+from open_energy_planner.savings.evidence import evidence as plan_evidence
 from tests.frontend.browser.ev_request_fixture import configure_ev
 from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigation
 from tests.frontend.browser.test_planning_returns import comparison_response
@@ -199,6 +200,75 @@ def test_language_storage_refusal_preserves_charging_request_draft(app_page):
     content.locator("#refresh-evidence").click()
     expect(content.locator("#refresh-evidence")).to_be_enabled()
     expect(target).to_have_value("65")
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+@pytest.mark.parametrize("configured", [True, False])
+def test_dutch_plan_evidence_translates_only_marked_generated_names(app_page, configured):
+    """Configured fallback-like names stay literal while only marked app fallbacks are translated."""
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    headers = {"Authorization": "Bearer " + TOKEN}
+    identity = page.request.get(url + "/v1/plans?limit=20", headers=headers).json()["plans"][0][
+        "plan_id"
+    ]
+    plan = page.request.get(url + f"/v1/plans/{identity}/comparison", headers=headers).json()[
+        "plan"
+    ]
+    plan["comparison_names"] = (
+        {"battery": "Battery 1", "roof": "Solar 2", "inverter": "Inverter 1"} if configured else {}
+    )
+    projected = plan_evidence(plan)
+    page.route(
+        "**/v1/plans/*/comparison?view=plan", lambda route: route.fulfill(json={"plan": plan})
+    )
+    page.route(
+        "**/v1/plans/*/comparison?view=evidence",
+        lambda route: route.fulfill(json={"plan_id": identity, "evidence": projected}),
+    )
+    page.goto(url + "/overview")
+    page.get_by_label("API-token van de installatie", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Verbinden", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Verbonden")
+    page.get_by_text("Dit plan begrijpen", exact=True).click()
+    page.get_by_text("Details van het gekozen interval", exact=True).click()
+    interval = page.locator("#interval-evidence")
+    if configured:
+        expect(interval.get_by_role("heading", name="Inverter 1", exact=True)).to_be_visible()
+        expect(
+            interval.get_by_role("heading", name="Battery 1: Geplande batterij", exact=True)
+        ).to_be_visible()
+        expect(
+            interval.get_by_role("heading", name="Solar 2: Zonnepanelen", exact=True)
+        ).to_be_visible()
+    else:
+        expect(interval.get_by_role("heading", name="Omvormer 1", exact=True)).to_be_visible()
+        expect(
+            interval.get_by_role("heading", name="Batterij 1: Geplande batterij", exact=True)
+        ).to_be_visible()
+        expect(
+            interval.get_by_role("heading", name="Zonnepaneel 1: Zonnepanelen", exact=True)
+        ).to_be_visible()
+    page.get_by_text("Invoer en aannames voor dit plan", exact=True).click()
+    summary = page.locator("#plan-evidence")
+    if configured:
+        expect(
+            summary.get_by_role("heading", name="Battery 1: Plan voor de hele periode", exact=True)
+        ).to_be_visible()
+        expect(
+            summary.get_by_role(
+                "heading", name="Solar 2: Voorspelling voor de hele periode", exact=True
+            )
+        ).to_be_visible()
+    else:
+        expect(
+            summary.get_by_role("heading", name="Batterij 1: Plan voor de hele periode", exact=True)
+        ).to_be_visible()
+        expect(
+            summary.get_by_role(
+                "heading", name="Zonnepaneel 1: Voorspelling voor de hele periode", exact=True
+            )
+        ).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

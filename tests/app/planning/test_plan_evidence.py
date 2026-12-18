@@ -448,9 +448,21 @@ def test_interval_devices_group_by_original_inverter_without_changing_evidence()
     assert result.get("issue") is None
     cards = result["intervals"][0]["cards"]
     groups = {item["title"]: item.get("group") for item in cards}
-    assert groups["House battery: Planned battery"] == {"id": "inv", "title": "Inverter 1"}
-    assert groups["South roof: Solar"] == {"id": "inv", "title": "Inverter 1"}
-    assert groups["Solar 2: Solar"] == {"id": "garage-inverter", "title": "Inverter 2"}
+    assert groups["House battery: Planned battery"] == {
+        "id": "inv",
+        "title": "Inverter 1",
+        "generated_name": True,
+    }
+    assert groups["South roof: Solar"] == {
+        "id": "inv",
+        "title": "Inverter 1",
+        "generated_name": True,
+    }
+    assert groups["Solar 2: Solar"] == {
+        "id": "garage-inverter",
+        "title": "Inverter 2",
+        "generated_name": True,
+    }
     titles = [item["title"] for item in cards]
     assert titles.index("Planned grid exchange: AC") < titles.index(
         "House battery: Planned battery"
@@ -479,6 +491,7 @@ def test_bonus_title_omits_technical_identity_and_preserves_original_rule():
     before = deepcopy(plan)
     cards = bonus_cards(plan, 0)
     assert [item["title"] for item in cards] == ["Export bonus"]
+    assert all(item.get("generated_name") is True for item in cards)
     assert facts(cards)["Effective bonus rate"] == 0.07
     assert facts(cards)["Counter before this interval"] == 2
     assert plan == before
@@ -500,6 +513,7 @@ def test_multiple_bonus_titles_distinguish_separate_counters_without_rule_ids():
     before = deepcopy(plan)
     cards = bonus_cards(plan, 0)
     assert [item["title"] for item in cards] == ["Export bonus 1", "Export bonus 2"]
+    assert all(item.get("generated_name") is True for item in cards)
     assert [facts([item])["Counter before this interval"] for item in cards] == [2, 7]
     assert plan == before
 
@@ -522,7 +536,11 @@ def test_solar_command_survives_absent_physical_outcomes():
     assert facts([solar])["Solar production"] == "Curtailment requested"
     assert facts([solar])["Curtailment permitted"] == "Yes"
     assert facts([solar])["Planned use: DC"] is None
-    assert solar["group"] == {"id": "inv", "title": "Inverter 1"}
+    assert solar["group"] == {
+        "id": "inv",
+        "title": "Inverter 1",
+        "generated_name": True,
+    }
     assert interval["issue"]
     assert plan == before
 
@@ -563,6 +581,59 @@ def test_legacy_grid_components_preserve_known_zero_and_missing_totals(grid, exp
     assert summary["Total export"] == 0.15
     assert bool(result["intervals"][0]["issue"]) == (expected is None)
     assert plan == before
+
+
+def test_evidence_marks_generated_fallbacks_only_when_no_name_is_configured():
+    """Literal configured names resembling fallbacks stay unmarked while true fallbacks are marked."""
+    plan = original_plan()
+    plan["comparison_names"] = {
+        "battery": "Battery 1",
+        "roof": "Solar 2",
+        "inv": "Inverter 1",
+    }
+    configured = evidence(plan)
+    interval = configured["intervals"][0]
+    assert all("generated_name" not in item for item in configured["summary"])
+    assert all("generated_name" not in item for item in interval["cards"])
+    assert all(
+        "generated_name" not in item["group"] for item in interval["cards"] if item.get("group")
+    )
+
+    plan["comparison_names"] = {}
+    generated = evidence(plan)
+    summary = {item["title"]: item for item in generated["summary"]}
+    assert summary["Planning basis"].get("generated_name") is None
+    for title in (
+        "Solar 1: Whole-period forecast",
+        "Battery 1: Whole-period plan",
+        "Battery 1: Starting conditions",
+        "Battery 1: Remaining energy valuation",
+    ):
+        assert summary[title].get("generated_name") is True
+    interval = generated["intervals"][0]
+    cards = {item["title"]: item for item in interval["cards"]}
+    assert cards["Connection and limits"].get("generated_name") is None
+    for title in (
+        "Battery 1: Planned battery",
+        "Solar 1: Solar",
+    ):
+        assert cards[title].get("generated_name") is True
+    assert all(
+        item["group"].get("generated_name") is True
+        for item in interval["cards"]
+        if item.get("group")
+    )
+    assert {item["title"] for item in generated["summary"]} == {
+        "Planning basis",
+        "Forecast totals: Full planning horizon",
+        "Household forecast: Whole period",
+        "Planned grid exchange: Whole period",
+        "Solar 1: Whole-period forecast",
+        "Battery 1: Whole-period plan",
+        "Battery 1: Starting conditions",
+        "Battery 1: Remaining energy valuation",
+        "Original expected financial components",
+    }
 
 
 def test_duplicate_battery_names_retain_archived_order_labels_and_independent_commands():
