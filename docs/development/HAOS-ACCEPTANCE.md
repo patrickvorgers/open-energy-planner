@@ -22,8 +22,10 @@ write integration files. Preserve existing app options, the integration entry,
 entity/device identities, database and Recorder history when updating.
 
 After installing or updating both components, load the integration through the
-normal HA mechanism and start the app. Supervisor establishes the authenticated
-connection without copied app tokens or addresses. Open the app through HA
+normal HA mechanism and start the app. The app reaches the Supervisor API over
+its own Supervisor socket without an app token; older Supervisors use the legacy
+token fallback. Supervisor establishes the authenticated connection without
+copied app tokens or addresses. Open the app through HA
 ingress. Review detected Energy sources, measurement direction, timezone and
 available history. Complete only missing settings. Do not replace existing Energy
 preferences, device IDs or plans to make installation appear successful.
