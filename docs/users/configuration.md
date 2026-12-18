@@ -12,10 +12,12 @@ Assistant profile. The standalone app follows the browser language by default.
 Other languages fall back to English.
 
 The Home Assistant integration uses Home Assistant's own translations. Changing
-the app language leaves that preference in Home Assistant intact. App navigation
-and translated controls can be used in Dutch. Messages that do not yet have a
-Dutch translation appear in English. Device names, entity IDs and stored plan
-data retain their original values.
+the app language leaves that preference in Home Assistant intact. App navigation,
+controls, labels, explanations and app-owned status messages are translated to
+Dutch. The app keeps original device names, entity IDs, source names, stored
+plan data and raw server details. Some detailed server messages or uncommon
+error text can still appear in English. Report missing Dutch text through the
+project issue tracker so the catalogue can be extended.
 
 ## Work through the setup in order
 

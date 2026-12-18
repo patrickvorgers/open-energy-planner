@@ -22,7 +22,7 @@ function resultStatus(cash, known, issue) {
             : translate("Partial period: Both costs include only the same available measured time. Missing intervals are excluded.");
         if (cash.estimated_seconds > 0) message += " " + translate("Includes reconstructed measurements.");
     }
-    return issue ? `${message} ${issue}` : message;
+    return issue ? `${message} ${translate(issue)}` : message;
 }
 
 /** Keep selection, loading and failed reads coherent across all amounts and the daily chart. */

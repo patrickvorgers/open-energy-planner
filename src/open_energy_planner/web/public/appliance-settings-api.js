@@ -1,17 +1,19 @@
 /** Share authenticated appliance requests, bounded reads and safe token-rejection advice. */
+import {message} from "./app-language.js";
+
 const READ_TIMEOUT_MILLISECONDS = 30000;
 
 /** Only errors with an acknowledged HTTP outcome may bypass transport recovery advice. */
 class SettingsRejected extends Error {}
 
 async function responseFailure(response, body, validationMessages) {
-    if (response.status === 401) return new SettingsRejected("The installation token was rejected.");
+    if (response.status === 401) return new SettingsRejected(message("The installation token was rejected."));
     if (!body || ![400, 409].includes(response.status)) return new Error();
     if (response.status === 400 && validationMessages.length) {
-        const message = await response.text();
-        if (validationMessages.includes(message)) return new SettingsRejected(message + ". Your edits are retained.");
+        const text = await response.text();
+        if (validationMessages.includes(text)) return new SettingsRejected(message("{0}. Your edits are retained.", message(text)));
     }
-    return new SettingsRejected("Settings were rejected. Your edits are retained. Refresh before saving and review the selected sources and physical settings.");
+    return new SettingsRejected(message("Settings were rejected. Your edits are retained. Refresh before saving and review the selected sources and physical settings."));
 }
 
 function requestOptions(method, token, body, signal) {
@@ -26,9 +28,9 @@ function requestOptions(method, token, body, signal) {
 }
 
 function transportFailure(body, signal) {
-    return new Error(body && !signal
+    return new Error(message(body && !signal
         ? "Save could not be confirmed. Your edits are retained. Settings may already be saved. Reload before retrying."
-        : "Home Assistant data could not be read. Check the connection and retry.");
+        : "Home Assistant data could not be read. Check the connection and retry."));
 }
 
 /** Read with the current editor token; supplied deadlines and write acknowledgements stay authoritative. */

@@ -1,5 +1,6 @@
 /** Present editable settings and Home Assistant source choices without owning draft state. */
 import {percentageInput, sourceName} from "./display.js";
+import {message} from "./app-language.js";
 
 /** Append labelled choices with stable values and the provided order. */
 export function appendOptions(select, choices) {
@@ -26,13 +27,13 @@ function matchesSensor(entity, kind) {
 export function setupSensorChoices(entities, kind, selected) {
     const matches = entities.filter(entity => matchesSensor(entity, kind));
     const choices = [
-        ["", kind === "curtailment" ? "No feedback sensor" : "Select a sensor…"],
-        ...matches.map(entity => [entity.entity_id, `${sourceName(entity, "Sensor")} (${entity.entity_id})`]),
+        ["", message(kind === "curtailment" ? "No feedback sensor" : "Select a sensor…")],
+        ...matches.map(entity => [entity.entity_id, `${sourceName(entity, message("Sensor"))} (${entity.entity_id})`]),
     ];
     if (selected && !matches.some(entity => entity.entity_id === selected)) {
         choices.push([
             selected,
-            `Configured in Home Assistant. Missing or incompatible sensor: ${selected}`,
+            message("Configured in Home Assistant. Missing or incompatible sensor: {0}", selected),
         ]);
     }
     return choices;
@@ -80,7 +81,7 @@ function showDetectedSource(parent, label, input, title, value, managed) {
     detected.append(detectedLabel);
     const change = document.createElement("button");
     change.type = "button";
-    change.textContent = `Change ${title.toLowerCase()}`;
+    change.textContent = message("Change {0}", title.toLowerCase());
     change.onclick = () => {
         label.hidden = false;
         detected.hidden = true;

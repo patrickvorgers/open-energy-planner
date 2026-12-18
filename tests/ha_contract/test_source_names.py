@@ -8,7 +8,12 @@ import pytest
 from open_energy_planner.appliances.forecasting import ConsumerForecasts
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.home_assistant.catalogue import HACatalogue
-from open_energy_planner.home_assistant.names import display_plan, source_name
+from open_energy_planner.home_assistant.names import (
+    comparison_name_records,
+    comparison_names,
+    display_plan,
+    source_name,
+)
 from tests.app.demand.test_consumers import catalogue as consumer_catalogue
 from tests.database.support.archive import make_store
 from tests.ha_contract.test_energy_authority import energy_installation
@@ -118,8 +123,6 @@ def test_publication_names_keep_stable_ids_and_independent_fallbacks():
     """Current names decorate five device kinds while absent names retain their kind fallback."""
     from types import SimpleNamespace
 
-    from open_energy_planner.home_assistant.names import comparison_names
-
     thermal = {"stores": [{"id": "tank", "energy_entity": "sensor.tank"}]}
     ev = {
         "vehicles": [{"id": "car", "soc_entity": "sensor.car"}],
@@ -130,14 +133,42 @@ def test_publication_names_keep_stable_ids_and_independent_fallbacks():
     )
     solar = SimpleNamespace(sources=(SimpleNamespace(source_id="roof", entity_id="sensor.roof"),))
     catalogue = {"entities": [{"entity_id": "sensor.roof", "energy_name": "South roof"}]}
-    assert comparison_names(catalogue, thermal, ev, installation, solar) == {
+    expected = {
         "tank": "Thermal storage",
         "car": "Vehicle",
         "charger": "Charge point",
         "battery": "Battery",
         "roof": "South roof",
     }
+    assert comparison_names(catalogue, thermal, ev, installation, solar) == expected
+    assert comparison_name_records(catalogue, thermal, ev, installation, solar) == (
+        expected,
+        ["battery", "car", "charger", "tank"],
+    )
     assert thermal == {"stores": [{"id": "tank", "energy_entity": "sensor.tank"}]}
+
+
+def test_display_plan_omits_only_captured_generated_fallbacks_and_preserves_literals():
+    """Generated fallbacks leave the display copy until a current name resolves, while literal names stay."""
+    original = {
+        "comparison_names": {"battery": "Battery", "roof": "Solar", "fixed": "Battery"},
+        "comparison_generated_names": ["battery", "roof"],
+        "comparison_bindings": {
+            "batteries": [{"device_id": "battery", "energy_entity": "sensor.battery"}],
+            "solar": [{"source_id": "roof", "entity_id": "sensor.roof"}],
+        },
+    }
+    before = deepcopy(original)
+    removed = display_plan(original, {"entities": []})
+    assert removed["comparison_names"] == {"fixed": "Battery"}
+    assert removed["comparison_generated_names"] == ["battery", "roof"]
+    renamed = display_plan(
+        original,
+        {"entities": [{"entity_id": "sensor.battery", "energy_name": "Cellar battery"}]},
+    )
+    assert renamed["comparison_names"] == {"fixed": "Battery", "battery": "Cellar battery"}
+    assert renamed["comparison_generated_names"] == ["roof"]
+    assert original == before
 
 
 def test_vehicle_names_prefer_devices_over_shared_account_entries():
@@ -172,6 +203,44 @@ def test_vehicle_names_prefer_devices_over_shared_account_entries():
         "sensor.legacy": "Legacy battery",
         "sensor.opaque": "Fallback",
     }
+
+
+def test_configured_label_clears_generated_marker_for_shared_identity():
+    """A later configured label for the same identity must not retain a fallback marker."""
+    from types import SimpleNamespace
+
+    thermal = {"stores": [{"id": "shared", "energy_entity": "sensor.tank"}]}
+    ev = {"vehicles": [], "points": []}
+    installation = SimpleNamespace(
+        batteries=(SimpleNamespace(device_id="shared", energy_entity="sensor.battery"),)
+    )
+    catalogue = {"entities": [{"entity_id": "sensor.battery", "energy_name": "House battery"}]}
+    assert comparison_name_records(
+        catalogue, thermal, ev, installation, SimpleNamespace(sources=())
+    ) == ({"shared": "House battery"}, [])
+
+
+def test_unresolved_vehicle_labels_are_marked_as_generated():
+    """Blank or self-referencing vehicle names use the marked app fallback."""
+    from types import SimpleNamespace
+
+    catalogue = {
+        "entities": [
+            {
+                "entity_id": "sensor.car",
+                "name": "sensor.car",
+                "integration_name": "  ",
+            }
+        ]
+    }
+    ev = {"vehicles": [{"id": "car", "soc_entity": "sensor.car"}], "points": []}
+    assert comparison_name_records(
+        catalogue,
+        {"stores": []},
+        ev,
+        SimpleNamespace(batteries=()),
+        SimpleNamespace(sources=()),
+    ) == ({"car": "Vehicle"}, ["car"])
 
 
 def test_incomplete_balance_does_not_hide_current_battery_name():

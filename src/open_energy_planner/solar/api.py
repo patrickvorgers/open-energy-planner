@@ -154,14 +154,16 @@ def register(dependencies):
     def activity_context(configuration):
         """Name all captured PV sources without exposing opaque source identities or location."""
         names = source_names(membership.value if membership is not None else None)
-        labels = (
-            dict.fromkeys(
-                names.get(source.entity_id, "Solar production") for source in configuration.sources
-            )
-            if configuration is not None
-            else {}
+        configured = [
+            names.get(source.entity_id)
+            for source in (configuration.sources if configuration is not None else ())
+        ]
+        label = (
+            ", ".join(dict.fromkeys(name or "Solar production" for name in configured))
+            or "Solar production"
         )
-        return {"label": ", ".join(labels) or "Solar production"}
+        fallback = label == "Solar production" and not all(configured)
+        return {"label": label, **({"app_owned": True} if fallback else {})}
 
     def current_notifications():
         """Read cached forecast availability without waiting for configuration work.

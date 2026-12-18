@@ -28,7 +28,7 @@ def vehicle_source_names(catalogue):
             {"entity_id": row["entity_id"], "device_name": row.get("device_name")}, None
         )
         or row.get("integration_name", "").strip()
-        or source_name(row, "Vehicle")
+        or source_name(row, None)
         for row in (catalogue or {}).get("entities", ())
     }
 
@@ -94,12 +94,17 @@ def display_plan(plan, catalogue):
             if row["entity_id"] is not None
         }
     )
-    return {
+    generated = set(plan.get("comparison_generated_names", ()))
+    resolved = {identity: names[entity] for identity, entity in links.items() if entity in names}
+    archived = plan.get("comparison_names", {})
+    visible = {
+        identity: label
+        for identity, label in archived.items()
+        if identity not in generated or identity in resolved
+    }
+    result = {
         **plan,
-        "comparison_names": {
-            **plan.get("comparison_names", {}),
-            **{identity: names[entity] for identity, entity in links.items() if entity in names},
-        },
+        "comparison_names": {**visible, **resolved},
         "forecast_quality_names": {
             **plan.get("forecast_quality_names", {}),
             **{
@@ -109,26 +114,46 @@ def display_plan(plan, catalogue):
             },
         },
     }
+    if "comparison_generated_names" in plan:
+        result["comparison_generated_names"] = sorted(
+            identity for identity in generated if identity not in resolved and identity in archived
+        )
+    return result
+
+
+def comparison_name_records(catalogue, thermal_state, ev_state, installation, solar, consumers=()):
+    """Capture labels and stable identities whose label is an app-generated fallback."""
+    names = source_names(catalogue)
+    vehicles = vehicle_source_names(catalogue)
+    labels = {}
+    generated = set()
+
+    def add(identity, entity_names, entity, fallback):
+        """Record one captured label and its explicit fallback ownership."""
+        label = entity_names.get(entity)
+        labels[identity] = fallback if label is None else label
+        if label is None:
+            generated.add(identity)
+        else:
+            generated.discard(identity)
+
+    for row in consumers:
+        add(row["entity_id"], names, row["entity_id"], "Appliance")
+    for store in thermal_state["stores"]:
+        add(store["id"], names, store["energy_entity"], "Thermal storage")
+    for car in ev_state["vehicles"]:
+        add(car["id"], vehicles, car["soc_entity"], "Vehicle")
+    for point in ev_state["points"]:
+        add(point["id"], names, point["energy_entity"], "Charge point")
+    for battery in installation.batteries:
+        add(battery.device_id, names, battery.energy_entity, "Battery")
+    for source in solar.sources:
+        add(source.source_id, names, source.entity_id, "Solar")
+    return labels, sorted(generated)
 
 
 def comparison_names(catalogue, thermal_state, ev_state, installation, solar, consumers=()):
     """Capture labels by stable device identity without changing frozen metering bindings."""
-    names = source_names(catalogue)
-    vehicles = vehicle_source_names(catalogue)
-    return {
-        **{row["entity_id"]: names.get(row["entity_id"], "Appliance") for row in consumers},
-        **{
-            store["id"]: names.get(store["energy_entity"], "Thermal storage")
-            for store in thermal_state["stores"]
-        },
-        **{car["id"]: vehicles.get(car["soc_entity"], "Vehicle") for car in ev_state["vehicles"]},
-        **{
-            point["id"]: names.get(point["energy_entity"], "Charge point")
-            for point in ev_state["points"]
-        },
-        **{
-            battery.device_id: names.get(battery.energy_entity, "Battery")
-            for battery in installation.batteries
-        },
-        **{source.source_id: names.get(source.entity_id, "Solar") for source in solar.sources},
-    }
+    return comparison_name_records(
+        catalogue, thermal_state, ev_state, installation, solar, consumers
+    )[0]

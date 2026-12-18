@@ -1,4 +1,5 @@
 /** Calendar bands share the installation timezone without changing timestamps or series. */
+import {message} from "./app-language.js";
 import {localDate, localInstant, nextDate, when} from "./display.js";
 
 // Heading height and width thresholds use CSS pixels.
@@ -58,7 +59,7 @@ function dayHeadingText({date, start, today, tomorrow}, width, utc) {
     const instant = Date.parse(date + "T12:00:00Z");
     /** Use UTC only when the chart explicitly requests a UTC calendar. */
     const format = parts => when(utc ? instant : start, parts, utc ? "UTC" : undefined);
-    const relative = date === today ? "Today" : date === tomorrow ? "Tomorrow" : null;
+    const relative = date === today ? message("Today") : date === tomorrow ? message("Tomorrow") : null;
     const full = `${relative ? relative + ": " : ""}${format({weekday: "long", year: "numeric", month: "long", day: "numeric"})}`;
     return width >= MIN_HEADING_WIDTH ? {full, ...visibleHeading(format, width, relative)} : {full};
 }
@@ -106,7 +107,7 @@ export const calendarDays = {
         const headings = document.createElement("div");
         headings.className = "chart-day-headings";
         headings.setAttribute("role", "list");
-        headings.setAttribute("aria-label", "Chart calendar days");
+        headings.setAttribute("aria-label", message("Chart calendar days"));
         headings.hidden = options.showHeadings === false;
         chart.canvas.before(headings);
         const padding = chart.options.layout.padding;

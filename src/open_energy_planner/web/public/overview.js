@@ -58,7 +58,7 @@ async function api(path, signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISEC
     } catch (error) {
         throw new Error(signal?.aborted || error?.name === "TimeoutError" ? "This view took too long to load. Please retry." : "Cannot read this view: Check the connection and retry.");
     }
-    if (!response.ok) throw new Error(response.status === 401 ? "Enter the app administration token to continue." : `Cannot read this view (${response.status}).`);
+    if (!response.ok) throw new Error(response.status === 401 ? message("Enter the app administration token to continue.") : message("Cannot read this view ({0}).", response.status));
     try { return await response.json(); }
     catch { throw new Error("Cannot read this view: The response is unreadable. Please retry."); }
 }
@@ -91,8 +91,8 @@ const FORECAST_PRICE_DASH = [2, 4];
 const CALIBRATION_HOLD_COLOR = "#b02673";
 const PRICE_EXTREME_COLORS = {cheapest: "#16816b", most_expensive: "#bf5c32"};
 const DAILY_PRICE_NOTES = {
-    cheapest: "One of this day's cheapest spot-price quarters",
-    most_expensive: "One of this day's most expensive spot-price quarters"
+    cheapest: message("One of this day's cheapest spot-price quarters"),
+    most_expensive: message("One of this day's most expensive spot-price quarters")
 };
 const LINKED_CHART_IDS = ["plan-chart", "price-chart"];
 const INTERVAL_POINTER_EVENTS = new Set(["mousemove", "touchstart", "touchmove"]);
@@ -102,7 +102,7 @@ const FULL_SOC_PERCENT = 100;
 const SOC_AXIS_MARGIN_PERCENTAGE_POINTS = 5;
 const SOC_TICK_STEP_PERCENTAGE_POINTS = 10;
 const PRICE_SERIES = {
-    spot: {name: "Spot market rate", color: "#d9a300"},
+    spot: {name: message("Spot market rate"), color: "#d9a300"},
     buy: {name: message("Import rate"), color: "#d56788"},
     sell: {name: message("Export rate"), color: "#399bc1"},
     bonus: {name: message("Export rate incl. bonus"), color: "#9255b7"},
@@ -127,37 +127,53 @@ function deviceFill(color, state) {
     return brush.createPattern(tile, "repeat");
 }
 
+const EVIDENCE_TITLE_SUFFIXES = [": Whole-period forecast", ": Starting conditions", ": Remaining energy valuation", ": Whole-period plan", ": Planned battery", ": Solar"];
+const GENERATED_EVIDENCE_NAME = /^(Solar|Battery|Inverter|Export bonus)(?: (\d+))?(: \d+)?$/;
+/** Translate only names that the evidence payload explicitly marks as app-generated. */
+function evidenceGeneratedName(value, generated) {
+    if (!generated) return value;
+    const match = GENERATED_EVIDENCE_NAME.exec(value);
+    if (!match) return message(value);
+    const label = match[2] ? message(`${match[1]} {0}`, match[2]) : message(match[1]);
+    return label + (match[3] || "");
+}
+/** Separate product title text from an archived or explicitly generated name prefix. */
+function evidenceTitle(title, generated = false) {
+    const suffix = EVIDENCE_TITLE_SUFFIXES.find(item => title.endsWith(item));
+    if (suffix) return evidenceGeneratedName(title.slice(0, -suffix.length), generated) + message(suffix);
+    return generated ? evidenceGeneratedName(title, true) : message(title);
+}
 /** Create one labelled inverter group in the order its first fact card appears. */
-function evidenceGroup(parent, {title, id}, groups) {
+function evidenceGroup(parent, {title, id, localized, generated_name: generated}, groups) {
     if (groups.has(id)) return groups.get(id);
-    const section = document.createElement("section"), heading = document.createElement("h4"), grid = document.createElement("div");
+    const section = document.createElement("section"), heading = document.createElement("h4"), grid = document.createElement("div"), text = localized ? title : evidenceTitle(title, generated);
     section.className = "evidence-inverter-group";
-    section.setAttribute("aria-label", title);
-    heading.textContent = title; grid.className = "evidence-grid";
+    section.setAttribute("aria-label", text);
+    heading.textContent = text; grid.className = "evidence-grid";
     section.append(heading, grid); parent.append(section); groups.set(id, grid);
     return grid;
 }
 
 /** Retain original evidence precision, including the special wear coefficient. */
 function evidenceFactValue(fact) {
-    if (fact.value == null) return "Not recorded";
-    if (typeof fact.value !== "number") return fact.value;
+    if (fact.value == null) return message("Not recorded");
+    if (typeof fact.value !== "number") return message(fact.value);
     const formatted = fact.key === "wear_cost_per_kwh" ? configuredRate(fact.value) : valueText(fact.value, fact.unit);
-    return `${formatted} ${fact.unit}`.trim();
+    return `${formatted} ${message(fact.unit)}`.trim();
 }
 
 /** Draw a card without interpreting domain labels or observations as markup. */
 function evidenceCard(card) {
     const article = document.createElement("article"), heading = document.createElement(card.group ? "h5" : "h4"), list = document.createElement("dl");
-    article.className = "evidence-card"; heading.textContent = card.title; article.append(heading);
+    article.className = "evidence-card"; heading.textContent = card.localized ? card.title : evidenceTitle(card.title, card.generated_name); article.append(heading);
     for (const fact of card.facts) {
         const term = document.createElement("dt"), value = document.createElement("dd");
-        term.textContent = fact.label; value.textContent = evidenceFactValue(fact);
+        term.textContent = card.localized ? fact.label : message(fact.label); value.textContent = evidenceFactValue(fact);
         list.append(term, value);
     }
     article.append(list);
     for (const observation of card.observations) {
-        const text = document.createElement("p"); text.className = "evidence-observation"; text.textContent = observation; article.append(text);
+        const text = document.createElement("p"); text.className = "evidence-observation"; text.textContent = card.localized ? observation : message(observation); article.append(text);
     }
     return article;
 }
@@ -175,7 +191,7 @@ function evidenceCards(parent, cards) {
 /** Explain when a quarter shows the mean of only the covered portion. */
 function balanceNotes(bar, axisTime) {
     return bar.coveredStart !== bar.start || bar.coveredEnd !== bar.end
-        ? [`Partial quarter: Mean power covers ${axisTime(bar.coveredStart)} to ${axisTime(bar.coveredEnd)} only.`] : [];
+        ? [message("Partial quarter: Mean power covers {0} to {1} only.", axisTime(bar.coveredStart), axisTime(bar.coveredEnd))] : [];
 }
 /** Name battery and vehicle states without repeating the state axis in each row. */
 function tooltipSeriesLabel(item) {
@@ -186,8 +202,8 @@ function tooltipSeriesLabel(item) {
     const end = Date.parse(calibration.hold_until);
     if (Number.isFinite(end) && item.parsed.x >= end) return name;
     const hold = Number.isFinite(calibration.hold_hours)
-        ? `, ${calibration.hold_hours.toLocaleString()}hr hold` : "";
-    return `${name} (Calibration${hold})`;
+        ? `, ${message("{0}hr hold", calibration.hold_hours.toLocaleString())}` : "";
+    return `${name} (${message("Calibration")}${hold})`;
 }
 
 /** Display one visible dataset with its original swatch and unit. */
@@ -208,9 +224,9 @@ function tooltipTotalRow(flows, name, dayTotals) {
     const total = flows.every(item => Number.isFinite(item.parsed.y)) ? flows.reduce((sum, item) => sum + item.parsed.y, 0) : null;
     const line = document.createElement("tr"), label = document.createElement("td"), value = document.createElement("td"), unit = document.createElement("td");
     line.className = "chart-tooltip-total";
-    label.textContent = `Total ${name.toLowerCase()}`;
+    label.textContent = message("Total {0}", message(name).toLowerCase());
     if (dayTotals) {
-        label.textContent = name === "Consumption" ? "Total expected energy use" : "Total expected production";
+        label.textContent = message(name === "Consumption" ? "Total expected energy use" : "Total expected production");
     }
     value.className = "chart-tooltip-value"; value.textContent = valueText(total, flows[0].dataset.unit);
     unit.className = "chart-tooltip-unit"; unit.textContent = flows[0].dataset.unit;
@@ -223,7 +239,7 @@ function tooltipSection(name, items, flows, dayTotals) {
     const section = document.createElement("section"), table = document.createElement("table");
     if (name) {
         const heading = document.createElement("h4");
-        heading.textContent = name; section.append(heading);
+        heading.textContent = message(name); section.append(heading);
         if (name === "Battery state") section.className = "chart-tooltip-state";
     }
     for (const item of items) table.append(tooltipItemRow(item));
@@ -250,7 +266,7 @@ function tooltipSections(items, totalItems, groupedBalance, dayTotals) {
 /** Render separate title and period lines without interpreting evidence as markup. */
 function tooltipHeading(node, tooltip, interval) {
     const title = document.createElement("p"); title.className = "chart-tooltip-title";
-    title.textContent = interval ? `From ${when(interval.start)} to ${when(interval.end)}` : tooltip.title.join(" - "); node.append(title);
+    title.textContent = interval ? message("From {0} to {1}", when(interval.start), when(interval.end)) : tooltip.title.join(" - "); node.append(title);
     if (tooltip.periodLabel) {
         const period = document.createElement("p");
         period.className = "chart-tooltip-period";
@@ -287,7 +303,7 @@ function appendTooltipNotes(node, {tooltip, interval, totalItems, chartId}) {
     const linked = interval && chartId === "plan-chart";
     if (linked) notes.push(...planningQuarterNotes(interval.start));
     else if (totalItems.length) {
-        notes.push("Totals include all flows, including hidden series. Supply is positive. Use is negative.");
+        notes.push(message("Totals include all flows, including hidden series. Supply is positive. Use is negative."));
     }
     if (notes.length) {
         const explanation = document.createElement("p"); explanation.className = "chart-tooltip-explanation";
@@ -345,17 +361,17 @@ function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRat
     const table = document.createElement("table");
     table.className = "chart-linked-cost";
     for (const [label, {energy, rate, cost, varies}, amountLabel] of [
-        ["Grid import", imports, "Cost"],
-        ["Grid export", exports, includesBonus ? "Revenue incl. bonus" : "Revenue"],
+        [message("Grid import"), imports, message("Cost")],
+        [message("Grid export"), exports, message(includesBonus ? "Revenue incl. bonus" : "Revenue")],
     ]) {
         const group = table.createTBody();
         const heading = document.createElement("th");
         heading.scope = "rowgroup";
         heading.colSpan = 3;
-        heading.textContent = label;
+        heading.textContent = message(label);
         group.insertRow().append(heading);
-        appendCostRow(group, "Energy", energy, number, "kWh");
-        appendCostRow(group, varies ? "Effective rate" : "Rate", rate, money, `${currency}/kWh`);
+        appendCostRow(group, message("Energy"), energy, number, "kWh");
+        appendCostRow(group, message(varies ? "Effective rate" : "Rate"), rate, money, `${currency}/kWh`);
         appendCostRow(group, amountLabel, cost, money, currency);
     }
     const rates = table.createTBody();
@@ -376,7 +392,7 @@ function appendCostRow(group, name, amount, format, symbol, {color} = {}) {
     const label = document.createElement("th");
     label.scope = "row";
     if (color) label.append(overviewSeriesSwatch(color));
-    label.append(name);
+    label.append(message(name));
     row.append(label);
     const value = row.insertCell(), unit = row.insertCell();
     value.className = "chart-tooltip-value";
@@ -423,7 +439,7 @@ function renderLinkedTooltip(chart, tooltip, interval, y, pinned = true) {
     } else {
         const title = document.createElement("p");
         title.className = "chart-tooltip-title";
-        title.textContent = `From ${when(interval.coveredStart)} to ${when(interval.coveredEnd)}`;
+        title.textContent = message("From {0} to {1}", when(interval.coveredStart), when(interval.coveredEnd));
         tooltip.replaceChildren(title, linkedCostTable(interval));
         for (const text of dailyPriceNotes(time, interval)) {
             const note = document.createElement("p");
@@ -552,10 +568,10 @@ function planningDayTotals(instance, series, {date, start, end}) {
 function planningDayCoverage(date, from, to, balanceItems) {
     const nextDayStart = calendarDayStart(nextDate(date));
     const partial = from > calendarDayStart(date) || to < nextDayStart;
-    const endDay = to === nextDayStart ? " (next day)" : "";
-    const notes = [partial ? "Partial day. Totals cover only the shown planned period." : "Totals cover this complete calendar day."];
-    if (balanceItems.some(item => item.parsed.y == null)) notes.push("A dash means that energy is unavailable because interval evidence is missing or inconsistent.");
-    const periodLabel = partial ? `From ${calendarTime(from)} to ${calendarTime(to)}${endDay}.` : null;
+    const endDay = to === nextDayStart ? message(" (next day)") : "";
+    const notes = [message(partial ? "Partial day. Totals cover only the shown planned period." : "Totals cover this complete calendar day.")];
+    if (balanceItems.some(item => item.parsed.y == null)) notes.push(message("A dash means that energy is unavailable because interval evidence is missing or inconsistent."));
+    const periodLabel = partial ? message("From {0} to {1}{2}.", calendarTime(from), calendarTime(to), endDay) : null;
     return {notes, periodLabel};
 }
 
@@ -608,7 +624,7 @@ function renderPlanningDay(instance, series, tooltip, button, day) {
     const {from, to, items, balanceItems, notes, periodLabel} = totals;
     const bounds = button.getBoundingClientRect(), canvas = instance.canvas.getBoundingClientRect();
     renderTooltip({chart: instance, tooltip: {opacity: 1, dataPoints: items, balanceItems,
-        title: [`Expected energy totals: ${dateLabel(day.date)}`], periodLabel, afterBody: notes,
+        title: [message("Expected energy totals: {0}", dateLabel(day.date))], periodLabel, afterBody: notes,
         caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
     const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
     if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
@@ -623,7 +639,7 @@ function renderPriceDay(tooltip, button, owner, {date, start, end}) {
     tooltip.hidden = false;
     tooltip.classList.remove("chart-tooltip-balance", "chart-tooltip-linked");
     tooltip.replaceChildren();
-    tooltipHeading(tooltip, {title: [`Expected electricity costs: ${dateLabel(date)}`], periodLabel});
+    tooltipHeading(tooltip, {title: [message("Expected electricity costs: {0}", dateLabel(date))], periodLabel});
     appendTooltipNotes(tooltip, {tooltip: {afterBody: notes}, interval: null, totalItems: [], chartId: "price-chart"});
     periodCosts.showPriceDay(tooltip, button, owner, from, to);
     return true;
@@ -659,7 +675,7 @@ async function loadDailyPrices(instance) {
     const timestamps = instance.data.datasets.flatMap(dataset => dataset.data.map(point => point.x)).filter(Number.isFinite);
     const status = $("price-daily-status");
     if (instance.dailyPricePending) return;
-    if (!timestamps.length) { status.textContent = "Whole-day price rankings unavailable."; return; }
+    if (!timestamps.length) { status.textContent = message("Whole-day price rankings unavailable."); return; }
     instance.dailyPricePending = true;
     try {
         const start = new Date(Math.min(...timestamps)).toISOString(), end = new Date(Math.max(...timestamps)).toISOString();
@@ -667,7 +683,7 @@ async function loadDailyPrices(instance) {
         if (charts.get("price-chart") !== instance) return;
         updateMarketRankings(instance, status, data.days || []);
     } catch {
-        if (charts.get("price-chart") === instance) status.textContent = "Whole-day price rankings could not be loaded. Refresh to retry.";
+        if (charts.get("price-chart") === instance) status.textContent = message("Whole-day price rankings could not be loaded. Refresh to retry.");
     } finally {
         instance.dailyPricePending = false;
     }
@@ -679,16 +695,16 @@ function marketRankingDescription(day, extreme, label, marks) {
         const quarter = day.quarters.find(quarter => quarter.start === selected);
         if (!quarter) continue;
         marks.push({start: Date.parse(quarter.start), end: Date.parse(quarter.end), extreme, status: day.status});
-        intervals.push(`${when(quarter.start)} to ${when(quarter.end)}: ${money(quarter.market_price)} ${day.currency}/kWh`);
+        intervals.push(message("From {0} to {1}: {2} {3}/kWh", when(quarter.start), when(quarter.end), money(quarter.market_price), day.currency));
     }
-    const status = day.status === "final" ? "Final" : "Provisional";
-    return `${dateLabel(day.day)}: ${label}: ${status}: ${intervals.join(": ")}`;
+    const status = message(day.status === "final" ? "Final" : "Provisional");
+    return `${dateLabel(day.day)}: ${message(label)}: ${status}: ${intervals.join(": ")}`;
 }
 
 /** Describe which complete-day rankings can change and which days have no ranking. */
 function marketRankingStatus(days, descriptions) {
     const provisional = days.some(day => day.status === "provisional"), incomplete = !days.length || days.some(day => day.status === "incomplete");
-    return `Spot market prices ranked across each complete installation day, including elapsed quarters. Includes all quarters tied at the cutoff price. ${provisional ? "Provisional selections can change with new prices. " : ""}${days.some(day => day.status === "final") ? "Final selections are retained. " : ""}${incomplete ? "Incomplete days have no ranking. " : ""}${descriptions.join(": ")}`;
+    return `${message("Spot market prices ranked across each complete installation day, including elapsed quarters. Includes all quarters tied at the cutoff price.")} ${provisional ? message("Provisional selections can change with new prices.") + " " : ""}${days.some(day => day.status === "final") ? message("Final selections are retained.") + " " : ""}${incomplete ? message("Incomplete days have no ranking.") + " " : ""}${descriptions.join(": ")}`;
 }
 
 /** Project the shared whole-day selections and their accessible explanation. */
@@ -714,7 +730,7 @@ function dailyPriceNotes(time, interval = null) {
     return marks.filter(({start, end}) => interval
         ? start <= interval.coveredStart && end >= interval.coveredEnd
         : start <= time && time < end)
-        .map(mark => `${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`);
+        .map(mark => `${DAILY_PRICE_NOTES[mark.extreme]}: ${message(optionLabel(mark.status))}`);
 }
 
 /** Supply interval evidence and identify any retained whole-day market ranking. */
@@ -872,17 +888,17 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
             item.className = "grid-mode-legend";
             swatch.className = "grid-mode-swatch";
             swatch.setAttribute("aria-hidden", "true");
-            item.append(swatch, ZERO_GRID_LABEL);
+            item.append(swatch, message(ZERO_GRID_LABEL));
             legend.insertBefore(item, disclosure);
         }
         if (series.some(s => s.deviceState != null)) {
             const key = document.createElement("p"); key.id = `${id}-device-key`; deviceKey = key;
             key.className = "chart-device-key";
-            key.textContent = "Striped bars show expected use. Solid bars show scheduled use.";
+            key.textContent = message("Striped bars show expected use. Solid bars show scheduled use.");
             seriesHost.append(key);
         }
         if (!datasets.some((d) => d.data.length)) {
-            const empty = document.createElement("p"); empty.textContent = "No covered data available."; legend.append(empty);
+            const empty = document.createElement("p"); empty.textContent = message("No covered data available."); legend.append(empty);
         }
     }
 
@@ -928,7 +944,7 @@ function overviewValueAxes({id, unit, minimum, balance, hasSoc, linked}) {
     return {
         y: {min: minimum ?? undefined, suggestedMin: balance ? 0 : undefined, stacked: balance, beginAtZero: id === "price-chart", title: {display: Boolean(unit), text: unit}, afterFit: linked ? scale => { scale.width = LINKED_LEFT_AXIS_PX; } : undefined, grid: {color: (context) => context.tick.value === 0 ? "#455d70" : "#edf1f5", lineWidth: (context) => context.tick.value === 0 ? 2 : 1}, ticks: {maxTicksLimit: 6, callback: (value) => unit === "W" ? number(value) : valueText(value, unit)}},
         ...(hasSoc ? {soc: {position: "right", min: -SOC_AXIS_MARGIN_PERCENTAGE_POINTS, max: FULL_SOC_PERCENT + SOC_AXIS_MARGIN_PERCENTAGE_POINTS,
-            stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: "SoC (%)"}, afterBuildTicks(scale) {
+            stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: message("SoC (%)")}, afterBuildTicks(scale) {
             const count = FULL_SOC_PERCENT / SOC_TICK_STEP_PERCENTAGE_POINTS + 1;
             scale.ticks = Array.from({length: count}, (_, index) => ({value: index * SOC_TICK_STEP_PERCENTAGE_POINTS}));
         }, ticks: {callback: (value) => percentage(value, false)}, grid: {drawOnChartArea: false}}} : {})
@@ -1097,7 +1113,7 @@ function overviewChartInspection({id, balance, axisTime, tooltip, hideTooltip}) 
         } else renderTooltip(context, tooltip, balance, time);
     };
     const callbacks = {
-        title: (items) => !items.length ? "" : items[0].raw.start != null ? `From ${axisTime(items[0].raw.start)} to ${axisTime(items[0].raw.end)}` : axisTime(items[0].parsed.x),
+        title: (items) => !items.length ? "" : items[0].raw.start != null ? message("From {0} to {1}", axisTime(items[0].raw.start), axisTime(items[0].raw.end)) : axisTime(items[0].parsed.x),
         label: (item) => `${item.dataset.label}: ${valueText(item.parsed.y, item.dataset.unit)} ${item.dataset.unit}`,
         afterBody: items => chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime})
     };
@@ -1153,7 +1169,7 @@ function overviewTimeAxis({id, canvas, datasets, utcDays, calendarDates, axisTim
     return {type: "linear", offset: false, grid: {display: false}, display: id !== "plan-chart",
         afterBuildTicks: utcDays ? undefined : scale => buildOverviewTimeTicks(scale, canvas, datasets, calendarDates),
         ticks: {maxTicksLimit: MAX_TIME_AXIS_LABELS, maxRotation: 0, callback: value => utcDays || calendarDates ? axisTime(value) : calendarTime(value)},
-        title: {display: utcDays || calendarDates, text: "Calendar date"}};
+        title: {display: utcDays || calendarDates, text: message("Calendar date")}};
 }
 
 /** Attach a heading only where the chart has original-plan day evidence. */
@@ -1166,7 +1182,7 @@ function overviewDayHeading({id, unit, series, planningLegend, tooltip, daySumma
     return (instance, heading, day) => {
         hideTooltip();
         chartDayHeading({tooltip, summary: daySummary, heading,
-            label: `Expected ${priceOwner ? "electricity costs" : "energy totals"} for ${day.full}`,
+            label: message(priceOwner ? "Expected electricity costs for {0}" : "Expected energy totals for {0}", day.full),
             render: priceOwner ? button => renderPriceDay(tooltip, button, priceOwner, day)
                 : button => renderPlanningDay(instance, series, tooltip, button, day)
         });
@@ -1313,23 +1329,23 @@ function showChartRangeCosts({start, end}) {
 }
 /** Use the same labelled facts as the original-plan evidence, without parsing command prose. */
 function intervalCard(title, rows, group) {
-    return {title, facts: rows.map(([label, value, unit = ""]) => ({label, value, unit})), observations: [], ...(group ? {group} : {})};
+    return {title, localized: true, facts: rows.map(([label, value, unit = ""]) => ({label, value, unit})), observations: [], ...(group ? {group} : {})};
 }
 /** Present archived interval values and group technical evidence by inverter identity. */
 function renderIntervalValues(step, evidence) {
     const parent = $("inspect-values");
-    if (!step) { parent.textContent = "No planned intervals available."; return; }
+    if (!step) { parent.textContent = message("No planned intervals available."); return; }
     let values = parent.querySelector("#interval-evidence");
     if (!values) {
         parent.replaceChildren();
         const period = document.createElement("p");
         values = document.createElement("div");
         period.className = "interval-values-period";
-        values.id = "interval-evidence"; values.className = "evidence-grid"; values.setAttribute("aria-label", "Selected interval evidence");
+        values.id = "interval-evidence"; values.className = "evidence-grid"; values.setAttribute("aria-label", message("Selected interval evidence"));
         parent.append(period, values);
     }
     const period = parent.querySelector(".interval-values-period");
-    period.hidden = Boolean(evidence); period.textContent = `From ${when(step.start)} to ${when(step.end)}`;
+    period.hidden = Boolean(evidence); period.textContent = message("From {0} to {1}", when(step.start), when(step.end));
     const cards = evidence?.cards?.length ? [...evidence.cards, ...step.applianceValues] : step.values;
     evidenceCards(values, [...cards, ...step.balances, ...step.batteryFlowValues]);
 }
@@ -1339,8 +1355,8 @@ function inspect() {
     const step = inspectSteps[Number($("inspect-time").value)];
     const evidence = planEvidence?.intervals?.find((interval) => Date.parse(interval.start) === step?.start);
     renderIntervalValues(step, evidence);
-    $("evidence-time").textContent = evidence ? `From ${when(evidence.start)} to ${when(evidence.end)}: ${number((Date.parse(evidence.end) - Date.parse(evidence.start)) / MILLISECONDS_PER_MINUTE)} minutes: Energy quantities apply to this interval. Prices are rates per kWh.` : "";
-    $("evidence-issue").textContent = evidence?.issue || planEvidence?.issue || (!planEvidence ? $("plan-evidence-status").textContent : !evidence ? "Original interval evidence is unavailable." : "");
+    $("evidence-time").textContent = evidence ? message("From {0} to {1}: {2} minutes: Energy quantities apply to this interval. Prices are rates per kWh.", when(evidence.start), when(evidence.end), number((Date.parse(evidence.end) - Date.parse(evidence.start)) / MILLISECONDS_PER_MINUTE)) : "";
+    $("evidence-issue").textContent = message(evidence?.issue || planEvidence?.issue || "") || (!planEvidence ? $("plan-evidence-status").textContent : !evidence ? message("Original interval evidence is unavailable.") : "");
 }
 /** Keep view labels and same-origin workspace navigation in sync. */
 function renderOverviewNavigation(selected) {
@@ -1430,7 +1446,7 @@ batteryPlanPanel.addEventListener("toggle", () => {
 
 for (const {title, routes} of BATTERY_FLOW_GROUPS) {
     const key = document.createElement("div"), heading = document.createElement("strong");
-    heading.textContent = title;
+    heading.textContent = message(title);
     key.append(heading);
     for (const [, label, color] of routes) {
         const item = document.createElement("span"), swatch = document.createElement("i");
@@ -1453,11 +1469,11 @@ function clearPlanComparisons() {
         $(chartId).closest(".chart-wrap").hidden = true;
     }
     $("reference-issue").textContent = $("self-consumption-issue").textContent = "";
-    periodCosts.render(null, null, "", "Loading simulations and expected costs…");
-    $("expected-benefit").textContent = "Loading simulation comparisons…";
+    periodCosts.render(null, null, "", message("Loading simulations and expected costs…"));
+    $("expected-benefit").textContent = message("Loading simulation comparisons…");
     planEvidence = null;
     $("evidence-period").textContent = "";
-    $("plan-evidence-status").textContent = "Open this panel to load original plan evidence.";
+    $("plan-evidence-status").textContent = message("Open this panel to load original plan evidence.");
     evidenceCards($("plan-evidence"), []);
 }
 /** Admit only the shared read that still belongs to the charted original. */
@@ -1468,8 +1484,8 @@ function ownsEvidenceRead(pending, id) {
 /** Display evidence admitted for the selected original while retaining the inspected interval. */
 function renderOriginalEvidence(evidence) {
     planEvidence = evidence;
-    $("evidence-period").textContent = planEvidence?.period ? `From ${when(planEvidence.period.start)} to ${when(planEvidence.period.end)}: ${number(planEvidence.period.duration_h)} hours: All totals below cover this whole period.` : "";
-    $("plan-evidence-status").textContent = planEvidence?.issue || "";
+    $("evidence-period").textContent = planEvidence?.period ? message("From {0} to {1}: {2} hours: All totals below cover this whole period.", when(planEvidence.period.start), when(planEvidence.period.end), number(planEvidence.period.duration_h)) : "";
+    $("plan-evidence-status").textContent = message(planEvidence?.issue || "");
     evidenceCards($("plan-evidence"), planEvidence?.summary || []);
     inspect();
 }
@@ -1485,8 +1501,8 @@ function acceptOriginalEvidence(data, pending, id) {
 function showOriginalEvidenceFailure(pending, id) {
     if (!ownsEvidenceRead(pending, id)) return;
     planEvidence = null;
-    const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
-    $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
+    const text = message("Original plan evidence is unavailable. Close and reopen this panel to retry.");
+    $("plan-evidence-status").textContent = $("evidence-issue").textContent = text;
 }
 
 /**
@@ -1497,8 +1513,8 @@ function loadPlanEvidence() {
     if (evidenceRequest) return evidenceRequest;
     if (!$("plan-evidence-panel").open || !renderedPlanId || planEvidence) return Promise.resolve();
     const id = renderedPlanId;
-    $("plan-evidence-status").textContent = "Loading original plan evidence…";
-    $("evidence-issue").textContent = "Loading original plan evidence…";
+    $("plan-evidence-status").textContent = message("Loading original plan evidence…");
+    $("evidence-issue").textContent = message("Loading original plan evidence…");
     const pending = api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`)
         .then(data => acceptOriginalEvidence(data, pending, id))
         .catch(() => showOriginalEvidenceFailure(pending, id))
@@ -1542,17 +1558,17 @@ function renderComparisonCharts({withoutBattery, selfConsumption}, plan, samePla
         const balance = entry?.chart ? energyBalances(entry.chart, new Map(Object.entries(plan.comparison_names || {})))[0] : null;
         $(chartId).closest(".chart-wrap").hidden = !balance;
         chart(chartId, balance?.series || [], {unit: "kW", balance: true, preserveVisibility: samePlan, deferRange: true});
-        $(issueId).textContent = entry?.issue || (balance?.missing ? `${balance.missing} interval(s) have incomplete physical evidence.` : "");
+        $(issueId).textContent = message(entry?.issue || "") || (balance?.missing ? message("{0} interval(s) have incomplete physical evidence.", balance.missing) : "");
     }
 }
 
 /** Keep comparison warnings independent of the date and chart visibility controls. */
 function comparisonMessage(data, comparison) {
     const messages = [];
-    if (data.valuation) messages.push("Contract updated. Self-consumption costs were repriced without re-optimization.");
-    if (data.valuation_status?.issue) messages.push(`Repricing unavailable: ${data.valuation_status.issue}.`);
-    if (comparison?.reference_start?.status === "provisional_common_start") messages.push("Self-consumption reference initialization is provisional.");
-    if (comparison?.reference_start?.estimated) messages.push("Self-consumption reference start is estimated.");
+    if (data.valuation) messages.push(message("Contract updated. Self-consumption costs were repriced without re-optimization."));
+    if (data.valuation_status?.issue) messages.push(message("Repricing unavailable: {0}.", message(data.valuation_status.issue)));
+    if (comparison?.reference_start?.status === "provisional_common_start") messages.push(message("Self-consumption reference initialization is provisional."));
+    if (comparison?.reference_start?.estimated) messages.push(message("Self-consumption reference start is estimated."));
     return messages.join(" ").trim();
 }
 
@@ -1617,15 +1633,15 @@ function clearSelectedPlanCharts(clearPrices) {
 /** Show pending or empty comparison and evidence state until the selected original arrives. */
 function resetSelectedPlanDetails(id) {
     $("reference-issue").textContent = $("self-consumption-issue").textContent = "";
-    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = id ? "Loading original plan comparison…" : "No plan selected.";
+    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message(id ? "Loading original plan comparison…" : "No plan selected.");
     periodCosts.clearTotals();
     $("expected-benefit").textContent = "";
     planEvidence = null;
     $("inspect-time").disabled = true;
-    $("inspect-values").textContent = id ? "Loading original interval values…" : "No plan selected.";
-    $("evidence-period").textContent = ""; $("plan-evidence-status").textContent = id ? "Loading original whole-plan evidence…" : "No plan selected.";
+    $("inspect-values").textContent = message(id ? "Loading original interval values…" : "No plan selected.");
+    $("evidence-period").textContent = ""; $("plan-evidence-status").textContent = message(id ? "Loading original whole-plan evidence…" : "No plan selected.");
     evidenceCards($("plan-evidence"), []);
-    $("evidence-time").textContent = ""; $("evidence-issue").textContent = id ? "Loading original plan evidence…" : "No plan selected.";
+    $("evidence-time").textContent = ""; $("evidence-issue").textContent = message(id ? "Loading original plan evidence…" : "No plan selected.");
 }
 
 /** Clear display state before reading a different plan or the live price preview. */
@@ -1635,14 +1651,14 @@ function resetPlanSelection(id) {
     if (clearPrices) {
         priceInputPlanId = currentPriceWindow = null;
         priceRequest++;
-        $("current-price-status").textContent = id ? "Loading selected plan prices…" : "Loading current price preview…";
+        $("current-price-status").textContent = message(id ? "Loading selected plan prices…" : "Loading current price preview…");
         $("price-chart").closest(".chart-wrap").hidden = true;
     }
     renderedPlanId = null;
     planReadPending = false;
     simulationReadPending = false;
     $("overview-status").textContent = id ? message("Loading selected plan…") : CONNECTED_MESSAGE;
-    $("plan-description").textContent = id ? "Loading selected plan…" : "No plan selected.";
+    $("plan-description").textContent = message(id ? "Loading selected plan…" : "No plan selected.");
     inspectSteps = [];
     planningQuarters = new Map();
     clearLinkedInspection();
@@ -1654,15 +1670,15 @@ function resetPlanSelection(id) {
 /** Preserve the loaded original and any previous comparison during a failed supplement. */
 function showSimulationReadFailure() {
     simulationReadPending = true;
-    const message = periodCosts.plan ? "Simulation update is unavailable. Showing the previously loaded comparisons. Use Refresh overview to retry." : "Simulations are unavailable. Use Refresh overview to retry.";
-    $("overview-status").textContent = `Plan loaded. ${message}`;
-    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message;
+    const text = message(periodCosts.plan ? "Simulation update is unavailable. Showing the previously loaded comparisons. Use Refresh overview to retry." : "Simulations are unavailable. Use Refresh overview to retry.");
+    $("overview-status").textContent = message("Plan loaded. {0}", text);
+    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = text;
 }
 
 /** Settle evidence opened before or during this plan's simulation read. */
 async function settlePlanEvidence(evidenceRead, request, simulationsLoaded) {
     if (request === selectionRequest && simulationsLoaded && evidenceRequest) {
-        $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
+        $("overview-status").textContent = message("Plan loaded. Loading original plan evidence…");
     }
     await evidenceRead;
     // A disclosure can start its shared read while the simulations are still loading.
@@ -1729,22 +1745,22 @@ function intervalGridTotals(flow) {
 function appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues) {
     for (const [index, [source]] of (step.pv_sources || []).entries()) {
         const enabled = command?.devices?.[source]?.enabled;
-        const name = plan.comparison_names?.[source] || `Solar ${index + 1}`;
-        const production = enabled === false ? "Curtailment requested" : enabled === true ? "Production allowed" : "Fixed production";
+        const name = plan.comparison_names?.[source] || message("Solar {0}", index + 1);
+        const production = message(enabled === false ? "Curtailment requested" : enabled === true ? "Production allowed" : "Fixed production");
         const inverter = plan.input_snapshot?.problem?.pv_sources?.find((unit) => unit.source_id === source)?.inverter_id;
-        deviceValues.push(intervalCard(name, [["Solar production", production]], inverterGroups.get(inverter)));
+        deviceValues.push(intervalCard(name, [[message("Solar production"), production]], inverterGroups.get(inverter)));
     }
 }
 
 /** Add battery commands, stored energy, and attributed routes for one inspected interval. */
 function appendIntervalBatteryEvidence({plan, flow, command, intervalIndex, batteryLabels, identities, inverterGroups}, {deviceValues, batteryFlowValues}) {
     for (const [index, battery] of (flow.batteries || []).entries()) {
-        const name = batteryLabels.get(battery.device_id) || `Battery ${index + 1}`;
+        const name = batteryLabels.get(battery.device_id) || message("Battery {0}", index + 1);
         const target = command?.devices?.[battery.device_id];
-        const text = target?.mode === "follow_grid_target" ? "Zero on the meter (local regulation)" : target?.power_w != null ? `${Math.round(target.power_w)} W fixed power (+ discharge)` : "No command";
+        const text = target?.mode === "follow_grid_target" ? message("Zero on the meter (local regulation)") : target?.power_w != null ? message("{0} W fixed power (+ discharge)", Math.round(target.power_w)) : message("No command");
         const inverter = identities.find((unit) => unit.device_id === battery.device_id)?.inverter_id;
         const group = inverterGroups.get(inverter);
-        deviceValues.push(intervalCard(name, [["Control", text], ["Stored energy", battery.end_kwh, "kWh"]], group));
+        deviceValues.push(intervalCard(name, [[message("Control"), text], [message("Stored energy"), battery.end_kwh, "kWh"]], group));
         const attribution = plan.battery_flow_attribution?.[intervalIndex]?.[battery.device_id];
         for (const {key, title, routes} of BATTERY_FLOW_GROUPS) {
             const values = batteryRouteValues(battery, attribution, key);
@@ -1763,13 +1779,13 @@ function renderOriginalPlanHeader(plan, id) {
     if (selectedOption) selectedOption.textContent = planName(plan);
     $("inspect-time").disabled = false;
     const currency = plan.currency || "";
-    $("reference-description").textContent = plan.reference_policy === "unoptimized-loads-v1"
+    $("reference-description").textContent = message(plan.reference_policy === "unoptimized-loads-v1"
         ? "Without battery or price-based load shifting. Both references charge vehicles as soon as permitted, start ready cycles and maintain heating targets within physical limits."
-        : "Archived comparison: Without battery storage, retaining the original EV and heating schedule. Ready appliance cycles start at their earliest allowed time.";
+        : "Archived comparison: Without battery storage, retaining the original EV and heating schedule. Ready appliance cycles start at their earliest allowed time.");
     $("plan-description").textContent = "";
     if (plan.consumption_objective) {
         const objective = plan.consumption_objective;
-        $("plan-description").textContent = `Primary objective: ${number(objective.grid_import_kwh)} kWh grid import + ${number(objective.terminal_replacement_kwh)} kWh hypothetical stock replacement = ${number(objective.corrected_import_kwh)} kWh: Replacement is an end-of-horizon correction, not measured consumption or a charging command.`;
+        $("plan-description").textContent = message("Primary objective: {0} kWh grid import + {1} kWh hypothetical stock replacement = {2} kWh: Replacement is an end-of-horizon correction, not measured consumption or a charging command.", number(objective.grid_import_kwh), number(objective.terminal_replacement_kwh), number(objective.corrected_import_kwh));
     }
     return {samePlan, currency};
 }
@@ -1778,7 +1794,7 @@ function renderOriginalPlanHeader(plan, id) {
 function originalBatteryLabels(plan) {
     const batteryLabels = new Map();
     const identities = plan.input_snapshot?.problem?.batteries || plan.expected_flows?.[0]?.batteries || [];
-    const names = identities.map((battery, index) => plan.comparison_names?.[battery.device_id] || `Battery ${index + 1}`);
+    const names = identities.map((battery, index) => plan.comparison_names?.[battery.device_id] || message("Battery {0}", index + 1));
     identities.forEach((battery, index) => {
         // Names are presentation, not identity. Only duplicate names need a readable ordinal.
         const label = names.filter((name) => name === names[index]).length > 1 ? `${names[index]}: ${index + 1}` : names[index];
@@ -1811,8 +1827,8 @@ function originalApplianceValues(plan, index) {
     for (const task of plan.appliance_schedule || []) {
         const energy = task.interval_kwh[index];
         if (energy > 0) {
-            const name = plan.comparison_names?.[task.entity_id] || "Appliance";
-            applianceValues.push(intervalCard(name, [["Planned energy", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
+            const name = plan.comparison_names?.[task.entity_id] || message("Appliance");
+            applianceValues.push(intervalCard(name, [[message("Planned energy"), energy, "kWh"], [message("Cycle starts"), when(task.start)], [message("Cycle ends"), when(task.end)]]));
         }
     }
     return applianceValues;
@@ -1841,11 +1857,11 @@ function intervalErePrice(credit, importRate) {
 function intervalEreNotes(ere, charging) {
     const timing = ere.timing || {};
     const descriptions = {
-        changed: "ERE changed the charging time compared with the tariff-only plan.",
-        same: "The tariff-only comparison used the same charging time.",
-        unconfirmed: ere.expected_income > 0
+        changed: message("ERE changed the charging time compared with the tariff-only plan."),
+        same: message("The tariff-only comparison used the same charging time."),
+        unconfirmed: message(ere.expected_income > 0
             ? "ERE was included. Its effect on charging time could not be established."
-            : "No additional ERE compensation is estimated for this plan.",
+            : "No additional ERE compensation is estimated for this plan."),
     };
     return charging.map(row => descriptions[timing[row.session_id] || "unconfirmed"]);
 }
@@ -1870,12 +1886,12 @@ function originalIntervalEvidence(plan, step, index, context) {
         ...intervalEreEvidence(plan, flow, {time, end, index, rates, currency}),
         ...rates,
         values: [
-            intervalCard("Energy flows", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
-            intervalCard("Electricity rates", [
-                ["Import", prices.buy_price, `${currency}/kWh`],
-                ["Export", prices.sell_price, `${currency}/kWh`],
-                ["Market price evidence", tariff ? optionLabel(tariff.price_kind || "unknown") : null],
-                ["Native resolution", tariff?.native_resolution_minutes, "minutes"],
+            intervalCard(message("Energy flows"), [[message("Grid import"), imported, "kWh"], [message("Grid export"), exported, "kWh"], [message("Household demand: AC"), step.load_kwh, "kWh"], [message("Available solar: DC"), step.pv_kwh, "kWh"]]),
+            intervalCard(message("Electricity rates"), [
+                [message("Import"), prices.buy_price, `${currency}/kWh`],
+                [message("Export"), prices.sell_price, `${currency}/kWh`],
+                [message("Market price evidence"), tariff ? message(optionLabel(tariff.price_kind || "unknown")) : null],
+                [message("Native resolution"), tariff?.native_resolution_minutes, message("minutes")],
             ]),
             ...applianceValues, ...deviceValues
         ],
@@ -1891,8 +1907,8 @@ function attachOriginalBalanceCards(intervals, balances, inverterGroups) {
             const recorded = group.series.filter(series => series.type === "bar")
                 .map(series => [series.name, series.intervals[index]?.value, "kW"]);
             const facts = recorded.filter(([, value]) => Number.isFinite(value) && Math.abs(value) >= BATTERY_FLOW_DISPLAY_MIN);
-            if (recorded.every(([, value]) => value == null)) facts.push(["Physical evidence", null]);
-            if (facts.length) step.balances.push(intervalCard("AC/DC flows and losses", facts, inverter));
+            if (recorded.every(([, value]) => value == null)) facts.push([message("Physical evidence"), null]);
+            if (facts.length) step.balances.push(intervalCard(message("AC/DC flows and losses"), facts, inverter));
         });
     }
 }
@@ -1910,7 +1926,7 @@ function prepareOriginalPlanEvidence(plan, currency) {
     clearLinkedInspection();
     const intervals = plan.input_snapshot?.problem?.intervals || [];
     const inverterGroups = new Map((plan.input_snapshot?.problem?.inverters || []).map((inverter, index) =>
-        [inverter.inverter_id, {id: inverter.inverter_id, title: plan.comparison_names?.[inverter.inverter_id] || `Inverter ${index + 1}`} ]));
+        [inverter.inverter_id, {id: inverter.inverter_id, localized: true, title: plan.comparison_names?.[inverter.inverter_id] || message("Inverter {0}", index + 1)} ]));
     const points = {buy, sell, spot, bonusSell, demandForecast, solarForecast};
     const context = {intervals, currency, bonusRules, batteryLabels, identities, inverterGroups, points};
     intervals.forEach((step, index) => inspectSteps.push(originalIntervalEvidence(plan, step, index, context)));
@@ -1947,11 +1963,11 @@ function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, cur
     } else clearBatteryPlan();
     if (balance.missing) {
         const warning = document.createElement("p"); warning.className = "balance-warning";
-        warning.textContent = `${balance.missing} interval(s) have missing or inconsistent physical evidence. Their balance bars are unavailable. No losses or flows are invented.`;
+        warning.textContent = message("{0} interval(s) have missing or inconsistent physical evidence. Their balance bars are unavailable. No losses or flows are invented.", balance.missing);
         $("plan-chart-legend").append(warning);
     }
     chart("energy-chart", gridExchangeSeries(plan, periodCosts.plan?.projection.comparison || periodCosts.plan?.scenarios?.self_consumption?.comparison, periodCosts.plan?.scenarios?.without_battery?.comparison), {unit: "W", preserveVisibility: samePlan, deferRange: true});
-    chart("forecast-chart", [{name: "Household demand forecast: AC", points: demandForecast, color: "#23965e"}, {name: "Available solar forecast: DC", points: solarForecast, color: "#b58900"}], {unit: "kW", minimum: 0, preserveVisibility: samePlan, deferRange: true});
+    chart("forecast-chart", [{name: message("Household demand forecast: AC"), points: demandForecast, color: "#23965e"}, {name: message("Available solar forecast: DC"), points: solarForecast, color: "#b58900"}], {unit: "kW", minimum: 0, preserveVisibility: samePlan, deferRange: true});
     applyIntervalTariffEvidence(plan, {spot, buy, sell});
     const priceSeries = [{...PRICE_SERIES.spot, points: spot}, {...PRICE_SERIES.buy, points: buy}, {...PRICE_SERIES.sell, points: sell}];
     if (bonusRules.length) priceSeries.push({...PRICE_SERIES.bonus, points: bonusSell});
@@ -1977,22 +1993,22 @@ function renderSelectedOriginal(plan, id) {
 function showOriginalReadFailure(error, retained) {
     if (retained) {
         planReadPending = true;
-        $("overview-status").textContent = `${error.message} Showing the previously loaded plan. The update is not available yet.`;
+        $("overview-status").textContent = message("{0} Showing the previously loaded plan. The update is not available yet.", message(error.message));
         return;
     }
-    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = "Original plan comparison unavailable.";
+    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message("Original plan comparison unavailable.");
     renderedPlanId = null;
-    $("current-price-status").textContent = `Selected plan prices could not be loaded. ${error.message}`;
-    $("overview-status").textContent = error.message;
-    $("plan-description").textContent = "Selected plan could not be loaded.";
-    $("plan-evidence-status").textContent = $("evidence-issue").textContent = `Original evidence could not be loaded. ${error.message}`;
-    $("inspect-values").textContent = "Original interval values could not be loaded.";
+    $("current-price-status").textContent = message("Selected plan prices could not be loaded. {0}", message(error.message));
+    $("overview-status").textContent = message(error.message);
+    $("plan-description").textContent = message("Selected plan could not be loaded.");
+    $("plan-evidence-status").textContent = $("evidence-issue").textContent = message("Original evidence could not be loaded. {0}", message(error.message));
+    $("inspect-values").textContent = message("Original interval values could not be loaded.");
 }
 
 /** Retain a same-plan update, or clear a previously selected original before changing identity. */
 function prepareOriginalRead(id, retainDisplayedPlan) {
     if (retainDisplayedPlan) {
-        $("overview-status").textContent = "Loading plan update. Showing the previously loaded plan until the update is available.";
+        $("overview-status").textContent = message("Loading plan update. Showing the previously loaded plan until the update is available.");
         return true;
     }
     resetPlanSelection(id);
@@ -2009,7 +2025,7 @@ function installOriginal(plan, id, sourceNamesAtRequest) {
     planSourceNamesGeneration = sourceNamesAtRequest;
     if (requestedPlan === id) requestedPlan = null;
     planReadPending = false;
-    $("overview-status").textContent = "Plan loaded. Loading simulations…";
+    $("overview-status").textContent = message("Plan loaded. Loading simulations…");
 }
 
 /**
@@ -2102,7 +2118,7 @@ async function loadLinkedOriginal(linkedPlan) {
     const loaded = await loading;
     if (request !== selectionRequest) return false;
     if (loaded) requestedPlan = null;
-    else $("overview-status").textContent = "The linked plan could not be loaded. Check the connection and choose Refresh to retry. No other plan has been selected.";
+    else $("overview-status").textContent = message("The linked plan could not be loaded. Check the connection and choose Refresh to retry. No other plan has been selected.");
     return loaded;
 }
 /** Avoid polling during explicit reads, hidden pages and the independent Savings view. */
@@ -2214,7 +2230,7 @@ async function savings(signal) { ++periodRequest; return savingsPage.read(signal
 /** Open original advice only. Do not issue a control or planning request. */
 function selectOriginal(id, signal) {
     if (![...$("plan-version").options].some((o) => o.value === id)) {
-        const option = document.createElement("option"); option.value = id; option.textContent = "Selected archived plan"; $("plan-version").append(option);
+        const option = document.createElement("option"); option.value = id; option.textContent = message("Selected archived plan"); $("plan-version").append(option);
     }
     pinnedOriginalPlan = true;
     $("plan-version").value = id; location.hash = "planning"; view();
@@ -2236,13 +2252,13 @@ function tariffPreviewSeries(intervals, hasBonus) {
 
 /** Report availability, bonus coverage and partial market data for the current saved tariff. */
 function tariffPreviewStatus(data, intervals) {
-    if (data.issue) return `Current price preview unavailable: ${optionLabel(data.issue)}`;
-    if (!intervals.length) return "Current price preview unavailable: No price intervals available.";
-    const bonus = intervals.some(interval => interval.bonus_issue)
+    if (data.issue) return message("Current price preview unavailable: {0}", message(optionLabel(data.issue)));
+    if (!intervals.length) return message("Current price preview unavailable: No price intervals available.");
+    const bonus = message(intervals.some(interval => interval.bonus_issue)
         ? "Bonus eligibility unavailable: Missing values remain gaps."
-        : data.has_bonus ? "Bonus volume is not applied in this preview." : "No bonus applies in this period.";
-    const coverage = data.coverage === "shortened_horizon" ? " Market-price coverage ends early." : "";
-    return `No plan available: Current tariff preview: Saved contract rates as of: ${when(data.as_of)}: ${bonus}${coverage}`;
+        : data.has_bonus ? "Bonus volume is not applied in this preview." : "No bonus applies in this period.");
+    const coverage = data.coverage === "shortened_horizon" ? " " + message("Market-price coverage ends early.") : "";
+    return message("No plan available: Current tariff preview: Saved contract rates as of: {0}: {1}{2}", when(data.as_of), bonus, coverage);
 }
 
 /** Draw a successful live preview only after request ownership has been checked. */
@@ -2277,7 +2293,7 @@ async function currentPrices(signal) {
         currentPriceWindow = null;
         $("price-chart").closest(".chart-wrap").hidden = true;
         chart("price-chart", [], {unit: "EUR/kWh"});
-        $("current-price-status").textContent = error.message;
+        $("current-price-status").textContent = message(error.message);
         return false;
     }
 }
@@ -2286,15 +2302,15 @@ let readinessRequest = 0;
 /** Show live planning progress independently of archived plans and chart errors. */
 async function readPlanningReadiness() {
     const request = ++readinessRequest;
-    let message;
+    let readiness;
     try {
-        ({message} = await api("v1/planning-readiness"));
+        ({message: readiness} = await api("v1/planning-readiness"));
     } catch {
-        message = null;
+        readiness = null;
     }
     if (request !== readinessRequest || location.hash === "#savings") return;
     const latestPlan = $("plan-version").options[0]?.value;
-    renderPlanningReadiness(message?.active_plan && message.plan_id !== latestPlan ? null : message);
+    renderPlanningReadiness(readiness?.active_plan && readiness.plan_id !== latestPlan ? null : readiness);
 }
 
 /** Discard an older readiness read as soon as the newest archive identity changes. */
@@ -2304,17 +2320,34 @@ function refreshReadinessForPublication(previous, current) {
     void readPlanningReadiness();
 }
 
+/** Translate fixed readiness text while retaining a dynamic timeout stage. */
+function translatedReadinessTitle(title) {
+    const prefix = "Planning timed out during ";
+    return title?.startsWith(prefix) ? message("Planning timed out during {0}", message(title.slice(prefix.length))) : message(title);
+}
+
+/** Keep a failure detail translated when the server appended the current confirmation state. */
+function translatedReadinessDetail(detail) {
+    for (const confirmation of ["The current plan remains confirmed by Home Assistant.", "Home Assistant has yet to confirm the current plan."]) {
+        if (detail?.endsWith(" " + confirmation)) {
+            return `${message(detail.slice(0, -(confirmation.length + 1)))} ${message(confirmation)}`;
+        }
+    }
+    return message(detail);
+}
+
 /** Update only changed announcement text to keep periodic polls quiet. */
-function renderPlanningReadiness(message) {
+function renderPlanningReadiness(readiness) {
     const notice = $("planning-readiness");
-    notice.hidden = !message;
-    if (!message) return;
+    notice.hidden = !readiness;
+    if (!readiness) return;
     const title = $("planning-readiness-title"), detail = $("planning-readiness-detail");
-    const explanation = [message.detail, message.active_plan ? "" : "No active plan."].filter(Boolean).join(" ");
-    if (title.textContent !== message.title) title.textContent = message.title;
+    const titleText = translatedReadinessTitle(readiness.title);
+    const explanation = [translatedReadinessDetail(readiness.detail), readiness.active_plan ? "" : message("No active plan.")].filter(Boolean).join(" ");
+    if (title.textContent !== titleText) title.textContent = titleText;
     const detailText = explanation ? " " + explanation : "";
     if (detail.textContent !== detailText) detail.textContent = detailText;
-    $("planning-readiness-history").hidden = message.phase !== "retry";
+    $("planning-readiness-history").hidden = readiness.phase !== "retry";
 }
 
 /** Always attempt the price preview after the original listing settles, with its own deadline. */
@@ -2360,7 +2393,7 @@ async function load() {
     } catch (error) {
         if (request === overviewLoadRequest && selection === selectionRequest
             && savingsView === (location.hash === "#savings")) {
-            $("overview-status").textContent = error.message;
+            $("overview-status").textContent = message(error.message);
         }
     } finally { overviewLoads--; }
 }
@@ -2389,7 +2422,7 @@ $("plan-version").addEventListener("change", event => {
     pinnedOriginalPlan = event.currentTarget.selectedIndex > 0;
     showPlan();
 });
-$("older-plans").addEventListener("click", () => plans(true).catch((error) => { $("overview-status").textContent = error.message; }));
+$("older-plans").addEventListener("click", () => plans(true).catch((error) => { $("overview-status").textContent = message(error.message); }));
 $("overview-refresh").addEventListener("click", load);
 /** Initialize once after a confirmed read/render. Explicit Connect/Refresh can retry a failed attempt. */
 async function initializeOverview() {
@@ -2405,11 +2438,11 @@ async function initializeOverview() {
         }, session.source_names_revision);
         overviewIngress = Boolean(session.ingress);
         $("overview-connect").hidden = overviewIngress;
-        if (!session.ingress) $("overview-status").textContent = "Connect to view your plans and savings.";
+        if (!session.ingress) $("overview-status").textContent = message("Connect to view your plans and savings.");
         overviewSessionReady = true;
         return session;
     } catch (error) {
-        $("overview-status").textContent = signal.aborted || error?.message === "This view took too long to load. Please retry." ? "This view took too long to load. Please retry." : "Cannot initialize this view: Check the connection and retry.";
+        $("overview-status").textContent = message(signal.aborted || error?.message === "This view took too long to load. Please retry." ? "This view took too long to load. Please retry." : "Cannot initialize this view: Check the connection and retry.");
         return null;
     }
 }

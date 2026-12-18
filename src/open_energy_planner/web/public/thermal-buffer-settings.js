@@ -1,4 +1,5 @@
 /** Edit the simple buffer limits on their existing space-heating application. */
+import {message} from "./app-language.js";
 import {SPACE_HEATING_BUFFER_LABEL} from "./thermal-evidence.js";
 
 export const bufferDefaults = () => ({
@@ -45,8 +46,8 @@ function node(tag, value) {
 }
 
 function labeled(title, control) {
-    const label = node("label", title);
-    control.setAttribute("aria-label", title);
+    const label = node("label", message(title));
+    control.setAttribute("aria-label", message(title));
     label.append(control);
     return label;
 }
@@ -54,14 +55,14 @@ function labeled(title, control) {
 function copSensorField(row, field, title, catalogue, changed) {
     const select = node("select");
     select.dataset.field = "buffer-" + field;
-    select.add(new Option("Use the entered COP", ""));
+    select.add(new Option(message("Use the entered COP"), ""));
     const sensors = (catalogue.entities || []).filter(entity =>
         entity.entity_id.startsWith("sensor.") && !entity.unit);
     for (const entity of sensors) {
         select.add(new Option(entity.name + " (" + entity.entity_id + ")", entity.entity_id));
     }
     if (row[field] && !sensors.some(entity => entity.entity_id === row[field])) {
-        select.add(new Option(row[field] + " (unavailable)", row[field]));
+        select.add(new Option(message("{0} (unavailable)", row[field]), row[field]));
     }
     select.value = row[field] || "";
     select.onchange = () => {
@@ -88,13 +89,13 @@ function numberField(row, [key, title, min, max], changed) {
 function bufferTemperatureField(row, catalogue, changed) {
     const temperature = node("select");
     temperature.dataset.field = "buffer-temperature";
-    temperature.add(new Option("Select a Home Assistant temperature sensor", ""));
+    temperature.add(new Option(message("Select a Home Assistant temperature sensor"), ""));
     const sensors = (catalogue.entities || []).filter(entity =>
         entity.entity_id.startsWith("sensor.") && entity.device_class === "temperature"
         && ["°C", "°F"].includes(entity.unit));
     for (const entity of sensors) temperature.add(new Option(entity.name + " (" + entity.entity_id + ")", entity.entity_id));
     if (row.temperature_entity && !sensors.some(entity => entity.entity_id === row.temperature_entity)) {
-        temperature.add(new Option(row.temperature_entity + " (unavailable)", row.temperature_entity));
+        temperature.add(new Option(message("{0} (unavailable)", row.temperature_entity), row.temperature_entity));
     }
     temperature.value = row.temperature_entity;
     temperature.onchange = () => { row.temperature_entity = temperature.value; changed(); };
@@ -109,7 +110,7 @@ function bufferCopFields(row, catalogue, changed) {
         const [key, title] = field;
         copInputs.append(
             numberField(row, field, changed),
-            copSensorField(row, key + "_entity", title + " sensor", catalogue, changed),
+            copSensorField(row, key + "_entity", message("{0} sensor", message(title)), catalogue, changed),
         );
     }
     return copInputs;
@@ -121,7 +122,7 @@ function bufferActions(application, row, changed, rerender) {
     enabled.type = "checkbox";
     enabled.checked = row.enabled;
     enabled.onchange = () => { row.enabled = enabled.checked; changed(); };
-    const remove = node("button", "Remove buffer from this application");
+    const remove = node("button", message("Remove buffer from this application"));
     remove.type = "button";
     remove.className = "secondary";
     remove.onclick = () => { delete application.buffer; rerender(); };
@@ -134,12 +135,12 @@ export function renderBuffer(editor, application, catalogue, changed, rerender) 
     const section = node("section");
     section.className = "thermal-heat-source-editor";
     section.append(node("h3", SPACE_HEATING_BUFFER_LABEL));
-    section.append(node("p", "Uses this application's heat pump and thermostat. A heat meter is optional."));
+    section.append(node("p", message("Uses this application's heat pump and thermostat. A heat meter is optional.")));
     const inputs = node("div");
     inputs.className = "settings-fields";
     inputs.append(bufferTemperatureField(row, catalogue, changed));
     for (const field of fields.slice(0, -2)) inputs.append(numberField(row, field, changed));
-    section.append(inputs, bufferCopFields(row, catalogue, changed), node("small", "Use the coil rating at the usable minimum temperature. Enter representative COP values for when a selected sensor has no recent valid reading."));
+    section.append(inputs, bufferCopFields(row, catalogue, changed), node("small", message("Use the coil rating at the usable minimum temperature. Enter representative COP values for when a selected sensor has no recent valid reading.")));
     section.append(...bufferActions(application, row, changed, rerender));
     editor.append(section);
 }

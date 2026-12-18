@@ -1,3 +1,4 @@
+import {message} from "./app-language.js";
 import {createPeriodSelector} from "./period-selector.js";
 /** Share the latest daily observation or an explicitly refreshed live snapshot with the card. */
 import "./chart_theme.js";
@@ -36,32 +37,32 @@ export function bindStorageHistory(readToken, bytes, showDatabase) {
     const find = id => document.getElementById(id);
     const base = document.querySelector('meta[name="oep-api-base"]').content;
     let explicitPeriod = false;
-    const period = createPeriodSelector(find("storage-period"), {label: "Database history period", onChange: () => {explicitPeriod = true; load();}});
+    const period = createPeriodSelector(find("storage-period"), {label: message("Database history period"), onChange: () => {explicitPeriod = true; load();}});
     let chart = null, requestVersion = 0, samples = [], selected = 0, keyboardSelection = false, currentUsage = null, measurement = null, live = false;
     /** Expose the same measurement to pointer, keyboard and assistive readers. */
     function inspect(index) {
         selected = index;
         const row = samples[index];
-        find("storage-history-selected").textContent = row ? `${row.current ? "Current: " : ""}${when(row.observed_at)}: ${bytes(row.database_bytes)}${row.database_estimated ? " (estimated)" : ""}: ${BACKENDS[row.backend] || "Unknown backend"}` : "";
+        find("storage-history-selected").textContent = row ? message("{0}{1}: {2}{3}: {4}", row.current ? message("Current: ") : "", when(row.observed_at), bytes(row.database_bytes), row.database_estimated ? message(" (estimated)") : "", BACKENDS[row.backend] || message("Unknown backend")) : "";
     }
     /** Compare only known sizes with a common database backend. */
     function historySummary(known, start, end) {
-        if (!samples.length) return "No database size measurements in this period.";
-        if (!known.length) return "Database size is unavailable for the observations in this period. Missing sizes remain gaps.";
+        if (!samples.length) return message("No database size measurements in this period.");
+        if (!known.length) return message("Database size is unavailable for the observations in this period. Missing sizes remain gaps.");
         if (known.length === 1) return "";
         const first = known[0], last = known.at(-1);
         const change = last.database_bytes - first.database_bytes;
         const sameBackend = samples.every(row => row.backend === first.backend);
         const elapsedDays = (Date.parse(last.observed_at) - Date.parse(first.observed_at)) / MILLISECONDS_PER_DAY;
-        const prefix = `${dateLabel(start)} – ${dateLabel(end)}: Measurements: ${known.length}: `;
+        const prefix = message("{0} – {1}: Measurements: {2}: ", dateLabel(start), dateLabel(end), known.length);
         if (!sameBackend) {
-            return prefix + "Growth is not compared across different database backends.";
+            return prefix + message("Growth is not compared across different database backends.");
         }
-        const estimated = known.some(row => row.database_estimated) ? " (estimated)" : "";
-        const sizeChange = `${change < 0 ? "Decrease" : "Increase"}: ${bytes(Math.abs(change))}`;
+        const estimated = known.some(row => row.database_estimated) ? message(" (estimated)") : "";
+        const sizeChange = message(change < 0 ? "Decrease: {0}" : "Increase: {0}", bytes(Math.abs(change)));
         const average = elapsedDays >= MINIMUM_AVERAGE_INTERVAL_DAYS
-            ? `: Average: ${change < 0 ? "−" : "+"}${bytes(Math.abs(change) / elapsedDays)} per day${estimated}`
-            : `${estimated}: Daily average requires ${MINIMUM_AVERAGE_INTERVAL_DAYS * HOURS_PER_DAY} hours between measurements.`;
+            ? message(": Average: {0}{1} per day{2}", change < 0 ? "−" : "+", bytes(Math.abs(change) / elapsedDays), estimated)
+            : message("{0}: Daily average requires {1} hours between measurements.", estimated, MINIMUM_AVERAGE_INTERVAL_DAYS * HOURS_PER_DAY);
         return prefix + sizeChange + average;
     }
 
@@ -81,7 +82,7 @@ export function bindStorageHistory(readToken, bytes, showDatabase) {
         chart = new Chart(find("storage-history-chart"), {
             type: "line",
             data: {datasets: [{
-                label: "Database size", data: points, borderColor: "#087f8c", backgroundColor: "#087f8c",
+                label: message("Database size"), data: points, borderColor: "#087f8c", backgroundColor: "#087f8c",
                 borderWidth: 2, pointRadius: 2, pointHitRadius: 12, spanGaps: false,
                 segment: {borderColor: context => points[context.p0DataIndex].row?.backend !== points[context.p1DataIndex].row?.backend ? "transparent" : undefined},
             }]},
@@ -103,8 +104,8 @@ export function bindStorageHistory(readToken, bytes, showDatabase) {
                     y: {title: {display: true, text: "MiB"}, ticks: {callback: value => value.toLocaleString(undefined, {maximumFractionDigits: 2})}},
                 },
                 plugins: {legend: {display: false}, tooltip: {callbacks: {
-                    title: items => `${items[0].raw.row.current ? "Current: " : ""}${when(items[0].raw.row.observed_at)}`,
-                    label: item => `${bytes(item.raw.row.database_bytes)}${item.raw.row.database_estimated ? " (estimated)" : ""}: ${BACKENDS[item.raw.row.backend] || "Unknown backend"}`,
+                    title: items => `${items[0].raw.row.current ? message("Current: ") : ""}${when(items[0].raw.row.observed_at)}`,
+                    label: item => `${bytes(item.raw.row.database_bytes)}${item.raw.row.database_estimated ? message(" (estimated)") : ""}: ${BACKENDS[item.raw.row.backend] || message("Unknown backend")}`,
                 }}},
             },
         });
@@ -151,7 +152,7 @@ export function bindStorageHistory(readToken, bytes, showDatabase) {
             showDatabase(measurement || {...currentUsage, database_bytes: null});
         }
         if (!history.timezone) {
-            find("storage-history-summary").textContent = "Waiting for the Home Assistant installation timezone. Refresh after the connection is restored.";
+            find("storage-history-summary").textContent = message("Waiting for the Home Assistant installation timezone. Refresh after the connection is restored.");
             return;
         }
         const window = chartWindow(history, measurement, live, period.value.start);
@@ -165,7 +166,7 @@ export function bindStorageHistory(readToken, bytes, showDatabase) {
         const version = ++requestVersion;
         clearHistory();
         find("storage-observation").replaceChildren();
-        find("storage-history-summary").textContent = "Loading database history…";
+        find("storage-history-summary").textContent = message("Loading database history…");
         try {
             const selected = period.value;
             const query = explicitPeriod ? new URLSearchParams({start: selected.start, end: selected.end}) : new URLSearchParams({period: "month"});
@@ -178,7 +179,7 @@ export function bindStorageHistory(readToken, bytes, showDatabase) {
         } catch {
             if (version !== requestVersion) return;
             clearHistory();
-            find("storage-history-summary").textContent = "Database history unavailable. Check the connection and choose Refresh to try again.";
+            find("storage-history-summary").textContent = message("Database history unavailable. Check the connection and choose Refresh to try again.");
         }
     }
     find("storage-observation").addEventListener("change", event => inspect(Number(event.target.value)));

@@ -1,12 +1,13 @@
 /** Plot recorded forecast, measurement and irradiance intervals with accessible evidence controls. */
 import {calendarDays, calendarTime} from "./chart_days.js";
 import {when, percentage} from "./display.js";
+import {message} from "./app-language.js";
 
 const HOUR_MILLISECONDS = 3600000;
 const MAX_TIME_LABELS = 8;
 const RADIATION_SERIES = [
-    ["Forecast irradiance", "forecast_w_m2", "#b75c00", [8, 4]],
-    ["Actual irradiance (satellite)", "satellite_w_m2", "#bd3449", []],
+    [message("Forecast irradiance"), "forecast_w_m2", "#b75c00", [8, 4]],
+    [message("Actual irradiance (satellite)"), "satellite_w_m2", "#bd3449", []],
 ];
 
 /** Keep model colours stable when a different model was selected at midnight. */
@@ -26,7 +27,7 @@ function forecastDataset(forecast, index) {
     const color = modelColor(forecast.model);
     const borderDash = index === 0 ? [] : index % 2 ? [8, 4] : [2, 4];
     return {
-        label: index ? forecast.model_label : `${forecast.model_label}: Original choice`,
+        label: index ? message(forecast.model_label) : message("{0}: Original choice", message(forecast.model_label)),
         type: "line", order: 0, borderColor: color, backgroundColor: color, borderWidth: 2.5,
         borderDash, pointRadius: 0, pointHitRadius: 8, fill: false, spanGaps: false, tension: 0,
         yAxisID: "y", data: intervalPoints(forecast.rows, "predicted_kwh"),
@@ -49,7 +50,7 @@ function bindIntervals(dataset, rows) {
 function qualitySeries(source) {
     const forecasts = [source, ...(source.alternatives || [])];
     const datasets = [{
-        label: "Measured", type: "bar", order: 1, backgroundColor: "#078b8080", borderWidth: 0,
+        label: message("Measured"), type: "bar", order: 1, backgroundColor: "#078b8080", borderWidth: 0,
         grouped: false, data: intervalPoints(source.rows, "measured_kwh"), yAxisID: "y",
     }, ...forecasts.map(forecastDataset)];
     const rows = [source.rows, ...forecasts.map(forecast => forecast.rows)];
@@ -140,12 +141,12 @@ function intervalBoundsPlugin(datasets, dayStart, dayEnd) {
 
 /** Format only finite evidence values as measured quantities. */
 function evidenceNumber(value) {
-    return typeof value === "number" && Number.isFinite(value) ? value.toFixed(3) : "Unavailable";
+    return typeof value === "number" && Number.isFinite(value) ? value.toFixed(3) : message("Unavailable");
 }
 
 /** Make the selected interval readable in both native and pinned detail. */
 function intervalTitle(row, evidenceTime) {
-    return `${evidenceTime(row.start)} to ${evidenceTime(row.end, {hour: "2-digit", minute: "2-digit"})}`;
+    return message("{0} to {1}", evidenceTime(row.start), evidenceTime(row.end, {hour: "2-digit", minute: "2-digit"}));
 }
 
 /** Match both recorded boundaries instead of relying on the index of a different series. */
@@ -156,39 +157,39 @@ function intervalIndex(dataset, interval) {
 
 /** Present one selected model's interval evidence and original provenance. */
 function forecastEvidence(forecast, row, index) {
-    const name = index ? forecast.model_label : `${forecast.model_label}: Original choice`;
+    const name = index ? message(forecast.model_label) : message("{0}: Original choice", message(forecast.model_label));
     return [
         `${name}: ${evidenceNumber(row?.predicted_kwh)} kWh`,
-        `Difference: ${evidenceNumber(row?.error_kwh)} kWh`,
-        `Evaluation: ${row ? row.evaluation_issue || "Eligible" : "No matching forecast interval"}`,
-        `Issued: ${when(forecast.issued_at)}`,
-        `Forecast version: ${forecast.forecast_version ?? "Unavailable"}`,
+        message("Difference: {0} kWh", evidenceNumber(row?.error_kwh)),
+        message("Evaluation: {0}", row ? message(row.evaluation_issue || "Eligible") : message("No matching forecast interval")),
+        message("Issued: {0}", when(forecast.issued_at)),
+        message("Forecast version: {0}", forecast.forecast_version ?? message("Unavailable")),
     ];
 }
 
 /** Summarize weather evidence and the component's observed role in the active model. */
 function weatherEvidence(source) {
-    const requested = source.weather_sensitive ? "Requested" : "Not requested";
-    const used = source.weather_features_used ? "Used" : "Not used";
-    const composition = source.composition_selected
-        ? "Included in the active household composition" : "Retained as a shadow component";
-    return `Weather influence: ${requested}: Temperature features: ${used}: Individual forecast: ${composition}`;
+    const requested = message(source.weather_sensitive ? "Requested" : "Not requested");
+    const used = message(source.weather_features_used ? "Used" : "Not used");
+    const composition = message(source.composition_selected
+        ? "Included in the active household composition" : "Retained as a shadow component");
+    return message("Weather influence: {0}: Temperature features: {1}: Individual forecast: {2}", requested, used, composition);
 }
 
 /** Keep coverage, scoring and source caveats attached to the original comparison. */
 function comparisonEvidence(source) {
     const lines = [
-        `Original model: ${source.model_label}`,
-        `Measured hours: ${source.coverage.measured_hours} of ${source.coverage.hours}: Comparable pairs: ${source.coverage.paired_hours}`,
-        `MAE: ${evidenceNumber(source.metrics.mae_kwh)} kWh/hour: Bias: ${evidenceNumber(source.metrics.bias_kwh)} kWh/hour`,
-        `RMSE: ${evidenceNumber(source.metrics.rmse_kwh)} kWh/hour: WAPE: ${percentage(source.metrics.wape_percent)}`,
-        `Latest measurement receipt: ${source.last_received_at ? when(source.last_received_at) : "Unavailable"}`,
+        message("Original model: {0}", message(source.model_label)),
+        message("Measured hours: {0} of {1}: Comparable pairs: {2}", source.coverage.measured_hours, source.coverage.hours, source.coverage.paired_hours),
+        message("MAE: {0} kWh/hour: Bias: {1} kWh/hour", evidenceNumber(source.metrics.mae_kwh), evidenceNumber(source.metrics.bias_kwh)),
+        message("RMSE: {0} kWh/hour: WAPE: {1}", evidenceNumber(source.metrics.rmse_kwh), percentage(source.metrics.wape_percent)),
+        message("Latest measurement receipt: {0}", source.last_received_at ? when(source.last_received_at) : message("Unavailable")),
     ];
-    if (source.measurement_boundary) lines.push(`Measurement boundary: ${source.measurement_boundary}`);
-    if (source.comparison_issue) lines.push(source.comparison_issue);
+    if (source.measurement_boundary) lines.push(message("Measurement boundary: {0}", message(source.measurement_boundary)));
+    if (source.comparison_issue) lines.push(message(source.comparison_issue));
     if (source.weather_sensitive != null) lines.push(weatherEvidence(source));
     if (source.daily.relative_error_percent != null) {
-        lines.push(`Relative daily error: ${percentage(source.daily.relative_error_percent)}`);
+        lines.push(message("Relative daily error: {0}", percentage(source.daily.relative_error_percent)));
     }
     return lines;
 }
@@ -198,7 +199,7 @@ function selectedIntervalEvidence(source, series, interval, visible, title) {
     const {datasets, rows, forecasts, radiationOffset} = series;
     const matchedRow = index => rows[index][intervalIndex(datasets[index], interval)];
     const lines = [title];
-    if (visible[0]) lines.push(`Measured: ${evidenceNumber(matchedRow(0)?.measured_kwh)} kWh`);
+    if (visible[0]) lines.push(message("Measured: {0} kWh", evidenceNumber(matchedRow(0)?.measured_kwh)));
     for (const [index, forecast] of forecasts.entries()) {
         if (visible[index + 1]) lines.push(...forecastEvidence(forecast, matchedRow(index + 1), index));
     }
@@ -243,7 +244,7 @@ function hourlyEvidencePanel(canvas, plot) {
     tooltip.hidden = true;
     tooltip.tabIndex = 0;
     tooltip.setAttribute("role", "region");
-    tooltip.setAttribute("aria-label", "Hourly forecast evidence");
+    tooltip.setAttribute("aria-label", message("Hourly forecast evidence"));
     tooltip.setAttribute("aria-live", "polite");
     plot.append(tooltip);
     canvas.tabIndex = 0;
@@ -266,8 +267,8 @@ function qualityEvidence(canvas, plot, source, series, {dayStart, dayEnd}, evide
 
     const close = document.createElement("button");
     close.type = "button";
-    close.textContent = "Close";
-    close.setAttribute("aria-label", "Close hourly evidence");
+    close.textContent = message("Close");
+    close.setAttribute("aria-label", message("Close hourly evidence"));
     close.addEventListener("click", () => {
         dismiss();
         canvas.focus({preventScroll: true});
@@ -378,12 +379,12 @@ function createQualityChart(canvas, series, dayStart, dayEnd, evidenceTime, show
             type: "linear", offset: false, min: dayStart, max: dayEnd, afterBuildTicks: buildHourTicks,
             ticks: {stepSize: HOUR_MILLISECONDS, maxTicksLimit: MAX_TIME_LABELS, callback: calendarTime},
         },
-        y: {min: 0, title: {display: true, text: "Energy per hour (kWh)"}},
+        y: {min: 0, title: {display: true, text: message("Energy per hour (kWh)")}},
     };
     if (radiation) {
         scales.radiation = {
             display: true, position: "right", min: 0, grid: {drawOnChartArea: false},
-            title: {display: true, text: "Global horizontal irradiance (W/m²)"},
+            title: {display: true, text: message("Global horizontal irradiance (W/m²)")},
         };
     }
     return new Chart(canvas, {
@@ -398,7 +399,7 @@ function createQualityChart(canvas, series, dayStart, dayEnd, evidenceTime, show
                     enabled: false, animation: false, external: showEvidence, bodyFont: {family: "monospace"},
                     callbacks: {
                         title: ([item]) => intervalTitle(rows[item.datasetIndex][item.dataIndex], evidenceTime),
-                        label: item => `${item.dataset.label}: ${item.parsed.y == null ? "Unavailable" : item.parsed.y.toFixed(3)} ${item.dataset.yAxisID === "radiation" ? "W/m²" : "kWh"}`,
+                        label: item => `${item.dataset.label}: ${item.parsed.y == null ? message("Unavailable") : item.parsed.y.toFixed(3)} ${item.dataset.yAxisID === "radiation" ? "W/m²" : "kWh"}`,
                     },
                 },
             },
@@ -430,7 +431,7 @@ function evidenceControls(chart, title, series, refreshSelection) {
     const controls = document.createElement("div");
     controls.className = "chart-legend quality-evidence-controls";
     controls.setAttribute("role", "group");
-    controls.setAttribute("aria-label", `${title}: Show in chart`);
+    controls.setAttribute("aria-label", message("{0}: Show in chart", title));
     datasets.forEach((dataset, index) => {
         const label = document.createElement("label");
         const input = document.createElement("input");
@@ -454,22 +455,22 @@ function evidenceControls(chart, title, series, refreshSelection) {
 function showRadiationStatus(plot, radiation) {
     const status = document.createElement("p");
     status.className = "quality-radiation-status";
-    status.textContent = `Satellite data complete through: ${radiation.complete_until ? when(radiation.complete_until) : "Unavailable"}: Coverage: ${radiation.observed_hours} of ${radiation.hours} hours`;
+    status.textContent = message("Satellite data complete through: {0}: Coverage: {1} of {2} hours", radiation.complete_until ? when(radiation.complete_until) : message("Unavailable"), radiation.observed_hours, radiation.hours);
     const details = document.createElement("p");
     details.className = "quality-radiation-source";
-    details.textContent = `Actual irradiance is estimated from ${radiation.source} satellite observations. Last fetched: ${radiation.received_at ? when(radiation.received_at) : "Unavailable"}. Compare both irradiance lines on the right axis (W/m²) to see if the weather forecast may explain a production difference.${radiation.issue ? ` ${radiation.issue}` : ""}`;
+    details.textContent = message("Actual irradiance is estimated from {0} satellite observations. Last fetched: {1}. Compare both irradiance lines on the right axis (W/m²) to see if the weather forecast may explain a production difference.{2}", radiation.source, radiation.received_at ? when(radiation.received_at) : message("Unavailable"), radiation.issue ? ` ${message(radiation.issue)}` : "");
     plot.after(status, details);
 }
 
 /** Draw one frozen comparison with independent units, gaps and accessible series controls. */
-export function qualityChart(canvas, plot, source, day, evidenceTime) {
+export function qualityChart(canvas, plot, source, day, evidenceTime, title = source.title) {
     const dayStart = Date.parse(day.start);
     const dayEnd = Date.parse(day.end);
     const series = qualitySeries(source);
     const evidence = qualityEvidence(canvas, plot, source, series, {dayStart, dayEnd}, evidenceTime);
     const chart = createQualityChart(canvas, series, dayStart, dayEnd, evidenceTime, evidence.showEvidence);
     evidence.bindChart(chart);
-    plot.append(evidenceControls(chart, source.title, series, evidence.refreshSelection));
+    plot.append(evidenceControls(chart, title, series, evidence.refreshSelection));
     if (series.radiation) showRadiationStatus(plot, series.radiation);
     return chart;
 }

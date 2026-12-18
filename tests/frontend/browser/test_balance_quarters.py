@@ -15,7 +15,7 @@ def quarter_page(browser):
         page = context.new_page()
         page.route(
             re.compile(
-                r"http://quarters\.test/(?:balance|balance-demand|inverter-conversion)\.js$"
+                r"http://quarters\.test/(?:app-language|app-languages|dutch|balance|balance-demand|inverter-conversion)\.js$"
             ),
             lambda route: route.fulfill(
                 path=WEB / route.request.url.rsplit("/", 1)[1], content_type="text/javascript"

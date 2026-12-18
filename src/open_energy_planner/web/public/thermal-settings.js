@@ -25,8 +25,8 @@ find("cancel-thermal").textContent = message("Cancel");
 function selected() { return [...draft.stores, ...(draft.applications || [])].find(store => store.id === selectedId); }
 /** Derive names from Home Assistant instead of introducing another editable identity. */
 function displayName(store) {
-    if (store.kind) return current?.catalogue?.areas?.find(area => area.id === store.area_id)?.name || store.name || "New thermal application";
-    return current?.devices?.find(device => device.id === store.id)?.name || current?.energy_consumers?.find(source => source.entity_id === store.energy_entity)?.name || "New electric boiler";
+    if (store.kind) return current?.catalogue?.areas?.find(area => area.id === store.area_id)?.name || store.name || message("New thermal application");
+    return current?.devices?.find(device => device.id === store.id)?.name || current?.energy_consumers?.find(source => source.entity_id === store.energy_entity)?.name || message("New electric boiler");
 }
 
 /** Check every retained store, including drafts outside the selected editor. The server validates authoritatively. */
@@ -61,9 +61,9 @@ function syncEditorMode(store) {
     find("thermal-editor").hidden = !editing;
     find("thermal-summary").hidden = editing;
     const description = find("thermal-description");
-    description.textContent = editing
+    description.textContent = message(editing
         ? "Edit this appliance's configuration. Changes are applied only after Save."
-        : "Saved configuration. Choose Edit settings to make changes.";
+        : "Saved configuration. Choose Edit settings to make changes.");
     description.hidden = Boolean(store?.kind);
     for (const id of ["save-thermal", "cancel-thermal"]) find(id).hidden = !editing;
     for (const id of ["edit-thermal", "add-thermal-application", "thermal-more"]) find(id).hidden = editing;
@@ -88,7 +88,7 @@ function renderEditor() {
     find("thermal-empty").hidden = Boolean(store); find("thermal-detail").hidden = !store;
     if (!store) { syncEditor(); return; }
     find("thermal-title").textContent = displayName(store);
-    find("thermal-type").textContent = store.kind ? applicationType(store) : "Electric boiler";
+    find("thermal-type").textContent = store.kind ? applicationType(store) : message("Electric boiler");
     find("thermal-boiler-context").hidden = Boolean(store.kind);
     find("thermal-detail").classList.toggle("thermal-application-layout", Boolean(store.kind));
     if (store.kind) {
@@ -127,7 +127,7 @@ async function load(selection = selectedId) {
     energySources = consumers; data.energy_consumers = consumers.options;
     current = data; useHomeAssistantTimezone(data.timezone || data.catalogue?.timezone);
     draft = structuredClone(data.configuration || {stores: []}); savedVersion = data.configuration_version; selectedId = selection;
-    editing = false; conflict = false; find("connect").hidden = true; find("thermal-settings").hidden = false; find("status").textContent = data.issue || "";
+    editing = false; conflict = false; find("connect").hidden = true; find("thermal-settings").hidden = false; find("status").textContent = message(data.issue || "");
     renderEditor(); saveState.loaded(); syncEditor(); return true;
 }
 
@@ -137,11 +137,11 @@ function applyRefreshedEvidence(data) {
     useHomeAssistantTimezone(data.timezone || data.catalogue?.timezone);
     conflict = data.configuration_version !== savedVersion;
     renderRefreshedEvidence(selected());
-    find("status").textContent = data.issue || "";
-    const message = conflict
-        ? "Thermal settings changed elsewhere. Cancel and reload before editing or saving."
+    find("status").textContent = message(data.issue || "");
+    const warning = conflict
+        ? message("Thermal settings changed elsewhere. Cancel and reload before editing or saving.")
         : undefined;
-    saveState.update(message);
+    saveState.update(warning);
 }
 
 /** Keep current evidence refreshes subordinate to an explicit settings reload or save. */
@@ -153,7 +153,7 @@ async function refreshEvidence() {
         if (generation !== requestGeneration || saveState.busy) return;
         applyRefreshedEvidence(data);
     } catch (error) {
-        find("status").textContent = error.message;
+        find("status").textContent = message(error.message);
     }
 }
 
@@ -188,7 +188,7 @@ find("add-thermal-application").onclick = () => {
     if (editing || saveState.busy) return;
     const options = (draft.applications || []).filter(app =>
         app.kind === SPACE_HEATING && !app.buffer && app.sources.length === 1);
-    bufferOwner.replaceChildren(new Option("Choose a space heating application", ""),
+    bufferOwner.replaceChildren(new Option(message("Choose a space heating application"), ""),
         ...options.map(app => new Option(displayName(app), app.id)));
     applicationKind.onchange();
     applicationDialog.showModal();
@@ -234,14 +234,14 @@ find("thermal-application-form").onsubmit = event => {
 };
 /** Refresh Energy choices with the editor temporarily busy. */
 async function loadBoilerChoices() {
-    saveState.begin("Loading Home Assistant Energy devices…");
+    saveState.begin(message("Loading Home Assistant Energy devices…"));
     syncEditor();
     try {
         energySources = await api("v1/consumers");
         current.energy_consumers = energySources.options;
         return true;
     } catch (error) {
-        find("status").textContent = error.message;
+        find("status").textContent = message(error.message);
         return false;
     } finally {
         saveState.end();
@@ -262,7 +262,7 @@ async function addElectricBoiler() {
     const opening = current;
     if (!await loadBoilerChoices() || current !== opening || editing) return;
     find("add-thermal-application").focus();
-    const chosen = await pickEnergySource(find("source-dialog"), energySources, "Add electric boiler");
+    const chosen = await pickEnergySource(find("source-dialog"), energySources, message("Add electric boiler"));
     const source = admitBoilerChoice(chosen, opening);
     if (source) startBoilerDraft(source);
 }
@@ -270,7 +270,7 @@ async function addElectricBoiler() {
 function unassignedBoilerSource(entityId) {
     const source = energySources.options.find(option => option.entity_id === entityId);
     if (source && !assignedEnergySources(energySources).has(source.entity_id)) return source;
-    find("status").textContent = "The selected Energy device is no longer available. Refresh Home Assistant sources and choose an available device.";
+    find("status").textContent = message("The selected Energy device is no longer available. Refresh Home Assistant sources and choose an available device.");
     return null;
 }
 
@@ -284,7 +284,7 @@ find("thermal-settings").onsubmit = async event => {
     if (!validDraft()) return;
     ++requestGeneration; saveState.begin(); syncEditor();
     try { await api("v1/thermal/configuration", {configuration: draft, expected_version: savedVersion}); await load(); }
-    catch (error) { find("status").textContent = error.message; saveState.update(`${error.message} If the response was interrupted, settings may have been saved. Reload before retrying.`); }
+    catch (error) { find("status").textContent = message(error.message); saveState.update(message("{0} If the response was interrupted, settings may have been saved. Reload before retrying.", error.message)); }
     finally { saveState.end(); syncEditor(); }
 };
 find("cancel-thermal").onclick = () => saveState.refresh(() => load(editOriginId), {discard: true}).finally(syncEditor);
@@ -320,14 +320,14 @@ find("remove-thermal").onclick = removeThermal;
 /** Explain what removal affects and restore focus to the selected settings menu. */
 function confirmThermalRemoval(store) {
     return confirmAction({
-        title: store.kind ? "Remove thermal application?" : "Remove electric boiler?",
-        message: `${displayName(store)} will be removed from these settings.\n\nHome Assistant sources and historical evidence are retained. Choose Save settings to apply the removal. Cancel in the editor restores the saved settings.`,
-        confirmLabel: store.kind ? "Remove application" : "Remove boiler",
+        title: message(store.kind ? "Remove thermal application?" : "Remove electric boiler?"),
+        message: message("{0} will be removed from these settings.\n\nHome Assistant sources and historical evidence are retained. Choose Save settings to apply the removal. Cancel in the editor restores the saved settings.", displayName(store)),
+        confirmLabel: message(store.kind ? "Remove application" : "Remove boiler"),
         returnFocus: find("thermal-more").querySelector("summary"),
     });
 }
 
 find("refresh-thermal-evidence").onclick = refreshEvidence;
-find("connect").onsubmit = async event => { event.preventDefault(); token = find("token").value; try { await load(); } catch (error) { find("status").textContent = error.message; } };
-fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { find("status").textContent = error.message; });
+find("connect").onsubmit = async event => { event.preventDefault(); token = find("token").value; try { await load(); } catch (error) { find("status").textContent = message(error.message); } };
+fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { find("status").textContent = message(error.message); });
 

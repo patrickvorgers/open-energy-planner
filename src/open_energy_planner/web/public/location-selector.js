@@ -1,10 +1,12 @@
+import {message} from "./app-language.js";
+
 const MIN_PLACE_QUERY_LENGTH = 3;
 const MAX_PLACE_QUERY_LENGTH = 160;
 const PLACE_SEARCH_DEBOUNCE_MS = 250;
 
 /** Format the stored place or its installation-owned default. */
 export function locationLabel(place) {
-    return place?.name ?? "Installation location";
+    return place?.name ?? message("Installation location");
 }
 
 /** Add geographic names only when the place name alone is ambiguous. */
@@ -43,32 +45,32 @@ function button(label, action) {
 export function createLocationSelector(parent, {initial, installation, search, onChange}) {
     const section = document.createElement("section");
     const title = document.createElement("strong"), current = document.createElement("p");
-    title.textContent = "Reference location";
+    title.textContent = message("Reference location");
     const value = document.createElement("input");
     value.type = "hidden";
     value.value = initial ? JSON.stringify(initial) : "";
     const dialog = document.createElement("dialog");
     dialog.className = "confirmation-dialog";
-    dialog.setAttribute("aria-label", "Change location");
+    dialog.setAttribute("aria-label", message("Change location"));
     const heading = document.createElement("h2");
-    heading.textContent = "Change location";
+    heading.textContent = message("Change location");
     const label = document.createElement("label"), query = document.createElement("input");
     query.type = "search";
     query.autocomplete = "off";
     query.maxLength = MAX_PLACE_QUERY_LENGTH;
     query.dataset.locationQuery = "";
-    label.append("Search for a place", query);
+    label.append(message("Search for a place"), query);
     const status = document.createElement("p"), results = document.createElement("ul");
     status.setAttribute("role", "status");
     const refresh = bindPlaceSearch({dialog, query, status, results, installation, search, select});
-    const opener = button("Change location", () => {
+    const opener = button(message("Change location"), () => {
         query.value = "";
         refresh();
         dialog.showModal();
         query.focus();
     });
-    const close = button("Cancel", () => dialog.close());
-    const useInstallation = button("Use installation location", () => select(null));
+    const close = button(message("Cancel"), () => dialog.close());
+    const useInstallation = button(message("Use installation location"), () => select(null));
     const actions = document.createElement("div");
     actions.className = "confirmation-actions";
     actions.append(useInstallation, close);
@@ -119,10 +121,10 @@ function bindPlaceSearch({dialog, query, status, results, installation, search, 
         try {
             const places = await search(name);
             if (version !== sequence || !dialog.open || !dialog.isConnected) return;
-            status.textContent = places.length ? "" : "No places found.";
+            status.textContent = places.length ? "" : message("No places found.");
             appendSuggestions(results, places, select);
         } catch {
-            if (dialog.open && sequence === version) status.textContent = "Place search is unavailable. Try again.";
+            if (dialog.open && sequence === version) status.textContent = message("Place search is unavailable. Try again.");
         }
     }
 
@@ -134,8 +136,8 @@ function bindPlaceSearch({dialog, query, status, results, installation, search, 
         const ready = name.length >= MIN_PLACE_QUERY_LENGTH;
         const country = installation.country;
         status.textContent = country
-            ? (ready ? "Searching…" : "Enter at least three characters to search for a place.")
-            : "Home Assistant installation country is unavailable.";
+            ? (ready ? message("Searching…") : message("Enter at least three characters to search for a place."))
+            : message("Home Assistant installation country is unavailable.");
         if (ready && country) timer = setTimeout(() => findPlaces(name, version), PLACE_SEARCH_DEBOUNCE_MS);
     }
 

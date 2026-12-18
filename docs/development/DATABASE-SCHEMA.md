@@ -195,7 +195,7 @@ no foreign keys. Shared backend transfer copies and verifies this table.
 | `kind` | String(128) | Activity type used by the history filter. |
 | `state` | String(128) | `running`, `completed`, `failed`, `interrupted`, `cancelled` or `skipped`. Restart marks running records interrupted. |
 | `encoding` | SmallInteger, default 0 | Activity payload encoding. 0 stores UTF-8 JSON and 1 stores zlib-compressed JSON. |
-| `payload` | Binary | Detached finite JSON with ID, owner, kind, title, state, aware UTC start, nullable finish, safe detail, recovery flag, terminal usability, optional process-local terminal sequence and optional display `context`. Context allows a single-line label (160 characters maximum), paired aware UTC `start`/`end` and `waiting_start`/`waiting_end` ranges with end after start, an aware UTC `plan_generated_at`, and `plan_strategy` limited to `minimize cost` or `minimize consumption` when creation time is valid. Optional `plan_id` is one to 128 ASCII letters, digits, underscores or hyphens identifying an existing immutable plan. A referenced archive can subsequently be unavailable. Terminal enrichment preserves the captured work horizon. Invalid fields are omitted independently. No credentials, navigation URLs or raw provider payloads. |
+| `payload` | Binary | Detached finite JSON with ID, owner, kind, title, state, aware UTC start, nullable finish, safe detail, recovery flag, terminal usability, optional process-local terminal sequence and optional display `context`. Context allows a single-line label (160 characters maximum), paired aware UTC `start`/`end` and `waiting_start`/`waiting_end` ranges with end after start, an aware UTC `plan_generated_at`, and `plan_strategy` limited to `minimize cost` or `minimize consumption` when creation time is valid. Optional boolean `app_owned` is admitted only together with a valid bounded label and means the app generated that label for presentation. Its absence or false value keeps the label literal, including configured device names that resemble fallback text, and presentation must not translate it. Optional `plan_id` is one to 128 ASCII letters, digits, underscores or hyphens identifying an existing immutable plan. A referenced archive can subsequently be unavailable. Terminal enrichment preserves the captured work horizon. Invalid fields are omitted independently. No credentials, navigation URLs or raw provider payloads. |
 
 `finished_sequence` orders outcomes sharing a finish timestamp. Startup resumes
 above its retained maximum while creating a new live-subscription epoch.
@@ -283,6 +283,16 @@ resolve through `oep_activation_contexts`. Missing or corrupt evidence still fai
 closed rather than making previously controlled loads appear uncontrolled.
 
 ### Current plan JSON and archived evidence
+
+New plans capture `comparison_names` and optional `comparison_generated_names`.
+The first maps stable device and source identities to display labels. The second
+lists identities whose captured label is an app-owned fallback such as `Battery`
+or `Solar` because no Home Assistant name resolved. Configured literal names are
+not listed. Display copies omit marked, unresolved generated fallback entries from
+`comparison_names`, so presentation can supply its localized indexed fallback
+without changing the archived document. Older plans without the list keep their
+archived comparison names literal. These display labels are outside the solver
+input hash.
 
 New plans optionally freeze `reference_policy: unoptimized-loads-v1`. Its
 `reference_forecast.service_flows` array has one object per original interval,

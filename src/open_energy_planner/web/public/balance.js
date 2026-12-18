@@ -1,4 +1,5 @@
 // Presentation of immutable, independently validated physical flows. Never optimize or infer energy routes here.
+import {message as translate} from "./app-language.js";
 import {
     BALANCE_TOLERANCE_KWH, DISPLAY_ZERO_TOLERANCE_KWH, MILLISECONDS_PER_HOUR,
     TIMESTAMP_ROUNDOFF_MILLISECONDS, deviceContributions, energy, finite, installationDemand, total
@@ -8,14 +9,14 @@ import {converterLimit, converterOutput} from "./inverter-conversion.js";
 
 export {householdForecastEnergy} from "./balance-demand.js";
 export const FLOW_COLORS = Object.freeze({solar: "#23965e", solarAC: "#165c3c", import: "#2586c4", export: "#56bac7", discharge: "#d45464", charge: "#8560b5", load: "#d29323", losses: "#88949f"});
-const OTHER_BATTERY_FLOW = ["other", "Other", "#667785"];
+const OTHER_BATTERY_FLOW = ["other", translate("Other"), "#667785"];
 export const BATTERY_FLOW_GROUPS = [
-    {key: "charge", title: "Charging sources", sign: -1, routes: [
-        ["pv_dc", "PV DC", FLOW_COLORS.solar], ["pv_ac", "PV AC", FLOW_COLORS.solarAC],
-        ["grid_import", "Grid import", FLOW_COLORS.import], OTHER_BATTERY_FLOW
+    {key: "charge", title: translate("Charging sources"), sign: -1, routes: [
+        ["pv_dc", translate("PV DC"), FLOW_COLORS.solar], ["pv_ac", translate("PV AC"), FLOW_COLORS.solarAC],
+        ["grid_import", translate("Grid import"), FLOW_COLORS.import], OTHER_BATTERY_FLOW
     ]},
-    {key: "discharge", title: "Discharge destinations", sign: 1, routes: [
-        ["own_use", "Own use", "#805a1b"], ["grid_export", "Grid export", FLOW_COLORS.import],
+    {key: "discharge", title: translate("Discharge destinations"), sign: 1, routes: [
+        ["own_use", translate("Own use"), "#805a1b"], ["grid_export", translate("Grid export"), FLOW_COLORS.import],
         OTHER_BATTERY_FLOW
     ]}
 ];
@@ -111,7 +112,7 @@ function socSeries(plan, intervals, units, labels) {
             ?? (plan.steps && (unit.calibration_charge || unit.calibration_hold_until)
                 ? {hold_until: unit.calibration_hold_until, estimated: unit.calibration_charge}
                 : null);
-        return {name: `${labels.get(unit.device_id) || "Battery"}: SoC`, points, color: SOC_COLORS[identityIndex % SOC_COLORS.length], axis: "soc", unit: "%", tooltipGroup: "Battery state", calibration};
+        return {name: `${labels.get(unit.device_id) || translate("Battery")}: ${translate("SoC")}`, points, color: SOC_COLORS[identityIndex % SOC_COLORS.length], axis: "soc", unit: "%", tooltipGroup: "Battery state", calibration};
     });
 }
 
@@ -127,7 +128,7 @@ export function batteryPlanSeries(plan, labels) {
     const intervals = problem?.intervals || [], units = problem?.batteries || [];
     const states = socSeries(plan, intervals, units, labels);
     return units.flatMap((unit, index) => {
-        const name = labels.get(unit.device_id) || `Battery ${index + 1}`;
+        const name = labels.get(unit.device_id) || translate("Battery {0}", index + 1);
         const state = states[index];
         const legend = {legendId: unit.device_id, legendName: name, legendColor: state.color};
         const barStyle = {outlineColor: state.color};
@@ -138,7 +139,7 @@ export function batteryPlanSeries(plan, labels) {
                 row, plan.battery_flow_attribution?.[intervalIndex]?.[unit.device_id], key
             ));
             return routes.map(([route, label, color], routeIndex) => ({
-                ...flowSeries(`${name}: ${label}`, color, intervals,
+                ...flowSeries(`${name}: ${translate(label)}`, color, intervals,
                     attributed.map(values => values === null ? null : sign * (values[route] ?? 0)),
                     key === "charge" ? "Consumption" : "Production"),
                 ...legend, ...barStyle, stackOrder: routeIndex + 1
@@ -265,7 +266,7 @@ function balanceRow({plan, problem, consumption}, topology, interval, index) {
 /** Reuse the archived thermal meter's demand label and color when plotting its scheduled AC intake. */
 function thermalDisplay(work, index, {plan, consumption, labels}) {
     const meter = plan.input_snapshot?.thermal_evidence?.find(row => row.configuration.id === work.device_id)?.configuration.energy_entity;
-    const name = labels.get(meter) || labels.get(work.device_id) || `Thermal store ${index + 1}`;
+    const name = labels.get(meter) || labels.get(work.device_id) || translate("Thermal store {0}", index + 1);
     const expected = meter ? consumption.parts.find(part => part.identity === meter) : null;
     return {name, identity: meter || work.device_id, color: expected?.color || THERMAL_COLORS[index % THERMAL_COLORS.length]};
 }
@@ -278,7 +279,7 @@ function thermalBalanceSeries(projection, rows) {
         const values = rows.map((row, intervalIndex) => row == null ? null :
             -plan.expected_flows[intervalIndex].thermal.find(item => item.device_id === work.device_id).ac_kwh);
         return {
-            ...flowSeries(`${name}: Scheduled`, color, intervals, values, "Consumption"),
+            ...flowSeries(`${name}: ${translate("Scheduled")}`, color, intervals, values, "Consumption"),
             legendId: identity, legendName: name, deviceState: "scheduled"
         };
     });
@@ -311,8 +312,8 @@ function idleVehiclePoints(soc, intervals) {
  * Label an unidentified connection by its charge point without inventing a vehicle name.
  */
 function vehicleStateSeries({vehicle_id, point_id}, points, labels, index, batteryCount) {
-    const title = labels.get(vehicle_id || point_id) || (vehicle_id ? `Vehicle ${index + 1}` : "Charge point");
-    const name = vehicle_id ? `${title}: SoC` : `${title}: Vehicle not identified`;
+    const title = labels.get(vehicle_id || point_id) || translate(vehicle_id ? "Vehicle {0}" : "Charge point", index + 1);
+    const name = vehicle_id ? `${title}: ${translate("SoC")}` : `${title}: ${translate("Vehicle not identified")}`;
     const color = SOC_COLORS[(batteryCount + index) % SOC_COLORS.length];
     return {name, points, color, axis: "soc", unit: "%", tooltipGroup: "Battery state",
         legendId: `ev-soc-${point_id || vehicle_id}`};
@@ -335,22 +336,22 @@ function vehicleStates(plan, problem, labels, intervals, batteryCount) {
 /** Describe whether the archived household trace includes all demand or a remaining base after separate devices. */
 function householdSeriesName(plan) {
     const components = plan.input_snapshot?.load_components;
-    if (!components?.length) return "Household demand: AC";
+    if (!components?.length) return translate("Household demand: AC");
     const base = components.find(part => part.entity_id == null);
-    return base?.unseparated_entities?.length ? "Household remainder: AC" : "Household base: AC";
+    return translate(base?.unseparated_entities?.length ? "Household remainder: AC" : "Household base: AC");
 }
 
 /** Choose the flow labels and legend groups for the installation or local converter boundary. */
 function flowDefinitions(plan, group) {
     const converter = Boolean(group.inverter);
     const definitions = [
-        ["solar", "Solar production: DC", "Production"],
-        ...(!converter ? [["solarAC", "Solar production: AC", "Production"]] : []),
-        ["import", converter ? "AC supply to converter" : "Grid import: AC", "Production"],
-        ["discharge", "Battery discharge: DC", "Production"],
+        ["solar", translate("Solar production: DC"), "Production"],
+        ...(!converter ? [["solarAC", translate("Solar production: AC"), "Production"]] : []),
+        ["import", translate(converter ? "AC supply to converter" : "Grid import: AC"), "Production"],
+        ["discharge", translate("Battery discharge: DC"), "Production"],
         ["load", householdSeriesName(plan), "Consumption"],
-        ["export", converter ? "Converter output to AC" : "Grid export: AC", "Consumption"],
-        ["charge", "Battery charge: DC", "Consumption"], ["losses", "Conversion losses", "Consumption"]
+        ["export", translate(converter ? "Converter output to AC" : "Grid export: AC"), "Consumption"],
+        ["charge", translate("Battery charge: DC"), "Consumption"], ["losses", translate("Conversion losses"), "Consumption"]
     ];
     return definitions.filter(([key]) => flowVisible(key, group));
 }
@@ -397,7 +398,7 @@ function separateSolarInverters({inverters, units, sources}) {
 function converterGroups({inverters, units}, allConverters) {
     return inverters.filter(inverter => allConverters || units.some(unit => unit.inverter_id === inverter.inverter_id))
         .map((inverter, index) => ({
-            id: inverter.inverter_id, inverter, name: `Battery converter ${index + 1}`,
+            id: inverter.inverter_id, inverter, name: translate("Battery converter {0}", index + 1),
             units: units.filter(unit => unit.inverter_id === inverter.inverter_id)
         }));
 }
@@ -420,6 +421,6 @@ export function energyBalances(plan, labels, {allConverters = false} = {}) {
     const consumption = deviceContributions(plan, intervals, labels);
     const projection = {plan, problem, intervals, labels, consumption};
     const acSolar = separateSolarInverters(inventory);
-    const groups = [{id: "plant", name: "Installation energy balance", units: inventory.units}, ...converterGroups(inventory, allConverters)];
+    const groups = [{id: "plant", name: translate("Installation energy balance"), units: inventory.units}, ...converterGroups(inventory, allConverters)];
     return groups.map(group => balanceGroup(group, inventory, projection, acSolar));
 }

@@ -5,11 +5,12 @@ import {when, dateLabel, optionLabel, money, percentage, localDate, nextDate, us
 import {calendarDayStart} from "./chart_days.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {bindSolverCapture} from "./solver-capture.js";
+import {message} from "./app-language.js";
 bindSettingsActions();
 const find = id => document.getElementById(id);
-const performanceDay = createPeriodSelector(find("performance-period"), {dayOnly: true, label: "Calculation day", describedBy: "performance-retention", onChange: load});
+const performanceDay = createPeriodSelector(find("performance-period"), {dayOnly: true, label: message("Calculation day"), describedBy: "performance-retention", onChange: load});
 const base = document.querySelector('meta[name="oep-api-base"]').content;
-const seconds = value => Number.isFinite(value) ? `${value.toLocaleString(undefined,{maximumFractionDigits:1})} s` : "Not recorded";
+const seconds = value => Number.isFinite(value) ? `${value.toLocaleString(undefined,{maximumFractionDigits:1})} s` : message("Not recorded");
 const MINUTE_MILLISECONDS = 60 * 1000;
 let clockOccurrences = new Map();
 /** Distinguish repeated installation-local minutes without displaying timezone names. */
@@ -30,11 +31,11 @@ class CalculationUnavailableError extends Error {}
 function reportReadFailure(target, error, fallback = "Calculation history could not be loaded. Try Refresh.") {
  if (error instanceof ConnectionRequiredError) {
   find("connect").hidden = false;
-  find(target).textContent = "Connect to read calculation history.";
+  find(target).textContent = message("Connect to read calculation history.");
  } else {
   find(target).textContent = error instanceof CalculationUnavailableError
-   ? "These calculation details are no longer available. Refresh history and choose a recent day."
-   : fallback;
+   ? message("These calculation details are no longer available. Refresh history and choose a recent day.")
+   : message(fallback);
  }
 }
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0, detailId = null, loadedDay = null;
@@ -130,10 +131,10 @@ function prepareDetail(row, reveal) {
  find("calculation-retry").hidden = true;
  find("calculation-cost").open = false;
  find("calculation-technical").open = false;
- find("calculation-summary").textContent = "Loading calculation details.";
- find("calculation-heading").textContent = "Calculation";
+ find("calculation-summary").textContent = message("Loading calculation details.");
+ find("calculation-heading").textContent = message("Calculation");
  find("calculation-time").textContent = `${dateLabel(performanceDay.value.start)}, ${clock(row.started_at)}`;
- find("calculation-selection").textContent = `Selected calculation ${clock(row.started_at)}`;
+ find("calculation-selection").textContent = message("Selected calculation {0}", clock(row.started_at));
  find("calculation-selection").hidden = false;
  find("calculation-detail").hidden = false;
  chart?.draw();
@@ -145,7 +146,7 @@ function fillFacts(list, entries) {
  list.replaceChildren();
  for (const [label, value] of entries) {
   const group = document.createElement("div"), term = document.createElement("dt"), description = document.createElement("dd");
-  term.textContent = label;
+  term.textContent = message(label);
   description.textContent = value;
   group.append(term, description);
   list.append(group);
@@ -154,14 +155,14 @@ function fillFacts(list, entries) {
 
 /** Keep unrecorded optional diagnostics out of the default summary. */
 function renderCalculationFacts(row, attempts) {
- const values = [["Strategy", row.strategy === "minimize consumption" ? "Minimize consumption" : "Minimize cost"]];
- if (Number.isFinite(row.intervals)) values.push(["Calculation intervals", row.intervals]);
- if (Number.isFinite(row.build_seconds)) values.push(["Preparation", seconds(row.build_seconds)]);
- if (Number.isFinite(row.first_candidate_seconds)) values.push(["First candidate observed", seconds(row.first_candidate_seconds)]);
+ const values = [[message("Strategy"), message(row.strategy === "minimize consumption" ? "Minimize consumption" : "Minimize cost")]];
+ if (Number.isFinite(row.intervals)) values.push([message("Calculation intervals"), row.intervals]);
+ if (Number.isFinite(row.build_seconds)) values.push([message("Preparation"), seconds(row.build_seconds)]);
+ if (Number.isFinite(row.first_candidate_seconds)) values.push([message("First candidate observed"), seconds(row.first_candidate_seconds)]);
  for (const [label, , , , , reserve] of attempts) {
   if (!Number.isInteger(reserve?.checkpoint) || !Number.isInteger(reserve.native_proved) || !Number.isInteger(reserve.reused)) continue;
-  const name = label.startsWith("Fallback") ? "Fallback reserve checks" : "Primary reserve checks";
-  values.push([name, `Reached check ${reserve.checkpoint}. Solver proved ${reserve.native_proved}. Reused ${reserve.reused}.`]);
+  const name = message(label.startsWith("Fallback") ? "Fallback reserve checks" : "Primary reserve checks");
+  values.push([name, message("Reached check {0}. Solver proved {1}. Reused {2}.", reserve.checkpoint, reserve.native_proved, reserve.reused)]);
  }
  fillFacts(find("calculation-facts"), values);
 }
@@ -195,9 +196,9 @@ const WORKER_PHASES = {
 
 /** Refine a generic worker timeout only when the last reported phase is known. */
 function stopLabel(reason, progress) {
- if (reason !== "worker_timeout") return STOP_LABELS[reason] ?? optionLabel(reason);
+ if (reason !== "worker_timeout") return message(STOP_LABELS[reason] ?? optionLabel(reason));
  const phase = WORKER_PHASES[progress?.phase];
- return phase ? `Worker time limit reached. Last reported phase was ${phase}.` : "Worker time limit reached";
+ return phase ? message("Worker time limit reached. Last reported phase was {0}.", message(phase)) : message("Worker time limit reached");
 }
 
 /** Present the recorded attempt before any optional diagnostics. */
@@ -208,13 +209,13 @@ function renderCalculationAttempts(attempts) {
   const section = document.createElement("section"), header = document.createElement("header");
   const title = document.createElement("h4"), status = document.createElement("p"), facts = document.createElement("dl");
   section.className = "calculation-attempt";
-  title.textContent = label;
+  title.textContent = message(label);
   if (reason) status.textContent = stopLabel(reason, progress);
   status.classList.toggle("failure", reason === "worker_timeout" || Boolean(reason?.includes("time_limit")));
   header.append(title, status);
   const values = [];
-  if (Number.isFinite(elapsed)) values.push(["Elapsed", seconds(elapsed)]);
-  if (Number.isFinite(budget)) values.push(["Solver budget", seconds(budget)]);
+  if (Number.isFinite(elapsed)) values.push([message("Elapsed"), seconds(elapsed)]);
+  if (Number.isFinite(budget)) values.push([message("Solver budget"), seconds(budget)]);
   fillFacts(facts, values);
   section.append(header, facts);
   container.append(section);
@@ -234,9 +235,9 @@ function renderCalculationAdvice(attempts) {
  find("calculation-advice").hidden = !hasAdvice;
  find("calculation-action").hidden = !ev;
  const checks = [];
- if (ev) checks.push("In Settings → Appliances, verify the vehicle and charge point power limits against your equipment.");
- if (reserve) checks.push("Compare the battery charge reported in Home Assistant with your inverter. In Settings → Installation, verify the planning reserve and battery charging limit.");
- if (hasAdvice) checks.push("In Settings → Installation, verify that Maximum grid import matches your permitted connection limit.");
+ if (ev) checks.push(message("In Settings → Appliances, verify the vehicle and charge point power limits against your equipment."));
+ if (reserve) checks.push(message("Compare the battery charge reported in Home Assistant with your inverter. In Settings → Installation, verify the planning reserve and battery charging limit."));
+ if (hasAdvice) checks.push(message("In Settings → Installation, verify that Maximum grid import matches your permitted connection limit."));
  for (const check of checks) {
   const item = document.createElement("li");
   item.textContent = check;
@@ -246,12 +247,12 @@ function renderCalculationAdvice(attempts) {
 
 /** Report the model's bound only when the last sample supplies one. */
 function improvementBound(last, unit) {
- if (last?.best_bound == null) return "Remaining possible improvement was not recorded.";
+ if (last?.best_bound == null) return message("Remaining possible improvement was not recorded.");
  const absoluteGap = Math.max(0, last.objective - last.best_bound);
  const relativeGap = Math.abs(last.objective) > 0
   ? ` (${percentage(100 * absoluteGap / Math.abs(last.objective))})`
   : "";
- return `Remaining possible improvement according to the model: Up to ${money(absoluteGap)} ${unit}${relativeGap}. This is a quality bound, not percentage completed. Physical checks remain separate.`;
+ return message("Remaining possible improvement according to the model: Up to {0} {1}{2}. This is a quality bound, not percentage completed. Physical checks remain separate.", money(absoluteGap), unit, relativeGap);
 }
 
 /** Keep the originally observed candidate costs distinct from the optional bound series. */
@@ -259,14 +260,14 @@ function createImprovementChart(samples, unit) {
  return new Chart(find("improvement-chart"), {
   plugins: [bottomLegend], type: "line",
   data: {datasets: [
-   {label: `Candidate cost (${unit})`, data: samples.map(sample => ({x: sample.elapsed_seconds, y: sample.objective})),
+   {label: message("Candidate cost ({0})", unit), data: samples.map(sample => ({x: sample.elapsed_seconds, y: sample.objective})),
     borderColor: "#087f8c", backgroundColor: "#087f8c", stepped: "before", pointRadius: 2},
-   {label: `Best possible bound (${unit})`, data: samples.map(sample => ({x: sample.elapsed_seconds, y: sample.best_bound})),
+   {label: message("Best possible bound ({0})", unit), data: samples.map(sample => ({x: sample.elapsed_seconds, y: sample.best_bound})),
     borderColor: "#b7791f", borderDash: [6, 4], stepped: "before", pointRadius: 0, spanGaps: false},
   ]},
   options: {
    responsive: true, maintainAspectRatio: false, animation: false,
-   scales: {x: {type: "linear", min: 0, title: {display: true, text: "Elapsed seconds"}}, y: {ticks: {callback: money}}},
+   scales: {x: {type: "linear", min: 0, title: {display: true, text: message("Elapsed seconds")}}, y: {ticks: {callback: money}}},
    plugins: {tooltip: {callbacks: {
     title: items => seconds(items[0].parsed.x),
     label: item => `${item.dataset.label}: ${money(item.parsed.y)}`,
@@ -304,8 +305,8 @@ function renderCostHistory(row) {
  details.hidden = !hasCostHistory(samples);
  details.ontoggle = null;
  if (details.hidden) return;
- const first = samples[0], last = samples.at(-1), unit = row.currency || "contract currency";
- find("calculation-cost-note").textContent = `Observed cost reduction: ${money(Math.max(0, first.objective - last.objective))} ${unit}.`;
+ const first = samples[0], last = samples.at(-1), unit = row.currency || message("contract currency");
+ find("calculation-cost-note").textContent = message("Observed cost reduction: {0} {1}.", money(Math.max(0, first.objective - last.objective)), unit);
  find("calculation-proof").textContent = improvementBound(last, unit);
  renderSampleTable(samples);
  details.ontoggle = () => {
@@ -317,10 +318,10 @@ function renderCostHistory(row) {
 function renderDetail(row) {
  const fallbackPublished = row.reason === "published" && row.ev_fallback_attempt?.used;
  const [result, qualifier] = outcome(row).split(": ");
- find("calculation-heading").textContent = fallbackPublished ? "Fallback plan published" : result;
- const explanation = fallbackPublished ? "EV scheduling deferred" : qualifier;
- const elapsed = `Total calculation ${seconds(row.duration_seconds)}.`;
- find("calculation-summary").textContent = explanation ? `${explanation}. ${elapsed}` : elapsed;
+ find("calculation-heading").textContent = fallbackPublished ? message("Fallback plan published") : message(result);
+ const explanation = fallbackPublished ? message("EV scheduling deferred") : qualifier ? message(qualifier) : "";
+ const elapsed = message("Total calculation {0}.", seconds(row.duration_seconds));
+ find("calculation-summary").textContent = explanation ? message("{0}. {1}", explanation, elapsed) : elapsed;
  const attempts = calculationAttempts(row);
  renderCalculationAttempts(attempts);
  renderCalculationAdvice(attempts);
@@ -354,8 +355,8 @@ function renderSelection() {
  canvas.setAttribute("aria-valuenow", selectedIndex);
  const row = plottedRows[selectedIndex];
  selectedId = row?.id || null;
- canvas.setAttribute("aria-valuetext", row ? `Calculation ${selectedIndex + 1} of ${plottedRows.length}: ${clock(row.started_at)}: ${outcome(row)}: ${seconds(row.duration_seconds)}` : "No calculation selected.");
- find("performance-selected").textContent = row ? `${when(row.started_at)}${occurrence(row.started_at)}: ${outcome(row)}: Total ${seconds(row.duration_seconds)}: ${row.first_candidate_seconds == null ? "First candidate time not recorded." : `First candidate ${seconds(row.first_candidate_seconds)}: Further calculation ${seconds(Math.max(0,row.duration_seconds-row.first_candidate_seconds))}`}` : "No calculation selected.";
+ canvas.setAttribute("aria-valuetext", row ? message("Calculation {0} of {1}: {2}: {3}: {4}", selectedIndex + 1, plottedRows.length, clock(row.started_at), message(outcome(row)), seconds(row.duration_seconds)) : message("No calculation selected."));
+ find("performance-selected").textContent = row ? message("{0}{1}: {2}: Total {3}: {4}", when(row.started_at), occurrence(row.started_at), message(outcome(row)), seconds(row.duration_seconds), row.first_candidate_seconds == null ? message("First candidate time not recorded.") : message("First candidate {0}: Further calculation {1}", seconds(row.first_candidate_seconds), seconds(Math.max(0,row.duration_seconds-row.first_candidate_seconds)))) : message("No calculation selected.");
 }
 /** Highlight only visible bands and leave detail access available when the legend hides them. */
 function showActiveHistoryTooltip(index) {
@@ -396,7 +397,7 @@ function repeatedClockOccurrences(historyRows) {
  }
  for (const instants of clocks.values()) {
   if (instants.length <= 1) continue;
-  instants.forEach((minute, index) => occurrences.set(minute, ` (${index + 1} of ${instants.length})`));
+  instants.forEach((minute, index) => occurrences.set(minute, message(" ({0} of {1})", index + 1, instants.length)));
  }
  return occurrences;
 }
@@ -531,9 +532,9 @@ function historyTooltip() {
    afterBody: items => {
     if (!items.length) return [];
     const row = plottedRows[items[0].dataIndex];
-    const missingTime = row.first_candidate_seconds == null ? ["First candidate time not recorded."] : [];
-    const capture = hasCapture(row) ? ["Solver capture available"] : [];
-   return [`Total calculation: ${seconds(row.duration_seconds)}`, ...missingTime, outcome(row), ...capture];
+    const missingTime = row.first_candidate_seconds == null ? [message("First candidate time not recorded.")] : [];
+    const capture = hasCapture(row) ? [message("Solver capture available")] : [];
+   return [message("Total calculation: {0}", seconds(row.duration_seconds)), ...missingTime, message(outcome(row)), ...capture];
    },
   },
  };
@@ -542,9 +543,9 @@ function historyTooltip() {
 /** Keep unknown first-candidate measurements visible as their own recorded duration. */
 function historyBands() {
  const series = [
-  ["First candidate observed", "#0072b2", row => row.first_candidate_seconds],
-  ["Further calculation", "#b45f00", row => row.first_candidate_seconds == null ? null : Math.max(0, row.duration_seconds - row.first_candidate_seconds)],
-  ["First time unknown", "#73528d", row => row.first_candidate_seconds == null ? row.duration_seconds : null],
+  [message("First candidate observed"), "#0072b2", row => row.first_candidate_seconds],
+  [message("Further calculation"), "#b45f00", row => row.first_candidate_seconds == null ? null : Math.max(0, row.duration_seconds - row.first_candidate_seconds)],
+  [message("First time unknown"), "#73528d", row => row.first_candidate_seconds == null ? row.duration_seconds : null],
  ];
  return series.map(([label, color, value]) => ({
   label, backgroundColor: color,
@@ -568,8 +569,8 @@ function renderBudgetGuide(minimum, maximum) {
  const budgets = [...new Set(rows.map(row => row.time_limit_seconds).filter(Number.isFinite))];
  if (budgets.length !== 1) return;
  const budget = budgets[0];
- chart.data.datasets.push({
-  type: "line", label: `Solver budget: ${seconds(budget)}`, data: [{x: minimum, y: budget}, {x: maximum, y: budget}],
+ chart.data.datasets.push( {
+  type: "line", label: message("Solver budget: {0}", seconds(budget)), data: [{x: minimum, y: budget}, {x: maximum, y: budget}],
   borderColor: "#6b7785", borderWidth: 1, borderDash: [4, 4], pointRadius: 0, stack: "budget",
  });
  chart.update();
@@ -599,7 +600,7 @@ function renderHistoryLegend() {
 function renderDaySummary() {
  const summary = find("performance-summary");
  summary.hidden = Boolean(plottedRows.length);
- summary.textContent = "No completed calculations were recorded for this day. History begins after this feature is installed.";
+ summary.textContent = message("No completed calculations were recorded for this day. History begins after this feature is installed.");
 }
 
 /** Render the complete selected day and retain its original archived calculation identities. */
@@ -615,7 +616,7 @@ function render() {
   renderSelection();
   find("performance-legend").replaceChildren();
   find("performance-summary").hidden = false;
-  find("performance-summary").textContent = "The selected calendar day does not exist in the Home Assistant installation timezone.";
+  find("performance-summary").textContent = message("The selected calendar day does not exist in the Home Assistant installation timezone.");
   return;
  }
  // Keep the newest calculation visible so its default details always have a matching bar.
@@ -628,7 +629,7 @@ function render() {
   plugins: [quarterWidths(minimum), inspectedCalculationMarker(), solverCaptureMarker()], type: "bar", data: {datasets: historyBands()},
   options: {
    responsive: true, maintainAspectRatio: false, animation: false, onClick: openClickedCalculation,
-   scales: {x: historyTimeAxis(minimum, maximum), y: {stacked: true, min: 0, title: {display: true, text: "Seconds"}}},
+   scales: {x: historyTimeAxis(minimum, maximum), y: {stacked: true, min: 0, title: {display: true, text: message("Seconds")}}},
    plugins: {legend: {display: false}, tooltip: historyTooltip()},
   },
  });
@@ -643,7 +644,7 @@ function applyRetention(data) {
  useHomeAssistantTimezone(data.timezone);
  const period = data.retention;
  performanceDay.set({start: data.day, min: period.min_day, max: period.max_day});
- find("performance-retention").textContent = `Calculations are kept for ${period.days} days, including today. Select a date from ${dateLabel(period.min_day)} to ${dateLabel(period.max_day)}. Older calculations are automatically deleted.`;
+ find("performance-retention").textContent = message("Calculations are kept for {0} days, including today. Select a date from {1} to {2}. Older calculations are automatically deleted.", period.days, dateLabel(period.min_day), dateLabel(period.max_day));
 }
 
 /** Consume a detail deep link after loading its retained day, leaving the rest of the address intact. */
@@ -682,7 +683,7 @@ async function load() {
  loading = true;
  renderSelection();
  refreshCaptureMarker();
- find("performance-status").textContent = "Loading calculation history.";
+ find("performance-status").textContent = message("Loading calculation history.");
  try {
   const selected = performanceDay.value.start;
   const query = selected ? `?day=${encodeURIComponent(selected)}` : "";
@@ -704,7 +705,7 @@ async function load() {
   rows = [];
   loading = false;
   render();
-  find("performance-summary").textContent = "Calculation history is unavailable for the selected day.";
+  find("performance-summary").textContent = message("Calculation history is unavailable for the selected day.");
   reportReadFailure("performance-status", error);
  }
 }
@@ -743,7 +744,7 @@ async function initializeSession() {
   performanceDay.set({start:initialDay || localDate(), enabled:false});
   find("connect").hidden = Boolean(session.ingress);
   if (session.ingress) await refreshView();
-  else find("performance-status").textContent = "Connect to read calculation history.";
+  else find("performance-status").textContent = message("Connect to read calculation history.");
  } catch (error) {
   if (version === requestVersion) reportReadFailure("performance-status", error);
  }

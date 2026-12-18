@@ -10,6 +10,7 @@ import {appendOptions, installationField, setupSensorChoices} from "./setup-fiel
 import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
+import {message as translate} from "./app-language.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
 const $ = (id) => document.getElementById(id);
 const MAX_PANEL_NAME_LENGTH = 200;
@@ -150,10 +151,11 @@ const help = {
 };
 const solarRows = [],
     batteryRows = [];
-const status = (message) => {
-    $("status").textContent = message;
+const status = (text) => {
+    const display = translate(text);
+    $("status").textContent = display;
     $("status").hidden = installationReady;
-    if (installationReady) saveState.update(message);
+    if (installationReady) saveState.update(display);
 };
 const identity = (prefix) =>
     `${prefix}_${Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(16)).join("")}`;
@@ -198,7 +200,7 @@ function field(parent, title, key, value, options = {}) {
     if (options.list) options.choices = sensorChoices(options.list, value);
     const detected = options.list && value && sensorChoices(options.list).some(([id]) => id === value);
     return installationField(parent, {
-        title, key, value, options, detected, help: help[key] || "", helpId: identity("help"),
+        title: translate(title), key, value, options, detected, help: translate(help[key] || ""), helpId: identity("help"),
     });
 }
 
@@ -209,7 +211,7 @@ function sensorChoices(kind, selected) {
 function row(container, collection, title, old = {}) {
     const node = document.createElement("fieldset"),
         legend = document.createElement("legend");
-    legend.textContent = title;
+    legend.textContent = translate(title);
     node.append(legend);
     const item = { node, old };
     collection.push(item);
@@ -233,7 +235,7 @@ function addSolarPanel(geometry, source, panel = {}) {
     group.className = "solar-panel";
     group.dataset.panelId = panel.panel_id || identity("panel");
     group.setAttribute("role", "group");
-    group.setAttribute("aria-label", `Panel group ${geometry.querySelectorAll(".solar-panel").length + 1}`);
+    group.setAttribute("aria-label", translate("Panel group {0}", geometry.querySelectorAll(".solar-panel").length + 1));
     heading.textContent = group.getAttribute("aria-label");
     group.append(heading);
     field(group, "Panel group name", "panel_name", panel.name || "");
@@ -245,7 +247,7 @@ function addSolarPanel(geometry, source, panel = {}) {
     const updateName = event => {
         if (event) delete name.dataset.originalPanelName;
         const value = name.dataset.originalPanelName ?? name.value;
-        const title = value.trim() ? value : `Panel group ${[...geometry.querySelectorAll(".solar-panel")].indexOf(group) + 1}`;
+        const title = value.trim() ? value : translate("Panel group {0}", [...geometry.querySelectorAll(".solar-panel")].indexOf(group) + 1);
         heading.textContent = title;
         group.setAttribute("aria-label", title);
     };
@@ -253,13 +255,13 @@ function addSolarPanel(geometry, source, panel = {}) {
     field(group, "Panel capacity (kWp)", "panel_capacity", panel.capacity_w ? panel.capacity_w / 1000 : "", {type: "number", min: "0.001", required: true});
     field(group, "Tilt (°)", "panel_tilt", panel.tilt ?? "", {type: "number", min: "0", max: "90", required: true});
     const azimuth = field(group, "Azimuth (° clockwise from north)", "panel_azimuth", panel.azimuth ?? "", {type: "number", min: "0", max: "360", required: true});
-    const direction = field(group, "Direction shortcut", "panel_direction", "", {choices: DIRECTION_CHOICES});
+    const direction = field(group, "Direction shortcut", "panel_direction", "", {choices: DIRECTION_CHOICES.map(([value, label]) => [value, translate(label)])});
     direction.setAttribute("data-view-control", "");
     /** A shortcut changes the exact input. Reading an arbitrary angle never rounds that input. */
     const updateDirection = () => {
         const value = azimuth.value === "" ? null : Number(azimuth.value);
         direction.value = value !== null && DIRECTION_CHOICES.some(([key]) => key === String(value % 360)) ? String(value % 360) : "";
-        azimuth.closest("label").querySelector("small").textContent = azimuthLabel(value);
+        azimuth.closest("label").querySelector("small").textContent = localizedAzimuthLabel(value);
     };
     azimuth.addEventListener("input", updateDirection);
     direction.addEventListener("change", () => {
@@ -271,13 +273,13 @@ function addSolarPanel(geometry, source, panel = {}) {
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "secondary";
-    remove.textContent = "Remove panel group";
+    remove.textContent = translate("Remove panel group");
     remove.onclick = () => {
         group.remove();
         [...geometry.querySelectorAll(".solar-panel")].forEach((panelGroup, index) => {
             const input = panelGroup.querySelector('[data-key="panel_name"]');
             const name = input.dataset.originalPanelName ?? input.value;
-            panelGroup.setAttribute("aria-label", name.trim() ? name : `Panel group ${index + 1}`);
+            panelGroup.setAttribute("aria-label", name.trim() ? name : translate("Panel group {0}", index + 1));
             panelGroup.querySelector("h3").textContent = panelGroup.getAttribute("aria-label");
         });
         source.dispatchEvent(new Event("input", {bubbles: true}));
@@ -297,7 +299,7 @@ function renderSolarGeometry(geometry, source, panels) {
     const add = document.createElement("button");
     add.type = "button";
     add.className = "secondary";
-    add.textContent = "Add panel group";
+    add.textContent = translate("Add panel group");
     add.onclick = () => {
         addSolarPanel(geometry, source);
         source.dispatchEvent(new Event("input", {bubbles: true}));
@@ -306,12 +308,19 @@ function renderSolarGeometry(geometry, source, panels) {
 }
 
 /** Explain the accepted source of geometry, including an unavailable linked provider. */
+/** Translate compass direction names returned by the shared geometry helper. */
+function localizedAzimuthLabel(value) {
+    const label = azimuthLabel(value);
+    const separator = label.indexOf(": ");
+    return separator === -1 ? translate(label) : label.slice(0, separator) + ": " + translate(label.slice(separator + 2));
+}
+
 function solarOwnershipMessage(state, capacity) {
-    if (!state.managed) return "Manual panel settings. No forecast configuration is linked in Home Assistant.";
-    if (state.state !== "unavailable") return "Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.";
+    if (!state.managed) return translate("Manual panel settings. No forecast configuration is linked in Home Assistant.");
+    if (state.state !== "unavailable") return translate("Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.");
     return capacity
-        ? "Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant."
-        : "Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.";
+        ? translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.")
+        : translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
 }
 
 /** Admit provider updates only while the unsaved draft still follows Home Assistant. */
@@ -353,7 +362,7 @@ function bindSolarGeometryOwnership(geometry, editor) {
         geometry.disabled = state.managed;
         const explanation = solarOwnershipMessage(state, editor.old.capacity_w);
         geometry.querySelector("[data-panel-ownership]").textContent = changed
-            ? explanation + " Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving."
+            ? explanation + " " + translate("Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving.")
             : explanation;
     };
     editor.updateOwnership(ownership);
@@ -364,7 +373,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
     const settings = document.createElement("section");
     settings.className = "solar-inverter-settings";
     const heading = document.createElement("h3");
-    heading.textContent = "Shared inverter settings";
+    heading.textContent = translate("Shared inverter settings");
     const link = document.createElement("div");
     link.className = "inverter-connection-fields";
     settings.append(heading, link);
@@ -397,7 +406,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
     const stages = document.createElement("div");
     stages.className = "installation-inverter-action";
     const stageLabel = document.createElement("span");
-    stageLabel.textContent = "Conversion stages";
+    stageLabel.textContent = translate("Conversion stages");
     stages.append(stageLabel, launcher);
     settings.append(stages);
     inverterRenameButton(link, () => connection.selectedOptions[0]?.textContent || "",
@@ -451,7 +460,7 @@ function refreshSolarInverterChoices() {
     for (const row of rows) {
         const picker = row.querySelector("[data-inverter-connection]");
         picker.replaceChildren();
-        appendOptions(picker, [...choices, ["", "Use a separate inverter"]]);
+        appendOptions(picker, [...choices, ["", translate("Use a separate inverter")]]);
         picker.value = row.querySelector('[data-key="inverter_id"]').value.trim();
     }
 }
@@ -507,14 +516,14 @@ function addSolar(old = {}) {
     }).disabled = true;
     const editor = solarRows.at(-1);
     field(node, "Forecast source", "forecast_source", old.forecast_source || "automatic", {
-        choices: [["automatic", "Automatic"], ["pvwatts", "PVWatts"], ["ha", "Home Assistant"], ["ml", "Machine learning"]],
+        choices: [["automatic", translate("Automatic")], ["pvwatts", "PVWatts"], ["ha", "Home Assistant"], ["ml", translate("Machine learning")]],
     });
     const forecastHelp = document.createElement("p");
-    forecastHelp.textContent = "Automatic uses historical forecast assessment and matched recorded comparisons. Machine learning activates only after its forecast accuracy improves enough. PVWatts remains available when evidence is insufficient. Home Assistant forecasts require a supported provider and compatible production metering.";
+    forecastHelp.textContent = translate("Automatic uses historical forecast assessment and matched recorded comparisons. Machine learning activates only after its forecast accuracy improves enough. PVWatts remains available when evidence is insufficient. Home Assistant forecasts require a supported provider and compatible production metering.");
     node.append(forecastHelp);
     const geometry = document.createElement("fieldset");
     geometry.className = "solar-geometry";
-    geometry.setAttribute("aria-label", "Panel geometry");
+    geometry.setAttribute("aria-label", translate("Panel geometry"));
     node.append(geometry);
     bindSolarGeometryOwnership(geometry, editor);
     const inverterSettings = addSolarInverterFields(node, old.inverter_id, inverter);
@@ -533,7 +542,7 @@ function addSolar(old = {}) {
 }
 /** Use a meter's own name underneath the Energy Dashboard battery display name. */
 function batteryMeterLabel(entity, metadata = config.catalogue?.data?.entities?.find(item => item.entity_id === entity)) {
-    if (!entity) return "Unavailable";
+    if (!entity) return translate("Unavailable");
     const name = metadata?.name?.trim();
     return name && name !== entity ? `${name} (${entity})` : entity;
 }
@@ -548,7 +557,7 @@ function addBatteryReadings(node, old) {
     };
     const reserveNote = document.createElement("p");
     const device = config.devices.find((d) => d.id === old.device_id);
-    reserveNote.textContent = "Reserve status at last refresh: " + (reserveLabels[device?.reserve_status] || reserveLabels.measurement_unavailable);
+    reserveNote.textContent = translate("Reserve status at last refresh: {0}", translate(reserveLabels[device?.reserve_status] || reserveLabels.measurement_unavailable));
     node.append(reserveNote);
     field(node, "Energy discharged from the battery", "energy_entity", old.energy_entity, {
         choices: [[old.energy_entity, batteryMeterLabel(old.energy_entity)]],
@@ -586,15 +595,15 @@ function addBatteryReadings(node, old) {
 /** Describe accepted calibration progress independently of the editable timing controls. */
 function calibrationMessage(progress) {
     if (progress.status === "unavailable") {
-        return "Calibration: Progress unavailable. Check the active database before continuing.";
+        return translate("Calibration: Progress unavailable. Check the active database before continuing.");
     }
-    const hold = progress.hold_until ? `Holding until ${when(progress.hold_until)}.` : "";
+    const hold = progress.hold_until ? translate("Holding until {0}.", when(progress.hold_until)) : "";
     if (progress.status === "overdue") {
-        return [`Calibration: Target passed at ${when(progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
+        return [translate("Calibration: Target passed at {0}.", when(progress.due_at)), hold, translate("Charging or valid measurements are still required.")].filter(Boolean).join(" ");
     }
-    if (hold) return `Calibration: ${hold}`;
-    const completion = progress.completed_at ? `Last completed ${when(progress.completed_at)}.` : "No completed calibration recorded yet.";
-    return `Calibration: Target ${when(progress.due_at)}. ${completion}`;
+    if (hold) return translate("Calibration: {0}", hold);
+    const completion = progress.completed_at ? translate("Last completed {0}.", when(progress.completed_at)) : translate("No completed calibration recorded yet.");
+    return translate("Calibration: Target {0}. {1}", when(progress.due_at), completion);
 }
 
 /** Bind optional calibration timing and show any accepted progress. */
@@ -606,13 +615,13 @@ function addBatteryCalibration(node, old) {
     };
     const calibrationFields = document.createElement("fieldset");
     calibrationFields.className = "calibration-fields";
-    calibrationFields.setAttribute("aria-label", "Calibration timing");
+    calibrationFields.setAttribute("aria-label", translate("Calibration timing"));
     field(calibrationFields, "Calibration interval (days)", "calibration_interval_days", calibrationDefaults.calibration_interval_days, {type: "number", min: "1", max: "180", required: true});
     calibrationFields.querySelector("input").step = "1";
     field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
     const windowNote = document.createElement("p");
     windowNote.className = "installation-note";
-    windowNote.textContent = "Planning starts 24 hours before the target. Each calculation looks 24 hours ahead.";
+    windowNote.textContent = translate("Planning starts 24 hours before the target. Each calculation looks 24 hours ahead.");
     node.append(calibrationFields, windowNote);
     const showCalibration = () => {
         if (!toggle.checked) {
@@ -669,7 +678,7 @@ function addBatteryEfficiencies(node, old) {
     const group = document.createElement("div");
     group.className = "installation-battery-efficiencies";
     group.setAttribute("role", "group");
-    group.setAttribute("aria-label", "Battery efficiency");
+    group.setAttribute("aria-label", translate("Battery efficiency"));
     percentageInput(field(group, "Charge efficiency (%)", "charge_efficiency_percent", charge, options), charge);
     percentageInput(field(group, "Discharge efficiency (%)", "discharge_efficiency_percent", discharge, options), discharge);
     node.append(group);
@@ -686,7 +695,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
     const settings = document.createElement("section");
     settings.className = "battery-inverter-settings";
     const heading = document.createElement("h3");
-    heading.textContent = "Inverter";
+    heading.textContent = translate("Inverter");
     settings.append(heading);
     node.append(settings);
     const hybrids = solarRows
@@ -703,7 +712,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         own.hybrid ? inverterId : "standalone",
         {
             choices: [
-                ["standalone", "Own inverter"],
+                ["standalone", translate("Own inverter")],
                 ...new Map(hybrids.map(([id, name]) => [id, inverterName(id, name)])).entries(),
             ],
         },
@@ -768,7 +777,7 @@ function addBatteryInverterRename(settings, connection, battery, standalone) {
     const display = () => {
         if (connection.value !== "standalone") return connection.selectedOptions[0]?.textContent || "";
         const meter = config.catalogue.data.entities.find(entity => entity.entity_id === battery.energy_entity);
-        return inverterName(standalone, `${sourceName(meter, "Battery")} inverter`);
+        return inverterName(standalone, translate("{0} inverter", sourceName(meter, translate("Battery"))));
     };
     inverterRenameButton(settings, display, label => renameInverter(selected(), label));
 }
@@ -779,10 +788,10 @@ function addSharedBatteryEditor(node) {
     panel.className = "installation-power-stages";
     panel.dataset.sharedInverterStages = "";
     const title = document.createElement("span");
-    title.textContent = "Shared AC/DC conversion stages";
+    title.textContent = translate("Shared AC/DC conversion stages");
     const note = document.createElement("p");
     note.className = "installation-note";
-    note.textContent = "Shared by the connected PV and batteries. These stages apply only when a route crosses between AC and DC.";
+    note.textContent = translate("Shared by the connected PV and batteries. These stages apply only when a route crosses between AC and DC.");
     const button = sharedStageButton("Edit conversion stages");
     const description = document.createElement("div");
     description.append(title, note);
@@ -796,7 +805,7 @@ function sharedStageButton(label) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "secondary";
-    button.textContent = label;
+    button.textContent = translate(label);
     button.setAttribute("aria-haspopup", "dialog");
     return button;
 }
@@ -864,17 +873,17 @@ function solarSourceName(entity, fallback = entity) {
 function rememberSolarInverterName(id, row) {
     if (inverterNames.has(id)) return;
     const entity = row.querySelector('[data-key="entity_id"]').value;
-    const readable = solarSourceName(entity, "Solar").replace(/\(\s*sensor\.[^)]*\)/giu, "")
+    const readable = solarSourceName(entity, translate("Solar")).replace(/\(\s*sensor\.[^)]*\)/giu, "")
         .replace(/[\p{C}\p{Z}]/gu, " ").trim();
-    const characters = Array.from(readable || "Solar");
+    const characters = Array.from(readable || translate("Solar"));
     const activeIds = solarRows.map(({node}) => node.querySelector('[data-key="inverter_id"]').value.trim());
     const nameKey = name => name.trim().replace(/\s+/gu, " ").toLowerCase();
     const reserved = new Set(activeIds.flatMap(activeId =>
         inverterNames.has(activeId) ? [nameKey(inverterNames.get(activeId))] : []));
     const withSuffix = suffix => characters.slice(0, 100 - suffix.length).join("").trimEnd() + suffix;
-    let name = withSuffix(" inverter");
+    let name = withSuffix(translate(" inverter"));
     for (let number = 2; reserved.has(nameKey(name)); number++) {
-        name = withSuffix(` inverter ${number}`);
+        name = withSuffix(translate(" inverter {0}", number));
     }
     inverterNames.set(id, name);
     generatedSolarNames.add(id);
@@ -1099,7 +1108,7 @@ function refreshHybridConnections() {
     const hybrids = solarRows.map(({node}) => values(node)).filter(source => source.hybrid);
     const choices = ["standalone", ...new Set(hybrids.map(source => source.inverter_id))].map(id => [
         id,
-        id === "standalone" ? "Own inverter" : inverterName(id),
+        id === "standalone" ? translate("Own inverter") : inverterName(id),
     ]);
     for (const {node} of batteryRows) {
         const select = node.querySelector('[data-key="connection"]');
@@ -1109,7 +1118,7 @@ function refreshHybridConnections() {
         select.value = [...select.options].some(option => option.value === previous) ? previous : "standalone";
         syncBatteryConverterStages(node, select);
         if (select.value !== previous) {
-            status("A hybrid connection was removed. Confirm the affected battery's solar connection before saving.");
+            status(translate("A hybrid connection was removed. Confirm the affected battery's solar connection before saving."));
         }
     }
 }
@@ -1197,22 +1206,22 @@ async function refreshPriceSources() {
         const prices = await api("/v1/prices");
         if (requestVersion !== priceRequestVersion) return;
         const policy = prices.selection_policy;
-        if (policy) $("price-horizon").textContent = `Blocks count hours ahead from now, not calendar days. Source choices apply only to predictions for unpublished hours. Prices beyond ${policy.planning_horizon_hours} hours value remaining battery energy. They do not extend the plan. Requested price coverage: ${policy.price_coverage_hours} hours.`;
-        if (policy) $("price-selection-policy").textContent = `Lower mean absolute error (MAE) is better. A switch requires at least ${percentage(policy.relative_improvement*PERCENT_SCALE)} and ${money(policy.absolute_improvement_eur_per_kwh*CENTS_PER_EURO)} ct/kWh improvement on ${policy.consecutive_days} consecutive daily assessments, using the last ${policy.window_days} days with at least ${policy.minimum_days} settled days and ${policy.minimum_hours} matched hours.`;
+        if (policy) $("price-horizon").textContent = translate("Blocks count hours ahead from now, not calendar days. Source choices apply only to predictions for unpublished hours. Prices beyond {0} hours value remaining battery energy. They do not extend the plan. Requested price coverage: {1} hours.", policy.planning_horizon_hours, policy.price_coverage_hours);
+        if (policy) $("price-selection-policy").textContent = translate("Lower mean absolute error (MAE) is better. A switch requires at least {0} and {1} ct/kWh improvement on {2} consecutive daily assessments, using the last {3} days with at least {4} settled days and {5} matched hours.", percentage(policy.relative_improvement*PERCENT_SCALE), money(policy.absolute_improvement_eur_per_kwh*CENTS_PER_EURO), policy.consecutive_days, policy.window_days, policy.minimum_days, policy.minimum_hours);
         $("price-sources").hidden = false;
         $("price-market").textContent = prices.market_area
-            ? `Market area: ${prices.market_area}`
-            : "Waiting for market price configuration.";
+            ? translate("Market area: {0}", prices.market_area)
+            : translate("Waiting for market price configuration.");
         priceSettings.update(prices);
         saveState.update();
         layout.sync();
     } catch {
         if (requestVersion !== priceRequestVersion) return;
         $("price-sources").hidden = false;
-        $("price-published-coverage").textContent = "Published Nord Pool coverage unavailable. Retrying automatically.";
+        $("price-published-coverage").textContent = translate("Published Nord Pool coverage unavailable. Retrying automatically.");
         $("price-source-list").replaceChildren();
         $("price-source-provenance").replaceChildren();
-        $("price-market").textContent = "Price source status unavailable. Retrying automatically.";
+        $("price-market").textContent = translate("Price source status unavailable. Retrying automatically.");
     }
     refreshStrategy();
     try { await refreshSourceNames(); }
@@ -1269,7 +1278,7 @@ function refreshOptionNames(entities) {
             const batteryMeter = select.closest("#battery-rows")
                 && ["energy_entity", "charge_energy_entity"].includes(select.dataset.key);
             if (batteryMeter) option.textContent = batteryMeterLabel(option.value, metadata);
-            else if (metadata) option.textContent = `${sourceName(metadata, "Sensor")} (${option.value})`;
+            else if (metadata) option.textContent = `${sourceName(metadata, translate("Sensor"))} (${option.value})`;
         }
     }
 }
@@ -1277,7 +1286,7 @@ function refreshOptionNames(entities) {
 function refreshSourceLabels(entities) {
     for (const label of document.querySelectorAll("[data-source-entity]")) {
         const metadata = entities.find(row => row.entity_id === label.dataset.sourceEntity);
-        if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, "Sensor")} (${label.dataset.sourceEntity}): `;
+        if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, translate("Sensor"))} (${label.dataset.sourceEntity}): `;
     }
 }
 
@@ -1432,10 +1441,10 @@ function applyInstallationCatalogue(catalogue, discard) {
 /** Explain why the Home Assistant source catalogue cannot yet be read. */
 function waitingForCatalogue(catalogue) {
     if (!catalogue.data || catalogue.stale) {
-        return "Waiting for Home Assistant. Install the Open Energy Planner integration from Home Assistant Marketplace. For a standalone installation, approve the matching connection request here. Check local discovery networking if no request appears.";
+        return translate("Waiting for Home Assistant. Install the Open Energy Planner integration from Home Assistant Marketplace. For a standalone installation, approve the matching connection request here. Check local discovery networking if no request appears.");
     }
     if (catalogue.refresh_pending) {
-        return "Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings.";
+        return translate("Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings.");
     }
     return null;
 }
@@ -1474,10 +1483,10 @@ function loadConfirmedInstallation(catalogue, discard) {
 
 /** Prioritize membership changes over first-time setup and new sources. */
 function loadedInstallationMessage(membershipChanged) {
-    if (membershipChanged) return "Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged.";
-    if (layout.wizard) return "Home Assistant Energy configuration is ready. Confirm your physical ratings before saving.";
-    if (pendingSolarSources.length) return `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(entity => solarSourceName(entity)).join(", ")}.`;
-    return "Saved configuration loaded.";
+    if (membershipChanged) return translate("Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged.");
+    if (layout.wizard) return translate("Home Assistant Energy configuration is ready. Confirm your physical ratings before saving.");
+    if (pendingSolarSources.length) return translate("Review and save new Home Assistant solar sources: {0}.", pendingSolarSources.map(entity => solarSourceName(entity)).join(", "));
+    return translate("Saved configuration loaded.");
 }
 $("connect").onsubmit = async (event) => {
     event.preventDefault();
@@ -1487,7 +1496,7 @@ $("connect").onsubmit = async (event) => {
         $("token").value = "";
         refreshPairing();
     } catch (error) {
-        status(error.message);
+        status(translate(error.message));
     }
 };
 let pairingView = "", pairingBusy = false;
@@ -1495,14 +1504,14 @@ let pairingView = "", pairingBusy = false;
 function pairingAction(label, path, payload) {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = label;
+    button.textContent = translate(label);
     button.onclick = async () => {
         button.disabled = true;
         try {
             await api(path, "POST", payload);
             pairingView = "";
             await load(true);
-        } catch (error) { status(error.message); }
+        } catch (error) { status(translate(error.message)); }
         finally { button.disabled = false; }
     };
     return button;
@@ -1515,14 +1524,14 @@ function renderPairing(state) {
     $("pairing").hidden = state.supervisor_managed || (!state.paired && state.pending.length === 0);
     if (state.paired) {
         const connected = document.createElement("p");
-        connected.textContent = `Connected to ${state.peer_name}.`;
+        connected.textContent = translate("Connected to {0}.", state.peer_name);
         const reset = pairingAction("Forget Home Assistant connection", "/v1/pairing/reset", {});
         container.append(connected, reset);
     }
     for (const candidate of state.pending) {
         const row = document.createElement("div");
         const details = document.createElement("p");
-        details.textContent = `${candidate.name}. Verification code: ${candidate.verification}`;
+        details.textContent = translate("{0}. Verification code: {1}", candidate.name, candidate.verification);
         const approve = pairingAction(
             "Pair this Home Assistant", "/v1/pairing/approve", {request_id: candidate.request_id}
         );
@@ -1547,7 +1556,7 @@ async function refreshPairing() {
         readStatus.textContent = "";
         readStatus.hidden = true;
     } catch {
-        readStatus.textContent = "Home Assistant pairing status unavailable. Retrying automatically.";
+        readStatus.textContent = translate("Home Assistant pairing status unavailable. Retrying automatically.");
         readStatus.hidden = false;
     } finally { pairingBusy = false; }
 }
@@ -1569,7 +1578,7 @@ async function discardStrategyDraft() {
     }
     if (!strategyNeedsReload) {
         layout.editing = false;
-        saveState.update("Planning strategy edits cancelled. Installation draft retained.");
+        saveState.update(translate("Planning strategy edits cancelled. Installation draft retained."));
     }
     layout.sync();
 }
@@ -1579,7 +1588,7 @@ async function discardPreferenceDraft() {
     if (step === 5) {
         priceSettings.discard();
         layout.editing = false;
-        saveState.update("Price source edits cancelled. Other drafts retained.");
+        saveState.update(translate("Price source edits cancelled. Other drafts retained."));
         layout.sync();
         return true;
     }
@@ -1609,12 +1618,12 @@ $("reload").onclick = () => refreshInstallation(false);
 async function refreshEnergySetup() {
     if (saveState.busy) return;
     const button = $("energy-setup-refresh");
-    const progress = "Refreshing Home Assistant data…";
+    const progress = translate("Refreshing Home Assistant data…");
     button.disabled = true;
     saveState.begin(progress);
     status(progress);
     try { await load(true, false, AbortSignal.timeout(SOURCE_WAIT_MS)); }
-    catch { status("Could not refresh Home Assistant data. Try again."); }
+    catch { status(translate("Could not refresh Home Assistant data. Try again.")); }
     finally {
         saveState.end();
         button.disabled = false;
@@ -1644,11 +1653,11 @@ $("next").onclick = async () => {
             );
             if (generation !== wizardAdvanceGeneration) return;
             $("review").textContent =
-                `${summary.solar_sources} solar source(s), ${summary.batteries} battery/batteries, ${summary.annual_kwh} kWh annual household consumption.`;
+                translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
         }
         showStep(from + 1);
     } catch (error) {
-        if (generation === wizardAdvanceGeneration) status(error.message);
+        if (generation === wizardAdvanceGeneration) status(translate(error.message));
     }
 };
 $("wizard").onsubmit = (event) => event.preventDefault();
@@ -1663,7 +1672,8 @@ function acceptSavedInstallation(result) {
     if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
     pendingSolarSources = [];
     installationBaseline = JSON.stringify(installationValues());
-    return `Installation saved. Home Assistant will provision ${result.devices.length} virtual device(s).${result.warnings.length ? " Fixed PV may exceed the configured export limit. Check the Home Assistant notification." : ""}`;
+    return translate("Installation saved. Home Assistant will provision {0} virtual device(s).", result.devices.length)
+        + (result.warnings.length ? " " + translate("Fixed PV may exceed the configured export limit. Check the Home Assistant notification.") : "");
 }
 
 /** Rebuild each PV editor from the committed shared inverter, retaining the current PV selection. */
@@ -1693,7 +1703,7 @@ function strategyDraftCanSave() {
 function showSavedSettings(message) {
     if (step === 4) {
         layout.editing = false;
-        saveState.update(layout.wizard ? "Planning strategy saved. Review the installation draft before saving its settings." : "Planning strategy saved. Installation draft retained without saving.");
+        saveState.update(layout.wizard ? translate("Planning strategy saved. Review the installation draft before saving its settings.") : translate("Planning strategy saved. Installation draft retained without saving."));
         return;
     }
     const savedArea = layout.wizard ? 0 : step;
@@ -1709,7 +1719,7 @@ async function savePricePreferences() {
     try {
         await priceSettings.save(api);
         layout.editing = false;
-        saveState.update("Price source preferences saved. Other drafts retained without saving.");
+        saveState.update(translate("Price source preferences saved. Other drafts retained without saving."));
     } finally { refreshPriceSources(); }
 }
 
@@ -1788,14 +1798,14 @@ $("save").onclick = async () => {
     busy = true;
     saveState.begin();
     layout.sync();
-    status("Saving installation…");
+    status(translate("Saving installation…"));
     let installationCommitted = false;
     try {
         if (step === 5) {
             await savePricePreferences();
             return;
         }
-        let message = "Settings saved.";
+        let message = translate("Settings saved.");
         if (step !== 4 && installationDirty()) {
             message = acceptSavedInstallation(await api("/v1/setup", "PUT", definitions()));
             installationCommitted = true;
@@ -1803,8 +1813,8 @@ $("save").onclick = async () => {
         if (hasEditedStrategy()) await saveEditedStrategy();
         showSavedSettings(message);
     } catch (error) {
-        const message = error.message;
-        const detail = `Save could not be confirmed: ${message}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.`;
+        const message = translate(error.message);
+        const detail = translate("Save could not be confirmed: {0}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.", message);
         status(detail); saveState.update(detail);
     } finally {
         busy = false;
@@ -1826,7 +1836,7 @@ async function initializeIngress() {
         await load();
         refreshPairing();
     } catch (error) {
-        status("Waiting for the Home Assistant app connection: " + error.message);
+        status(translate("Waiting for the Home Assistant app connection: {0}", translate(error.message)));
     }
 }
 initializeIngress();
@@ -1873,8 +1883,8 @@ function showStrategyReadFailure(updateChoice) {
     $("strategy-settings").hidden = false;
     $("installation-save-bar").hidden = false;
     $("strategy-status").textContent = requestedStrategy === null
-        ? "Strategy settings unavailable. Retrying automatically."
-        : "Could not refresh the planning strategy. Your current settings and edits are retained.";
+        ? translate("Strategy settings unavailable. Retrying automatically.")
+        : translate("Could not refresh the planning strategy. Your current settings and edits are retained.");
 }
 /** Synchronize saved intent only on initial load, explicit reload or successful save. */
 async function loadStrategy(updateChoice = true, signal) {
@@ -1920,6 +1930,6 @@ function syncStrategyControls(state) {
     saveState.update();
     layout.sync();
     $("strategy-status").textContent = state.issue
-        ? "Planning strategy settings could not be read. To replace unreadable advanced settings, confirm the values under Advanced and save."
+        ? translate("Planning strategy settings could not be read. To replace unreadable advanced settings, confirm the values under Advanced and save.")
         : "";
 }

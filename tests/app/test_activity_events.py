@@ -94,6 +94,18 @@ def test_waiting_range_is_independent_of_source_range_and_plan_timestamp():
     }
 
 
+def test_app_owned_context_flag_requires_a_safe_label():
+    """Only a bounded label can carry the app-owned translation marker."""
+    assert public_context({"label": "Solar production", "app_owned": True}) == {
+        "label": "Solar production",
+        "app_owned": True,
+    }
+    assert public_context({"label": "Solar production", "app_owned": "yes"}) == {
+        "label": "Solar production"
+    }
+    assert public_context({"app_owned": True}) == {}
+
+
 def test_plan_context_never_publishes_unknown_strategy_values():
     """A valid creation time does not admit arbitrary retained strategy text."""
     assert public_context(

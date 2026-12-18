@@ -93,6 +93,7 @@ PLAN_VIEW_FIELDS = (
     "battery_calibration",
     "independent_costs",
     "comparison_names",
+    "comparison_generated_names",
     "appliance_schedule",
     "ere",
 )
@@ -118,6 +119,18 @@ SIMULATION_FIELDS = (
     "reference_forecast",
     "reference_forecast_issue",
 )
+
+
+def _archived_plan_names(original, catalogue):
+    """Keep projected labels and restore unresolved generated fallbacks from the archive."""
+    projected = display_plan(original, catalogue) or {}
+    archived = original.get("comparison_names", {})
+    fallbacks = {
+        identity: archived[identity]
+        for identity in projected.get("comparison_generated_names", ())
+        if identity in archived
+    }
+    return {**fallbacks, **projected.get("comparison_names", {})}
 
 
 def _overview_bounds(query, now):
@@ -493,9 +506,7 @@ def register(
             plan_id = interval.get("plan_id")
             if plan_id and plan_id not in plan_names:
                 original = await asyncio.to_thread(plans.get_context, plan_id)
-                plan_names[plan_id] = (display_plan(original, catalogue.value) or {}).get(
-                    "comparison_names", {}
-                )
+                plan_names[plan_id] = _archived_plan_names(original, catalogue.value)
             interval["device_names"] = {
                 **interval.get("device_names", {}),
                 **plan_names.get(plan_id, {}),

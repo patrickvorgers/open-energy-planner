@@ -750,9 +750,9 @@ async def _attach_reference_forecast(
             safe_messages=REFERENCE_FORECAST_MESSAGES,
             fallback=REFERENCE_FORECAST_UNAVAILABLE,
         )
-    from .home_assistant.names import comparison_names
+    from .home_assistant.names import comparison_name_records
 
-    document["comparison_names"] = comparison_names(
+    names, generated_names = comparison_name_records(
         setup,
         thermal.state,
         ev.state,
@@ -760,6 +760,8 @@ async def _attach_reference_forecast(
         solar.configuration,
         demand.consumers.selected,
     )
+    document["comparison_names"] = names
+    document["comparison_generated_names"] = generated_names
     document["currency"] = contracts.current.currency if contracts.current else None
     document["market_area"] = contracts.current.market_area if contracts.current else None
 

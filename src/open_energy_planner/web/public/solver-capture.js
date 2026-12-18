@@ -1,5 +1,6 @@
 /** Manage the administrator's one local recording without changing planning settings. */
 import {when} from "./display.js";
+import {message} from "./app-language.js";
 
 const get = id => document.getElementById(id);
 const STATUS_POLL_MS = 5000;
@@ -7,8 +8,8 @@ const REQUEST_TIMEOUT_MS = 5000;
 const DOWNLOAD_TIMEOUT_MS = 60000;
 const DOWNLOAD_URL_LIFETIME_MS = 5000;
 const SCHEDULED_LABELS = {
- failure: "Scheduled: Waiting for the next failed calculation",
- next: "Scheduled: Waiting for the next calculation",
+ failure: message("Scheduled: Waiting for the next failed calculation"),
+ next: message("Scheduled: Waiting for the next calculation"),
 };
 
 /** Request the app-owned same-origin capture API under the current ingress session. */
@@ -59,14 +60,14 @@ function saveFile(file, recordedAt) {
 /** Explain the latest observed state without inferring a solver outcome. */
 function statusLabel(state) {
  if (state.pending) return SCHEDULED_LABELS[state.pending];
- if (state.capture_id) return "Capture ready to download";
- return state.status === "unavailable" ? "Solver capture unavailable" : "No solver capture recorded";
+ if (state.capture_id) return message("Capture ready to download");
+ return message(state.status === "unavailable" ? "Solver capture unavailable" : "No solver capture recorded");
 }
 
 /** State whether the worker is waiting or when a local capture was stored. */
 function statusDescription(state, recordedAt) {
- if (state.pending) return "OEP will save one recording automatically and store it on this installation.";
- return recordedAt ? `${when(recordedAt)}: Stored on this installation` : "";
+ if (state.pending) return message("OEP will save one recording automatically and store it on this installation.");
+ return recordedAt ? message("{0}: Stored on this installation", when(recordedAt)) : "";
 }
 
 /** Close modal dialogs with their explicit cancel button or native Escape behavior. */
@@ -106,7 +107,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  }
 
  /** Expose fixed recovery text without forwarding any server response body. */
- function message(text) {
+ function showFeedback(text) {
   feedback.hidden = !text;
   feedback.textContent = text;
  }
@@ -151,13 +152,13 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
  /** Serialize operations locally so a late poll cannot replace a confirmed write. */
  function run(action, failure) {
   if (active) return active;
-  active = Promise.resolve().then(action).catch(() => message(failure)).finally(() => {
+  active = Promise.resolve().then(action).catch(() => showFeedback(message(failure))).finally(() => {
    active = null;
    schedulePoll();
    render();
   });
   render();
-  message("");
+  showFeedback("");
   return active;
  }
 
@@ -185,7 +186,7 @@ export function bindSolverCapture(base, {onChange, onRecorded, onView}) {
    if ([401, 403].includes(response.status)) setState(null);
    if (response.status === 404) {
     await readState();
-    message("The reviewed capture is no longer available. Review the current capture.");
+    showFeedback(message("The reviewed capture is no longer available. Review the current capture."));
     return;
    }
    if (!response.ok) throw new Error();

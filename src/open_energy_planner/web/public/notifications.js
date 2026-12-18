@@ -211,7 +211,7 @@ function renderCenter(payload, warning = "", timezone) {
 /** Keep the count and unavailable marker consistent with the center's visibility. */
 function renderCenterStatus(count, warning) {
     center.hidden = !count && !warning;
-    notificationButton.setAttribute("aria-label", count ? `Notifications: ${count} active` : "Notifications: Status unavailable");
+    notificationButton.setAttribute("aria-label", count ? translate("Notifications: {0} active", count) : translate("Notifications: Status unavailable"));
     notificationCount.textContent = count || "!";
     centerWarning.hidden = !warning;
     centerWarning.textContent = warning;
@@ -233,7 +233,7 @@ function renderCenterItem(notice, timezone) {
 function appendNoticeHeading(container, notice, title) {
     const heading = document.createElement("div");
     heading.className = "notification-heading";
-    title.textContent = notice.title;
+    title.textContent = translate(notice.title);
     heading.append(title);
     appendTemporaryIndicator(heading, notice);
     container.append(heading);
@@ -246,7 +246,7 @@ function appendTemporaryIndicator(container, notice) {
     badge.className = "notification-expiry";
     badge.tabIndex = 0;
     badge.setAttribute("role", "img");
-    const explanation = `Temporary notification. Disappears automatically after ${notice.auto_clear_minutes} minutes.`;
+    const explanation = translate("Temporary notification. Disappears automatically after {0} minutes.", notice.auto_clear_minutes);
     badge.setAttribute("aria-label", explanation);
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     icon.setAttribute("aria-hidden", "true");
@@ -293,10 +293,12 @@ function appendTemporaryIndicator(container, notice) {
 }
 
 /** Keep actionable resource identities visible as inert paragraphs, without raw diagnostic dumps. */
-function appendExplanation(container, message) {
-    for (const paragraph of message.split("\n\n")) {
+function appendExplanation(container, source) {
+    const complete = translate(source);
+    const paragraphs = complete === source ? source.split("\n\n").map(paragraph => translate(paragraph)) : complete.split("\n\n");
+    for (const text of paragraphs) {
         const element = document.createElement("p");
-        element.textContent = paragraph;
+        element.textContent = text;
         element.style.overflowWrap = "anywhere";
         container.append(element);
     }
@@ -349,7 +351,7 @@ function appendNoticeTime(container, label, timestamp, timezone = metadata.timez
     const formatted = timezone
         ? when(timestamp, {}, timezone)
         : when(timestamp, {}, "UTC") + " UTC";
-    time.textContent = label + ": " + formatted;
+    time.textContent = translate(label) + ": " + formatted;
     container.append(time);
 }
 
@@ -461,8 +463,8 @@ function showFreshNotifications(result, focus) {
     lastDocument = mergeNotifications(result, unavailable, lastDocument);
     const stale = lastDocument.notifications.some(notice => notice.stale);
     const warning = stale
-        ? "Some notification sources are unavailable. Their last known notifications are retained."
-        : unavailable.length ? "Some notification sources are unavailable." : "";
+        ? translate("Some notification sources are unavailable. Their last known notifications are retained.")
+        : unavailable.length ? translate("Some notification sources are unavailable.") : "";
     render(lastDocument, warning);
     if (focus && !banner.hidden) {
         detailFocusRequested = true;
@@ -475,8 +477,8 @@ function showRetainedNotifications() {
     const notices = lastDocument?.notifications ?? [];
     const retained = {...lastDocument, notifications: notices.map(notice => ({...notice, stale: true}))};
     const warning = notices.length
-        ? "Notification status could not be refreshed. These are the last known notifications."
-        : "Notification status is unavailable. Check the app connection before relying on an earlier plan.";
+        ? translate("Notification status could not be refreshed. These are the last known notifications.")
+        : translate("Notification status is unavailable. Check the app connection before relying on an earlier plan.");
     render(retained, warning);
 }
 
@@ -504,7 +506,7 @@ function acceptNotificationResponse(response, requestGeneration) {
     if (requestGeneration !== generation) return false;
     if ([401, 403].includes(response.status)) {
         lastDocument = undefined;
-        render({notifications: []}, "Sign in again to read notifications.");
+        render({notifications: []}, translate("Sign in again to read notifications."));
         return false;
     }
     if (!response.ok) throw new Error("Notification status unavailable");

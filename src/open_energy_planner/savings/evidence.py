@@ -26,9 +26,11 @@ def fact(label, value, unit=""):
     return {"label": label, "value": value, "unit": unit}
 
 
-def card(title, facts, observations=(), *, group=None):
+def card(title, facts, observations=(), *, group=None, generated_name=False):
     """Group recorded facts, optionally by their archived inverter. Never infer source routes."""
     result = {"title": title, "facts": facts, "observations": list(observations)}
+    if generated_name:
+        result["generated_name"] = True
     if group is not None:
         result["group"] = group
     return result
@@ -98,14 +100,29 @@ def grid_quantities(flow):
 def evidence_names(plan, problem):
     """Keep original names and the frontend's archived-order ordinal for duplicate battery names."""
     names = dict(plan.get("comparison_names", {}))
-    labels = [
-        names.get(unit.device_id) or f"Battery {index + 1}"
-        for index, unit in enumerate(problem.batteries)
-    ]
+    captured_generated = set(plan.get("comparison_generated_names", ()))
+    for identity in captured_generated:
+        names.pop(identity, None)
+    generated = set()
+    labels = []
+    for index, unit in enumerate(problem.batteries):
+        configured = names.get(unit.device_id)
+        label = configured or f"Battery {index + 1}"
+        if not configured:
+            generated.add(unit.device_id)
+        labels.append(label)
     for index, unit in enumerate(problem.batteries):
         label = labels[index]
         names[unit.device_id] = f"{label}: {index + 1}" if labels.count(label) > 1 else label
-    return names
+    return names, generated
+
+
+def evidence_name(names, generated_names, identity, fallback):
+    """Return an archived name and whether the app generated its leading label."""
+    label = names.get(identity)
+    if not label:
+        return fallback, True
+    return label, identity in generated_names
 
 
 def evidence(plan):
@@ -150,26 +167,30 @@ def evidence(plan):
 def summary_cards(plan, problem):
     """Assemble original plan facts in their published card order."""
     currency = plan.get("currency") or ""
-    names = evidence_names(plan, problem)
+    names, generated_names = evidence_names(plan, problem)
     cards = [_planning_basis_card(plan, problem), *_forecast_summary_cards(plan, problem)]
     flows = plan.get("expected_flows", [])
     interval_flows = [
         flows[index] or {} if index < len(flows) else {} for index in range(len(problem.intervals))
     ]
     cards.append(_grid_summary_card(interval_flows))
-    cards.extend(
-        _solar_summary_card(
-            plan, source, problem.intervals, names.get(source.source_id, f"Solar {index + 1}")
+    for index, source in enumerate(problem.pv_sources):
+        label, generated = evidence_name(
+            names, generated_names, source.source_id, f"Solar {index + 1}"
         )
-        for index, source in enumerate(problem.pv_sources)
-    )
+        cards.append(
+            _solar_summary_card(plan, source, problem.intervals, label, generated_name=generated)
+        )
     for index, unit in enumerate(problem.batteries):
-        label = names.get(unit.device_id, f"Battery {index + 1}")
-        cards.extend(_battery_summary_cards(unit, interval_flows, label, currency))
-    cards.extend(
-        _inventory_summary_card(curve, names.get(curve.device_id, "Battery"), currency)
-        for curve in problem.terminal_valuations
-    )
+        label, generated = evidence_name(
+            names, generated_names, unit.device_id, f"Battery {index + 1}"
+        )
+        cards.extend(
+            _battery_summary_cards(unit, interval_flows, label, currency, generated_name=generated)
+        )
+    for curve in problem.terminal_valuations:
+        label, generated = evidence_name(names, generated_names, curve.device_id, "Battery")
+        cards.append(_inventory_summary_card(curve, label, currency, generated_name=generated))
     cards.append(_financial_summary_card(plan, currency))
     return cards
 
@@ -252,7 +273,7 @@ def _grid_summary_card(interval_flows):
     )
 
 
-def _solar_summary_card(plan, source, intervals, label):
+def _solar_summary_card(plan, source, intervals, label, *, generated_name=False):
     """Attribute archived solar forecast to one named source across the horizon."""
     return card(
         label + ": Whole-period forecast",
@@ -264,10 +285,11 @@ def _solar_summary_card(plan, source, intervals, label):
             ),
             *forecast_facts(plan, "solar", source.source_id),
         ],
+        generated_name=generated_name,
     )
 
 
-def _battery_summary_cards(unit, interval_flows, label, currency):
+def _battery_summary_cards(unit, interval_flows, label, currency, *, generated_name=False):
     """Pair a battery's whole-period dispatch with its original starting conditions."""
     battery = unit.battery
     dispatches = [
@@ -300,12 +322,13 @@ def _battery_summary_cards(unit, interval_flows, label, currency):
                     "%",
                 ),
             ],
+            generated_name=generated_name,
         ),
-        _battery_starting_conditions_card(battery, label, currency),
+        _battery_starting_conditions_card(battery, label, currency, generated_name=generated_name),
     )
 
 
-def _battery_starting_conditions_card(battery, label, currency):
+def _battery_starting_conditions_card(battery, label, currency, *, generated_name=False):
     """Expose the frozen storage, reserve, efficiency and wear inputs."""
     return card(
         label + ": Starting conditions",
@@ -327,10 +350,11 @@ def _battery_starting_conditions_card(battery, label, currency):
         ["Reserve recovery is required."]
         if battery.recover_reserve and battery.initial_kwh < battery.minimum_kwh
         else [],
+        generated_name=generated_name,
     )
 
 
-def _inventory_summary_card(curve, label, currency):
+def _inventory_summary_card(curve, label, currency, *, generated_name=False):
     """Describe the stored-energy estimate separately from cash and commands."""
     return card(
         label + ": Remaining energy valuation",
@@ -345,6 +369,7 @@ def _inventory_summary_card(curve, label, currency):
             ),
         ],
         ["Inventory estimate, not cash income or an extra charging command."],
+        generated_name=generated_name,
     )
 
 
@@ -394,7 +419,7 @@ def _battery_observations(battery, dispatch, duration_h):
     return observations
 
 
-def _battery_cards(batteries, record, names, inverter_groups):
+def _battery_cards(batteries, record, names, generated_names, inverter_groups):
     """Show only recorded battery dispatch and original virtual commands."""
     cards = []
     for unit_index, unit in enumerate(batteries):
@@ -416,9 +441,12 @@ def _battery_cards(batteries, record, names, inverter_groups):
         }.get(target.get("mode"))
         observations = _battery_observations(battery, dispatch, record.interval.duration_h)
         stored = dispatch.get("end_kwh")
+        label, generated = evidence_name(
+            names, generated_names, unit.device_id, f"Battery {unit_index + 1}"
+        )
         cards.append(
             card(
-                names.get(unit.device_id, f"Battery {unit_index + 1}") + ": Planned battery",
+                label + ": Planned battery",
                 [
                     fact("Control mode", mode),
                     fact(
@@ -443,6 +471,7 @@ def _battery_cards(batteries, record, names, inverter_groups):
                 ],
                 observations,
                 group=inverter_groups[unit.inverter_id],
+                generated_name=generated,
             )
         )
     return cards
@@ -458,7 +487,7 @@ def _solar_production(command, source_id):
     return "Fixed production"
 
 
-def _solar_cards(plan, sources, record, names, inverter_groups):
+def _solar_cards(plan, sources, record, names, generated_names, inverter_groups):
     """Describe solar availability and retained curtailment even when dispatch is absent."""
     cards = []
     for source_index, source in enumerate(sources):
@@ -470,9 +499,12 @@ def _solar_cards(plan, sources, record, names, inverter_groups):
             ),
             {},
         )
+        label, generated = evidence_name(
+            names, generated_names, source.source_id, f"Solar {source_index + 1}"
+        )
         cards.append(
             card(
-                names.get(source.source_id, f"Solar {source_index + 1}") + ": Solar",
+                label + ": Solar",
                 [
                     fact(
                         "Available forecast: DC",
@@ -486,6 +518,7 @@ def _solar_cards(plan, sources, record, names, inverter_groups):
                 ],
                 ["Production disabled in this plan."] if solar.get("enabled") is False else [],
                 group=inverter_groups[source.inverter_id],
+                generated_name=generated,
             )
         )
     return cards
@@ -646,19 +679,24 @@ def _interval_grid_card(problem, interval, flow):
 def interval_evidence(plan, problem, interval_index):
     """Project one archived interval without allocating shared-bus energy to an invented source route."""
     currency = plan.get("currency") or ""
-    names = evidence_names(plan, problem)
+    names, generated_names = evidence_names(plan, problem)
     flows = plan.get("expected_flows", [])
     interval = problem.intervals[interval_index]
     command = _covering_entry(plan.get("steps", []), interval.start, {})
     flow = flows[interval_index] if interval_index < len(flows) else None
     record = _IntervalRecord(interval, flow, command)
-    inverter_groups = {
-        converter.inverter_id: {
-            "id": converter.inverter_id,
-            "title": names.get(converter.inverter_id, f"Inverter {converter_index + 1}"),
-        }
-        for converter_index, converter in enumerate(problem.inverters)
-    }
+    inverter_groups = {}
+    for converter_index, converter in enumerate(problem.inverters):
+        label, generated = evidence_name(
+            names,
+            generated_names,
+            converter.inverter_id,
+            f"Inverter {converter_index + 1}",
+        )
+        group = {"id": converter.inverter_id, "title": label}
+        if generated:
+            group["generated_name"] = True
+        inverter_groups[converter.inverter_id] = group
     cards = [
         _interval_forecast_card(plan, interval, interval_index),
         _interval_rate_card(plan, interval, currency),
@@ -666,8 +704,12 @@ def interval_evidence(plan, problem, interval_index):
     ]
     if flow is not None:
         cards.append(_interval_grid_card(problem, interval, flow))
-        cards.extend(_battery_cards(problem.batteries, record, names, inverter_groups))
-    cards.extend(_solar_cards(plan, problem.pv_sources, record, names, inverter_groups))
+        cards.extend(
+            _battery_cards(problem.batteries, record, names, generated_names, inverter_groups)
+        )
+    cards.extend(
+        _solar_cards(plan, problem.pv_sources, record, names, generated_names, inverter_groups)
+    )
     cards.extend(_converter_cards(problem, interval, flow, inverter_groups))
     cards.extend(bonus_cards(plan, interval_index))
     complete = _complete_interval_outcomes(problem, flow)
@@ -723,6 +765,7 @@ def bonus_cards(plan, interval_index):
                         "kWh",
                     ),
                 ],
+                generated_name=True,
             )
         )
     return cards

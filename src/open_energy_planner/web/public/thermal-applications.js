@@ -1,4 +1,5 @@
 /** Configure area-based and named applications using the existing thermal settings draft. */
+import {message} from "./app-language.js";
 import {settingsSummary} from "./appliance-settings-detail.js";
 import {applicationFacts, heatSourceFacts, SPACE_HEATING_BUFFER_LABEL} from "./thermal-evidence.js";
 import {validBuffer} from "./thermal-buffer-settings.js";
@@ -10,7 +11,7 @@ const MINIMUM_FULL_LOAD_POWER_W = 100, MAXIMUM_FULL_LOAD_POWER_W = 12000;
 /** Return the saved application type label. */
 export function applicationType(application) {
     if (application.buffer) return SPACE_HEATING_BUFFER_LABEL;
-    return application.kind === SPACE_HEATING ? "Space heating" : "Domestic hot water";
+    return message(application.kind === SPACE_HEATING ? "Space heating" : "Domestic hot water");
 }
 
 /** Validate the preheating margin against the same limits as the saved settings. */
@@ -42,15 +43,15 @@ function node(tag, value) {
 
 /** Wrap a control with a visible label. */
 function field(label, control) {
-    const wrapper = node("label", label);
-    control.setAttribute("aria-label", label);
+    const wrapper = node("label", message(label));
+    control.setAttribute("aria-label", message(label));
     wrapper.append(control);
     return wrapper;
 }
 
 /** Create an explicitly owned settings action. */
 function action(label, onClick) {
-    const button = node("button", label);
+    const button = node("button", message(label));
     button.type = "button";
     button.className = "secondary";
     button.onclick = onClick;
@@ -61,28 +62,28 @@ function action(label, onClick) {
 function climateOptions(select, app, catalogue, metadata) {
     const groups = new Map((catalogue.areas || []).map(area => {
         const group = node("optgroup");
-        group.label = "In " + area.name;
+        group.label = message("In {0}", area.name);
         return [area.id, group];
     }));
     const local = groups.get(app.area_id), unassigned = node("optgroup");
-    unassigned.label = "No Home Assistant area";
+    unassigned.label = message("No Home Assistant area");
     for (const source of metadata.values()) {
         if (!source.entity_id.startsWith("climate.")) continue;
         const group = groups.get(source.area_id) || unassigned;
         group.append(new Option(source.name + " (" + source.entity_id + ")", source.entity_id));
     }
     const ordered = [local, ...[...groups.values()].filter(group => group !== local), unassigned];
-    select.replaceChildren(new Option("No thermostat linked", ""),
+    select.replaceChildren(new Option(message("No thermostat linked"), ""),
         ...ordered.filter(group => group?.childElementCount));
     if (app.climate_entity && !metadata.has(app.climate_entity)) {
-        select.add(new Option(app.climate_entity + ": Source unavailable", app.climate_entity));
+        select.add(new Option(message("{0}: Source unavailable", app.climate_entity), app.climate_entity));
     }
     select.value = app.climate_entity || "";
 }
 
 /** Offer every eligible Energy source through one modal and an explicit area filter. */
 function chooseSource(dialog, app, options, metadata, add) {
-    const form = node("form"), title = node("h2", "Add heat source");
+    const form = node("form"), title = node("h2", message("Add heat source"));
     title.id = "thermal-source-title";
     const select = node("select");
     select.required = true;
@@ -90,11 +91,11 @@ function chooseSource(dialog, app, options, metadata, add) {
     all.type = "checkbox";
     const allLabel = node("label");
     allLabel.className = "settings-switch";
-    allLabel.append(all, node("span", "Show devices from all areas"));
+    allLabel.append(all, node("span", message("Show devices from all areas")));
     allLabel.hidden = app.kind !== SPACE_HEATING;
     const status = node("p");
     status.setAttribute("role", "status");
-    const actions = node("div"), confirm = node("button", "Add source");
+    const actions = node("div"), confirm = node("button", message("Add source"));
     actions.className = "settings-actions";
     actions.append(confirm, action("Cancel", () => dialog.close()));
     form.append(title, field("Home Assistant Energy device", select), allLabel, status, actions);
@@ -102,12 +103,12 @@ function chooseSource(dialog, app, options, metadata, add) {
     const update = () => {
         const choices = allLabel.hidden || all.checked ? available :
             available.filter(option => metadata.get(option.entity_id)?.area_id === app.area_id);
-        select.replaceChildren(new Option("Choose an Energy device", ""),
+        select.replaceChildren(new Option(message("Choose an Energy device"), ""),
             ...choices.map(option => new Option(option.name || option.entity_id, option.entity_id)));
         confirm.disabled = !choices.length;
-        status.textContent = choices.length ? "" : available.length
+        status.textContent = choices.length ? "" : message(available.length
             ? "No available devices in this area. Show devices from all areas to see other options."
-            : "No additional heat sources are available.";
+            : "No additional heat sources are available.");
     };
     all.onchange = update;
     form.onsubmit = event => {
@@ -129,8 +130,8 @@ function renderHeatSource(source, option, context) {
     const space = app.kind === SPACE_HEATING;
     const section = node("section");
     section.className = "thermal-heat-source settings-facts-group";
-    section.append(node("h4", option?.name || meter), node("h5", "Energy source"), node("code", meter));
-    if (power) section.append(node("h5", "Power source"), node("code", power));
+    section.append(node("h4", option?.name || meter), node("h5", message("Energy source")), node("code", meter));
+    if (power) section.append(node("h5", message("Power source")), node("code", power));
     const facts = heatSourceFacts(source, space, context);
     if (!facts.length) return section;
     const detail = node("div");
@@ -148,10 +149,10 @@ function applicationFields(app, {catalogue, metadata, draft, hasScheduling, rere
         climate.dataset.field = "climate-source";
         area.required = true;
         const occupied = new Set(draft.applications.filter(row => row !== app).map(row => row.area_id));
-        area.append(new Option("Choose a Home Assistant area", ""),
+        area.append(new Option(message("Choose a Home Assistant area"), ""),
             ...(catalogue.areas || []).filter(row => !occupied.has(row.id)).map(row => new Option(row.name, row.id)));
         if (app.area_id && ![...area.options].some(option => option.value === app.area_id)) {
-            area.add(new Option(app.name + ": Area unavailable", app.area_id));
+            area.add(new Option(message("{0}: Area unavailable", app.name), app.area_id));
         }
         area.value = app.area_id || "";
         climateOptions(climate, app, catalogue, metadata);
@@ -172,7 +173,7 @@ function applicationFields(app, {catalogue, metadata, draft, hasScheduling, rere
             margin.value = app.maximum_preheat_c ?? "";
             margin.oninput = () => { app.maximum_preheat_c = margin.value === "" ? null : margin.valueAsNumber; changed(); };
             const label = field("Maximum preheating (°C)", margin);
-            label.append(node("small", "Degrees above the current thermostat target."));
+            label.append(node("small", message("Degrees above the current thermostat target.")));
             fields.append(label);
         }
     } else {
@@ -201,7 +202,7 @@ function fullLoadPowerField(source, changed) {
         changed();
     };
     const label = field("Electrical input at full load (W)", power);
-    label.append(node("small", "Use the electrical power drawn at full load in heating mode. Leave blank for forecast only."));
+    label.append(node("small", message("Use the electrical power drawn at full load in heating mode. Leave blank for forecast only.")));
     return label;
 }
 
@@ -217,11 +218,11 @@ function schedulingSwitch(source, space, updateSources) {
         updateSources();
     };
     label.className = "settings-switch";
-    const permission = node("span", "Allow scheduling");
-    permit.setAttribute("aria-label", "Allow scheduling");
-    permission.append(node("small", space
+    const permission = node("span", message("Allow scheduling"));
+    permit.setAttribute("aria-label", message("Allow scheduling"));
+    permission.append(node("small", message(space
         ? "Uses a validated model and a current thermostat target to plan preheating."
-        : "Saves your permission for future scheduling."));
+        : "Saves your permission for future scheduling.")));
     label.append(permit, permission);
     return label;
 }
@@ -233,7 +234,7 @@ function renderSourceEditor(source, option, context, {changed, updateSources}) {
     const section = renderHeatSource(source, option, context);
     section.append(schedulingSwitch(source, space, updateSources));
     if (space && source.allow_scheduling) section.append(fullLoadPowerField(source, changed));
-    section.append(action("Remove " + (option?.name || source.energy_entity), () => {
+    section.append(action(message("Remove {0}", option?.name || source.energy_entity), () => {
         app.sources = app.sources.filter(row => row !== source);
         updateSources();
     }));
@@ -242,7 +243,7 @@ function renderSourceEditor(source, option, context, {changed, updateSources}) {
 
 function renderAddSourceAction({app, current, dialog, sourceActions, rerender}, options, metadata) {
     const occupiedMeters = new Set(current.occupied_meters || []);
-    const add = action("Add heat source", () => chooseSource(dialog, app,
+    const add = action(message("Add heat source"), () => chooseSource(dialog, app,
         options.filter(option => !occupiedMeters.has(option.entity_id)), metadata, rerender));
     add.id = "add-thermal-source";
     add.classList.remove("secondary");
@@ -257,8 +258,8 @@ function renderApplicationSummary(summary, projected, {app, metadata, sourceCont
     if (!sourceContext.editing) {
         heatSources.append(...app.sources.map(source => renderHeatSource(source, sourceOption(source), sourceContext)));
     }
-    summary.append(node("h3", "Heat sources"), heatSources);
-    if (!app.sources.length) heatSources.append(node("p", "No heat sources linked."));
+    summary.append(node("h3", message("Heat sources")), heatSources);
+    if (!app.sources.length) heatSources.append(node("p", message("No heat sources linked.")));
     return heatSources;
 }
 
@@ -267,7 +268,7 @@ function renderApplicationEditor({app, current, draft, editor, dialog, sourceAct
     const {catalogue, metadata, options, sourceOption, hasScheduling, space, sourceContext} = controls;
     const fields = applicationFields(app, {catalogue, metadata, draft, hasScheduling, rerender, changed});
     heatSources.className = "thermal-heat-source-editor";
-    heatSources.prepend(node("h3", "Heat sources"));
+    heatSources.prepend(node("h3", message("Heat sources")));
     editor.append(fields, heatSources);
     const updateSources = () => {
         if (space && !app.sources.some(source => source.allow_scheduling) && !validMargin(app.maximum_preheat_c)) {

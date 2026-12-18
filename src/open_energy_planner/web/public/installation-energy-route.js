@@ -1,9 +1,10 @@
+import {message} from "./app-language.js";
 import {converterLimit, converterOutput} from "./inverter-conversion.js";
 
 /** List source and destination ports while retaining the configured AC and DC boundaries. */
 export function energyPorts(topology) {
-    const grid = {id:"grid", name:"Grid", kind:"ac"};
-    const home = {id:"home", name:"Home", kind:"ac", limitWatts:Infinity};
+    const grid = {id:"grid", name:message("Grid"), kind:"ac"};
+    const home = {id:"home", name:message("Home"), kind:"ac", limitWatts:Infinity};
     const solar = topology.converters.flatMap(converter => converter.sources.map(device => ({
         ...device, id:`solar-${device.index}`, converter,
     })));
@@ -17,8 +18,8 @@ export function energyPorts(topology) {
 }
 
 export function portBoundary(port) {
-    if (port.kind === "battery") return "Battery storage";
-    return solarStartsOnDc(port) ? "Inverter DC bus" : "AC bus";
+    if (port.kind === "battery") return message("Battery storage");
+    return message(solarStartsOnDc(port) ? "Inverter DC bus" : "AC bus");
 }
 
 /** Read the same DC source boundary in the topology and the route calculation. */
@@ -104,16 +105,16 @@ export function evaluateEnergyRoute(source, target, powerWatts) {
 function addSourceTransfers(steps, source, sameBus) {
     const dcSource = source.kind === "battery" || solarStartsOnDc(source);
     if (source.kind === "battery") {
-        addTransfer(steps, "Inverter DC bus", watts => source.discharge === null ? null : watts * source.discharge, source, "batteryDischarge");
+        addTransfer(steps, message("Inverter DC bus"), watts => source.discharge === null ? null : watts * source.discharge, source, "batteryDischarge");
     }
     if (dcSource && !sameBus) {
-        addTransfer(steps, "Shared AC bus", watts => converterOutput(source.converter, watts, false), source, "inverterDischarge");
+        addTransfer(steps, message("Shared AC bus"), watts => converterOutput(source.converter, watts, false), source, "inverterDischarge");
     }
 }
 
 function addBatteryDestination(steps, target, sameBus) {
     if (!sameBus) {
-        addTransfer(steps, "Inverter DC bus", watts => converterOutput(target.converter, watts, true), target, "inverterCharge");
+        addTransfer(steps, message("Inverter DC bus"), watts => converterOutput(target.converter, watts, true), target, "inverterCharge");
     }
     addTransfer(steps, target.name, watts => target.charge === null ? null : watts * target.charge, target, "batteryCharge");
 }
@@ -125,7 +126,7 @@ function create(tag, text = "") {
 }
 
 function control(labelText, control, key) {
-    const label = create("label", labelText);
+    const label = create("label", message(labelText));
     control.id = key;
     control.setAttribute("data-view-control", "");
     label.htmlFor = key;
@@ -137,7 +138,7 @@ function control(labelText, control, key) {
 
 /** Keep an explicit empty choice when no valid port is selected. */
 function options(select, choices, previous, emptyLabel) {
-    const ports = [{id:"", name:emptyLabel}, ...choices];
+    const ports = [{id:"", name:message(emptyLabel)}, ...choices];
     select.replaceChildren(...ports.map(port => {
         const option = create("option", port.name);
         option.value = port.id;
@@ -171,11 +172,11 @@ function formatEfficiency(efficiency, maximumFractionDigits = 1) {
 function showSteps(result, steps) {
     const list = create("ol");
     list.className = "installation-route-steps";
-    list.setAttribute("aria-label", "Power at each step");
+    list.setAttribute("aria-label", message("Power at each step"));
     list.append(...steps.map(step => {
         const row = create("li");
         row.className = "installation-route-step";
-        const watts = Number.isFinite(step.watts) ? `${step.watts.toLocaleString(undefined, {maximumFractionDigits:1})} W` : "Unavailable";
+        const watts = Number.isFinite(step.watts) ? `${step.watts.toLocaleString(undefined, {maximumFractionDigits:1})} W` : message("Unavailable");
         row.append(create("small", step.label), create("strong", watts));
         if (step.efficiency !== null) row.append(create("small", formatEfficiency(step.efficiency)));
         return row;
@@ -183,8 +184,8 @@ function showSteps(result, steps) {
     const sourceWatts = steps[0]?.watts;
     const destinationWatts = steps.at(-1)?.watts;
     const total = sourceWatts > 0 && Number.isFinite(destinationWatts)
-        ? formatEfficiency(destinationWatts / sourceWatts, 2) : "Unavailable";
-    const summary = create("p", "Total route efficiency");
+        ? formatEfficiency(destinationWatts / sourceWatts, 2) : message("Unavailable");
+    const summary = create("p", message("Total route efficiency"));
     summary.className = "installation-route-efficiency";
     summary.append(create("strong", total));
     result.replaceChildren(list, summary);
@@ -195,14 +196,14 @@ function showSourceLimit(powerField, note, limit) {
     if (Number.isFinite(limit)) {
         powerField.max = String(limit);
         if (powerField.valueAsNumber > limit) powerField.value = String(limit);
-        note.textContent = "Maximum source power: " + limit.toLocaleString(undefined, {
+        note.textContent = message("Maximum source power: {0} W. The planner applies state-of-charge limits separately.", limit.toLocaleString(undefined, {
             maximumFractionDigits:1,
-        }) + " W. The planner applies state-of-charge limits separately.";
+        }));
     } else {
         powerField.removeAttribute("max");
-        note.textContent = limit === null
+        note.textContent = message(limit === null
             ? "Maximum source power unavailable. Check the conversion settings."
-            : "The estimate uses the selected source boundary.";
+            : "The estimate uses the selected source boundary.");
     }
 }
 
@@ -212,7 +213,7 @@ export function mountRouteInspector(container, topology, selection, highlight) {
     const previous = container.contains(active) ? active.id : null;
     const {sources, targets} = energyPorts(topology);
     if (!selection.manual) [selection.source, selection.target] = exampleRoute(sources, targets);
-    const heading = create("h3", "Inspect an energy route");
+    const heading = create("h3", message("Inspect an energy route"));
     const sourceField = create("select");
     const targetField = create("select");
     const powerField = create("input");
@@ -246,7 +247,7 @@ export function mountRouteInspector(container, topology, selection, highlight) {
         powerField.disabled = !ready;
         note.hidden = !ready;
         powerLabel.firstChild.textContent = source
-            ? `Source power (W): ${portBoundary(source)}` : "Source power (W)";
+            ? message("Source power (W): {0}", portBoundary(source)) : message("Source power (W)");
         const limit = ready ? routePowerLimit(source, target) : Infinity;
         showSourceLimit(powerField, note, limit);
         selection.watts = powerField.value;

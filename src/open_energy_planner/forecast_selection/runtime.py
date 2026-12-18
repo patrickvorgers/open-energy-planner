@@ -353,17 +353,20 @@ class ModelSelection:
 
         subject = payload.get("variant") or payload.get("capture") or {}
         names = payload["original"].get("comparison_names", {})
-        label = (
-            "Household consumption"
-            if subject.get("kind") == "demand"
-            else names.get(subject.get("source_id"), "Solar production")
-        )
+        if subject.get("kind") == "demand":
+            label, app_owned = "Household consumption", True
+        else:
+            captured = names.get(subject.get("source_id"))
+            label, app_owned = (
+                (captured, False) if captured is not None else ("Solar production", True)
+            )
+        context = {"label": label, **({"app_owned": True} if app_owned else {})}
         with self.events.thread_attempt(
             "models",
             "training",
             "Compare forecast models",
             failure="Model comparison failed. Baseline models remain active.",
-            context={"label": label},
+            context=context,
         ) as identity:
             try:
                 result = self._execute(payload)

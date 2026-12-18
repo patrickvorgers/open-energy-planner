@@ -12,12 +12,12 @@ const wizardAreas = [-1, 0, 1, 2, 3];
 /** Append one text-only fact. Provider names and sensor identifiers remain unmodified. */
 function summaryFact(list, title, value) {
     const row = document.createElement("div"), term = document.createElement("dt"), detail = document.createElement("dd");
-    term.textContent = title;
+    term.textContent = message(title);
     if (Array.isArray(value) && value.length) {
         const sources = document.createElement("ul");
         for (const name of value) { const item = document.createElement("li"); item.textContent = name; sources.append(item); }
         detail.append(sources);
-    } else detail.textContent = Array.isArray(value) ? "None configured" : value;
+    } else detail.textContent = Array.isArray(value) ? message("None configured") : value;
     row.append(term, detail); list.append(row);
 }
 
@@ -29,10 +29,10 @@ const summaryFormatters = {
 
 /** Distinguish a nonzero tolerance below display precision from a disabled tolerance. */
 function toleranceLabel(value, displayStep, format) {
-    if (value === "") return "Unavailable";
+    if (value === "") return message("Unavailable");
     const amount = Number(value);
     return amount > 0 && amount < displayStep
-        ? `Less than ${format(displayStep)}`
+        ? message("Less than {0}", format(displayStep))
         : format(amount);
 }
 const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy"]);
@@ -41,20 +41,27 @@ const physicalAreas = [0, 1, 2];
 const saveLabels = {4: "Save planning strategy", 5: "Save price sources"};
 const deviceSelectors = [[1, "installation-solar", "solar-rows"], [2, "installation-battery", "battery-rows"]];
 
+/** Translate compass direction names returned by the shared geometry helper. */
+function localizedAzimuthLabel(value) {
+    const label = azimuthLabel(value);
+    const separator = label.indexOf(": ");
+    return separator === -1 ? message(label) : label.slice(0, separator) + ": " + message(label.slice(separator + 2));
+}
+
 /** Format a configured field for the read-only installation summary. */
 function summaryInputValue(input, feedInDisabled) {
     const {key} = input.dataset;
-    if (key === "panel_azimuth") return azimuthLabel(input.value === "" ? null : Number(input.value));
+    if (key === "panel_azimuth") return localizedAzimuthLabel(input.value === "" ? null : Number(input.value));
     if (input.type === "checkbox") return checkboxSummary(input, feedInDisabled);
-    if (!input.value) return "Not configured";
+    if (!input.value) return message("Not configured");
     if (Object.hasOwn(summaryFormatters, key)) return summaryFormatters[key](Number(input.value));
-    return input.selectedOptions?.[0]?.textContent || input.value;
+    return message(input.selectedOptions?.[0]?.textContent || input.value);
 }
 
 /** Show effective grid feed-in permission and the configured state of other switches. */
 function checkboxSummary(input, feedInDisabled) {
-    if (input.id === "allow-feed-in" && feedInDisabled) return "Off";
-    return input.checked ? "Enabled" : "Off";
+    if (input.id === "allow-feed-in" && feedInDisabled) return message("Off");
+    return message(input.checked ? "Enabled" : "Off");
 }
 
 /** Admit visible settings that contribute a fact to the saved summary. */
@@ -92,12 +99,12 @@ function appendInputSummary(root, list, panelLists, feedInDisabled, inverter = f
 function savedPowerTable(title, columns, rows) {
     const table = document.createElement("table");
     const caption = table.createCaption();
-    caption.textContent = title;
+    caption.textContent = message(title);
     const header = table.createTHead().insertRow();
     for (const label of columns) {
         const cell = document.createElement("th");
         cell.scope = "col";
-        cell.textContent = label;
+        cell.textContent = message(label);
         header.append(cell);
     }
     const body = table.createTBody();
@@ -129,7 +136,7 @@ const wholePercent = new Intl.NumberFormat(undefined, {maximumFractionDigits:0})
 function savedSocRange(lower, upper) {
     const start = wholePercent.format(lower);
     const end = wholePercent.format(upper);
-    return start === end ? "Near " + end + "%" : start + "–" + end + "%";
+    return start === end ? message("Near {0}%", end) : start + "–" + end + "%";
 }
 
 /** Show both terminal power caps for each saved state-of-charge range. */
@@ -152,14 +159,14 @@ function inverterSummaryTabs(device, inverter, deviceName, current, onSelect) {
     const tabs = document.createElement("div");
     tabs.className = "installation-stage-tabs inverter-summary-tabs";
     tabs.setAttribute("role", "tablist");
-    tabs.setAttribute("aria-label", "Saved settings");
-    const entries = [[deviceName, device], ["Inverter", inverter]];
+    tabs.setAttribute("aria-label", message("Saved settings"));
+    const entries = [[deviceName, device], [message("Inverter"), inverter]];
     const buttons = entries.map(([name, panel], index) => {
         const button = document.createElement("button");
         button.className = "secondary";
         button.type = "button";
         button.id = "saved-inverter-tab-" + index;
-        button.textContent = name;
+        button.textContent = message(name);
         button.setAttribute("role", "tab");
         panel.id = button.id + "-panel";
         panel.setAttribute("role", "tabpanel");
@@ -248,13 +255,13 @@ function energySourceFacts(catalogue) {
 function appendAnnualConsumptionFact(facts, estimate) {
     if (!estimate) return;
     const evidence = estimate.extrapolated === false
-        ? `Measured over ${estimate.days} complete days.`
-        : `Extrapolated from ${estimate.days} complete days within the last year. Seasonal differences may affect it.`;
-    summaryFact(facts, "Annual household consumption", `${estimate.annual_kwh} kWh/year. ${evidence}`);
+        ? message("Measured over {0} complete days.", estimate.days)
+        : message("Extrapolated from {0} complete days within the last year. Seasonal differences may affect it.", estimate.days);
+    summaryFact(facts, "Annual household consumption", message("{0} kWh/year. {1}", estimate.annual_kwh, evidence));
 }
 
-const capacityNumber = value => value == null ? "Not configured" : Number(value).toLocaleString();
-const capacityQuantity = (value, unit) => value == null ? "Not configured" : `${capacityNumber(value)} ${unit}`;
+const capacityNumber = value => value == null ? message("Not configured") : Number(value).toLocaleString();
+const capacityQuantity = (value, unit) => value == null ? message("Not configured") : `${capacityNumber(value)} ${unit}`;
 
 /** Only valid, finite draft values can contribute to a complete total. */
 function draftNumber(input) {
@@ -297,24 +304,24 @@ function summarizeCapacities() {
 }
 
 function reserveLabel(reserves) {
-    if (!reserves.length || reserves.some(value => value === null)) return "Not configured";
-    return new Set(reserves).size === 1 ? percentage(reserves[0]) : "Per battery";
+    if (!reserves.length || reserves.some(value => value === null)) return message("Not configured");
+    return new Set(reserves).size === 1 ? percentage(reserves[0]) : message("Per battery");
 }
 
 /** Keep review text and readiness-aware cards on the same numeric draft snapshot. */
 function renderCapacityReview(summary) {
     const {gridImport, gridExport, solarCount, batteryCount, solarCapacity, batteryCapacity} = summary;
-    find("review-connection").textContent = `${capacityNumber(gridImport)} kW import: ${capacityNumber(gridExport)} kW export`;
-    find("review-solar").textContent = `${solarCount} sources: ${capacityQuantity(solarCapacity, "kWp")}`;
-    const batteryDetail = batteryCapacity === null ? "Not configured" : `${capacityNumber(batteryCapacity)} kWh usable capacity from Home Assistant`;
-    find("review-batteries").textContent = `${batteryCount} batteries: ${batteryDetail}`;
+    find("review-connection").textContent = message("{0} kW import: {1} kW export", capacityNumber(gridImport), capacityNumber(gridExport));
+    find("review-solar").textContent = message("{0} sources: {1}", solarCount, capacityQuantity(solarCapacity, "kWp"));
+    const batteryDetail = batteryCapacity === null ? message("Not configured") : message("{0} kWh usable capacity from Home Assistant", capacityNumber(batteryCapacity));
+    find("review-batteries").textContent = message("{0} batteries: {1}", batteryCount, batteryDetail);
 }
 
 function appendCapacityCard(container, icon, label, value, detail = "") {
     const card = document.createElement("div"), image = document.createElement("img"), caption = document.createElement("small");
     image.src = new URL(`icons/${icon}.svg`, import.meta.url).href; image.alt = "";
-    card.setAttribute("role", "group"); card.setAttribute("aria-label", `${label} summary`);
-    caption.textContent = label;
+    card.setAttribute("role", "group"); card.setAttribute("aria-label", message("{0} summary", message(label)));
+    caption.textContent = message(label);
     card.append(image);
     if (typeof value === "string") {
         const figure = document.createElement("strong");
@@ -327,12 +334,12 @@ function appendCapacityCard(container, icon, label, value, detail = "") {
 
 function appendBatteryCapacityCards(container, summary, ready) {
     const {reserve, reserved, charge, discharge} = summary;
-    const reserveDetail = reserved === null ? "Reserved energy not configured" : `${capacityNumber(reserved)} kWh reserved`;
-    appendCapacityCard(container, "settings", "Planning reserve", ready ? reserve : "Unavailable", ready ? reserveDetail : "");
+    const reserveDetail = reserved === null ? message("Reserved energy not configured") : message("{0} kWh reserved", capacityNumber(reserved));
+    appendCapacityCard(container, "settings", "Planning reserve", ready ? reserve : message("Unavailable"), ready ? reserveDetail : "");
     const power = document.createElement("dl"); power.className = "capacity-power";
     for (const [label, configured] of [["Charge", charge], ["Discharge", discharge]]) {
         const term = document.createElement("dt"), value = document.createElement("dd");
-        term.textContent = label; value.textContent = ready ? capacityQuantity(configured, "kW") : "Unavailable";
+        term.textContent = message(label); value.textContent = ready ? capacityQuantity(configured, "kW") : message("Unavailable");
         power.append(term, value);
     }
     appendCapacityCard(container, "battery", "Battery power", power);
@@ -439,24 +446,24 @@ export class InstallationLayout {
 
     /** Render confirmed Home Assistant Energy and connection facts. */
     #refreshEnergyFacts(config) {
-        find("ha-installation-state").textContent = this.ready ? "Connected" : "Waiting for configuration";
+        find("ha-installation-state").textContent = message(this.ready ? "Connected" : "Waiting for configuration");
         const catalogue = config.catalogue?.data;
         const facts = find("ha-installation-facts"); facts.replaceChildren();
         const sources = energySourceFacts(catalogue);
         this.gridSources = sources.grid;
         for (const [title, value] of [
-            ["Energy configuration", this.ready ? "Ready" : "Waiting for complete configuration"],
+            ["Energy configuration", message(this.ready ? "Ready" : "Waiting for complete configuration")],
             ...this.gridSources,
             ["Solar sources", sources.solar],
             ["Batteries", sources.batteries],
-            ["Timezone", catalogue?.timezone || "Unavailable"],
+            ["Timezone", message(catalogue?.timezone || "Unavailable")],
         ]) summaryFact(facts, title, value);
         appendAnnualConsumptionFact(facts, this.config.annual_estimate);
         const connectionSources = find("installation-grid-sources"); connectionSources.replaceChildren();
         for (const [title, value] of this.gridSources) summaryFact(connectionSources, title, value);
-        find("ha-installation-summary").textContent = catalogue
+        find("ha-installation-summary").textContent = message(catalogue
             ? "Manage source membership, meters and battery capacity in Home Assistant Settings > Dashboards > Energy. All configured grid connections contribute to the balance. Separately modeled appliance consumption is excluded from household background demand to prevent double counting."
-            : "Waiting for the Home Assistant integration to upload its Energy configuration.";
+            : "Waiting for the Home Assistant integration to upload its Energy configuration.");
     }
 
     /** Show one detected source while retaining every draft and stable source identity. */
@@ -535,7 +542,7 @@ export class InstallationLayout {
         edit.disabled = locked;
         const wizardCanSave = !wizardArea || this.area === 3;
         save.hidden = !this.editing || !wizardCanSave;
-        save.textContent = saveLabels[this.area] || "Save installation";
+        save.textContent = message(saveLabels[this.area] || "Save installation");
         this.#syncDiscard(discard, wizardArea, locked);
         this.#placeSaveBar(wizardArea, hasPriceControls);
     }
@@ -543,7 +550,7 @@ export class InstallationLayout {
     /** Expose Cancel for open settings drafts and respect the active save lock. */
     #syncDiscard(discard, wizardArea, locked) {
         discard.hidden = !this.editing || wizardArea;
-        discard.textContent = "Cancel";
+        discard.textContent = message("Cancel");
         if (this.editing && !locked) discard.disabled = false;
     }
 
@@ -586,12 +593,12 @@ export class InstallationLayout {
         const strategyValue = find("installation-strategy-value");
         strategyValue.hidden = this.editing;
         strategyValue.replaceChildren();
-        summaryFact(strategyValue, "Optimization goal", find("strategy").selectedOptions[0]?.textContent || "Unavailable");
+        summaryFact(strategyValue, "Optimization goal", message(find("strategy").selectedOptions[0]?.textContent || "Unavailable"));
         this.#syncToleranceSummary();
-        find("strategy-explanation").textContent = find("strategy").value === "minimize consumption"
+        find("strategy-explanation").textContent = message(find("strategy").value === "minimize consumption"
             ? "Reduce grid import plus the grid energy needed to replace depleted starting battery stock."
             : find("strategy").value === "minimize cost" ? "Choose the plan with the lowest expected economic cost."
-            : "Choose a supported optimization goal.";
+            : "Choose a supported optimization goal.");
     }
 
     /** Render the saved tolerance values while the numeric inputs are out of edit mode. */
@@ -602,7 +609,7 @@ export class InstallationLayout {
         const relative = find("strategy-relative").dataset.precisePercentage;
         values.hidden = this.editing;
         values.replaceChildren();
-        summaryFact(values, "Solver budget", budget ? `${budget} s` : "Unavailable");
+        summaryFact(values, "Solver budget", budget ? `${budget} s` : message("Unavailable"));
         summaryFact(values, "Absolute cost tolerance", toleranceLabel(absolute.value, 0.01,
             amount => moneyWithCurrency(amount, absolute.dataset.currency)));
         summaryFact(values, "Relative cost tolerance", toleranceLabel(relative, 0.1, percentage));
@@ -614,11 +621,11 @@ export class InstallationLayout {
         find("next").disabled = locked || !this.ready;
         find("next").hidden = this.area === 3 || this.area > 3;
         find("back").disabled = locked || this.area === -1;
-        find("progress").textContent = this.area === 3 ? "Nothing is saved until you finish." : `Stage ${wizardAreas.indexOf(this.area) + 1} of ${wizardAreas.length}`;
+        find("progress").textContent = this.area === 3 ? message("Nothing is saved until you finish.") : message("Stage {0} of {1}", wizardAreas.indexOf(this.area) + 1, wizardAreas.length);
         const steps = find("installation-steps");
         if (!steps.children.length) steps.replaceChildren(...wizardAreas.map((area, index) => {
             const item = document.createElement("li"), button = document.createElement("button");
-            button.type = "button"; button.textContent = ["Home Assistant", "Connection", "Solar", "Battery", "Review"][index];
+            button.type = "button"; button.textContent = message(["Home Assistant", "Connection", "Solar", "Battery", "Review"][index]);
             button.onclick = () => this.select(area);
             item.append(button); return item;
         }));
@@ -723,8 +730,8 @@ export class InstallationLayout {
         const focusedTab = summary.querySelector('.inverter-summary-tabs [role="tab"]:focus')?.id;
         summary.replaceChildren();
         const tag = document.createElement("span"), heading = document.createElement("h2"), list = document.createElement("dl");
-        tag.className = "settings-tag"; tag.textContent = "Saved settings";
-        heading.textContent = areas.find(([key]) => key === this.area)[1];
+        tag.className = "settings-tag"; tag.textContent = message("Saved settings");
+        heading.textContent = message(areas.find(([key]) => key === this.area)[1]);
         const root = this.#summaryRoot(heading);
         list.className = "settings-summary";
         const panelSections = this.#appendSummaryFacts(root, list, feedInDisabled);
@@ -748,7 +755,7 @@ export class InstallationLayout {
             return;
         }
         const area = this.area;
-        const tabs = inverterSummaryTabs(device, inverter, area === 1 ? "Solar" : "Battery",
+        const tabs = inverterSummaryTabs(device, inverter, message(area === 1 ? "Solar" : "Battery"),
             this.inverterSummarySelection.get(area) ?? 0, index => this.inverterSummarySelection.set(area, index));
         summary.append(tabs, device, inverter);
     }
@@ -770,7 +777,7 @@ export class InstallationLayout {
         const panel = document.createElement("section"), facts = document.createElement("dl");
         facts.className = "settings-summary";
         summaryFact(facts, "Inverter", this.#inverterTitle(root, inverter));
-        summaryFact(facts, "Type", inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter");
+        summaryFact(facts, "Type", message(inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter"));
         summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
         for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {
             summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, false));
@@ -784,17 +791,17 @@ export class InstallationLayout {
         const name = this.draftInverterNames().get(inverter.inverter_id);
         if (name) return name;
         if (this.area === 1 || inverter.hybrid) {
-            return root.querySelector(".inverter-connection-fields select")?.selectedOptions[0]?.textContent
-                || "Inverter";
+            return message(root.querySelector(".inverter-connection-fields select")?.selectedOptions[0]?.textContent
+                || "Inverter");
         }
         const battery = find("installation-battery").selectedOptions[0]?.dataset.name;
-        return battery ? battery + " inverter" : "Battery inverter";
+        return battery ? message("{0} inverter", battery) : message("Battery inverter");
     }
 
     /** Collect the selected source's field, panel and ownership facts for the saved view. */
     #appendSummaryFacts(root, list, feedInDisabled) {
         const ownership = root?.querySelector("[data-panel-ownership]");
-        if (ownership) summaryFact(list, "Panel settings", ownership.textContent);
+        if (ownership) summaryFact(list, "Panel settings", message(ownership.textContent));
         const groups = this.area === 1 && root ? root.querySelectorAll(".solar-panel") : [];
         const {panelLists, panelSections} = panelSummaries(groups);
         appendInputSummary(root, list, panelLists, feedInDisabled);
@@ -807,7 +814,7 @@ export class InstallationLayout {
         if (this.area === 0) {
             for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
         } else if (this.area === 2 && root) {
-            summaryFact(list, "Usable capacity source", "Home Assistant Energy: Read-only");
+            summaryFact(list, "Usable capacity source", message("Home Assistant Energy: Read-only"));
         }
     }
 
@@ -824,7 +831,7 @@ export class InstallationLayout {
 
     #appendSummaryStatus(summary, root, feedInDisabled) {
         for (const status of root?.querySelectorAll(".calibration-status") || []) summary.append(status.cloneNode(true));
-        if (!root) { const empty = document.createElement("p"); empty.textContent = `No ${this.area === 1 ? "solar sources" : "batteries"} configured in Home Assistant Energy.`; summary.append(empty); }
+        if (!root) { const empty = document.createElement("p"); empty.textContent = message(this.area === 1 ? "No solar sources configured in Home Assistant Energy." : "No batteries configured in Home Assistant Energy."); summary.append(empty); }
         if (this.area === 0 && feedInDisabled) {
             const warning = find("feed-in-warning").cloneNode(true); warning.removeAttribute("id"); summary.append(warning);
         }
@@ -842,14 +849,14 @@ export class InstallationLayout {
             ["battery", "Usable storage", summary.batteryCapacity, "kWh"],
         ];
         for (const [icon, label, value, unit] of facts) {
-            appendCapacityCard(container, icon, label, this.ready ? capacityQuantity(value, unit) : "Unavailable");
+            appendCapacityCard(container, icon, label, this.ready ? capacityQuantity(value, unit) : message("Unavailable"));
         }
         if (summary.batteryCount) appendBatteryCapacityCards(container, summary, this.ready);
         const goal = find("strategy");
-        const goalCard = appendCapacityCard(container, "settings", "Optimization goal", goal.value ? goal.selectedOptions[0].textContent : "Unavailable");
+        const goalCard = appendCapacityCard(container, "settings", "Optimization goal", goal.value ? message(goal.selectedOptions[0].textContent) : message("Unavailable"));
         goalCard.className = "capacity-goal";
         const note = find("installation-capacity-note");
-        note.textContent = this.saveState.dirty ? "Unsaved configuration values, not live measurements." : "Configured values, not live measurements.";
-        if (summary.batteryCount) note.textContent += " Battery power totals are before converter limits.";
+        note.textContent = message(this.saveState.dirty ? "Unsaved configuration values, not live measurements." : "Configured values, not live measurements.");
+        if (summary.batteryCount) note.textContent += message(" Battery power totals are before converter limits.");
     }
 }

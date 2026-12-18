@@ -11,6 +11,27 @@ from tests.app.savings.support.scenarios import END, START
 TOKEN = "settlement-test-only-0123456789abcdef"
 
 
+def test_archived_savings_retains_unresolved_generated_fallback_names():
+    """Archived revisions keep readable generated fallback labels when no current name resolves."""
+    from open_energy_planner.savings.api import _archived_plan_names
+
+    original = {
+        "comparison_names": {"roof": "Solar 1", "battery": "House battery"},
+        "comparison_generated_names": ["roof"],
+    }
+    assert _archived_plan_names(original, {"entities": []}) == {
+        "roof": "Solar 1",
+        "battery": "House battery",
+    }
+    resolved = {
+        **original,
+        "display_sources": {"roof": "sensor.pv"},
+    }
+    assert _archived_plan_names(
+        resolved, {"entities": [{"entity_id": "sensor.pv", "name": "South roof"}]}
+    ) == {"roof": "South roof", "battery": "House battery"}
+
+
 def test_period_requires_auth_and_bounds_without_replanning(tmp_path):
     """Unknown metering stays absent. Unauthorized or unbounded period requests fail without changing the active plan."""
 

@@ -353,7 +353,21 @@ def _original_radiation_view(weather_documents, forecast, read):
     return radiation_view(radiation, {}, read.window, read.now, issue=radiation_issue)
 
 
-def _solar_source_evidence(source, read, evidence_sources, forecast_view):
+def _solar_source_title(source, read, source_index):
+    """Resolve current names, literal archived labels and marked indexed fallbacks."""
+    current = (read.names or {}).get(source["entity_id"])
+    if current is not None:
+        return current, False
+    identity = source["source_id"]
+    archived = read.plan.get("comparison_names", {}).get(identity)
+    if archived is not None:
+        return archived, False
+    if identity in read.plan.get("comparison_generated_names", ()):
+        return f"Solar {source_index + 1}", True
+    return identity, False
+
+
+def _solar_source_evidence(source, read, evidence_sources, forecast_view, source_index):
     """Build an original comparison for one configured solar source.
 
     Use forecast energy at the source's AC or DC meter boundary, populate the
@@ -372,12 +386,10 @@ def _solar_source_evidence(source, read, evidence_sources, forecast_view):
     siblings = _read_inverter_meters(source, forecast_view, read)
     actual, receipt = forecast_view.meter_readings[source["entity_id"]]
     hourly_issues = forecast_view.hourly_issues(source, siblings, evidence_sources, read)
+    title, generated_title = _solar_source_title(source, read, source_index)
     comparison = ForecastComparison(
         identity,
-        (read.names or {}).get(
-            source["entity_id"],
-            read.plan.get("comparison_names", {}).get(identity, identity),
-        ),
+        title,
         actual,
         read.window,
         read.now,
@@ -390,6 +402,8 @@ def _solar_source_evidence(source, read, evidence_sources, forecast_view):
     }
     row = series(original, steps, comparison)
     row["measurement_boundary"] = boundary.upper()
+    if generated_title:
+        row["generated_name"] = True
     row["alternatives"] = _available_alternatives(
         evidence_sources.documents,
         original,
@@ -422,7 +436,7 @@ def _append_solar_evidence(result, entries, read, evidence_sources):
     for entry in entries:
         try:
             view = _read_solar_forecast_view(documents, entry)
-            for source in view.configuration["sources"]:
+            for source_index, source in enumerate(view.configuration["sources"]):
                 if source["source_id"] not in entry["source_ids"]:
                     continue
                 if view.retained_candidates is None:
@@ -430,7 +444,7 @@ def _append_solar_evidence(result, entries, read, evidence_sources):
                         documents, view.forecast["version"]
                     )
                 result["series"].append(
-                    _solar_source_evidence(source, read, evidence_sources, view)
+                    _solar_source_evidence(source, read, evidence_sources, view, source_index)
                 )
         except (FileNotFoundError, KeyError, TypeError, ValueError):
             result["issues"].append("Original solar forecast evidence unavailable")
