@@ -122,6 +122,7 @@
 #contract-editor .bonus-editor fieldset.settings-fields > label,#contract-editor .bonus-editor fieldset.settings-fields > p { margin:0; }
 .settings-workspace .settings-fields > p,.settings-workspace .settings-fields > legend { grid-column:1/-1; }
 .settings-workspace .price-preview th { background:transparent; white-space:normal; }
+.settings-workspace .price-preview th:nth-child(2) { overflow-wrap:anywhere; }
 .settings-workspace .price-preview caption { display:none; }
 .settings-workspace .price-preview td,.settings-workspace .price-preview th { text-align:right; font-variant-numeric:tabular-nums; }
 .settings-workspace .budget-remaining { margin:20px 0; }
