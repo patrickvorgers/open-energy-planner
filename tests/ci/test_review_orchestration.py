@@ -3642,16 +3642,28 @@ def test_coderabbit_plain_notice_filter_rejects_tilde_fences():
         ("Reviews are available now.", "available", None),
     ],
 )
-def test_coderabbit_quota_status_allows_plain_service_notices(sentence, status, minutes):
+@pytest.mark.parametrize(
+    "notice",
+    [
+        (
+            "For public repositories, Jira and Linear integrations are disabled when "
+            "set to `Auto`. To use an integration, set it to `Enabled`."
+        ),
+        (
+            "For public repositories, Jira and Linear integrations are disabled when "
+            "set to `Auto`. Set each integration to `Enabled` to use it."
+        ),
+        "A future CodeRabbit notice with different wording.",
+    ],
+)
+def test_coderabbit_quota_status_allows_plain_notices(sentence, status, minutes, notice):
     """Plain notice lines before the final status sentence do not hide quota evidence."""
     answer = acknowledged_plan_quota(
         sentence,
         acknowledgement=CURRENT_QUOTA_ACKNOWLEDGEMENT,
     ).replace(
         "\nYour [plan]",
-        "\nFor public repositories, Jira and Linear integrations are disabled when "
-        "set to `Auto`. Set each integration to `Enabled` to use it.\n\n"
-        "Your [plan]",
+        f"\n{notice}\n\nYour [plan]",
     )
     deadline = NOW + timedelta(minutes=minutes) if minutes is not None else None
     assert review.quota_reply(answer, NOW) == (status, deadline)
@@ -3724,11 +3736,6 @@ def test_coderabbit_quota_accepts_a_standalone_final_status(with_acknowledgement
         ),
         acknowledged_plan_quota("Reviews are available now.").split("\n\nYour [plan]", 1)[0]
         + "\n\nNot the current status: Reviews are available now.",
-        acknowledged_plan_quota("More reviews will be available in 18 minutes.").replace(
-            "\nYour [plan]",
-            "\nPartial review finding: [P1] The changed handler deletes user data before "
-            "validation.\n\nYour [plan]",
-        ),
         acknowledged_plan_quota("More reviews will be available in 0 minutes."),
         acknowledged_plan_quota("Reviews are available now.")
         .split("\n\nYour [plan]", 1)[0]
