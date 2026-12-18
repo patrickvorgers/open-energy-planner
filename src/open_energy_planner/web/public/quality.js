@@ -70,6 +70,12 @@ function renderSources() {
 /** Resolve stable source families independently of display labels. */
 function subjectOf(source) {return source.scope || (source.id === "household" ? "household" : source.measurement_boundary || source.solarSelection || solarIds.has(source.id) ? "solar" : "devices");}
 
+/** Translate only a solar title that the API marked as an app-generated fallback. */
+function sourceTitle(source) {
+    const match = source.generated_name ? /^Solar (\d+)$/.exec(source.title) : null;
+    return match ? message("Solar {0}", match[1]) : source.title || source.label;
+}
+
 /** Identify the model fixed for a solar chart independently of the active model. */
 function showOriginalSolarModel(article, source, day) {
     if (subjectOf(source) === "solar") paragraph(article, message("Forecast used on {0}: {1}", dateLabel(day), message(source.model_label)), "quality-original-model");
@@ -78,7 +84,7 @@ function showOriginalSolarModel(article, source, day) {
 /** Keep one selection per subject while the calendar day remains shared. */
 function devices(data) {
     const input = find("quality-source");
-    const available = new Map([...currentRows.values(), ...(data.series || [])].filter(source => subjectOf(source) === subject).map(source => [source.id, source.title || source.label]));
+    const available = new Map([...currentRows.values(), ...(data.series || [])].filter(source => subjectOf(source) === subject).map(source => [source.id, sourceTitle(source)]));
     input.replaceChildren();
     for (const [value, label] of available) {const option = document.createElement("option"); option.value = value; option.textContent = label; input.append(option);}
     input.value = available.has(selections[subject]) ? selections[subject] : available.keys().next().value || "";
@@ -152,15 +158,16 @@ function modelComparison(source) {
  */
 function graph(source, index, inProgress) {
     const evidenceTime = evidenceTimeFor(source.rows);
+    const title = sourceTitle(source);
     const article = document.createElement("article"), heading = document.createElement("h2"), wrap = document.createElement("div"), canvas = document.createElement("canvas");
-    article.className = "chart-card"; heading.textContent = source.title; article.append(heading);
+    article.className = "chart-card"; heading.textContent = title; article.append(heading);
     showOriginalSolarModel(article, source, displayedDay.day);
     renderDailyTotals(article, source.daily);
     renderDailyCoverage(article, source, inProgress);
-    canvas.id = `quality-chart-${index}`; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", message("{0}: Original predicted and measured hourly energy", source.title));
+    canvas.id = `quality-chart-${index}`; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", message("{0}: Original predicted and measured hourly energy", title));
     const plot = document.createElement("div"); plot.className = "chart-plot";
     wrap.className = "chart-wrap"; wrap.append(canvas); plot.append(wrap); article.append(plot); find("quality-charts").append(article);
-    charts.push(qualityChart(canvas, plot, source, displayedDay, evidenceTime));
+    charts.push(qualityChart(canvas, plot, source, displayedDay, evidenceTime, title));
     article.append(modelComparison(source));
     const current = currentRows.get(source.id);
     if (current) renderCurrentModel(article, current, expandedModels.has(source.id));

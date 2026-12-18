@@ -252,11 +252,12 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, evi
 )
 @pytest.mark.parametrize("operation", ["capture", "evaluate"])
 @pytest.mark.parametrize(
-    "kind, names, expected_label",
+    "kind, names, expected_label, expected_app_owned",
     [
-        ("demand", {}, "Household consumption"),
-        ("solar", {"opaque-source": "Garden roof"}, "Garden roof"),
-        ("solar", {}, "Solar production"),
+        ("demand", {}, "Household consumption", True),
+        ("solar", {"opaque-source": "Garden roof"}, "Garden roof", False),
+        ("solar", {}, "Solar production", True),
+        ("solar", {"opaque-source": "Solar production"}, "Solar production", False),
     ],
 )
 def test_model_comparison_activity_names_its_captured_subject(
@@ -266,6 +267,7 @@ def test_model_comparison_activity_names_its_captured_subject(
     kind,
     names,
     expected_label,
+    expected_app_owned,
     final_status,
     activity_state,
     health_state,
@@ -323,7 +325,11 @@ def test_model_comparison_activity_names_its_captured_subject(
             ]
             assert [row["state"] for row in rows] == ["running", activity_state]
             assert events.health["models"]["state"] == health_state
-            assert all(row["context"] == {"label": expected_label} for row in rows)
+            expected = {
+                "label": expected_label,
+                **({"app_owned": True} if expected_app_owned else {}),
+            }
+            assert all(row["context"] == expected for row in rows)
         finally:
             await events.close()
             repository.engine.dispose()

@@ -357,14 +357,14 @@ def _solar_source_title(source, read, source_index):
     """Resolve current names, literal archived labels and marked indexed fallbacks."""
     current = (read.names or {}).get(source["entity_id"])
     if current is not None:
-        return current
+        return current, False
     identity = source["source_id"]
     archived = read.plan.get("comparison_names", {}).get(identity)
     if archived is not None:
-        return archived
+        return archived, False
     if identity in read.plan.get("comparison_generated_names", ()):
-        return f"Solar {source_index + 1}"
-    return identity
+        return f"Solar {source_index + 1}", True
+    return identity, False
 
 
 def _solar_source_evidence(source, read, evidence_sources, forecast_view, source_index):
@@ -386,9 +386,10 @@ def _solar_source_evidence(source, read, evidence_sources, forecast_view, source
     siblings = _read_inverter_meters(source, forecast_view, read)
     actual, receipt = forecast_view.meter_readings[source["entity_id"]]
     hourly_issues = forecast_view.hourly_issues(source, siblings, evidence_sources, read)
+    title, generated_title = _solar_source_title(source, read, source_index)
     comparison = ForecastComparison(
         identity,
-        _solar_source_title(source, read, source_index),
+        title,
         actual,
         read.window,
         read.now,
@@ -401,6 +402,8 @@ def _solar_source_evidence(source, read, evidence_sources, forecast_view, source
     }
     row = series(original, steps, comparison)
     row["measurement_boundary"] = boundary.upper()
+    if generated_title:
+        row["generated_name"] = True
     row["alternatives"] = _available_alternatives(
         evidence_sources.documents,
         original,

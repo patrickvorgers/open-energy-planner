@@ -505,22 +505,29 @@ def test_dutch_activity_translates_marked_solar_fallback_only(app_page):
     page, url = app_page
     discover(page, url)
     marked_id, literal_id = "1" * 32, "2" * 32
+    models_marked_id, models_literal_id = "3" * 32, "4" * 32
 
     def history(route):
-        """Return two rows that differ only in the app-owned marker."""
+        """Return rows that differ only in owner module and the app-owned marker."""
         body = route.fetch().json()
         day = body.get("day", "2026-12-18")
         rows = []
-        for index, (identity, context) in enumerate(
+        for index, (identity, owner, context) in enumerate(
             (
-                (marked_id, {"label": "Solar production", "app_owned": True}),
-                (literal_id, {"label": "Solar production"}),
+                (marked_id, "solar:training", {"label": "Solar production", "app_owned": True}),
+                (literal_id, "solar:training", {"label": "Solar production"}),
+                (
+                    models_marked_id,
+                    "models:training",
+                    {"label": "Solar production", "app_owned": True},
+                ),
+                (models_literal_id, "models:training", {"label": "Solar production"}),
             )
         ):
             rows.append(
                 {
                     "id": identity,
-                    "owner": "solar:training",
+                    "owner": owner,
                     "kind": "training",
                     "title": "Update solar forecast",
                     "state": "completed",
@@ -540,10 +547,14 @@ def test_dutch_activity_translates_marked_solar_fallback_only(app_page):
     page.goto(url + "/activity")
     page.get_by_label("API-token van de installatie", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Verbinden", exact=True).click()
-    marked = page.locator(f'#activity-list [data-activity-id="{marked_id}"] summary strong')
-    literal = page.locator(f'#activity-list [data-activity-id="{literal_id}"] summary strong')
-    expect(marked).to_have_text("Zonnevoorspelling bijwerken: Zonneproductie")
-    expect(literal).to_have_text("Zonnevoorspelling bijwerken: Solar production")
+    for identity in (marked_id, models_marked_id):
+        expect(
+            page.locator(f'#activity-list [data-activity-id="{identity}"] summary strong')
+        ).to_have_text("Zonnevoorspelling bijwerken: Zonneproductie")
+    for identity in (literal_id, models_literal_id):
+        expect(
+            page.locator(f'#activity-list [data-activity-id="{identity}"] summary strong')
+        ).to_have_text("Zonnevoorspelling bijwerken: Solar production")
 
 
 def test_editor_cancel_labels_stay_translated_after_initialization(app_page):

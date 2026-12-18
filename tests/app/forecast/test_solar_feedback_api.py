@@ -211,6 +211,7 @@ def test_original_forecast_quality_resolves_marked_generated_solar_labels(
             solar_feedback={},
         )
     assert result["series"][0]["title"] == title
+    assert bool(result["series"][0].get("generated_name")) is generated
 
 
 @pytest.mark.parametrize("active", [True, False])

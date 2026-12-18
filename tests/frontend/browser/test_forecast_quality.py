@@ -1467,6 +1467,27 @@ def test_dutch_quality_translates_app_owned_model_labels(app_page):
     assert "PVWatts-voorspelling met geleerde correcties" in labels
 
 
+def test_dutch_quality_translates_marked_generated_solar_title(app_page):
+    """Dutch quality headings translate only the app-marked indexed solar fallback."""
+    page, url = app_page
+    body, _rows, _start = _serve_incomplete_household_day(page)
+    body["series"][0].update(
+        id="roof",
+        title="Solar 1",
+        scope="solar",
+        generated_name=True,
+        model_label="Machine learning",
+    )
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    page.goto(url + "/quality")
+    page.get_by_label("API-token van de installatie", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Verbinden", exact=True).click()
+    expect(page.locator("#quality-status")).to_contain_text("Dag")
+    page.get_by_role("button", name="Zonnepanelen", exact=True).click()
+    expect(page.locator("#quality-charts h2")).to_have_text("Zonnepaneel 1")
+    expect(page.get_by_label("Zonnebron").locator("option")).to_have_text("Zonnepaneel 1")
+
+
 def _assert_original_solar_hour(page, url):
     """Verify original energy, alternative output and separate radiation for the same selected hour."""
     page.get_by_text("Current model and learning", exact=True).click()

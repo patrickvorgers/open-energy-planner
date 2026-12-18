@@ -463,14 +463,14 @@ function showRadiationStatus(plot, radiation) {
 }
 
 /** Draw one frozen comparison with independent units, gaps and accessible series controls. */
-export function qualityChart(canvas, plot, source, day, evidenceTime) {
+export function qualityChart(canvas, plot, source, day, evidenceTime, title = source.title) {
     const dayStart = Date.parse(day.start);
     const dayEnd = Date.parse(day.end);
     const series = qualitySeries(source);
     const evidence = qualityEvidence(canvas, plot, source, series, {dayStart, dayEnd}, evidenceTime);
     const chart = createQualityChart(canvas, series, dayStart, dayEnd, evidenceTime, evidence.showEvidence);
     evidence.bindChart(chart);
-    plot.append(evidenceControls(chart, source.title, series, evidence.refreshSelection));
+    plot.append(evidenceControls(chart, title, series, evidence.refreshSelection));
     if (series.radiation) showRadiationStatus(plot, series.radiation);
     return chart;
 }
