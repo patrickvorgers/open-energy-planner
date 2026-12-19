@@ -5,13 +5,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_ha_container_compose_starts_live_app_with_persistent_data_volume():
-    """Compose builds the live app on port 8099 with the data volume and health probe."""
+def test_ha_container_compose_builds_stamped_release_on_port_8099():
+    """Compose builds the verified release app with the data volume and health probe."""
     source = (ROOT / "compose.ha-container.yaml").read_text(encoding="utf-8")
     assert source.startswith("# Home Assistant Container (Docker) route for Open Energy Planner.\n")
     app = source.split("  app:\n", 1)[1].split("\nvolumes:\n", 1)[0]
     assert "      context: .\n" in app
-    assert "      dockerfile: Dockerfile.app\n" in app
+    assert "      dockerfile: Dockerfile.container\n" in app
+    release_tag = (
+        "        OEP_RELEASE_TAG: ${OEP_RELEASE_TAG:?"
+        "Set OEP_RELEASE_TAG in .env to the installed release tag}\n"
+    )
+    assert release_tag in app
     command = [
         "      - python\n",
         "      - -m\n",
@@ -32,3 +37,13 @@ def test_ha_container_compose_starts_live_app_with_persistent_data_volume():
     assert "    restart: unless-stopped\n" in app
     assert "http://127.0.0.1:8099/setup/session" in app
     assert "\nvolumes:\n  oep-data:\n" in source
+
+    dockerfile = (ROOT / "Dockerfile.container").read_text(encoding="utf-8")
+    assert "ARG OEP_RELEASE_TAG\n" in dockerfile
+    assert "/releases/download/${OEP_RELEASE_TAG}/ha-app-repository.tar.gz" in dockerfile
+    assert "/releases/download/${OEP_RELEASE_TAG}/SHA256SUMS" in dockerfile
+    assert "sha256sum --check --ignore-missing SHA256SUMS" in dockerfile
+    assert (
+        "COPY --from=release /tmp/ha-app-repository/open-energy-planner/src ./src\n" in dockerfile
+    )
+    assert "\nCOPY src " not in dockerfile

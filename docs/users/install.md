@@ -128,29 +128,30 @@ Home Assistant Container has no Supervisor app store. Run the planner as a Docke
 container next to Home Assistant. The integration still installs through
 Marketplace with steps 1 and 2 above. The planner and the integration must use
 the same release version. The project does not publish a prebuilt Docker image,
-so this route builds the container from the repository. Use an AMD64 Linux Docker
-host.
+so this route builds the container from the matching published release bundle.
+Use an AMD64 Linux Docker host.
 
-1. Get the repository at the release tag that matches your integration version.
-   For example, tag `v0.4.0` belongs to release `0.4.0`.
+1. Get the repository with the container compose file.
 
    ```console
    git clone https://github.com/patrickvorgers/open-energy-planner.git
    cd open-energy-planner
-   git tag --list
-   git checkout v0.4.0
    ```
 
-2. Optional: create a `.env` file in the repository root to set your bidding
-   area for price inputs. The default is `NL`. Set your own area when the
-   planner does not serve your market.
+2. Create a `.env` file in the repository root. Set `OEP_RELEASE_TAG` to the
+   release tag that matches your installed integration version. For example,
+   tag `v0.4.0` belongs to release `0.4.0`. The default bidding area is `NL`. Set
+   your own area when the planner does not serve your market.
 
    ```text
+   OEP_RELEASE_TAG=v0.4.0
    OEP_MARKET_AREA=NL
    ```
 
-3. Build and start the planner container. It stores its data, including the
-   SQLite database and credentials, in the `oep-data` volume.
+3. Build and start the planner container. The build downloads the release's
+   `ha-app-repository.tar.gz`, verifies its SHA256 checksum and copies the
+   stamped app source into the image. It stores its data, including the SQLite
+   database and credentials, in the `oep-data` volume.
 
    ```console
    docker compose -f compose.ha-container.yaml up -d --build
@@ -196,9 +197,9 @@ host.
    connection uses plain HTTP and is not encrypted. Back up the `oep-data` volume
    together with Home Assistant. See [Data storage](data-storage.md).
 
-To update this route, stop the container with
-`docker compose -f compose.ha-container.yaml down`, update the integration in
-Home Assistant, check out the matching release tag and run
+To update this route, update the integration in Home Assistant, set
+`OEP_RELEASE_TAG` in `.env` to the matching release tag, stop the container with
+`docker compose -f compose.ha-container.yaml down` and run
 `docker compose -f compose.ha-container.yaml up -d --build` again. The
 `oep-data` volume keeps the saved data.
 

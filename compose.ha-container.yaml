@@ -1,11 +1,13 @@
 # Home Assistant Container (Docker) route for Open Energy Planner.
 # Usage and connection steps: docs/users/install.md#home-assistant-container-docker
-# Builds the planner from this checkout at the release tag that matches the HA integration.
+# Builds the planner from the published release bundle that matches the HA integration.
 services:
   app:
     build:
       context: .
-      dockerfile: Dockerfile.app
+      dockerfile: Dockerfile.container
+      args:
+        OEP_RELEASE_TAG: ${OEP_RELEASE_TAG:?Set OEP_RELEASE_TAG in .env to the installed release tag}
     command:
       - python
       - -m
