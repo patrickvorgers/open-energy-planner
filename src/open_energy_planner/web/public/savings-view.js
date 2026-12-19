@@ -1,6 +1,6 @@
 /** A measured battery cash comparison, independent of Planning's economic forecasts. */
 import {message as translate} from "./app-language.js";
-import {dateLabel, localDate, money, when} from "./display.js";
+import {dateLabel, localDate, money, percentage, when} from "./display.js";
 import {calendarDayStart} from "./chart_days.js";
 import {createPeriodSelector, shiftDay} from "./period-selector.js";
 
@@ -29,8 +29,7 @@ function resultStatus(cash, known, issue) {
 function coverageStatus(data) {
     const cash = data.cash;
     if (!(cash?.expected_seconds > 0) || cash.coverage_seconds >= cash.expected_seconds) return "";
-    const coverage = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1, roundingMode: "trunc"})
-        .format(cash.coverage_seconds / cash.expected_seconds);
+    const coverage = percentage(Math.min(99.9, 100 * cash.coverage_seconds / cash.expected_seconds));
     const details = [`${translate("Comparable measurement coverage")}: ${coverage}.`];
     const missing = (data.days || []).flatMap(day =>
         ["actual", "without_battery"].flatMap(kind => day.scenarios?.[kind]?.missing || []));
