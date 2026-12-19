@@ -8,7 +8,8 @@ from playwright.sync_api import expect
 
 from tests.frontend.browser.documentation_fixture import START
 from tests.frontend.browser.helpers import TOKEN, open_chart_series
-from tests.frontend.browser.test_planning_window_costs import HEADERS, assert_amounts, open_plan
+from tests.frontend.browser.plan_helpers import HEADERS, open_plan
+from tests.frontend.browser.test_planning_window_costs import assert_amounts
 
 
 @pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)

@@ -199,6 +199,11 @@ def _restore_tuple(value, arguments):
     return tuple(_restore(item, kind) for item, kind in zip(value, arguments, strict=True))
 
 
+def restore_problem(record):
+    """Read the fixed typed installation problem from trusted saved plan evidence."""
+    return _restore(record, InstallationProblem)
+
+
 def read_capture(path):
     """Load bounded JSON produced by this exact app build, with no executable objects."""
     with Path(path).open("rb") as stream:

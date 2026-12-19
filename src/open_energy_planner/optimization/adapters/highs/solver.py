@@ -120,7 +120,10 @@ def _prioritize_service(model, problem, deadline, observer, *, retain_ev_incumbe
     _report_progress(observer, SolvePhase.APPLIANCES)
     appliance_issue = prioritize_tasks(model, problem, deadline)
     if appliance_issue:
-        return Status.NO_CANDIDATE, appliance_issue
+        status = {"appliance_admission_infeasible": Status.INFEASIBLE}.get(
+            appliance_issue, Status.NO_CANDIDATE
+        )
+        return status, appliance_issue
 
     from .ev import prioritize_service as prioritize_ev
 

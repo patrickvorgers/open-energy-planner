@@ -31,8 +31,9 @@ original archived domain inputs and planned outcomes inside the app. The existin
 authenticated plan-comparison response carries factual cards and interval identity.
 The responsive UI only formats these facts. No HA integration, solver, configuration
 write or database schema change is involved. Reached limits are observations,
-never inferred economic causes. A separate specified future layer may test explicit
-alternatives against frozen original inputs and preserve solver proof status.
+never inferred economic causes. The [battery simulation](../docs/development/INSTALLATION-PLANNING.md#archived-battery-simulations)
+runs explicit alternatives against frozen original inputs and retains solver proof
+status. Its detached worker and response never enter the publication coordinator.
 
 *Local energy optimization for Home Assistant.*
 
