@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+from tests.frontend.browser.helpers import open_chart_series
 from tests.frontend.browser.test_planning_window_costs import HEADERS, open_plan
 
 
@@ -67,6 +68,20 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     captures = Path("results/ci/battery-simulation")
     captures.mkdir(parents=True, exist_ok=True)
     dialog.screenshot(path=str(captures / f"comparison-{page.viewport_size['width']}.png"))
+    for chart_id in ("plan-chart", "price-chart"):
+        heading = dialog.locator(f".chart-day-headings:has(+ #{chart_id}) button").first
+        heading.focus()
+        expect(dialog.locator(f"#{chart_id}-tooltip")).to_contain_text(
+            "Simulated day costs are unavailable."
+        )
+    legend = open_chart_series(dialog, "plan-chart")
+    checkbox = legend.get_by_role("checkbox").first
+    checkbox.uncheck()
+    expect(checkbox).not_to_be_checked()
+    bulk = legend.get_by_role("button", name="Select all", exact=True)
+    bulk.click()
+    expect(checkbox).to_be_checked()
+    legend.get_by_text("Chart series", exact=True).click()
     dialog.get_by_role("button", name="Original", exact=True).click()
     dialog.get_by_role("button", name="Simulated", exact=True).click()
     dialog.get_by_role("button", name="Close", exact=True).click()
@@ -96,5 +111,15 @@ def test_exact_power_requires_one_battery_and_reports_infeasibility(app_page):
     assert request.value.json()["status"] == "infeasible"
     expect(dialog.locator("#battery-simulation-status")).to_contain_text("infeasible")
     expect(dialog.locator("#plan-chart")).to_have_count(0)
+    power = dialog.locator("#battery-simulation-power")
+    power.fill("0")
+    dialog.locator("#battery-simulation-action").select_option("idle")
+    expect(power).to_be_disabled()
+    with page.expect_response(
+        lambda response: response.url.endswith("/battery-simulation")
+    ) as retry:
+        submit.click()
+    assert retry.value.json()["status"] in {"optimal", "feasible"}
+    expect(power).to_be_disabled()
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()

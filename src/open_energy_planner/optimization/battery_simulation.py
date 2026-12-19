@@ -264,7 +264,9 @@ def solve_scenario(original, scenario):
             "original": original["independent_costs"]["objective"] + inventory,
             "alternative": costs.objective + inventory,
         },
-        "plan": simulation_document(original, problem, result.plan, asdict(costs)),
+        "plan": simulation_document(
+            original, problem, result.plan, asdict(costs), status=result.status
+        ),
     }
 
 

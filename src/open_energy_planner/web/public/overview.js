@@ -127,7 +127,7 @@ const batterySimulation = bindBatterySimulation({
         return response.json();
     },
     renderCharts(plan, frame) {
-        simulationFrame = frame;
+        simulationFrame = {...frame, showingAlternative: plan === frame.alternative};
         drawSimulationCharts(plan);
     },
     restoreCharts(plan) {
@@ -667,7 +667,8 @@ function renderPlanningDay(instance, series, tooltip, button, day) {
         title: [message("Expected energy totals: {0}", dateLabel(day.date))], periodLabel, afterBody: notes,
         caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
     const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
-    if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
+    if (simulationFrame?.showingAlternative) appendSimulationDayCostNote(tooltip);
+    else if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
     return true;
 }
 
@@ -681,8 +682,16 @@ function renderPriceDay(tooltip, button, owner, {date, start, end}) {
     tooltip.replaceChildren();
     tooltipHeading(tooltip, {title: [message("Expected electricity costs: {0}", dateLabel(date))], periodLabel});
     appendTooltipNotes(tooltip, {tooltip: {afterBody: notes}, interval: null, totalItems: [], chartId: "price-chart"});
-    periodCosts.showPriceDay(tooltip, button, owner, from, to);
+    if (simulationFrame?.showingAlternative) appendSimulationDayCostNote(tooltip);
+    else periodCosts.showPriceDay(tooltip, button, owner, from, to);
     return true;
+}
+
+/** Archived day prices do not value the simulated flows. */
+function appendSimulationDayCostNote(tooltip) {
+    const note = document.createElement("p");
+    note.textContent = message("Simulated day costs are unavailable. See the full-plan comparison.");
+    tooltip.append(note);
 }
 
 /** Linear time spacing needs interval-specific widths: an hour must occupy four quarter-hour widths. */
@@ -1327,7 +1336,10 @@ function planChartBounds(instance, start, end) {
  * Savings and realization charts keep their independent date ranges.
  */
 function applyRange() {
-    if (simulationFrame) return;
+    if (simulationFrame) {
+        refreshPlanningChartVisibility(LINKED_CHART_IDS.map(id => charts.get(id)));
+        return;
+    }
     const range = visiblePlanningRange();
     updatePlanningChartWindows(range);
     showChartRangeCosts(range);
@@ -1358,8 +1370,12 @@ function updatePlanningChartWindows({start, end, currentQuarter}) {
         instance.options.scales.x.max = maximum;
     }
     // Set all windows and rounding visibility before computing the shared comparison axes.
-    for (const instance of charts.values()) syncChartLegends.get(instance)?.(instance);
-    updateCharts(charts.values());
+    refreshPlanningChartVisibility([...charts.values()]);
+}
+
+function refreshPlanningChartVisibility(instances) {
+    for (const instance of instances) syncChartLegends.get(instance)?.(instance);
+    updateCharts(instances);
 }
 
 /** Give valuation the existing selected time window after chart geometry is current. */

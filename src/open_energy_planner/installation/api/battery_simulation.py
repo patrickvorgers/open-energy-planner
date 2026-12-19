@@ -13,6 +13,7 @@ from open_energy_planner.optimization.battery_simulation import (
     Scenario,
     run_simulation,
 )
+from open_energy_planner.runtime.settings_reads import mark_command_free
 
 
 async def _scenario(request):
@@ -44,6 +45,7 @@ def register(app, repository, catalogue):
 
     async def simulate(request):
         """Return transient scenario evidence, leaving the active and archived plans intact."""
+        mark_command_free(request)
         scenario = await _scenario(request)
         if running.locked():
             raise web.HTTPConflict(text="A battery simulation is already running.")

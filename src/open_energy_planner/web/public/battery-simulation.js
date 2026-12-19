@@ -55,6 +55,7 @@ export function bindBatterySimulation({request, renderCharts, restoreCharts}) {
         const exact = FORCED.has(action.value);
         power.closest("label").hidden = !exact;
         power.required = exact;
+        power.disabled = Boolean(active) || !exact;
         const invalidPowerScope = exact && !isSingleBatteryQuarter(device, start, end);
         submit.disabled = Boolean(active) || invalidPowerScope;
         if (!active) status.textContent = invalidPowerScope ? message("Choose one battery and one quarter for an exact power.") : "";
@@ -125,6 +126,7 @@ export function bindBatterySimulation({request, renderCharts, restoreCharts}) {
     /** Keep request controls frozen until the result or cancellation is observed. */
     function setBusy(busy) {
         for (const selector of selectors) selector.disabled = busy;
+        power.disabled = busy || !FORCED.has(action.value);
         submit.disabled = busy;
         progress.hidden = !busy;
     }

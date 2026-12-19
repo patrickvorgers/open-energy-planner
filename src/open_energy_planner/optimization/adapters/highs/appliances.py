@@ -82,7 +82,10 @@ def prioritize_tasks(model, problem, deadline):
         set_time_budget(native, remaining)
         if native.run() == highspy.HighsStatus.kError:
             return "appliance_admission_error"
-        if native.getModelStatus() != highspy.HighsModelStatus.kOptimal:
+        status = native.getModelStatus()
+        if status == highspy.HighsModelStatus.kInfeasible:
+            return "appliance_admission_infeasible"
+        if status != highspy.HighsModelStatus.kOptimal:
             return "appliance_admission_unproven"
         native.addConstr(sum(missed) == round(native.getObjectiveValue()))
     finally:

@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.battery_simulation import Scenario, solve_scenario
@@ -45,6 +46,7 @@ def test_period_simulation_keeps_prefix_and_moves_discharge():
     assert result["status"] == "optimal"
     alternative = result["plan"]
     assert alternative["device_commands"] is False
+    assert alternative["solution_status"] == result["status"]
     assert json.loads(json.dumps(alternative["expected_flows"][0])) == original["expected_flows"][0]
     assert [
         row["batteries"][0]["discharge_kwh"] for row in alternative["expected_flows"]
@@ -72,9 +74,20 @@ def test_fixed_power_on_split_quarter_counts_original_billing_durations():
     assert result["economics"]["alternative"] == pytest.approx(0.15)
 
 
-def test_impossible_terminal_power_has_no_preview():
+@pytest.mark.parametrize("with_optional_task", [False, True])
+def test_impossible_terminal_power_has_no_preview(with_optional_task):
     """A fixed power over the terminal rating is infeasible and no command escapes."""
-    original = recorded_plan(network(slots((0.30,), (0,)), (storage("A"),)))
+    problem = network(slots((0.30,), (0,)), (storage("A"),))
+    if with_optional_task:
+        appliance = ApplianceWork(
+            "dishwasher",
+            "sensor.dishwasher_energy",
+            START,
+            START + timedelta(minutes=15),
+            CycleProfile((1000,)),
+        )
+        problem = replace(problem, appliances=(appliance,))
+    original = recorded_plan(problem)
     result = solve_scenario(
         original, Scenario(START, START + timedelta(minutes=15), "A", "charge", 5000)
     )

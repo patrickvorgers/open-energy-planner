@@ -2,6 +2,9 @@
 export const dutch = {
     "Simulate period": "Simuleer periode",
     "Battery simulation": "Batterijsimulatie",
+    "Action": "Actie",
+    "Original": "Oorspronkelijk",
+    "Simulated day costs are unavailable. See the full-plan comparison.": "Gesimuleerde dagkosten zijn niet beschikbaar. Bekijk de vergelijking voor het hele plan.",
     "Do nothing": "Niets doen",
     "Skip charging": "Laden overslaan",
     "Skip discharging": "Ontladen overslaan",
