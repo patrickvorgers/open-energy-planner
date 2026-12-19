@@ -26,11 +26,19 @@ async def save_with_delayed_preview(page, url):
     await page.get_by_label("Price rule starts", exact=True).fill(effective)
     await page.get_by_label("Import formula", exact=True).fill("market + 0.20")
     await page.get_by_label("Export formula", exact=True).fill("market")
-    preview = page.get_by_role("button", name="Preview rates", exact=True)
     save = page.get_by_role("button", name="Save contract", exact=True)
     status = page.locator("#contract-status")
+
+    async def preview_with_pending_history(route):
+        """Keep the real rate preview and request one later bonus-history refresh."""
+        response = await route.fetch()
+        await route.fulfill(
+            response=response, json={**await response.json(), "bonus_history_pending": True}
+        )
+
+    await page.route("**/v1/contracts/preview", preview_with_pending_history, times=1)
     async with page.expect_response("**/v1/contracts/preview") as validation:
-        await preview.click()
+        await page.clock.run_for(650)
     assert (await validation.value).ok
     await expect(save).to_be_enabled()
 
@@ -41,7 +49,7 @@ async def save_with_delayed_preview(page, url):
         held.set_result(route)
 
     await page.route("**/v1/contracts/preview", hold_preview, times=1)
-    await preview.click()
+    await page.clock.run_for(3000)
     delayed = await asyncio.wait_for(held, timeout=5)
     async with page.expect_response(
         lambda response: response.request.method == "PUT" and response.url.endswith("/v1/contracts")

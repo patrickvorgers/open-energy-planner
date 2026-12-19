@@ -10,6 +10,7 @@ const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
 const AUTO_PREVIEW_DELAY_MS = 600;
+const PREVIEW_TIMEOUT_MS = 10000;
 const BONUS_HISTORY_REFRESH_MS = 3000;
 let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
@@ -24,12 +25,12 @@ const activeStarts = {};
 const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
 const say = (text) => { const localized = message(text); find("contract-status").textContent = localized; saveState.update(localized); };
 
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, signal) {
     const response = await fetch(base + path, {
         method, headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-        body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store",
+        body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store", signal,
     });
-    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${await response.text()}`);
+    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${await response.text()}`, {cause: response.status});
     return response.json();
 }
 
@@ -37,6 +38,7 @@ function changed(event) {
     if (event?.target && (!event.target.closest("#contract-editor") || event.target.closest("#contract-budget"))) return;
     if (event?.target && periods.some(inputs => inputs.effective_from === event.target) && event.target.value) sortPeriods();
     revision += 1; previewed = -1; find("save-contract").disabled = true;
+    find("preview-contract").hidden = true;
     find("contract-preview").replaceChildren();
     document.querySelectorAll(".rule-preview").forEach((element) => element.remove());
     clearTimeout(previewTimer);
@@ -499,12 +501,13 @@ function renderContractPreview(result, proposed) {
 async function preview() {
     clearTimeout(previewTimer);
     if (busy || loading) return;
+    find("preview-contract").hidden = true;
     const requestRevision = revision;
     const requestGeneration = ++previewGeneration;
     const ownsPreview = () => requestRevision === revision && requestGeneration === previewGeneration;
     try {
         const proposed = payload();
-        const result = await api("v1/contracts/preview", "POST", proposed);
+        const result = await api("v1/contracts/preview", "POST", proposed, AbortSignal.timeout(PREVIEW_TIMEOUT_MS));
         if (!ownsPreview()) return;
         renderContractPreview(result, proposed);
         previewed = revision;
@@ -515,7 +518,11 @@ async function preview() {
         if (!ownsPreview()) return;
         previewed = -1;
         find("save-contract").disabled = true;
-        say(message("{0}. Changes remain unsaved.", error.message));
+        const timedOut = error.name === "TimeoutError";
+        const retryable = timedOut || error instanceof TypeError || error.cause >= 500;
+        find("preview-contract").hidden = !retryable;
+        const reason = timedOut ? message("The rate check timed out") : error.message;
+        say(message("{0}. Changes remain unsaved.", reason));
     }
 }
 
@@ -978,7 +985,6 @@ function syncEditor() {
     find("contract-summary").hidden = editing;
     find("contract-example-links").hidden = editing;
     find("contract-terms-state").textContent = message(editing ? "Draft terms" : "Saved terms");
-    find("preview-contract").hidden = !editing;
     for (const block of document.querySelectorAll(".draft-budget-preview")) {
         block.hidden = !editing || Number(block.dataset.periodIndex) !== selectedPeriod;
     }

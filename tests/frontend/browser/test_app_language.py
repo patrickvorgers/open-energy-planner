@@ -701,7 +701,6 @@ def test_contract_rate_examples_fit_narrow_sidebar_in_both_languages(app_page, l
             "bonus": "Terugleverbonus meenemen",
             "extra_rate": "Extra teruglevertarief",
             "cap": "Jaarlijks terugleverplafond (kWh)",
-            "preview": "Tarieven bekijken",
             "wrapping_header": "Afnamekosten",
             "headers": ["Marktprijs", "Afnamekosten", "Basis-teruglevering", "Extra bonus"],
         },
@@ -716,7 +715,6 @@ def test_contract_rate_examples_fit_narrow_sidebar_in_both_languages(app_page, l
             "bonus": "Include export bonus",
             "extra_rate": "Extra export rate",
             "cap": "Annual export cap (kWh)",
-            "preview": "Preview rates",
             "wrapping_header": "Import cost",
             "headers": ["Spot", "Import cost", "Base export", "Extra bonus"],
         },
@@ -736,7 +734,6 @@ def test_contract_rate_examples_fit_narrow_sidebar_in_both_languages(app_page, l
     page.get_by_role("checkbox", name=labels["bonus"], exact=True).check()
     page.get_by_label(labels["extra_rate"], exact=True).fill("0.10 * max(market, 0)")
     page.get_by_label(labels["cap"], exact=True).fill("7500")
-    page.get_by_role("button", name=labels["preview"], exact=True).click()
     preview = page.locator("#contract-preview .price-preview:visible")
     expect(preview).to_be_visible()
     expect(preview.locator("th")).to_have_text(labels["headers"])

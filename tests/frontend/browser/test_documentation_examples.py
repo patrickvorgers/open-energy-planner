@@ -820,7 +820,6 @@ def test_documentation_contract_explains_actual_formula_preview(app_page):
     page, url = app_page
     _save_documented_supplier_base_tariff(page, url)
     monthly_hours = _fill_documented_export_bonus(page)
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.locator("#contract-preview")).to_contain_text("0.24")
     expect(page.locator("#contract-preview")).to_contain_text("0.03")
     page.get_by_role("button", name="Save contract", exact=True).click()

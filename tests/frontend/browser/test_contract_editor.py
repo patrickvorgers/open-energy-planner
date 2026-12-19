@@ -275,7 +275,6 @@ def test_contract_editor_previews_saves_and_preserves_conflicting_edits(app_page
     page.get_by_label("Extra export rate", exact=True).fill("0.10 * max(market, 0)")
     page.get_by_label("Annual export cap (kWh)", exact=True).fill("7500")
     page.get_by_label("Paid window", exact=True).select_option("daylight")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.locator("#contract-preview .price-preview:visible")).to_contain_text("0.24")
     expect(page.locator("#contract-preview .price-preview:visible")).to_contain_text("-0.12")
     expect(page.locator("#contract-preview .price-preview:visible")).to_contain_text("Extra bonus")
@@ -287,7 +286,6 @@ def test_contract_editor_previews_saves_and_preserves_conflicting_edits(app_page
     edit_price_rule(page)
     page.get_by_label("Import formula", exact=True).fill("market + 0.15")
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_disabled()
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
     page.route(
         "**/v1/contracts",
@@ -303,7 +301,6 @@ def test_contract_editor_previews_saves_and_preserves_conflicting_edits(app_page
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     edit_price_rule(page)
     page.get_by_label("Import formula", exact=True).fill("__import__('os')")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Invalid or unsupported")
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_disabled()
 
@@ -318,10 +315,11 @@ def test_contract_delayed_preview_cannot_validate_newer_edits(app_page):
     expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
     pending = []
     page.route("**/v1/contracts/preview", lambda route: pending.append(route))
-    with page.expect_request("**/v1/contracts/preview"):
-        page.get_by_role("button", name="Preview rates", exact=True).click()
     edit_price_rule(page)
-    page.get_by_label("Import formula", exact=True).fill("market + 0.20")
+    formula = page.get_by_label("Import formula", exact=True)
+    with page.expect_request("**/v1/contracts/preview"):
+        formula.fill("market + 0.19")
+    formula.fill("market + 0.20")
     assert len(pending) == 1
     pending[0].fulfill(json={"preview": [[{"market": 0, "buy_price": 999, "sell_price": 0}]]})
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_disabled()
@@ -350,15 +348,22 @@ def test_contract_ignores_out_of_order_previews_for_same_draft(app_page, latest_
     """The newer response owns prices, save eligibility, and feedback for an identical draft."""
     page = prepare_preview_order_draft(app_page)
     pending = []
-    preview = page.get_by_role("button", name="Preview rates", exact=True)
+    formula = page.get_by_label("Import formula", exact=True)
     save = page.get_by_role("button", name="Save contract", exact=True)
     response_table = page.locator("#contract-preview .price-preview:visible")
     status = page.locator("#contract-status")
-    page.route("**/v1/contracts/preview", lambda route: pending.append(route))
-    for _ in range(2):
-        with page.expect_request("**/v1/contracts/preview"):
-            preview.click()
-    assert len(pending) == 2
+
+    def hold_preview(route):
+        pending.append(route)
+        page.locator("body").evaluate(
+            "(body, count) => body.dataset.heldPreviews = count", str(len(pending))
+        )
+
+    page.route("**/v1/contracts/preview", hold_preview)
+    for count in (1, 2):
+        formula.dispatch_event("input")
+        page.clock.run_for(650)
+        expect(page.locator("body")).to_have_attribute("data-held-previews", str(count))
     assert pending[0].request.post_data_json == pending[1].request.post_data_json
 
     success = {"preview": [[{"market": 0.1, "buy_price": 0.3, "sell_price": 0.1}]]}
@@ -380,22 +385,63 @@ def test_contract_ignores_out_of_order_previews_for_same_draft(app_page, latest_
         expect(status).to_contain_text("Newest preview unavailable")
 
 
+def test_automatic_contract_preview_times_out_and_can_retry(app_page):
+    """A missing response leaves the draft intact and exposes an explicit retry."""
+    page = prepare_preview_order_draft(app_page)
+    retry = page.get_by_role("button", name="Retry rate check", exact=True)
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    expect(retry).to_be_hidden()
+    page.evaluate("""() => {
+        const fetchNormally = window.fetch;
+        AbortSignal.timeout = milliseconds => {
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(new DOMException("Test timeout", "TimeoutError")), milliseconds);
+            return controller.signal;
+        };
+        window.fetch = (url, options) => {
+            if (!String(url).endsWith("/v1/contracts/preview")) {
+                return fetchNormally(url, options);
+            }
+            window.fetch = fetchNormally;
+            return new Promise((resolve, reject) => {
+                options.signal.addEventListener("abort", () => reject(options.signal.reason));
+            });
+        };
+    }""")
+    page.clock.run_for(650)
+    expect(save).to_be_disabled()
+    page.clock.run_for(10_000)
+    expect(page.locator("#contract-status")).to_contain_text("The rate check timed out")
+    expect(page.get_by_label("Import formula", exact=True)).to_have_value("market + 0.20")
+
+    retry.click()
+    expect(save).to_be_enabled()
+    expect(retry).to_be_hidden()
+    expect(page.locator("#contract-preview .price-preview")).to_be_visible()
+
+
+def preview_with_pending_history(route):
+    """Keep the real rate preview and request one later bonus-history refresh."""
+    response = route.fetch()
+    route.fulfill(response=response, json={**response.json(), "bonus_history_pending": True})
+
+
 def test_contract_pending_preview_cannot_overwrite_saved_result(app_page):
     """A successful write stays authoritative after a pending preview fails."""
     page = prepare_preview_order_draft(app_page)
-    preview = page.get_by_role("button", name="Preview rates", exact=True)
     save = page.get_by_role("button", name="Save contract", exact=True)
     save_bar = page.locator("#contract-save-bar")
     status = page.locator("#contract-status")
+    page.route("**/v1/contracts/preview", preview_with_pending_history, times=1)
     with page.expect_response("**/v1/contracts/preview") as validation:
-        preview.click()
+        page.clock.run_for(650)
     assert validation.value.ok
     expect(save).to_be_enabled()
 
     pending = []
     page.route("**/v1/contracts/preview", lambda route: pending.append(route))
     with page.expect_request("**/v1/contracts/preview"):
-        preview.click()
+        page.clock.run_for(3000)
     with page.expect_response(
         lambda response: response.request.method == "PUT" and response.url.endswith("/v1/contracts")
     ) as write:
@@ -434,8 +480,6 @@ def test_bonus_checkbox_only_edit_requires_fresh_preview_before_save(app_page):
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     edit_price_rule(page)
-    preview = page.get_by_role("button", name="Preview rates", exact=True)
-    preview.click()
     expect(page.locator("#contract-preview .price-preview")).to_be_visible()
     restriction = page.get_by_role(
         "checkbox", name="Prevent battery export during paid window", exact=True
@@ -445,7 +489,7 @@ def test_bonus_checkbox_only_edit_requires_fresh_preview_before_save(app_page):
     pending = []
     page.route("**/v1/contracts/preview", lambda route: pending.append(route))
     with page.expect_request("**/v1/contracts/preview"):
-        preview.click()
+        restriction.dispatch_event("change")
     with page.expect_request("**/v1/contracts/preview", timeout=5000) as changed_preview:
         restriction.check()
     expect(save).to_be_disabled()
@@ -522,7 +566,6 @@ def test_contract_anniversary_is_derived_from_contract_start_not_bonus_start(app
     page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
     page.get_by_label("Annual export cap (kWh)", exact=True).fill("1000")
     page.get_by_label("Annual reset", exact=True).select_option("contract_anniversary")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
@@ -653,7 +696,6 @@ def _save_and_read_back_price_condition(page, expression, toggle):
     ]
     comparison.select_option("less_than_or_equal")
     page.get_by_label("Threshold (€/kWh)", exact=True).fill("0.0200000000000000000000000001")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
@@ -688,7 +730,6 @@ def test_optional_price_comparison_previews_saves_reloads_and_disables(app_page)
     edit_price_rule(page)
     toggle.uncheck()
     expect(expression).to_be_hidden()
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
     result = page.request.get(
@@ -723,7 +764,6 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     add_price_rule(page)
     page.get_by_label("Price rule starts", exact=True).nth(1).fill("2026-07-01")
     page.get_by_label("Import formula", exact=True).nth(1).fill("market + 0.20")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
     body = page.request.get(
@@ -741,7 +781,6 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     page.get_by_role("alertdialog").get_by_role(
         "button", name="Delete price rule", exact=True
     ).click()
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
     body = page.request.get(
@@ -1612,7 +1651,6 @@ def test_independently_dated_saved_bonus_joins_rule_boundary_only_on_save(app_pa
     page.locator("#contract-periods > details").nth(1).get_by_label(
         "Annual export cap (kWh)", exact=True
     ).fill("1001")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
     saved = page.request.get(url + "/v1/contracts", headers=headers).json()
@@ -2061,7 +2099,6 @@ def _prepare_concurrent_budget_save(app_page, panel):
     headers = {"Authorization": "Bearer " + TOKEN}
     edit_price_rule(page)
     page.get_by_label("Annual export cap (kWh)", exact=True).first.fill("90000")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
 
     def reject_confirmation_after_save(route):
@@ -2086,7 +2123,6 @@ def _prepare_concurrent_budget_save(app_page, panel):
 
     edit_price_rule(page)
     page.get_by_label("Import formula", exact=True).first.fill("market + 0.04")
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
     panel.get_by_role("button", name="Confirm opening volume", exact=True).evaluate(
         """button => {
@@ -2304,7 +2340,7 @@ def test_contract_prototype_summary_combined_rates_and_annual_budget(app_page, t
     expect(summary).to_contain_text("(market + 0.10) * 1.21")
     expect(page.get_by_text("How saved rules affect your plans", exact=True)).to_have_count(0)
     expect(page.locator("#contract-periods")).to_be_hidden()
-    expect(page.get_by_role("button", name="Preview rates", exact=True)).to_be_hidden()
+    expect(page.get_by_role("button", name="Retry rate check", exact=True)).to_be_hidden()
     rows = page.locator("#contract-preview .price-preview tbody tr")
     expect(rows).to_have_count(5)
     expect(page.locator("#contract-preview th")).to_have_text(
@@ -2454,7 +2490,6 @@ def test_monthly_bonus_editor_saves_reloads_and_switches_strategy(app_page):
     page.locator(".monthly-window").screenshot(
         path=f"results/ci/bonus-monthly-{page.viewport_size['width']}.png"
     )
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_have_text(
@@ -2480,7 +2515,6 @@ def test_monthly_bonus_editor_saves_reloads_and_switches_strategy(app_page):
     page.get_by_label("Paid window", exact=True).select_option("always")
     expect(page.get_by_label("January start", exact=True)).to_be_disabled()
     expect(page.get_by_text("Monthly hours", exact=True)).to_be_hidden()
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_have_text(
@@ -2645,7 +2679,6 @@ def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
     dialog.screenshot(path=f"results/ci/daylight-location-{page.viewport_size['width']}.png")
     option.click()
     expect(change).to_be_focused()
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     save = page.get_by_role("button", name="Save contract", exact=True)
     expect(save).to_be_enabled()
     save.click()
@@ -2665,7 +2698,6 @@ def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
     expect(bonus.get_by_text("De Bilt", exact=True)).to_be_visible()
     change.click()
     dialog.get_by_role("button", name="Use installation location").click()
-    page.get_by_role("button", name="Preview rates", exact=True).click()
     expect(save).to_be_enabled()
     save.click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
@@ -2750,8 +2782,7 @@ def test_daylight_place_preview_owns_saved_pricing(app_page):
             page.locator("body").evaluate("body => body.dataset.heldDaylightPreview = 'true'")
 
     page.route(preview_path, hold_default_preview)
-    preview = page.get_by_role("button", name="Preview rates", exact=True)
-    preview.click()
+    page.clock.run_for(650)
     expect(page.locator("body")).to_have_attribute("data-held-daylight-preview", "true")
     page.get_by_role("button", name="Change location", exact=True).click()
     dialog = page.get_by_role("dialog", name="Change location", exact=True)
@@ -2759,7 +2790,7 @@ def test_daylight_place_preview_owns_saved_pricing(app_page):
     page.clock.fast_forward(250)
     dialog.get_by_role("button", name="De Bilt", exact=True).click()
     with page.expect_response(preview_path) as validated:
-        preview.click()
+        page.clock.run_for(650)
     assert validated.value.ok
     assert validated.value.json()["bonuses"][0]["daylight_location"] == place
     save = page.get_by_role("button", name="Save contract", exact=True)
