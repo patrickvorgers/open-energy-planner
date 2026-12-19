@@ -219,7 +219,6 @@ def test_contract_labels_use_home_assistant_date_format_without_saving(app_page)
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#price-rule-select option")).to_have_text("Price rule: 1-6-2026: Active")
-    expect(page.locator("#rule-context")).to_have_text("In effect: 1-6-2026")
     expect(page.locator("#contract-summary dd").nth(0)).to_have_text("1-6-2026")
     expect(page.locator("#contract-summary dd").nth(1)).to_have_text("1-6-2026")
     assert page.request.get(url + "/v1/contracts", headers=headers).json() == before

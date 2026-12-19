@@ -778,7 +778,7 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     assert body["periods"][1]["effective_until"] is None
     page.locator("#price-rule-select").select_option("1")
     page.locator("#contract-more summary").click()
-    page.get_by_role("button", name="Delete selected price rule…", exact=True).click()
+    page.get_by_role("button", name="Delete selected price rule", exact=True).click()
     page.get_by_role("alertdialog").get_by_role(
         "button", name="Delete price rule", exact=True
     ).click()
@@ -841,8 +841,20 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest
     selector.select_option("0")
 
     more = page.get_by_label("More price rule actions", exact=True)
-    duplicate = page.get_by_role("button", name="Duplicate price rule…", exact=True)
+    duplicate = page.get_by_role("button", name="Duplicate price rule", exact=True)
+    delete = page.get_by_role("button", name="Delete selected price rule", exact=True)
     more.click()
+    expect(duplicate).to_be_visible()
+    expect(delete).to_be_visible()
+    duplicate_box = duplicate.bounding_box()
+    delete_box = delete.bounding_box()
+    assert duplicate_box is not None and delete_box is not None
+    assert delete_box["y"] - (duplicate_box["y"] + duplicate_box["height"]) >= 6
+    if latest_year == 2026:
+        captures = Path("results/ci/duplicate-price-rule")
+        captures.mkdir(parents=True, exist_ok=True)
+        page.evaluate("document.fonts.ready")
+        page.screenshot(path=str(captures / f"menu-{page.viewport_size['width']}.png"))
     duplicate.click()
     dialog = page.get_by_role("alertdialog", name="Duplicate price rule?")
     expect(dialog).to_contain_text(f"1/1/{latest_year + 1}")
@@ -933,7 +945,6 @@ def _assert_saved_price_rule_context(page, starts):
     expect(rows.nth(2)).to_be_hidden()
     expect(page.locator("#contract-summary")).to_be_visible()
     expect(page.locator("#price-rule-select")).to_have_value("1")
-    saved_context = page.locator("#rule-context").inner_text()
     days = [start.astimezone(ZoneInfo("Europe/Amsterdam")).date() for start in starts]
     dates = [f"{day.month}/{day.day}/{day.year}" for day in days]
     for index, status in enumerate(("Superseded", "Active", "Scheduled")):
@@ -941,10 +952,10 @@ def _assert_saved_price_rule_context(page, starts):
             f"Price rule: {dates[index]}: {status}"
         )
     expect(rows.nth(1).get_by_label("Import formula", exact=True)).to_be_disabled()
-    return rows, dates, saved_context
+    return rows, dates
 
 
-def _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates, saved_context):
+def _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates):
     """Open only the older rule, then discard changes without rewriting the active rule."""
     page.locator("#price-rule-select").select_option("0")
     older = rows.nth(0)
@@ -962,7 +973,6 @@ def _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates,
     expect(page.get_by_role("button", name="Edit price rule", exact=True)).to_be_visible()
     edit_price_rule(page)
     page.get_by_label("Price rule starts", exact=True).nth(1).fill("2030-01-01")
-    expect(page.locator("#rule-context")).to_have_text(saved_context)
     assert page.request.get(url + "/v1/contracts", headers=headers).json() == saved
 
 
@@ -973,8 +983,8 @@ def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(a
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    rows, dates, saved_context = _assert_saved_price_rule_context(page, starts)
-    _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates, saved_context)
+    rows, dates = _assert_saved_price_rule_context(page, starts)
+    _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates)
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

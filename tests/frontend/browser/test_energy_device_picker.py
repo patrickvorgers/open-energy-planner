@@ -106,7 +106,7 @@ def test_removed_charge_point_becomes_available_and_can_be_added_again(app_page,
     before = page.request.get(url + "/v1/consumers", headers=headers).json()
     for save_removal in (False, True):
         page.locator("#ev-more summary").click()
-        page.get_by_role("button", name="Remove appliance…", exact=True).click()
+        page.get_by_role("button", name="Remove appliance", exact=True).click()
         page.get_by_role("alertdialog", name="Remove charge point?", exact=True).get_by_role(
             "button", name="Remove charge point", exact=True
         ).click()
@@ -294,7 +294,7 @@ def test_explicit_generic_removal_releases_ordinary_and_legacy_orphan_sources(ap
     picker.get_by_role("button", name="Cancel", exact=True).click()
     page.locator("#appliance-select").select_option(source)
     page.locator("#appliance-more summary").click()
-    page.get_by_role("button", name="Remove appliance…", exact=True).click()
+    page.get_by_role("button", name="Remove appliance", exact=True).click()
     with page.expect_response(
         lambda response: response.request.method == "PUT" and response.url.endswith("/v1/consumers")
     ) as removal:

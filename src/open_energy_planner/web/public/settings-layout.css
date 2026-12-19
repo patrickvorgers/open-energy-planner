@@ -58,7 +58,7 @@
 .settings-more { position:relative; border:0!important; padding:0!important; margin:0!important; }
 .settings-more summary { display:grid; place-items:center; width:44px; min-height:44px; border:1px solid var(--oep-line); border-radius:8px; cursor:pointer; list-style:none; }
 .settings-more summary::-webkit-details-marker { display:none; }
-.settings-more > div { position:absolute; right:0; top:50px; z-index:20; padding:6px; background:var(--oep-paper); border:1px solid var(--oep-line); border-radius:10px; min-width:230px; box-shadow:0 6px 18px #19263f1a; }
+.settings-more > div { display:grid; gap:6px; position:absolute; right:0; top:50px; z-index:20; padding:6px; background:var(--oep-paper); border:1px solid var(--oep-line); border-radius:10px; min-width:230px; box-shadow:0 6px 18px #19263f1a; }
 .workspace .settings-more button { width:100%; text-align:left; margin:0; }
 .workspace .danger { background:white; color:#a92d38; border:1px solid #d4bac0; }
 .settings-workspace dialog { color:var(--oep-ink); border:1px solid var(--oep-line); border-radius:16px; width:680px; max-width:calc(100vw - 32px); max-height:85dvh; padding:24px; overflow:auto; }
@@ -96,9 +96,8 @@
 .settings-layout > aside { display:grid; gap:var(--oep-panel-gap); }
 .contract-market { display:grid; gap:4px; text-align:right; flex:none; }
 .contract-market strong { margin-left:8px; }
-.contract-workspace .settings-toolbar { grid-template-columns:minmax(200px,.85fr) minmax(110px,1fr) minmax(280px,1.4fr); align-items:center; }
+.contract-workspace .settings-toolbar { grid-template-columns:minmax(200px,1fr) minmax(280px,1.4fr); align-items:center; }
 .contract-workspace .settings-layout { grid-template-columns:minmax(0,1fr) 310px; }
-.contract-workspace .rule-context { font-size:12px; color:var(--oep-muted); }
 .settings-summary { margin:20px 0; font-variant-numeric:tabular-nums; }
 .settings-summary > div { display:grid; grid-template-columns:minmax(100px,.9fr) minmax(0,1.4fr); align-items:baseline; gap:18px; margin:0 0 14px; }
 .settings-summary dt { color:var(--oep-muted); font-size:14px; }
@@ -141,7 +140,7 @@
 .appliance-workspace #appliance-settings > .chart-card { margin-top:24px; }
 .settings-workspace #status:empty { display:none; }
 @media(min-width:951px) and (max-width:1250px) { .contract-workspace .settings-layout { grid-template-columns:minmax(0,1fr) 280px; gap:16px; } }
-@media(max-width:1200px) { .contract-workspace .settings-toolbar { grid-template-columns:minmax(200px,1fr) minmax(0,1fr); }.contract-workspace .settings-actions { grid-column:1/-1; }.contract-workspace .rule-context { text-align:right; } }
-@media(max-width:700px) { .settings-fields { grid-template-columns:minmax(0,1fr); }.contract-market { font-size:12px; }.contract-workspace .settings-toolbar { grid-template-columns:minmax(0,1fr); }.contract-workspace .rule-context { text-align:left; }.settings-summary > div { grid-template-columns:minmax(90px,.85fr) minmax(0,1.15fr); gap:12px; }.settings-workspace .settings-section-head { align-items:start; } }
+@media(max-width:1200px) { .contract-workspace .settings-toolbar { grid-template-columns:minmax(200px,1fr) minmax(0,1fr); }.contract-workspace .settings-actions { grid-column:1/-1; }}
+@media(max-width:700px) { .settings-fields { grid-template-columns:minmax(0,1fr); }.contract-market { font-size:12px; }.contract-workspace .settings-toolbar { grid-template-columns:minmax(0,1fr); }.settings-summary > div { grid-template-columns:minmax(90px,.85fr) minmax(0,1.15fr); gap:12px; }.settings-workspace .settings-section-head { align-items:start; } }
 @media(max-width:950px) { .settings-workspace .settings-toolbar { grid-template-columns:minmax(0,1fr); }.settings-workspace .settings-layout { grid-template-columns:1fr; }.settings-layout aside { position:static; }.settings-toolbar .settings-actions { width:100%; }.settings-toolbar > label { width:100%; } }
 @media(max-width:640px) { .settings-workspace .settings-toolbar { top:72px; padding:12px; gap:12px; }.settings-toolbar .settings-actions { justify-content:flex-start; }.settings-toolbar .save-bar [role=status] { text-align:left; }.source-filters { grid-template-columns:minmax(0,1fr) 125px; gap:8px; }.settings-workspace dialog { padding:18px; }.settings-toolbar > label { min-width:0; }.settings-actions button { flex:1; } }
