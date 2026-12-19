@@ -157,8 +157,11 @@ low production alone does not prove that panels were switched off.
 ### Use solar on/off feedback for forecast training
 
 Under **Settings > Installation > Solar production**, edit the relevant source
-and optionally select its **Solar on/off feedback sensor**. Choose a sensor that
-reports whether that group was actually switched off. Use `on`, `true` or `1`
+and optionally select its **Solar on/off feedback sensor**. Use the shared
+sensor chooser to pick the integration, device and sensor, or search across all
+levels. The current link stays marked, and **No feedback sensor** clears the
+optional link. Choose a sensor that reports whether that group was actually
+switched off. Use `on`, `true` or `1`
 when the group is switched off and `off`, `false` or `0` when it is allowed to
 produce. A binary sensor is usually the clearest choice.
 

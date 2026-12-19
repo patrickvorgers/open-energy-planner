@@ -5,6 +5,15 @@ from playwright.sync_api import expect
 
 from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, open_vehicle_section
 from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.sensor_picker import (
+    choice_labels,
+    choose_sensor_in_dialog,
+    click_choice,
+    expect_sensor,
+    open_sensor_picker,
+    pick_sensor,
+    sensor_labels,
+)
 
 
 def vehicle_source(
@@ -74,32 +83,26 @@ def prepare_vehicle(page, url, *, extra=()):
 
 
 def test_integration_type_precedes_device_and_unique_soc_is_selected(app_page):
-    """Choose the public integration name, then automatically bind its sole eligible physical car and SoC."""
+    """The picker shows the public integration name and binds its sole eligible device and SoC."""
     page, url = app_page
     headers = prepare_vehicle(page, url)
-    integration = page.get_by_role("combobox", name="Home Assistant integration", exact=True)
-    expect(integration.locator("option")).to_contain_text(
-        ["Select a source", "Other Home Assistant sources", "Zeekr EV API Integration"]
-    )
-    integration.select_option("zeekr_ev")
-    device = page.get_by_role("combobox", name="Home Assistant device", exact=True)
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    expect(device).to_have_value("synthetic-zeekr")
-    expect(device.locator("option")).to_have_text(["Select a source", "Zeekr GT"])
-    expect(soc).to_have_value("sensor.synthetic_zeekr_soc")
-    expect(soc.locator("option:checked")).to_have_text("Battery level")
-    expect(page.locator("#ev-device-select option:checked")).to_have_text("Zeekr GT: Vehicle")
-    expect(
-        page.get_by_role("combobox", name="Home Assistant integration instance", exact=True)
-    ).to_have_count(0)
-    order = page.locator("#vehicles select").evaluate_all(
-        "controls=>controls.map(control=>control.getAttribute('aria-label'))"
-    )
-    assert order[:3] == [
-        "Home Assistant integration",
-        "Home Assistant device",
-        "Vehicle state of charge",
+    expect(page.get_by_label("Home Assistant integration", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Home Assistant device", exact=True)).to_have_count(0)
+    soc = expect_sensor(page, "Vehicle state of charge", "")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    assert choice_labels(dialog, "integration") == [
+        "Other Home Assistant sources",
+        "Zeekr EV API Integration",
     ]
+    use = dialog.get_by_role("button", name="Use sensor", exact=True)
+    expect(use).to_be_disabled()
+    click_choice(dialog, "integration", "Zeekr EV API Integration")
+    assert choice_labels(dialog, "device") == ["Zeekr GT"]
+    assert sensor_labels(dialog) == [["Battery level", "sensor.synthetic_zeekr_soc"]]
+    expect(use).to_be_enabled()
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_zeekr_soc")
+    expect(soc).to_have_attribute("data-value", "sensor.synthetic_zeekr_soc")
+    expect(page.locator("#ev-device-select option:checked")).to_have_text("Zeekr GT: Vehicle")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("75")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -123,11 +126,16 @@ def test_new_vehicle_requires_integration_choice_even_if_only_one_type_exists(ap
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     add_ev_appliance(page, "vehicle")
-    integration = page.get_by_label("Home Assistant integration", exact=True)
-    expect(integration.locator("option")).to_have_count(2)
-    expect(integration).to_have_value("")
-    expect(page.get_by_label("Home Assistant device", exact=True)).to_have_value("")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value("")
+    expect_sensor(page, "Vehicle state of charge", "")
+    expect(page.get_by_role("button", name="Save settings", exact=True)).to_be_disabled()
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    assert choice_labels(dialog, "integration") == ["Other Home Assistant sources"]
+    use = dialog.get_by_role("button", name="Use sensor", exact=True)
+    expect(use).to_be_disabled()
+    expect(dialog.locator('button[data-sensor][aria-pressed="true"]')).to_have_count(0)
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_be_hidden()
+    expect_sensor(page, "Vehicle state of charge", "")
 
 
 def test_multiple_accounts_and_sensors_require_explicit_choices(app_page):
@@ -143,30 +151,31 @@ def test_multiple_accounts_and_sensors_require_explicit_choices(app_page):
         ),
     ]
     headers = prepare_vehicle(page, url, extra=extra)
-    page.get_by_role("combobox", name="Home Assistant integration", exact=True).select_option(
-        "zeekr_ev"
-    )
-    instance = page.get_by_role("combobox", name="Home Assistant integration instance", exact=True)
-    expect(instance).to_have_value("")
-    expect(page.get_by_label("Home Assistant device", exact=True)).to_have_value("")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value("")
-    instance.select_option("account-b")
-    expect(page.get_by_label("Home Assistant device", exact=True)).to_have_value("second")
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    expect(soc).to_have_value("")
-    expect(soc.locator("option")).to_have_count(3)
-    expect(soc.locator("option")).to_have_text(
-        [
-            "Select a source",
-            "Battery level (sensor.synthetic_second_soc)",
-            "Battery level (sensor.synthetic_second_alternative)",
-        ]
-    )
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    assert choice_labels(dialog, "integration") == [
+        "Other Home Assistant sources",
+        "Zeekr EV API Integration",
+    ]
+    click_choice(dialog, "integration", "Zeekr EV API Integration")
+    assert choice_labels(dialog, "device") == [
+        "Synthetic second car (Synthetic account B)",
+        "Zeekr GT (Synthetic account A)",
+    ]
+    use = dialog.get_by_role("button", name="Use sensor", exact=True)
+    expect(use).to_be_disabled()
+    click_choice(dialog, "device", "Synthetic second car (Synthetic account B)")
+    sensors = sensor_labels(dialog)
+    assert sorted(entity for _name, entity in sensors) == [
+        "sensor.synthetic_second_alternative",
+        "sensor.synthetic_second_soc",
+    ]
+    expect(use).to_be_disabled()
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(
         path=f"results/ci/ev-integration-accounts-{page.viewport_size['width']}.png", full_page=True
     )
-    soc.select_option("sensor.synthetic_second_alternative")
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_second_alternative")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_second_alternative")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("72.5")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     page.get_by_role("button", name="Save settings", exact=True).click()
@@ -175,11 +184,15 @@ def test_multiple_accounts_and_sensors_require_explicit_choices(app_page):
     assert saved["soc_entity"] == "sensor.synthetic_second_alternative"
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
-    expect(soc).to_have_value("sensor.synthetic_second_alternative")
-    page.get_by_role(
-        "combobox", name="Home Assistant integration instance", exact=True
-    ).select_option("account-a")
-    expect(soc).to_have_value("sensor.synthetic_zeekr_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_second_alternative")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_zeekr_soc",
+        integration="Zeekr EV API Integration",
+        device="Zeekr GT (Synthetic account A)",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
     expect(page.get_by_label("Usable battery capacity (kWh)", exact=True)).to_have_value("72.5")
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
@@ -190,23 +203,24 @@ def test_two_devices_under_one_account_require_a_device_choice(app_page):
     """One account with two cars does not select either device or sensor, even when each car has one SoC source."""
     page, url = app_page
     prepare_vehicle(page, url, extra=[vehicle_source("sensor.synthetic_second_soc", "second")])
-    page.get_by_label("Home Assistant integration", exact=True).select_option("zeekr_ev")
-    device = page.get_by_label("Home Assistant device", exact=True)
-    expect(device).to_have_value("")
-    expect(device.locator("option")).to_have_text(
-        ["Select a source", "Synthetic second car", "Zeekr GT"]
-    )
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    expect(soc).to_have_value("")
-    expect(soc.locator("option")).to_have_count(1)
-    device.select_option("second")
-    expect(soc).to_have_value("sensor.synthetic_second_soc")
-    device.select_option("synthetic-zeekr")
-    expect(soc).to_have_value("sensor.synthetic_zeekr_soc")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    click_choice(dialog, "integration", "Zeekr EV API Integration")
+    assert choice_labels(dialog, "device") == ["Synthetic second car", "Zeekr GT"]
+    use = dialog.get_by_role("button", name="Use sensor", exact=True)
+    expect(use).to_be_disabled()
+    expect(dialog.locator('button[data-sensor][aria-pressed="true"]')).to_have_count(0)
+    click_choice(dialog, "device", "Synthetic second car")
+    expect(use).to_be_enabled()
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_second_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_second_soc")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    click_choice(dialog, "device", "Zeekr GT")
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_zeekr_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
 
 
 def test_selected_manual_sensor_survives_matching_device_and_refresh(app_page):
-    """An explicit second sensor remains selected after matching-device selection and metadata refresh, with numeric drafts intact."""
+    """An explicit second sensor remains selected after refresh, with numeric drafts intact."""
     page, url = app_page
     headers = prepare_vehicle(
         page,
@@ -219,13 +233,17 @@ def test_selected_manual_sensor_survives_matching_device_and_refresh(app_page):
             )
         ],
     )
-    page.get_by_label("Home Assistant integration", exact=True).select_option("zeekr_ev")
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    expect(soc).to_have_value("")
-    soc.select_option("sensor.synthetic_alternative_soc")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    click_choice(dialog, "integration", "Zeekr EV API Integration")
+    assert choice_labels(dialog, "device") == ["Zeekr GT"]
+    assert sorted(entity for _name, entity in sensor_labels(dialog)) == [
+        "sensor.synthetic_alternative_soc",
+        "sensor.synthetic_zeekr_soc",
+    ]
+    expect(dialog.get_by_role("button", name="Use sensor", exact=True)).to_be_disabled()
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_alternative_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_alternative_soc")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("78.5")
-    page.get_by_label("Home Assistant device", exact=True).select_option("synthetic-zeekr")
-    expect(soc).to_have_value("sensor.synthetic_alternative_soc")
     candidates = page.request.get(url + "/v1/setup", headers=headers).json()["catalogue"]["data"]
     with page.expect_response(
         lambda response: (
@@ -240,7 +258,7 @@ def test_selected_manual_sensor_survives_matching_device_and_refresh(app_page):
     )
     assert accepted.ok and accepted.json()["accepted"]
     expect(page.locator("#status")).to_contain_text("sources refreshed")
-    expect(soc).to_have_value("sensor.synthetic_alternative_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_alternative_soc")
     expect(page.get_by_label("Usable battery capacity (kWh)", exact=True)).to_have_value("78.5")
 
 
@@ -257,22 +275,21 @@ def _replacement_source(removed_level):
 
 
 def _choose_replacement_parent(page, removed_level):
-    """Require the vanished parent to stay selected until an explicit replacement."""
-    if removed_level == "instance":
-        parent = page.get_by_label("Home Assistant integration instance", exact=True)
-        expect(parent).to_have_value("account-a")
-        expect(parent.locator("option:checked")).to_contain_text("unavailable")
-        parent.select_option("account-b")
-    elif removed_level == "device":
-        parent = page.get_by_label("Home Assistant device", exact=True)
-        expect(parent).to_have_value("synthetic-zeekr")
-        expect(parent.locator("option:checked")).to_contain_text("unavailable")
-        parent.select_option("second")
-    else:
-        parent = page.get_by_label("Home Assistant integration", exact=True)
-        expect(parent).to_have_value("zeekr_ev")
-        expect(parent.locator("option:checked")).to_contain_text("unavailable")
-        parent.select_option("replacement_ev")
+    """Require the vanished selection to stay selected until an explicit replacement."""
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
+    expect(page.get_by_role("button", name="Vehicle state of charge", exact=True)).to_contain_text(
+        "Current selection outside this list"
+    )
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    assert "Current selection outside this list" in choice_labels(dialog, "integration")
+    expect(dialog.locator('button[data-sensor="sensor.synthetic_zeekr_soc"]')).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    integration = "Replacement EV" if removed_level == "type" else "Zeekr EV API Integration"
+    click_choice(dialog, "integration", integration)
+    assert choice_labels(dialog, "device") == ["Synthetic second car"]
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_second_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_second_soc")
 
 
 @pytest.mark.parametrize("removed_level", ["instance", "device", "type"])
@@ -281,15 +298,14 @@ def test_missing_parent_remains_visible_without_rebinding_after_refresh(app_page
     page, url = app_page
     replacement = _replacement_source(removed_level)
     headers = prepare_vehicle(page, url, extra=[replacement])
-    page.get_by_label("Home Assistant integration", exact=True).select_option("zeekr_ev")
-    if removed_level == "instance":
-        page.get_by_label("Home Assistant integration instance", exact=True).select_option(
-            "account-a"
-        )
-    elif removed_level == "device":
-        page.get_by_label("Home Assistant device", exact=True).select_option("synthetic-zeekr")
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    expect(soc).to_have_value("sensor.synthetic_zeekr_soc")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_zeekr_soc",
+        integration="Zeekr EV API Integration",
+        device="Zeekr GT (Synthetic account A)" if removed_level == "instance" else "Zeekr GT",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("78.5")
     catalogue = page.request.get(url + "/v1/setup", headers=headers).json()["catalogue"]["data"]
     catalogue["entities"] = [
@@ -309,10 +325,9 @@ def test_missing_parent_remains_visible_without_rebinding_after_refresh(app_page
     )
     assert accepted.ok and accepted.json()["accepted"]
     expect(page.locator("#status")).to_contain_text("sources refreshed")
-    expect(soc).to_have_value("sensor.synthetic_zeekr_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
     expect(page.get_by_label("Usable battery capacity (kWh)", exact=True)).to_have_value("78.5")
     _choose_replacement_parent(page, removed_level)
-    expect(soc).to_have_value("sensor.synthetic_second_soc")
     expect(page.get_by_label("Usable battery capacity (kWh)", exact=True)).to_have_value("78.5")
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
@@ -326,17 +341,14 @@ def test_equal_device_names_keep_distinct_explicit_identities(app_page):
     second["device_name"] = "Zeekr GT"
     unrelated = vehicle_source("sensor.synthetic_alpha_soc", "alpha")
     unrelated["device_name"] = "Alpha"
-    headers = prepare_vehicle(page, url, extra=[second, unrelated])
-    page.get_by_label("Home Assistant integration", exact=True).select_option("zeekr_ev")
-    device = page.get_by_label("Home Assistant device", exact=True)
-    expect(device).to_have_value("")
-    expect(device.locator("option")).to_have_text(
-        ["Select a source", "Alpha", "Zeekr GT: 1", "Zeekr GT: 2"]
-    )
-    device.select_option("second")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.synthetic_second_soc"
-    )
+    prepare_vehicle(page, url, extra=[second, unrelated])
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    click_choice(dialog, "integration", "Zeekr EV API Integration")
+    assert choice_labels(dialog, "device") == ["Alpha", "Zeekr GT: 1", "Zeekr GT: 2"]
+    click_choice(dialog, "device", "Zeekr GT: 2")
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_second_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_second_soc")
+    headers = {"Authorization": "Bearer " + TOKEN}
     catalogue = page.request.get(url + "/v1/setup", headers=headers).json()["catalogue"]["data"]
     catalogue["entities"] = [
         entity for entity in catalogue["entities"] if entity.get("device_id") != "alpha"
@@ -355,15 +367,19 @@ def test_equal_device_names_keep_distinct_explicit_identities(app_page):
     )
     assert accepted.ok and accepted.json()["accepted"]
     expect(page.locator("#status")).to_contain_text("sources refreshed")
-    expect(device.locator("option")).to_have_text(["Select a source", "Zeekr GT: 1", "Zeekr GT: 2"])
-    expect(device).to_have_value("second")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.synthetic_second_soc"
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_second_soc")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    expect(dialog.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    assert choice_labels(dialog, "device") == ["Zeekr GT: 1", "Zeekr GT: 2"]
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_zeekr_soc",
+        integration="Zeekr EV API Integration",
+        device="Zeekr GT: 1",
     )
-    device.select_option("synthetic-zeekr")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.synthetic_zeekr_soc"
-    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
 
 
 def test_helper_without_device_retains_its_own_integration_and_sensor(app_page):
@@ -378,14 +394,12 @@ def test_helper_without_device_retains_its_own_integration_and_sensor(app_page):
         integration_display_name="Template",
     )
     headers = prepare_vehicle(page, url, extra=[helper])
-    page.get_by_label("Home Assistant integration", exact=True).select_option("template")
-    device = page.get_by_label("Home Assistant device", exact=True)
-    expect(device).to_have_value("sources-without-device")
-    expect(device.locator("option")).to_have_text(
-        ["Select a source", "Sources without a Home Assistant device"]
-    )
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.synthetic_helper_soc"
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_helper_soc",
+        integration="Template",
+        device="Sources without a Home Assistant device",
     )
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("50")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("7.4")
@@ -399,7 +413,13 @@ def test_vehicle_charging_efficiency_can_be_customized_and_saved(app_page):
     """Select each phase preset, resize the stage list, and verify independent persistence."""
     page, url = app_page
     headers = prepare_vehicle(page, url)
-    page.get_by_label("Home Assistant integration", exact=True).select_option("zeekr_ev")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.soc0",
+        integration="Other Home Assistant sources",
+        device="Sources without a Home Assistant device",
+    )
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("3.68")
     open_vehicle_section(page, "profile")
@@ -471,7 +491,13 @@ def test_vehicle_basics_gate_and_collapsed_saved_overview(app_page):
     width = page.viewport_size["width"]
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(path=f"results/ci/ev-overview-new-{width}.png", full_page=True)
-    page.get_by_label("Home Assistant integration", exact=True).select_option("zeekr_ev")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.soc0",
+        integration="Other Home Assistant sources",
+        device="Sources without a Home Assistant device",
+    )
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
     power = page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True)
     power.fill("0")

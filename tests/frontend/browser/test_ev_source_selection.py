@@ -7,6 +7,15 @@ from playwright.sync_api import expect
 
 from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, open_vehicle_section
 from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.sensor_picker import (
+    choice_labels,
+    choose_sensor_in_dialog,
+    click_choice,
+    expect_sensor,
+    open_sensor_picker,
+    pick_sensor,
+    sensor_labels,
+)
 
 
 def test_vehicle_recognition_sources_are_scoped_and_saved_as_optional_fields(app_page):
@@ -38,19 +47,19 @@ def test_vehicle_recognition_sources_are_scoped_and_saved_as_optional_fields(app
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     add_ev_appliance(page, "vehicle")
-    choose_integration(page, "family-account")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_family_soc",
+        integration="Family account",
+        device="Family car",
+    )
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     open_vehicle_section(page, "recognition")
-    expect(page.get_by_label("Vehicle plugged in", exact=True)).to_have_value(
-        "binary_sensor.synthetic_family_plug"
-    )
-    expect(page.get_by_label("Vehicle charging", exact=True)).to_have_value(
-        "binary_sensor.synthetic_family_charging"
-    )
-    expect(page.get_by_label("Vehicle location", exact=True)).to_have_value(
-        "device_tracker.synthetic_family_location"
-    )
+    expect_sensor(page, "Vehicle plugged in", "binary_sensor.synthetic_family_plug")
+    expect_sensor(page, "Vehicle charging", "binary_sensor.synthetic_family_charging")
+    expect_sensor(page, "Vehicle location", "device_tracker.synthetic_family_location")
     Path("results/ci").mkdir(parents=True, exist_ok=True)
     page.evaluate("scrollTo({top: 0, behavior: 'instant'})")
     page.screenshot(
@@ -64,8 +73,8 @@ def test_vehicle_recognition_sources_are_scoped_and_saved_as_optional_fields(app
     assert saved["location_entity"] == "device_tracker.synthetic_family_location"
 
 
-def test_selecting_matching_device_retains_current_soc_source_and_saves(app_page):
-    """A sensor selected after rendering remains selected when its own device is chosen."""
+def test_reopening_picker_retains_current_soc_source_and_saves(app_page):
+    """A selected sensor stays explicit when the chooser reopens and Cancel keeps it unchanged."""
     page, url = app_page
     body = discover(page, url)
     body["entities"].append(
@@ -87,13 +96,14 @@ def test_selecting_matching_device_retains_current_soc_source_and_saves(app_page
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     add_ev_appliance(page, "vehicle")
-    choose_integration(page, "car-account")
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    soc.select_option("sensor.synthetic_family_soc")
-    page.get_by_role("combobox", name="Home Assistant device", exact=True).select_option(
-        "family-car"
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_family_soc",
+        integration="Car account",
+        device="Family car",
     )
-    expect(soc).to_have_value("sensor.synthetic_family_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_family_soc")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("75")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     page.get_by_role("button", name="Save settings", exact=True).click()
@@ -101,6 +111,15 @@ def test_selecting_matching_device_retains_current_soc_source_and_saves(app_page
     saved = page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"][0]
     assert saved["name"] == "Family car"
     assert saved["soc_entity"] == "sensor.synthetic_family_soc"
+    page.get_by_role("button", name="Edit settings", exact=True).click()
+    open_vehicle_section(page, "basics")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_family_soc")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    selected = dialog.locator('button[data-sensor="sensor.synthetic_family_soc"]')
+    expect(selected).to_have_attribute("aria-pressed", "true")
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_be_hidden()
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_family_soc")
 
 
 def _publish_vehicle_choice_catalogue(page, url):
@@ -111,7 +130,14 @@ def _publish_vehicle_choice_catalogue(page, url):
         ("sensor.synthetic_other_car_soc", "other-car", "Other car", "account", "%", "battery"),
         ("sensor.synthetic_zeekr_humidity", "zeekr", "Zeekr GT", "account", "%", "humidity"),
         ("sensor.synthetic_multi_soc", "multi", "Multi-source car", "first", "%", "battery"),
-        ("sensor.synthetic_multi_other_soc", "multi", "Multi-source car", "second", "%", "battery"),
+        (
+            "sensor.synthetic_multi_other_soc",
+            "multi",
+            "Multi-source car",
+            "second",
+            "%",
+            "battery",
+        ),
         ("sensor.synthetic_template_soc", "", "", "template", "%", ""),
         ("sensor.synthetic_no_soc", "no-soc", "Car without SoC", "no-soc", "km", "distance"),
     ):
@@ -145,23 +171,24 @@ def _publish_vehicle_choice_catalogue(page, url):
 
 
 def test_integration_first_selects_unique_devices_and_keeps_template_sources(app_page):
-    """Integration filters expose eligible devices, auto-select unique SoC and retain explicit template sources."""
+    """The picker navigates integration, device and sensor and preserves explicit drafts on Cancel."""
     page, url = app_page
     headers = _publish_vehicle_choice_catalogue(page, url)
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     add_ev_appliance(page, "vehicle")
-    device = page.get_by_role("combobox", name="Home Assistant device", exact=True)
-    integration = page.get_by_role("combobox", name="Home Assistant integration", exact=True)
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    integration.select_option("account")
-    expect(device).to_have_value("")
-    device.select_option("zeekr")
-    expect(integration).to_have_value("account")
-    expect(soc).to_have_value("sensor.synthetic_zeekr_soc")
-    expect(soc.locator("option")).to_have_count(2)
-    soc.select_option("sensor.synthetic_zeekr_soc")
+    soc = page.get_by_role("button", name="Vehicle state of charge", exact=True)
+    expect(soc).to_have_attribute("data-value", "")
+    expect(soc).to_be_enabled()
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_zeekr_soc",
+        integration="Account entry",
+        device="Zeekr GT",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("75")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -176,35 +203,45 @@ def test_integration_first_selects_unique_devices_and_keeps_template_sources(app
     assert saved["soc_entity"] == "sensor.synthetic_zeekr_soc"
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
-    expect(device).to_have_value("zeekr")
-    device.select_option("other-car")
-    expect(integration).to_have_value("account")
-    expect(soc).to_have_value("sensor.synthetic_other_car_soc")
-    expect(soc.locator("option")).to_have_count(2)
-    integration.select_option("first")
-    expect(device).to_have_value("multi")
-    expect(soc).to_have_value("sensor.synthetic_multi_soc")
-    integration.select_option("second")
-    expect(soc.locator("option")).to_have_count(2)
-    soc.select_option("sensor.synthetic_multi_other_soc")
-    expect(integration.locator('option[value="no-soc"]')).to_have_count(0)
-    choose_integration(page, "template")
-    soc.select_option("sensor.synthetic_template_soc")
-    integration.select_option("other")
-    device.select_option("manual")
-    expect(soc).to_have_value("sensor.synthetic_manual_soc")
-    soc.select_option("sensor.synthetic_manual_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_other_car_soc",
+        integration="Account entry",
+        device="Other car",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_other_car_soc")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_multi_soc",
+        integration="first",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_multi_soc")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_multi_other_soc",
+        integration="second",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_multi_other_soc")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_template_soc",
+        integration="template",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_template_soc")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    assert "no-soc" not in choice_labels(dialog, "integration")
+    click_choice(dialog, "integration", "Other Home Assistant sources")
+    click_choice(dialog, "device", "Car without an entry")
+    choose_sensor_in_dialog(dialog, "sensor.synthetic_manual_soc")
+    expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_manual_soc")
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"][0] == saved
-
-
-def choose_integration(page, integration):
-    """Use the integration fallback without a physical-device filter."""
-    page.get_by_role("combobox", name="Home Assistant device", exact=True).select_option("")
-    page.get_by_role("combobox", name="Home Assistant integration", exact=True).select_option(
-        integration
-    )
 
 
 def test_unowned_soc_source_does_not_adopt_unrelated_recognition_sources(app_page):
@@ -233,17 +270,25 @@ def test_unowned_soc_source_does_not_adopt_unrelated_recognition_sources(app_pag
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     add_ev_appliance(page, "vehicle")
-    choose_integration(page, "other")
-    page.get_by_label("Vehicle state of charge", exact=True).select_option(
-        "sensor.synthetic_unowned_soc"
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_unowned_soc",
+        integration="Other Home Assistant sources",
+        device="Sources without a Home Assistant device",
     )
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     open_vehicle_section(page, "recognition")
     for label in ("Vehicle plugged in", "Vehicle charging", "Vehicle location"):
-        control = page.get_by_label(label, exact=True)
-        expect(control).to_have_value("")
-        expect(control.locator("option")).to_have_count(1)
+        expect_sensor(page, label, "")
+        _, dialog = open_sensor_picker(page, label)
+        expect(
+            dialog.get_by_text("No matching sensors. Adjust your search.", exact=True)
+        ).to_be_visible()
+        expect(dialog.locator("button[data-sensor]")).to_have_count(0)
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        expect(dialog).to_be_hidden()
     page.evaluate("scrollTo({top: 0, behavior: 'instant'})")
     page.screenshot(
         path=f"results/ci/ev-unowned-sources-{page.viewport_size['width']}.png", full_page=True
@@ -295,10 +340,13 @@ def test_large_catalogue_tail_vehicle_is_selectable_and_saved(app_page):
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     add_ev_appliance(page, "vehicle")
-    choose_integration(page, "synthetic-car-entry")
-    page.get_by_label("Vehicle state of charge", exact=True).select_option(
-        "sensor.zzz_family_vehicle_soc"
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.zzz_family_vehicle_soc",
+        search="zzz_family_vehicle_soc",
     )
+    expect_sensor(page, "Vehicle state of charge", "sensor.zzz_family_vehicle_soc")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     page.evaluate("() => window.scrollTo(0, 0)")
@@ -388,22 +436,38 @@ def _save_selected_vehicle_source(app_page):
     page, url = app_page
     headers = {"Authorization": "Bearer " + TOKEN}
     add_ev_appliance(page, "vehicle")
-    choose_integration(page, "car")
-    soc = page.get_by_label("Vehicle state of charge", exact=True)
-    expect(soc.locator("option")).to_have_count(2)
-    expect(soc).to_have_value("sensor.car_charge")
-    assert soc.evaluate("control => control.required && control.validity.valid")
-    soc.select_option("sensor.car_charge")
-    choose_integration(page, "")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.car_charge"
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    integrations = choice_labels(dialog, "integration")
+    assert "Family car" in integrations and "Second car" in integrations
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_be_hidden()
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.car_charge",
+        integration="Family car",
     )
-    choose_integration(page, "car2")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.second_car"
+    expect_sensor(page, "Vehicle state of charge", "sensor.car_charge")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    expect(dialog.locator('button[data-sensor="sensor.car_charge"]')).to_have_attribute(
+        "aria-pressed", "true"
     )
-    choose_integration(page, "car")
-    page.get_by_label("Vehicle state of charge", exact=True).select_option("sensor.car_charge")
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect_sensor(page, "Vehicle state of charge", "sensor.car_charge")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.second_car",
+        integration="Second car",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.second_car")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.car_charge",
+        integration="Family car",
+    )
+    expect_sensor(page, "Vehicle state of charge", "sensor.car_charge")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     page.get_by_role("button", name="Save settings", exact=True).click()
@@ -421,25 +485,22 @@ def _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicles):
     headers = {"Authorization": "Bearer " + TOKEN}
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
-    choose_integration(page, "")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.car_charge"
+    expect_sensor(page, "Vehicle state of charge", "sensor.car_charge")
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.second_car",
+        integration="Second car",
     )
+    expect_sensor(page, "Vehicle state of charge", "sensor.second_car")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
-    choose_integration(page, "car2")
-    expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
-        "sensor.second_car"
-    )
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
-    choose_integration(page, "")
+    expect_sensor(page, "Vehicle state of charge", "sensor.car_charge")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("61")
-    assert page.get_by_role("combobox", name="Home Assistant integration", exact=True).evaluate(
-        "control => control.validity.valid"
-    ), "Integration filter blocked saving a valid explicit SoC source"
     page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     saved_vehicle = page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"][0]
@@ -455,14 +516,16 @@ def _choose_energy_owned_charge_point(page):
     expect(point.get_by_label("Home Assistant device", exact=True)).to_have_count(0)
     expect(page.get_by_label("Charging consumption meter", exact=True)).to_be_disabled()
     expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
-    connected = page.get_by_label("Vehicle connected", exact=True)
-    expect(connected).to_have_value("")
-    expect(connected.locator("option")).to_have_count(5)
-    page.get_by_label("Find connection sensor", exact=True).fill("no matching name")
-    expect(page.get_by_text("No sensors match this search.", exact=True)).to_be_visible()
-    page.get_by_label("Find connection sensor", exact=True).fill("plugged")
-    expect(connected.locator("option")).to_have_count(2)
-    connected.select_option("binary_sensor.charge_plug")
+    expect_sensor(page, "Vehicle connected", "")
+    _, dialog = open_sensor_picker(page, "Vehicle connected", container=point)
+    dialog.locator("#sensor-picker-search").fill("no matching name")
+    expect(
+        dialog.get_by_text("No matching sensors. Adjust your search.", exact=True)
+    ).to_be_visible()
+    dialog.locator("#sensor-picker-search").fill("plugged")
+    assert sensor_labels(dialog) == [["Cable plugged in", "binary_sensor.charge_plug"]]
+    choose_sensor_in_dialog(dialog, "binary_sensor.charge_plug")
+    expect_sensor(page, "Vehicle connected", "binary_sensor.charge_plug")
     page.get_by_label("Control capability", exact=True).select_option("variable")
     page.get_by_label("Minimum active charging power (kW)", exact=True).fill("1.4")
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("11")
@@ -474,7 +537,6 @@ def _capture_charge_point_source_alignment(page, site):
     if page.viewport_size["width"] >= 768:
         for left, right in (
             ("Charging consumption meter", "Measured AC charging power"),
-            ("Find connection sensor", "Vehicle connected"),
             ("Minimum active charging power (kW)", "Maximum charging power (kW)"),
         ):
             first = page.get_by_label(left, exact=True).bounding_box()
@@ -501,9 +563,7 @@ def _assert_charge_point_save_and_cancel(app_page):
     assert saved["points"][0]["connected_entity"] == "binary_sensor.charge_plug"
     assert saved["points"][0]["energy_entity"] == "sensor.charge_meter"
     page.get_by_role("button", name="Edit settings", exact=True).click()
-    expect(page.get_by_label("Vehicle connected", exact=True)).to_have_value(
-        "binary_sensor.charge_plug"
-    )
+    expect_sensor(page, "Vehicle connected", "binary_sensor.charge_plug")
     expect(page.get_by_label("Measured AC charging power", exact=True)).to_have_value(
         "sensor.charge_power"
     )
@@ -524,22 +584,21 @@ def _change_charge_point_connection_source(app_page, body):
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body).ok
     page.get_by_role("button", name="Check saved settings", exact=True).click()
     page.get_by_role("button", name="Edit settings", exact=True).click()
-    expect(page.get_by_label("Vehicle connected", exact=True)).to_have_value(
-        "binary_sensor.charge_plug"
+    expect_sensor(page, "Vehicle connected", "binary_sensor.charge_plug")
+    _, dialog = open_sensor_picker(page, "Vehicle connected")
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect_sensor(page, "Vehicle connected", "binary_sensor.charge_plug")
+    pick_sensor(
+        page,
+        "Vehicle connected",
+        "binary_sensor.helper_plug",
+        search="helper",
     )
-    page.get_by_label("Find connection sensor", exact=True).fill("unrelated text")
-    expect(page.get_by_label("Vehicle connected", exact=True)).to_have_value(
-        "binary_sensor.charge_plug"
-    )
-    page.get_by_label("Find connection sensor", exact=True).fill("helper")
-    page.get_by_label("Vehicle connected", exact=True).select_option("binary_sensor.helper_plug")
     expect(page.get_by_label("Measured AC charging power", exact=True)).to_have_value(
         "sensor.charge_power"
     )
     expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
-    expect(page.get_by_label("Vehicle connected", exact=True)).to_have_value(
-        "binary_sensor.helper_plug"
-    )
+    expect_sensor(page, "Vehicle connected", "binary_sensor.helper_plug")
     page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     saved_point = page.request.get(url + "/v1/ev", headers=headers).json()["points"][0]
@@ -547,6 +606,4 @@ def _change_charge_point_connection_source(app_page, body):
     assert saved_point["connected_entity"] == "binary_sensor.helper_plug"
     assert saved_point["energy_entity"] == "sensor.charge_meter"
     page.get_by_role("button", name="Edit settings", exact=True).click()
-    expect(page.get_by_label("Vehicle connected", exact=True)).to_have_value(
-        "binary_sensor.helper_plug"
-    )
+    expect_sensor(page, "Vehicle connected", "binary_sensor.helper_plug")

@@ -30,6 +30,7 @@ from tests.frontend.browser.helpers import (
     discover,
     discover_boiler_sources,
 )
+from tests.frontend.browser.sensor_picker import pick_sensor
 
 
 def assert_appliance_toolbar(page, state):
@@ -485,8 +486,13 @@ def test_ev_selected_device_summary_add_edit_cancel_and_remove_preserve_saved_id
     for index in range(2):
         add_ev_appliance(page, "vehicle")
         card = page.locator("#vehicles > section").nth(index)
-        card.get_by_label("Home Assistant integration", exact=True).select_option("other")
-        card.locator('[data-field="soc_entity"]').select_option(f"sensor.soc{index}")
+        pick_sensor(
+            page,
+            "Vehicle state of charge",
+            f"sensor.soc{index}",
+            container=card,
+            search=f"sensor.soc{index}",
+        )
         card.locator('[data-field="capacity_kwh"]').fill("60")
         card.locator('[data-field="maximum_w"]').fill("11.001")
         page.get_by_role("button", name="Save settings", exact=True).click()

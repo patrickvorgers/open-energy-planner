@@ -52,6 +52,7 @@ function localizedAzimuthLabel(value) {
 function summaryInputValue(input, feedInDisabled) {
     const {key} = input.dataset;
     if (key === "panel_azimuth") return localizedAzimuthLabel(input.value === "" ? null : Number(input.value));
+    if (key === "curtailment_entity_id") return input.selectedOptions?.[0]?.textContent || message("Not configured");
     if (input.type === "checkbox") return checkboxSummary(input, feedInDisabled);
     if (!input.value) return message("Not configured");
     if (Object.hasOwn(summaryFormatters, key)) return summaryFormatters[key](Number(input.value));

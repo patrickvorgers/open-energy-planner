@@ -12,6 +12,19 @@ Use **Settings > Appliances** to configure what a device is and what OEP may pla
 
 Home Assistant Energy owns consumer meters and their relationships. Do not select a total and one of its child meters as independent loads, or reuse the same consumption source for multiple controlled categories. OEP needs a disjoint household boundary to avoid double counting.
 
+## Choose a Home Assistant sensor
+
+Sensor bindings such as the EV state of charge, recognition and connection
+sensors, electric-boiler water temperature, buffer temperature and COP sensors,
+and the solar on/off feedback sensor use one shared chooser.
+Choose an integration, device and sensor in turn. The search field filters all
+three levels by integration, device, sensor name or entity ID. On a narrow screen
+one level opens at a time with a path back. Your current choice is marked. If
+Home Assistant no longer offers it, it stays visible as the current unavailable
+choice until you choose a replacement or clear an optional link. A single device
+or sensor is selected automatically while you navigate. Otherwise you choose it.
+Cancel keeps the previous value.
+
 ## Configure thermal applications
 
 Choose **Thermal > Add application**. Use one Home Assistant area per space heating
@@ -93,7 +106,8 @@ schedule heating. Enter the heat pump's electrical full-load power on that appli
 
 Enter the buffer volume, its lowest usable temperature, its maximum charging temperature,
 and the heat transfer the coil can sustain near the lowest usable temperature. Select the
-Home Assistant temperature sensor that measures the buffer water. A heat meter is optional.
+Home Assistant temperature sensor that measures the buffer water with the shared
+sensor chooser. A heat meter is optional.
 
 Enter a representative COP for direct heating and one for charging the buffer. You can also
 select a unitless Home Assistant COP sensor for each mode. Choose a sensor that represents
@@ -230,23 +244,18 @@ Check the integration and its exposed sources before refreshing again.
 
 Configure the vehicle's usable battery capacity, SoC source and charging limit separately from the charge point. The point needs its own consumption/power source, connection evidence, allowed vehicles and declared control capability.
 
-When adding a vehicle, choose its **Home Assistant integration**, then its
-**Home Assistant device**, then **Vehicle state of charge**. The integration
-uses its recognizable Home Assistant name, rather than an account title. If
-several accounts or instances belong to that integration, an extra
-**Home Assistant integration instance** choice appears before the device.
-After choosing the integration, one suitable device or sensor is selected automatically. Multiple
-suitable choices require an explicit selection. Nothing is saved until **Save**.
-The integration itself always needs your selection when adding a vehicle, even
-when only one integration is available.
+When adding a vehicle, open **Vehicle state of charge** and use the shared sensor
+chooser described above. The integration shows its recognizable Home Assistant
+name rather than an account title. An account suffix appears only when an
+integration type has multiple instances. One suitable device or sensor is
+selected automatically while navigating. Multiple suitable choices require an
+explicit selection. Nothing is saved until **Save**.
 
 Only devices with a compatible SoC sensor are offered. Service/API devices and
 humidity sensors are excluded. The sensor must report `%`. Its battery device
 class may be absent. Helpers without a registered device remain available under
 **Sources without a Home Assistant device**. The selected device supplies the
 vehicle name, with the configured integration title as fallback when needed.
-Changing to another integration, account or device clears an incompatible draft
-sensor and selects its replacement only when exactly one suitable sensor remains.
 Cancel restores the saved configuration. Refresh retains numeric edits and an
 explicit sensor choice.
 If a chosen integration, account or device disappears during refresh, its selection
@@ -272,8 +281,10 @@ The same Energy chooser is used by ordinary appliances and electric boilers.
 **Available** shows unassigned devices. **Already added** and **All sources**
 show assigned devices as disabled, regardless of their appliance category.
 Finish or cancel this choice before editing type-specific details. Cancelling
-does not add a device or save settings. To change an assigned device, use its
-existing editor. Names never determine whether two sources are the same device.
+does not add a device or save settings. To use another Energy device for a charge
+point or electric boiler, remove it and add the intended device. To change an
+ordinary appliance, change its selection under **Consumption and cycles**.
+Names never determine whether two sources are the same device.
 
 Removing a charge point or electric boiler takes effect when you choose **Save
 settings**. Its source then becomes **Available**, immediately and after reloading.
@@ -294,10 +305,10 @@ These fields are read-only. Correct **device power consumption** in Home Assista
 Energy, then refresh sources here. A missing power link must be configured there
 before saving. Refresh adopts the configured power link without discarding your
 other edits. To use another Energy device, remove the charge point and add the
-intended device. Historical evidence remains retained. The physical connection sensor and
-vehicle recognition are separate. Use **Find connection sensor** to search
-compatible sensors and helpers across integrations by device name, sensor name
-or entity ID. Refresh updates the Energy list without discarding edits.
+intended device. Historical evidence remains retained. The physical connection
+sensor and vehicle recognition are separate. Select **Vehicle connected** with
+the shared sensor chooser. Search works across integration, device, sensor name
+and entity ID. Refresh updates the Energy list without discarding edits.
 A removed meter remains visible as unavailable until it is restored in Energy.
 It cannot be saved while absent from Home Assistant Energy.
 **Vehicle connected** must be On
@@ -306,10 +317,9 @@ door and fault sensors do not prove a connection. No source is chosen for you.
 Save settings only after checking the sources and limits. Cancel restores the
 confirmed configuration.
 
-**Find connection sensor** is an optional search filter, not another sensor
-binding. **Vehicle connected** is the required selection. Helpers without a
-registered Home Assistant device can also supply connection evidence. Fresh
-discovered choices remain available when the settings page is reloaded.
+Helpers without a registered Home Assistant device can also supply connection
+evidence. Fresh discovered choices remain available when the settings page is
+reloaded.
 
 For a charger that can only start and stop, select **On/off at fixed power**.
 The point's maximum is an upper limit, not a required matching car rating.
@@ -328,7 +338,7 @@ to apply it, or **Cancel** in the editor to restore the saved configuration.
 
 A single allowed vehicle is recognized automatically when plugged in. For several
 cars, optionally choose each car's **Vehicle plugged in**, **Vehicle charging**
-and **Vehicle location** sources. The app combines fresh signals, planned
+and **Vehicle location** sources with the shared sensor chooser. The app combines fresh signals, planned
 expectation and maximum charging power. Location is optional. Exact coordinates
 are not sent. A low charging rate does not identify a smaller car. If evidence
 cannot distinguish cars, recognition waits and checks automatically as readings
@@ -457,8 +467,11 @@ Under **Settings > Appliances > Thermal**, choose **Add application**, select
 **Electric boiler** and continue to the Energy device chooser. Its Energy meter
 and configured device power sensor are selected together. Then configure the
 temperature measurement, volume, temperatures, standing losses, electrical
-heating rating and expected hourly heat draw. A missing power link requires an
-explicit power source. Already assigned appliances cannot be added again.
+heating rating and expected hourly heat draw. The Energy source and Power source
+fields are read-only and come from the selected device. A missing power link must
+be configured in Home Assistant Energy before saving; refresh sources after
+changing it. To use another Energy device, remove the boiler and add the intended
+device. Already assigned appliances cannot be added again.
 
 Removing a boiler requires confirmation and then **Save settings**. Cancel in
 the dialog keeps it unchanged. Cancel in the editor restores the saved model.

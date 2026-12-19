@@ -16,6 +16,11 @@ from tests.frontend.browser.helpers import (
     read_settings,
     wait_for_product_reads,
 )
+from tests.frontend.browser.sensor_picker import (
+    expect_sensor,
+    open_sensor_picker,
+    pick_sensor,
+)
 
 
 @pytest.mark.parametrize(
@@ -64,11 +69,11 @@ def test_on_demand_vehicle_sources_retain_inputs_focus_and_cancel(app_page):
     expect(page.locator("#status")).to_contain_text("sources refreshed")
     expect(capacity).to_have_value("74.5")
     expect(capacity).to_be_focused()
-    page.get_by_role("combobox", name="Home Assistant integration", exact=True).select_option(
-        "synthetic-zeekr-entry"
-    )
-    page.get_by_label("Vehicle state of charge", exact=True).select_option(
-        "sensor.synthetic_zeekr_soc"
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.synthetic_zeekr_soc",
+        search="synthetic_zeekr_soc",
     )
     expect(page.locator("#dirty")).to_contain_text("Unsaved changes")
     active = page.request.get(url + "/v1/setup", headers=headers).json()["catalogue"]["data"]
@@ -81,6 +86,36 @@ def test_on_demand_vehicle_sources_retain_inputs_focus_and_cancel(app_page):
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == []
+
+
+def test_open_picker_closes_when_background_refresh_replaces_its_trigger(app_page):
+    """A source refresh that redraws the trigger invalidates the stale modal instead of committing to a detached control."""
+    page, url = app_page
+    body = discover(page, url)
+    headers = {"Authorization": "Bearer " + TOKEN}
+    page.goto(url + "/appliance-settings/ev")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith("/v1/ha/source-choices/ev")
+        )
+    ) as pending:
+        add_ev_appliance(page, "vehicle")
+    nonce = pending.value.json()["id"]
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    dialog.locator("#sensor-picker-search").fill("sensor.soc0")
+    dialog.locator('button[data-sensor="sensor.soc0"]').click()
+    assert page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": "ev", "id": nonce, "page": body},
+    ).ok
+    expect(page.locator("#status")).to_contain_text("sources refreshed")
+    expect(dialog).to_be_hidden()
+    expect_sensor(page, "Vehicle state of charge", "")
+    pick_sensor(page, "Vehicle state of charge", "sensor.soc0", search="sensor.soc0")
+    expect_sensor(page, "Vehicle state of charge", "sensor.soc0")
 
 
 def test_failed_choice_refresh_retains_existing_draft_and_explicit_retry(app_page):
@@ -164,8 +199,11 @@ def test_boiler_source_refresh_preserves_raw_inputs_and_missing_selection(app_pa
     page, url = app_page
     headers = {"Authorization": "Bearer " + TOKEN}
     body, volume = _accept_late_boiler_source(page, url, headers)
-    page.get_by_label("Measured water temperature", exact=False).select_option(
-        "water_heater.synthetic_tank"
+    pick_sensor(
+        page,
+        "Measured water temperature",
+        "water_heater.synthetic_tank",
+        search="synthetic_tank",
     )
     page.get_by_label("Electrical heating power (kW)", exact=False).fill("2")
     page.get_by_label("Minimum comfort temperature (°C)", exact=False).fill("45")
@@ -190,12 +228,10 @@ def test_boiler_source_refresh_preserves_raw_inputs_and_missing_selection(app_pa
         data={"scope": "thermal", "id": retry.value.json()["id"], "page": body},
     ).ok
     expect(page.locator("#status")).to_contain_text("sources refreshed")
-    expect(page.get_by_label("Measured water temperature", exact=False)).to_have_value(
-        "water_heater.synthetic_tank"
-    )
-    expect(
-        page.get_by_text("water_heater.synthetic_tank: Source unavailable", exact=True)
-    ).to_have_count(1)
+    expect_sensor(page, "Measured water temperature", "water_heater.synthetic_tank")
+    temperature = page.get_by_role("button", name="Measured water temperature", exact=True)
+    expect(temperature).to_contain_text("water_heater.synthetic_tank")
+    expect(temperature).to_contain_text("Current selection outside this list")
     expect(volume).to_have_value("180")
 
 

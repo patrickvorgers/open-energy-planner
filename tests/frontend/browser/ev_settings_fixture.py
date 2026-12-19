@@ -5,6 +5,7 @@ import re
 from playwright.sync_api import expect
 
 from tests.frontend.browser.helpers import TOKEN, assert_floating_save_bar, discover
+from tests.frontend.browser.sensor_picker import pick_sensor
 
 
 def open_vehicle_section(page, section):
@@ -76,8 +77,13 @@ def save_ev_settings_with_typed_sources(app_page):
     for index in range(2):
         add_ev_appliance(page, "vehicle")
         card = page.locator("#vehicles > section").nth(index)
-        card.get_by_label("Home Assistant integration", exact=True).select_option("other")
-        card.locator('[data-field="soc_entity"]').select_option(f"sensor.soc{index}")
+        pick_sensor(
+            page,
+            "Vehicle state of charge",
+            f"sensor.soc{index}",
+            container=card,
+            search=f"sensor.soc{index}",
+        )
         assert "wrong_soc" not in card.locator('[data-field="soc_entity"]').inner_text()
         card.locator('[data-field="capacity_kwh"]').fill("60" if index == 0 else "40")
         card.locator('[data-field="maximum_w"]').fill("11" if index == 0 else "7.4")
@@ -85,11 +91,14 @@ def save_ev_settings_with_typed_sources(app_page):
         expect(page.locator("#dirty")).to_have_text("All changes saved.")
     add_ev_appliance(page, "point")
     point = page.locator("#points > section")
-    for field, value in (
-        ("connected_entity", "binary_sensor.charger_connected"),
-        ("control", "variable"),
-    ):
-        point.locator(f'[data-field="{field}"]').select_option(value)
+    pick_sensor(
+        page,
+        "Vehicle connected",
+        "binary_sensor.charger_connected",
+        container=point,
+        search="binary_sensor.charger_connected",
+    )
+    point.locator('[data-field="control"]').select_option("variable")
     point.locator('[data-field="minimum_w"]').fill("1.4")
     point.locator('[data-field="maximum_w"]').fill("22")
     for checkbox in (

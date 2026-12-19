@@ -8,6 +8,11 @@ from playwright.sync_api import expect
 from tests.app.ev.support.devices import catalogue, settings
 from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
 from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.sensor_picker import (
+    expect_sensor,
+    open_sensor_picker,
+    pick_sensor,
+)
 
 
 def prepare_charge_point(page, url):
@@ -93,11 +98,15 @@ def test_charge_point_energy_picker_locks_meter_and_power_and_preserves_cancel(a
     expect(meter).to_be_disabled()
     expect(page.locator("#ev-title")).to_have_text("Garage charging")
     power = page.get_by_label("Measured AC charging power", exact=True)
-    connected = page.get_by_label("Vehicle connected", exact=True)
     expect(power).to_have_value("sensor.charger_power")
     expect(power).to_be_disabled()
-    expect(connected).to_have_value("")
-    connected.select_option("binary_sensor.charger_connected")
+    expect_sensor(page, "Vehicle connected", "")
+    pick_sensor(
+        page,
+        "Vehicle connected",
+        "binary_sensor.charger_connected",
+        search="charger_connected",
+    )
     page.get_by_label("Control capability", exact=True).select_option("variable")
     page.get_by_label("Minimum active charging power (kW)", exact=True).fill("1.4")
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("11")
@@ -126,7 +135,7 @@ def test_charge_point_energy_picker_locks_meter_and_power_and_preserves_cancel(a
     expect(power).to_be_disabled()
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("7.4")
     expect(power).to_have_value("sensor.charger_power")
-    expect(connected).to_have_value("binary_sensor.charger_connected")
+    expect_sensor(page, "Vehicle connected", "binary_sensor.charger_connected")
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["points"] == saved
@@ -164,8 +173,11 @@ def test_charge_point_refresh_updates_energy_membership_without_replacing_draft(
     expect(meter.locator('option[value="sensor.not_in_energy"]')).to_have_count(0)
     expect(maximum).to_have_value("7.4")
     expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
-    page.get_by_label("Vehicle connected", exact=True).select_option(
-        "binary_sensor.charger_connected"
+    pick_sensor(
+        page,
+        "Vehicle connected",
+        "binary_sensor.charger_connected",
+        search="charger_connected",
     )
     page.get_by_label("Control capability", exact=True).select_option("variable")
     page.get_by_label("Minimum active charging power (kW)", exact=True).fill("1.4")
@@ -252,9 +264,11 @@ def test_discovered_plug_helper_survives_reload_and_fixed_point_needs_no_variabl
     publish_choices(
         page, url, headers, body, lambda: add_ev_appliance(page, "point", "sensor.charger_energy")
     )
-    page.get_by_label("Find connection sensor", exact=True).fill("binary_sensor.charger_connected")
-    page.get_by_label("Vehicle connected", exact=True).select_option(
-        "binary_sensor.charger_connected"
+    pick_sensor(
+        page,
+        "Vehicle connected",
+        "binary_sensor.charger_connected",
+        search="binary_sensor.charger_connected",
     )
     page.get_by_label("Control capability", exact=True).select_option("variable")
     expect(page.get_by_label("Minimum active charging power (kW)", exact=True)).to_have_value("")
@@ -286,13 +300,16 @@ def test_discovered_plug_helper_survives_reload_and_fixed_point_needs_no_variabl
         body,
         lambda: page.get_by_role("button", name="Edit settings", exact=True).click(),
     )
-    page.get_by_label("Find connection sensor", exact=True).fill("charger_connected")
-    expect(page.get_by_label("Vehicle connected", exact=True)).to_have_value(
-        "binary_sensor.charger_connected"
-    )
+    expect_sensor(page, "Vehicle connected", "binary_sensor.charger_connected")
+    _, dialog = open_sensor_picker(page, "Vehicle connected")
+    dialog.locator("#sensor-picker-search").fill("charger_connected")
     expect(
-        page.get_by_label("Vehicle connected", exact=True).locator("option").last
-    ).not_to_contain_text("outside this list")
+        dialog.locator('button[data-sensor="binary_sensor.charger_connected"]')
+    ).to_have_attribute("aria-pressed", "true")
+    dialog.locator("#sensor-picker-cancel").click()
+    expect(page.get_by_role("button", name="Vehicle connected", exact=True)).not_to_contain_text(
+        "outside this list"
+    )
     expect(page.get_by_label("Charging consumption meter", exact=True)).to_be_disabled()
     expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
     page.screenshot(

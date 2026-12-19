@@ -12,6 +12,7 @@ from playwright.sync_api import expect
 from tests.frontend.browser import thermal_fixture
 from tests.frontend.browser.control_layout import assert_field_actions_aligned
 from tests.frontend.browser.helpers import add_thermal_appliance
+from tests.frontend.browser.sensor_picker import open_sensor_picker, pick_sensor
 
 ASSETS = Path(__file__).resolve().parents[3] / "src/open_energy_planner/web"
 
@@ -554,7 +555,12 @@ def _multiple_boilers(state, count):
         stores.append(store)
         devices.append({**deepcopy(device), **store, "name": f"Boiler {index}"})
         consumers.append(
-            {"entity_id": store["energy_entity"], "name": f"Boiler {index}", "upstream": None}
+            {
+                "entity_id": store["energy_entity"],
+                "name": f"Boiler {index}",
+                "power_entity": store["power_entity"],
+                "upstream": None,
+            }
         )
         entities.extend(
             {
@@ -593,8 +599,17 @@ def test_fifth_boiler_can_be_cancelled_configured_saved_and_reloaded(thermal_pag
     expect(page.locator("#thermal-store-select option")).to_have_count(4)
     assert state["posts"] == []
     add_thermal_appliance(page)
-    for field in ("energy_entity", "temperature_entity", "power_entity"):
-        page.locator(f'[data-field="{field}"]').select_option(available[4][field])
+    editor = page.locator("#thermal-editor")
+    expect(editor.locator('[data-field="energy-source"]')).to_have_text(
+        available[4]["energy_entity"]
+    )
+    expect(editor.locator('[data-field="power-source"]')).to_have_text(available[4]["power_entity"])
+    pick_sensor(
+        page,
+        "Measured water temperature",
+        available[4]["temperature_entity"],
+        search=available[4]["temperature_entity"],
+    )
     for field, value in (
         ("volume_litres", "120"),
         ("minimum_c", "45"),
@@ -667,7 +682,12 @@ def test_selected_boiler_remove_cancel_and_save_preserve_other_identity_and_phys
     second["energy_entity"] = "sensor.second_boiler_energy"
     state["document"]["configuration"]["stores"].append(second)
     state["document"]["energy_consumers"].append(
-        {"entity_id": second["energy_entity"], "name": "Second boiler", "upstream": None}
+        {
+            "entity_id": second["energy_entity"],
+            "name": "Second boiler",
+            "power_entity": second["power_entity"],
+            "upstream": None,
+        }
     )
     page.reload()
     selector = page.locator("#thermal-store-select")
@@ -763,14 +783,14 @@ def test_new_boiler_has_no_invented_physics_or_enabled_permission(thermal_page):
     page.locator("#thermal-demand-profile summary").click()
     expect(page.locator("#thermal-demand-profile")).to_contain_text("assumptions, not measured")
     expect(page.locator('[data-hour="7"]')).to_have_value("0")
+    _, dialog = open_sensor_picker(page, "Measured water temperature")
+    dialog.locator("#sensor-picker-search").fill("boiler")
+    expect(dialog.locator('button[data-sensor="water_heater.boiler"]')).to_have_count(1)
     expect(
-        page.locator('[data-field="temperature_entity"] option[value="water_heater.boiler"]')
-    ).to_have_count(1)
-    expect(
-        page.locator(
-            '[data-field="temperature_entity"] option[value="sensor.unsupported_kelvin_temperature"]'
-        )
+        dialog.locator('button[data-sensor="sensor.unsupported_kelvin_temperature"]')
     ).to_have_count(0)
+    dialog.locator("#sensor-picker-cancel").click()
+    expect(dialog).to_be_hidden()
     page.locator("#cancel-thermal").click()
     expect(page.locator("#thermal-store-select option")).to_have_count(1)
     assert state["posts"] == []
@@ -958,7 +978,12 @@ def _add_loft_boiler(document):
         enabled=False,
     )
     document["energy_consumers"].append(
-        {"entity_id": "sensor.loft_boiler_energy", "name": "Loft boiler", "upstream": None}
+        {
+            "entity_id": "sensor.loft_boiler_energy",
+            "name": "Loft boiler",
+            "power_entity": "sensor.loft_boiler_power",
+            "upstream": None,
+        }
     )
     for entity_id, device_class, unit in (
         ("sensor.loft_boiler_temperature", "temperature", "°C"),
@@ -1099,7 +1124,12 @@ def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_pa
     )
     page.locator("#thermal-buffer-owner").select_option(application_id)
     page.get_by_role("button", name="Continue", exact=True).click()
-    page.get_by_label("Buffer water temperature", exact=True).select_option("sensor.buffer_water")
+    pick_sensor(
+        page,
+        "Buffer water temperature",
+        "sensor.buffer_water",
+        search="buffer_water",
+    )
     for field, value in {
         "volume_litres": "500",
         "minimum_c": "35",
@@ -1109,8 +1139,8 @@ def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_pa
         "charge_cop": "2.5",
     }.items():
         page.locator(f'[data-field="buffer-{field}"]').fill(value)
-    page.get_by_label("Direct heating COP sensor", exact=True).select_option("sensor.direct_cop")
-    page.get_by_label("Buffer charging COP sensor", exact=True).select_option("sensor.charge_cop")
+    pick_sensor(page, "Direct heating COP sensor", "sensor.direct_cop", search="direct_cop")
+    pick_sensor(page, "Buffer charging COP sensor", "sensor.charge_cop", search="charge_cop")
     page.get_by_label("Allow buffer scheduling", exact=True).check()
     room_scheduling = page.get_by_label("Allow scheduling", exact=True)
     room_scheduling.uncheck()

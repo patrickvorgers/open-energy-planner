@@ -1,6 +1,7 @@
 /** Present editable settings and Home Assistant source choices without owning draft state. */
 import {percentageInput, sourceName} from "./display.js";
 import {message} from "./app-language.js";
+import {createSensorTrigger} from "./sensor-picker.js";
 
 /** Append labelled choices with stable values and the provided order. */
 export function appendOptions(select, choices) {
@@ -12,7 +13,7 @@ export function appendOptions(select, choices) {
     }
 }
 
-function matchesSensor(entity, kind) {
+export function matchesSensor(entity, kind) {
     if (!(entity.entity_id.length <= 127)) return false;
     if (kind === "curtailment") return /^(binary_sensor|sensor)\./.test(entity.entity_id);
     if (kind === "power") return entity.device_class === "power" && ["W", "kW"].includes(entity.unit);
@@ -88,6 +89,66 @@ function showDetectedSource(parent, label, input, title, value, managed) {
     };
     if (!managed) detected.append(change);
     parent.append(detected);
+}
+
+/** Bind the editable sensor picker while keeping its value in the shared installation form. */
+export function installationSensorField(parent, {title, key, value, help, helpId, entities, matches, detected, allowNone, noneLabel}) {
+    const hidden = document.createElement("select");
+    hidden.hidden = true;
+    hidden.dataset.key = key;
+    hidden.setAttribute("aria-label", title);
+    hidden.append(new Option(message(noneLabel || "Select a sensor…"), ""));
+    if (value) {
+        const metadata = entities.find(entity => entity.entity_id === value);
+        const label = metadata
+            ? `${sourceName(metadata, message("Sensor"))} (${value})`
+            : message("Configured in Home Assistant. Missing or incompatible sensor: {0}", value);
+        hidden.append(new Option(label, value));
+    }
+    hidden.value = value || "";
+    parent.append(hidden);
+    const trigger = createSensorTrigger(parent, {
+        label: title, help, field: key, value: value || "", entities, matches,
+        note: message("Only compatible sensors are listed."), allowNone,
+        noneLabel: noneLabel || "", emptyLabel: noneLabel || "Select a sensor…",
+        onChange: next => {
+            hidden.replaceChildren();
+            const empty = new Option(message(noneLabel || "Select a sensor…"), "");
+            hidden.append(empty);
+            if (next) {
+                const metadata = entities.find(entity => entity.entity_id === next);
+                hidden.append(new Option(metadata
+                    ? `${sourceName(metadata, message("Sensor"))} (${next})`
+                    : message("Configured in Home Assistant. Missing or incompatible sensor: {0}", next), next));
+            }
+            hidden.value = next;
+            hidden.dispatchEvent(new Event("input", {bubbles: true}));
+            hidden.dispatchEvent(new Event("change", {bubbles: true}));
+        },
+    });
+    trigger.button.dataset.sensorKind = "curtailment";
+    trigger.wrapper.querySelector("small").id = helpId;
+    trigger.button.setAttribute("aria-describedby", helpId);
+    let detectedNode = null;
+    if (detected) {
+        trigger.wrapper.hidden = true;
+        detectedNode = document.createElement("p");
+        const detectedLabel = document.createElement("span");
+        detectedLabel.dataset.sourceEntity = value;
+        detectedLabel.dataset.sourceTitle = title;
+        detectedLabel.textContent = `${title}: ${hidden.selectedOptions[0].textContent}: `;
+        const change = document.createElement("button");
+        change.type = "button";
+        change.textContent = message("Change {0}", title.toLowerCase());
+        change.onclick = () => {
+            trigger.wrapper.hidden = false;
+            detectedNode.hidden = true;
+            trigger.button.focus();
+        };
+        detectedNode.append(detectedLabel, change);
+        parent.append(detectedNode);
+    }
+    return trigger;
 }
 
 /** Bind a labelled input and keep the managed/detected presentation local to the field. */
