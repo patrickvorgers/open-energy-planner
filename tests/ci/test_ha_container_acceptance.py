@@ -53,14 +53,14 @@ def _healthcheck_document(health, version=None):
     return document
 
 
-def _acceptance_run(tmp_path, report, timings=None, env=None, compose=None):
+def _acceptance_run(report):
     """Build the owned run state used by cleanup tests."""
     return AcceptanceRun(
-        compose or ["docker", "compose", "-p", "project", "-f", "compose.ha-container.yaml"],
+        ["docker", "compose", "-p", "project", "-f", "compose.ha-container.yaml"],
         "project",
         report,
-        env or {"OEP_RELEASE_TAG": "v0.4.0"},
-        timings or {"build_and_start": 1.0},
+        {"OEP_RELEASE_TAG": "v0.4.0"},
+        {"build_and_start": 1.0},
     )
 
 
@@ -439,7 +439,7 @@ def test_finish_acceptance_cleans_project_and_records_failure_log(tmp_path, monk
     monkeypatch.setattr(acceptance.subprocess, "run", run)
     report = AcceptanceReport(tmp_path / "container.xml")
     report.record("build_release_container", False, "RuntimeError: build failed")
-    run_state = _acceptance_run(tmp_path, report)
+    run_state = _acceptance_run(report)
     finish_acceptance(run_state, RuntimeError("build failed"))
     commands = [command for command, _options in calls]
     assert any("logs" in command and "--tail" in command for command in commands)
@@ -462,7 +462,7 @@ def test_finish_acceptance_reports_cleanup_failure_without_hiding_primary(tmp_pa
 
     monkeypatch.setattr(acceptance.subprocess, "run", run)
     report = AcceptanceReport(tmp_path / "container.xml")
-    run_state = _acceptance_run(tmp_path, report)
+    run_state = _acceptance_run(report)
     primary = RuntimeError("build failed")
     finish_acceptance(run_state, primary)
     assert any("cleanup failed: down failed" in note for note in primary.__notes__)
@@ -481,7 +481,7 @@ def test_finish_acceptance_raises_cleanup_failure_after_success(tmp_path, monkey
     monkeypatch.setattr(acceptance.subprocess, "run", run)
     report = AcceptanceReport(tmp_path / "container.xml")
     report.record("build_release_container", True)
-    run_state = _acceptance_run(tmp_path, report)
+    run_state = _acceptance_run(report)
     with pytest.raises(OSError, match="down failed"):
         finish_acceptance(run_state, None)
     assert (tmp_path / "container.xml").exists()

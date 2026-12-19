@@ -179,8 +179,12 @@ def inspect_container(identifier):
 
 def verify_healthcheck_config(document):
     """Require the effective probe to authenticate against planner readiness."""
-    healthcheck = document.get("Config", {}).get("Healthcheck") or {}
-    test = healthcheck.get("Test") or []
+    try:
+        test = document["Config"]["Healthcheck"]["Test"]
+    except (KeyError, TypeError):
+        raise RuntimeError(
+            "Container healthcheck does not check authenticated planner readiness"
+        ) from None
     command = " ".join(str(part) for part in test)
     if TOKEN_PATH not in command or "/v1/planning-readiness" not in command:
         raise RuntimeError("Container healthcheck does not check authenticated planner readiness")
@@ -208,14 +212,21 @@ def _wait_until_running_healthy(identifier):
         sleep(HEALTH_POLL_SECONDS)
 
 
+def _latest_probe_result(health):
+    """Return the latest recorded health probe or fail when it is missing."""
+    logs = health.get("Log") or []
+    if not logs:
+        raise RuntimeError("Container healthcheck has no successful probe result")
+    return logs[-1]
+
+
 def _verify_healthy_probe(document):
     """Require the effective probe and its latest result to be successful."""
     verify_healthcheck_config(document)
     _, health = _container_status(document)
     if health.get("FailingStreak") != 0:
         raise RuntimeError("Container is healthy with a failing healthcheck streak")
-    logs = health.get("Log") or []
-    if not logs or logs[-1].get("ExitCode") != 0:
+    if _latest_probe_result(health).get("ExitCode") != 0:
         raise RuntimeError("Container healthcheck has no successful probe result")
 
 
@@ -268,7 +279,7 @@ def _stamped_app_info(document):
     app_info = build_info.get("app") if isinstance(build_info, dict) else None
     if not isinstance(app_info, dict):
         raise TypeError("Setup session did not report stamped release build information")
-    if not app_info.get("build") or not app_info.get("version"):
+    if not all((app_info.get("build"), app_info.get("version"))):
         raise RuntimeError("Setup session did not report stamped release build information")
     return app_info
 
@@ -310,25 +321,36 @@ class AcceptanceRun:
     timings: dict[str, float]
 
 
+def _attempt_cleanup(cleanup_errors, operation, *arguments, **options):
+    """Attempt one cleanup step and keep its failure for later reporting."""
+    try:
+        operation(*arguments, **options)
+    except (OSError, subprocess.SubprocessError) as error:
+        cleanup_errors.append(error)
+
+
+def _raise_cleanup_errors(primary_error, cleanup_errors):
+    """Keep a primary failure visible and attach or raise cleanup failures."""
+    error = primary_error if primary_error is not None else cleanup_errors.pop(0)
+    for cleanup_error in cleanup_errors:
+        error.add_note(f"Container acceptance cleanup failed: {cleanup_error}")
+    if primary_error is None:
+        raise error
+
+
 def finish_acceptance(run, primary_error):
     """Write evidence and always attempt cleanup of the disposable project and image."""
     cleanup_errors = []
-
-    def cleanup(operation, *arguments, **options):
-        """Attempt each owned cleanup without hiding the primary acceptance failure."""
-        try:
-            operation(*arguments, **options)
-        except (OSError, subprocess.SubprocessError) as error:
-            cleanup_errors.append(error)
-
-    cleanup(
+    _attempt_cleanup(
+        cleanup_errors,
         (RESULTS / "container-timings.json").write_text,
         json.dumps(run.timings, indent=2) + "\n",
         encoding="utf-8",
     )
     if primary_error is not None:
-        cleanup(capture_failure, run.compose, run.env)
-    cleanup(
+        _attempt_cleanup(cleanup_errors, capture_failure, run.compose, run.env)
+    _attempt_cleanup(
+        cleanup_errors,
         subprocess.run,
         [*run.compose, "down", "--volumes", "--remove-orphans"],
         cwd=ROOT,
@@ -336,20 +358,17 @@ def finish_acceptance(run, primary_error):
         timeout=PROCESS_TIMEOUT_SECONDS,
         env=run.env,
     )
-    cleanup(
+    _attempt_cleanup(
+        cleanup_errors,
         subprocess.run,
         ["docker", "image", "rm", run.project + "-app"],
         capture_output=True,
         check=True,
         timeout=QUERY_TIMEOUT_SECONDS,
     )
-    cleanup(run.report.write)
+    _attempt_cleanup(cleanup_errors, run.report.write)
     if cleanup_errors:
-        error = primary_error if primary_error is not None else cleanup_errors.pop(0)
-        for cleanup_error in cleanup_errors:
-            error.add_note(f"Container acceptance cleanup failed: {cleanup_error}")
-        if primary_error is None:
-            raise error
+        _raise_cleanup_errors(primary_error, cleanup_errors)
 
 
 def main():
