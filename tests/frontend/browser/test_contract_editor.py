@@ -354,6 +354,7 @@ def test_contract_ignores_out_of_order_previews_for_same_draft(app_page, latest_
     status = page.locator("#contract-status")
 
     def hold_preview(route):
+        """Publish the held count so the test waits for interception before replying."""
         pending.append(route)
         page.locator("body").evaluate(
             "(body, count) => body.dataset.heldPreviews = count", str(len(pending))
