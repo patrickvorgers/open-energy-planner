@@ -36,7 +36,7 @@ class ApplianceControl(PlannerEntity):
             }[key],
         )
         self.entity_id_source = entity
-        self._attr_device_info["name"] = name
+        self._attr_device_info.name = name
         self._attr_icon = (
             "mdi:calendar"
             if key == "finish_date"

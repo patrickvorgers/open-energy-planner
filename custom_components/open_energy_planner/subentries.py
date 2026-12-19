@@ -70,7 +70,7 @@ def _group_subentry_id(hass, entry, group):
 def _move_registered_devices(devices, entry_id, entities, subentry_id):
     """Move current registrations in place before HA updates their entity associations."""
     for entity in entities:
-        for identifier in entity.device_info["identifiers"]:
+        for identifier in entity.device_info.identifiers:
             device = devices.async_get_device_by_identifier(identifier, entry_id)
             if device and device.config_subentry_id != subentry_id:
                 devices.async_update_device(device.id, new_config_subentry_id=subentry_id)
