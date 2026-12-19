@@ -10,6 +10,7 @@ const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
 const AUTO_PREVIEW_DELAY_MS = 600;
+const PREVIEW_TIMEOUT_MS = 10000;
 const BONUS_HISTORY_REFRESH_MS = 3000;
 let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
@@ -24,12 +25,12 @@ const activeStarts = {};
 const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
 const say = (text) => { const localized = message(text); find("contract-status").textContent = localized; saveState.update(localized); };
 
-async function api(path, method = "GET", body) {
+async function api(path, method = "GET", body, signal) {
     const response = await fetch(base + path, {
         method, headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
-        body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store",
+        body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", cache: "no-store", signal,
     });
-    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${await response.text()}`);
+    if (!response.ok) throw new Error(response.status === 401 ? message("The installation token was rejected.") : `${response.status}: ${await response.text()}`, {cause: response.status});
     return response.json();
 }
 
@@ -37,6 +38,7 @@ function changed(event) {
     if (event?.target && (!event.target.closest("#contract-editor") || event.target.closest("#contract-budget"))) return;
     if (event?.target && periods.some(inputs => inputs.effective_from === event.target) && event.target.value) sortPeriods();
     revision += 1; previewed = -1; find("save-contract").disabled = true;
+    find("preview-contract").hidden = true;
     find("contract-preview").replaceChildren();
     document.querySelectorAll(".rule-preview").forEach((element) => element.remove());
     clearTimeout(previewTimer);
@@ -67,9 +69,9 @@ function fieldGroup(parent, title) {
 }
 
 /** Native disclosure rows keep saved activation separate from unsaved form edits. */
-function row(parent, collection, title, savedStart) {
+function row(parent, collection, title) {
     const details = document.createElement("details"), summary = document.createElement("summary");
-    details.className = "contract-rule"; details.open = true; details.dataset.savedStart = savedStart || "";
+    details.className = "contract-rule"; details.open = true;
     details.append(summary);
     const box = document.createElement("fieldset");
     const legend = document.createElement("legend"); legend.textContent = message(title); box.append(legend);
@@ -198,7 +200,7 @@ function attachBonusEditor(box, inputs, value, inherited) {
 function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const inherited = previous && bonusEditors.get(previous);
     const source = value.effective_from ? value : previous ? {import_formula: previous.import_formula.value, export_formula: previous.export_formula.value} : value;
-    const [box, inputs] = row(find("contract-periods"), periods, "Price rule", value.effective_from);
+    const [box, inputs] = row(find("contract-periods"), periods, "Price rule");
     addPriceRuleDates(box, inputs, value, previous);
     const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
@@ -499,12 +501,13 @@ function renderContractPreview(result, proposed) {
 async function preview() {
     clearTimeout(previewTimer);
     if (busy || loading) return;
+    find("preview-contract").hidden = true;
     const requestRevision = revision;
     const requestGeneration = ++previewGeneration;
     const ownsPreview = () => requestRevision === revision && requestGeneration === previewGeneration;
     try {
         const proposed = payload();
-        const result = await api("v1/contracts/preview", "POST", proposed);
+        const result = await api("v1/contracts/preview", "POST", proposed, AbortSignal.timeout(PREVIEW_TIMEOUT_MS));
         if (!ownsPreview()) return;
         renderContractPreview(result, proposed);
         previewed = revision;
@@ -513,10 +516,19 @@ async function preview() {
         if (result.bonus_history_pending) previewTimer = setTimeout(preview, BONUS_HISTORY_REFRESH_MS);
     } catch (error) {
         if (!ownsPreview()) return;
-        previewed = -1;
-        find("save-contract").disabled = true;
-        say(message("{0}. Changes remain unsaved.", error.message));
+        showPreviewFailure(error);
     }
+}
+
+/** Report a failed check and allow an explicit retry of temporary failures. */
+function showPreviewFailure(error) {
+    previewed = -1;
+    find("save-contract").disabled = true;
+    const timedOut = error.name === "TimeoutError";
+    const retryable = timedOut || error instanceof TypeError || error.cause >= 500;
+    find("preview-contract").hidden = !retryable;
+    const reason = timedOut ? message("The rate check timed out") : error.message;
+    say(message("{0}. Changes remain unsaved.", reason));
 }
 
 /** Append one text-only label/value fact to saved contract or budget evidence. */
@@ -876,6 +888,43 @@ find("price-rule-select").onchange = event => {
     editing = false; selectPeriod(Number(event.target.value));
 };
 find("edit-period").onclick = () => { editing = true; syncEditor(); };
+/** Recheck the same saved rule before changing it after a confirmation. */
+function sameSavedRule(source, openingVersion) {
+    return !priceRuleEditPending() && version === openingVersion && periods[selectedPeriod] === source;
+}
+
+/** Draft a copy of the selected rule after explicit consent. */
+async function duplicatePriceRule() {
+    const menu = find("contract-more");
+    menu.open = false;
+    const source = periods[selectedPeriod];
+    if (!source || priceRuleEditPending()) return;
+
+    const openingVersion = version;
+    const sourceDate = source.effective_from.value;
+    const latestStart = periods.at(-1).effective_from.value;
+    const start = `${Number(latestStart.slice(0, 4)) + 1}-01-01`;
+    const confirmed = await confirmAction({
+        title: "Duplicate price rule?",
+        message: message("Copy the price rule from {0}, including its formulas and any export bonus settings. The copy starts on {1}. You can change the date and terms before saving the contract.", dateLabel(sourceDate), dateLabel(start)),
+        confirmLabel: "Create copy",
+        returnFocus: menu.querySelector("summary"),
+        destructive: false,
+    });
+    if (!confirmed || !sameSavedRule(source, openingVersion)) return;
+
+    addPeriod({
+        effective_from: start,
+        import_formula: source.import_formula.value,
+        export_formula: source.export_formula.value,
+    }, undefined, source);
+    editing = true;
+    selectedPeriod = periods.length - 1;
+    sortPeriods();
+    periods[selectedPeriod].effective_from.focus();
+}
+
+find("duplicate-period").onclick = duplicatePriceRule;
 find("delete-period").onclick = async () => {
     find("contract-more").open = false;
     if (priceRuleEditPending()) { say("Save or cancel your changes before deleting a rule."); return; }
@@ -883,7 +932,7 @@ find("delete-period").onclick = async () => {
     const selected = periods[selectedPeriod];
     const openingVersion = version;
     if (!await confirmAction({title: message("Delete price rule?"), message: message("Price rule starting {0} will be removed.\n\nThe preceding rule extends until the next rule. Deleting the first rule removes coverage before the next rule. Save contract applies this change. Original plans remain unchanged.", selected.effective_from.value), confirmLabel: message("Delete price rule"), returnFocus: find("contract-more").querySelector("summary")})) return;
-    if (priceRuleEditPending() || version !== openingVersion || periods[selectedPeriod] !== selected || periods.length <= 1) return;
+    if (!sameSavedRule(selected, openingVersion) || periods.length <= 1) return;
     removeRule(periods, selected, "Price rule"); editing = true; syncEditor();
 };
 find("preview-contract").onclick = preview;
@@ -946,7 +995,6 @@ function syncEditor() {
     find("contract-summary").hidden = editing;
     find("contract-example-links").hidden = editing;
     find("contract-terms-state").textContent = message(editing ? "Draft terms" : "Saved terms");
-    find("preview-contract").hidden = !editing;
     for (const block of document.querySelectorAll(".draft-budget-preview")) {
         block.hidden = !editing || Number(block.dataset.periodIndex) !== selectedPeriod;
     }
@@ -960,7 +1008,7 @@ function syncEditorActions(locked) {
     for (const id of ["edit-period", "add-period", "contract-more"]) find(id).hidden = editing;
     for (const id of ["edit-period", "add-period"]) find(id).disabled = locked;
     find("price-rule-select").disabled = locked || editing;
-    find("delete-period").disabled = locked;
+    for (const id of ["duplicate-period", "delete-period"]) find(id).disabled = locked;
     // Cancel also exits explicit edit mode when no values changed.
     if (editing && !locked) find("reload-contract").disabled = false;
 }
