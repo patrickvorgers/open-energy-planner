@@ -19,7 +19,16 @@ EXPECTED_SUITES = {
     "ha": {"native", "browser", "ha-contracts", "ha", "provisioning"},
     "storage": {"native", "browser", "ha-contracts", "ha", "provisioning", "databases"},
     "integration": {"native", "browser", "ha-contracts", "ha", "provisioning", "databases"},
-    "full": {"native", "browser", "ha-contracts", "ha", "provisioning", "databases", "supervisor"},
+    "full": {
+        "native",
+        "browser",
+        "ha-contracts",
+        "ha",
+        "provisioning",
+        "databases",
+        "supervisor",
+        "container",
+    },
 }
 
 EXPECTED_SUITES["full+performance-queries"] = EXPECTED_SUITES["full"] | {"performance-queries"}
@@ -192,6 +201,7 @@ def test_incomplete_or_stale_completion_cannot_publish_full_tree(tmp_path, corru
         "ha-1.xml",
         "databases.xml",
         "supervisor-replay.xml",
+        "container.xml",
     ):
         (tmp_path / name).write_text(
             '<testsuite><testcase name="executed" /></testsuite>', encoding="utf-8"
@@ -207,6 +217,7 @@ def test_incomplete_or_stale_completion_cannot_publish_full_tree(tmp_path, corru
             "ha": 2,
             "databases": 1,
             "supervisor": 1,
+            "container": 1,
         },
     }
     report.write_text(json.dumps(document), encoding="utf-8")

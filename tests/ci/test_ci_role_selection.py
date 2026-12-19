@@ -106,6 +106,7 @@ def test_ha_policy_changes_never_remove_mixed_workload_coverage(monkeypatch, wor
             "ha",
             "databases",
             "supervisor",
+            "container",
         }
 
 

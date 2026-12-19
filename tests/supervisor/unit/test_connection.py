@@ -84,6 +84,7 @@ async def _assert_ingress_page_and_assets(client, url, headers, prefix):
             "workspace.css",
             "settings-layout.css",
             "installation-layout.css",
+            "sensor-picker.css",
         }
         assert len(stylesheets) == len(expected_names)
         assert {link.rsplit("/", 1)[-1] for link in stylesheets} == expected_names
