@@ -6,7 +6,9 @@
 !Dockerfile.chain-test
 !Dockerfile.ui-test
 !compose.yaml
+!compose.ha-container.yaml
 !Dockerfile.supervisor
+!Dockerfile.container
 !LICENSE
 !NOTICE
 !THIRD_PARTY_NOTICES.md
