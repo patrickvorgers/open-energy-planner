@@ -1,6 +1,7 @@
 /** Edit the simple buffer limits on their existing space-heating application. */
 import {message} from "./app-language.js";
 import {SPACE_HEATING_BUFFER_LABEL} from "./thermal-evidence.js";
+import {createSensorTrigger} from "./sensor-picker.js";
 
 export const bufferDefaults = () => ({
     temperature_entity: "", volume_litres: null, minimum_c: null, maximum_c: null,
@@ -53,24 +54,21 @@ function labeled(title, control) {
 }
 
 function copSensorField(row, field, title, catalogue, changed) {
-    const select = node("select");
-    select.dataset.field = "buffer-" + field;
-    select.add(new Option(message("Use the entered COP"), ""));
-    const sensors = (catalogue.entities || []).filter(entity =>
-        entity.entity_id.startsWith("sensor.") && !entity.unit);
-    for (const entity of sensors) {
-        select.add(new Option(entity.name + " (" + entity.entity_id + ")", entity.entity_id));
-    }
-    if (row[field] && !sensors.some(entity => entity.entity_id === row[field])) {
-        select.add(new Option(message("{0} (unavailable)", row[field]), row[field]));
-    }
-    select.value = row[field] || "";
-    select.onchange = () => {
-        if (select.value) row[field] = select.value;
-        else delete row[field];
-        changed();
-    };
-    return labeled(title, select);
+    const wrapper = node("div");
+    createSensorTrigger(wrapper, {
+        label: title, field: "buffer-" + field, value: row[field] || "",
+        entities: catalogue?.entities || [],
+        matches: entity => entity.entity_id.startsWith("sensor.") && !entity.unit,
+        note: message("Only unitless sensors are listed."),
+        allowNone: true, noneLabel: message("Use the entered COP"),
+        emptyLabel: message("Use the entered COP"), title,
+        onChange: next => {
+            if (next) row[field] = next;
+            else delete row[field];
+            changed();
+        },
+    });
+    return wrapper;
 }
 
 function numberField(row, [key, title, min, max], changed) {
@@ -87,19 +85,18 @@ function numberField(row, [key, title, min, max], changed) {
 
 /** Build the temperature sensor selector while keeping an unavailable saved value visible. */
 function bufferTemperatureField(row, catalogue, changed) {
-    const temperature = node("select");
-    temperature.dataset.field = "buffer-temperature";
-    temperature.add(new Option(message("Select a Home Assistant temperature sensor"), ""));
-    const sensors = (catalogue.entities || []).filter(entity =>
-        entity.entity_id.startsWith("sensor.") && entity.device_class === "temperature"
-        && ["°C", "°F"].includes(entity.unit));
-    for (const entity of sensors) temperature.add(new Option(entity.name + " (" + entity.entity_id + ")", entity.entity_id));
-    if (row.temperature_entity && !sensors.some(entity => entity.entity_id === row.temperature_entity)) {
-        temperature.add(new Option(message("{0} (unavailable)", row.temperature_entity), row.temperature_entity));
-    }
-    temperature.value = row.temperature_entity;
-    temperature.onchange = () => { row.temperature_entity = temperature.value; changed(); };
-    return labeled("Buffer water temperature", temperature);
+    const wrapper = node("div");
+    createSensorTrigger(wrapper, {
+        label: message("Buffer water temperature"), field: "buffer-temperature",
+        value: row.temperature_entity || "", entities: catalogue?.entities || [],
+        matches: entity => entity.entity_id.startsWith("sensor.")
+            && entity.device_class === "temperature" && ["°C", "°F"].includes(entity.unit),
+        note: message("Only temperature sensors in °C or °F are listed."),
+        emptyLabel: message("Select a Home Assistant temperature sensor"),
+        title: message("Buffer water temperature"),
+        onChange: next => { row.temperature_entity = next; changed(); },
+    });
+    return wrapper;
 }
 
 /** Build the COP value and optional sensor fields for each COP mode. */

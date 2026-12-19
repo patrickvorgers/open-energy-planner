@@ -1,0 +1,87 @@
+"""Shared sensor chooser navigation, search, current selection and cancellation."""
+
+from pathlib import Path
+
+from playwright.sync_api import expect
+
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
+from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.sensor_picker import (
+    choice_labels,
+    choose_sensor_in_dialog,
+    expect_sensor,
+    open_sensor_picker,
+    sensor_labels,
+)
+
+SELECTED = "sensor.synthetic_family_soc"
+OTHER = "sensor.synthetic_other_soc"
+
+
+def _catalogue_with_two_cars(page, url):
+    """Publish one integration with two cars and one compatible battery sensor each."""
+    body = discover(page, url)
+    for entity_id, device_id, device_name, sensor_name in (
+        (SELECTED, "family-car", "Family car", "Battery level"),
+        (OTHER, "other-car", "Other car", "Other battery"),
+    ):
+        body["entities"].append(
+            {
+                "entity_id": entity_id,
+                "device_id": device_id,
+                "device_name": device_name,
+                "name": sensor_name,
+                "unit": "%",
+                "device_class": "battery",
+                "state_class": "measurement",
+                "integration_id": "family-account",
+                "integration_name": "Family account",
+            }
+        )
+    headers = {"Authorization": "Bearer " + TOKEN}
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body).ok
+
+
+def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_page):
+    """The shared chooser drills down, highlights the current sensor and cancels without change."""
+    page, url = app_page
+    _catalogue_with_two_cars(page, url)
+    page.goto(url + "/appliance-settings/ev")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    add_ev_appliance(page, "vehicle")
+    expect_sensor(page, "Vehicle state of charge", "")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    use = dialog.get_by_role("button", name="Use sensor", exact=True)
+    expect(use).to_be_disabled()
+    assert choice_labels(dialog, "integration") == [
+        "Family account",
+        "Other Home Assistant sources",
+    ]
+    dialog.locator("button[data-integration] strong", has_text="Family account").click()
+    assert choice_labels(dialog, "device") == ["Family car", "Other car"]
+    expect(use).to_be_disabled()
+    dialog.locator("button[data-device] strong", has_text="Family car").click()
+    assert sensor_labels(dialog) == [["Battery level", SELECTED]]
+    expect(use).to_be_enabled()
+    Path("results/ci").mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=f"results/ci/sensor-picker-{page.viewport_size['width']}.png")
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_be_hidden()
+    expect_sensor(page, "Vehicle state of charge", "")
+
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    dialog.locator("#sensor-picker-search").fill("Other battery")
+    choose_sensor_in_dialog(dialog, OTHER)
+    expect_sensor(page, "Vehicle state of charge", OTHER)
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    selected = dialog.locator(f'button[data-sensor="{OTHER}"]')
+    expect(selected).to_have_attribute("aria-pressed", "true")
+    expect(selected).to_contain_text("Current choice")
+    dialog.locator("#sensor-picker-search").fill("no matching name")
+    expect(
+        dialog.get_by_text("No matching sensors. Adjust your search.", exact=True)
+    ).to_be_visible()
+    dialog.locator("#sensor-picker-cancel").click()
+    expect(dialog).to_be_hidden()
+    expect_sensor(page, "Vehicle state of charge", OTHER)

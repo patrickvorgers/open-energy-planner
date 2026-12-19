@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from tests.app.ev.support.devices import settings
 from tests.frontend.browser.helpers import TOKEN, start_electric_boiler_setup
+from tests.frontend.browser.sensor_picker import expect_sensor, pick_sensor
 from tests.frontend.browser.test_charge_point_energy_selection import (
     prepare_charge_point,
     publish_choices,
@@ -122,8 +123,11 @@ def test_removed_charge_point_becomes_available_and_can_be_added_again(app_page,
     assert page.request.get(url + "/v1/ev", headers=headers).json()["points"] == []
     meter = _assert_released_ev_meter_available(app_page, before, reload_page)
     meter.click()
-    page.get_by_label("Vehicle connected", exact=True).select_option(
-        "binary_sensor.charger_connected"
+    pick_sensor(
+        page,
+        "Vehicle connected",
+        "binary_sensor.charger_connected",
+        search="charger_connected",
     )
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("11")
     page.get_by_role("checkbox", name="Car A", exact=True).check()
@@ -217,8 +221,10 @@ def _choose_released_boiler_meter(page, url, headers, before, reload_page):
 
 def _save_readded_boiler(page, url, headers, original):
     """Save the replacement and verify it owns exactly one consumer assignment."""
-    page.locator('[data-field="temperature_entity"]').select_option("sensor.temperature")
-    page.locator('[data-field="power_entity"]').select_option("sensor.grid")
+    pick_sensor(
+        page, "Measured water temperature", "sensor.temperature", search="sensor.temperature"
+    )
+    pick_sensor(page, "Measured heater power", "sensor.grid", search="sensor.grid")
     for field, value in {
         "volume_litres": "120",
         "minimum_c": "45",
@@ -366,7 +372,10 @@ def test_shared_picker_excludes_every_assigned_category_and_preserves_cancel(app
         expect(editor.get_by_label(meter, exact=category == "point")).to_have_value(
             "sensor.not_in_energy"
         )
-        expect(editor.get_by_label(power, exact=False)).to_have_value("sensor.battery1")
+        if category == "point":
+            expect(editor.get_by_label(power, exact=True)).to_have_value("sensor.battery1")
+        else:
+            expect_sensor(editor, power, "sensor.battery1")
     page.screenshot(
         path=f"results/ci/energy-details-{category}-{page.viewport_size['width']}.png",
         full_page=True,
@@ -484,10 +493,9 @@ def test_boiler_energy_pair_override_refresh_and_cancel_match_charge_point_behav
         scope="thermal",
     )
     meter = page.get_by_label("Boiler consumption meter", exact=False)
-    power = page.get_by_label("Measured heater power", exact=False)
     meter.select_option("sensor.second_meter")
-    expect(power).to_have_value("")
-    power.select_option("sensor.grid")
+    expect_sensor(page, "Measured heater power", "")
+    pick_sensor(page, "Measured heater power", "sensor.grid", search="sensor.grid")
     publish_choices(
         page,
         url,
@@ -498,9 +506,9 @@ def test_boiler_energy_pair_override_refresh_and_cancel_match_charge_point_behav
         ).click(),
         scope="thermal",
     )
-    expect(power).to_have_value("sensor.grid")
+    expect_sensor(page, "Measured heater power", "sensor.grid")
     meter.select_option("sensor.charger_energy")
-    expect(power).to_have_value("sensor.charger_power")
+    expect_sensor(page, "Measured heater power", "sensor.charger_power")
     cancel = page.get_by_role("button", name="Cancel", exact=True)
     expect(cancel).to_be_enabled()
     cancel.click()
@@ -565,15 +573,18 @@ def _claim_picker_meter_as_consumer(page, url, headers):
 
 def _assert_picker_selection_uses_current_evidence(page, category, change):
     """Verify the typed draft or refusal corresponds to the refreshed choice."""
-    power = page.get_by_label(
-        "Measured AC charging power" if category == "point" else "Measured heater power",
-        exact=False,
-    )
     if change in ("linked", "unlinked"):
         expect(
             page.locator("#ev-editor" if category == "point" else "#thermal-editor")
         ).to_be_visible()
-        expect(power).to_have_value("sensor.grid" if change == "linked" else "")
+        if category == "point":
+            expect(page.get_by_label("Measured AC charging power", exact=True)).to_have_value(
+                "sensor.grid" if change == "linked" else ""
+            )
+        else:
+            expect_sensor(
+                page, "Measured heater power", "sensor.grid" if change == "linked" else ""
+            )
     else:
         expect(page.locator("#status")).to_contain_text("no longer available")
         expect(

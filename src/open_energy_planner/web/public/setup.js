@@ -6,7 +6,7 @@ import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
-import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
+import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
 import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
@@ -534,7 +534,16 @@ function addSolar(old = {}) {
         old.can_curtail,
         { type: "checkbox" },
     );
-    field(inverterSettings, "Solar on/off feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
+    const feedbackEntities = config.catalogue?.data?.entities || [];
+    const feedbackMatches = entity => matchesSensor(entity, "curtailment");
+    installationSensorField(inverterSettings, {
+        title: translate("Solar on/off feedback sensor"), key: "curtailment_entity_id",
+        value: old.curtailment_entity_id || "", help: translate(help.curtailment_entity_id), helpId: identity("help"),
+        entities: feedbackEntities, matches: feedbackMatches,
+        detected: Boolean(old.curtailment_entity_id && feedbackEntities.some(entity =>
+            entity.entity_id === old.curtailment_entity_id && feedbackMatches(entity))),
+        allowNone: true, noneLabel: translate("No feedback sensor"),
+    });
     const learningStart = field(node, "Learning data from", "learning_start", old.learning_start ? localDate(old.learning_start) : "", {type: "date"});
     learningStart.closest("label").className = "solar-learning-start";
     learningStart.max = localDate();
@@ -1287,6 +1296,9 @@ function refreshSourceLabels(entities) {
     for (const label of document.querySelectorAll("[data-source-entity]")) {
         const metadata = entities.find(row => row.entity_id === label.dataset.sourceEntity);
         if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, translate("Sensor"))} (${label.dataset.sourceEntity}): `;
+    }
+    for (const button of document.querySelectorAll('.sensor-trigger[data-sensor-kind="curtailment"]')) {
+        button._sensorTrigger?.update(entities, entity => matchesSensor(entity, "curtailment"));
     }
 }
 

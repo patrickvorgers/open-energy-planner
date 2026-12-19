@@ -232,34 +232,52 @@ towards duration. Synthetic profiles are explicitly labelled. Missing profiles d
 not acquire an assumed duration or zero energy. Reload is in More appliance actions
 and closes that menu. It still refuses to discard unsaved edits.
 
+### Shared sensor chooser
+
+Editable sensor bindings use the shared modal chooser in `sensor-picker.js` with
+styles in `sensor-picker.css`. It presents Integration, Device and Sensor columns
+in that order. One search field filters all three levels by integration, account,
+device, sensor name or entity ID. Narrow screens show one level at a time with a
+breadcrumb path back to earlier levels. The current choice is marked. When the
+current sensor is absent from compatible candidates, a synthetic current option
+keeps it visible and selectable until the user explicitly chooses a replacement.
+Optional bindings expose a clear action only when configured. Navigation selects
+a unique device or sensor automatically, while multiple candidates require an
+explicit choice. Cancel leaves the stored value unchanged.
+
+The trigger is a labelled button that exposes its committed value in
+`data-value`. The dialog has the field label as accessible name and keeps focus
+return on close. Setup fields retain a hidden select with the form key so existing
+summary rendering and form serialization remain compatible. The setup, EV and
+thermal settings pages load the shared stylesheet. Source refresh updates the
+trigger candidates and keeps explicitly selected identities visible when their
+parent disappears. The initial device selection from the Energy dashboard in
+`energy-source-picker.js` stays unchanged because one device supplies both the
+consumption meter and power sensor.
+
 ### EV charging sources
 
-Add vehicle or charge point opens a separate typed draft. Choose the Home Assistant
-integration that manages the vehicle, then select its measured state of charge.
-The sensor must report a percentage. HA's optional battery device class may be
-absent, but an incompatible class such as humidity is rejected. The configured
-integration title supplies the vehicle name. Sources without a config entry,
-including unregistered templates, remain available under Other Home Assistant
-sources when integration grouping is available.
+Add vehicle or charge point opens a separate typed draft. Vehicle state of charge
+and the optional recognition and connection bindings use the shared sensor
+chooser. The integration uses its recognizable Home Assistant name. An account
+suffix appears only when an integration type has several instances, and duplicate
+device names receive a numeric suffix. Sources without a config entry, including
+unregistered templates, remain available under Other Home Assistant sources.
+The SoC sensor must report a percentage. HA's optional battery device class may
+be absent, but an incompatible class such as humidity is rejected. The configured
+integration or device supplies the vehicle name where needed. Cancel restores
+confirmed settings and a source list without compatible metadata explains what
+to check instead of showing an unexplained empty list.
 
-For a charge point, choose the integration that supplies measured power and
-physical connection status. Select its consumption meter separately from the
+For a charge point, choose Charge point and then select the device from the shared
+Home Assistant Energy list. Select its consumption meter separately from the
 Home Assistant Energy dashboard. A utility-meter integration may own this meter
-while a charging integration owns the live sensors. Search the connection list
-by device name, sensor name or entity ID. Select a binary sensor that is On while
+while a charging integration owns the live sensors. The **Vehicle connected**
+binding uses the shared sensor chooser to select a binary sensor that is On while
 the cable is connected, including when charging is paused. Charging activity,
 door and fault sensors do not prove a connection. No connection source or vehicle
-identity is selected automatically.
-
-Choosing a different nonblank vehicle integration clears its incompatible SoC
-choice. Clearing the optional integration filter retains the explicit SoC choice
-and does not block saving valid source settings. Actual source fields remain
-required. For a charge
-point, the integration filters available sources without clearing explicitly
-selected power or connection sources. Choices outside the filter remain visible
-and can be combined with sources from another integration. Cancel restores
-confirmed settings. A source list without compatible
-metadata explains what to check instead of showing an unexplained empty dropdown.
+identity is selected automatically. The separate **Find connection sensor**
+filter is removed because the chooser searches every level.
 Active HA metadata contains Energy and configured app sources. Opening Add/Edit
 requests complete compatible candidates for that editor without changing active
 membership. **Refresh Home Assistant sources** repeats this read while retaining

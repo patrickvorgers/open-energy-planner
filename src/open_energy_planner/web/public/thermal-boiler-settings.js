@@ -1,8 +1,8 @@
 /** Own the electric-boiler fields and its confirmed settings summary. */
 import {message} from "./app-language.js";
-import {sourceName} from "./display.js";
 import {settingsSummary} from "./appliance-settings-detail.js";
 import {assignedEnergySources} from "./energy-source-picker.js";
+import {createSensorTrigger} from "./sensor-picker.js";
 import {thermalDecimal as decimal} from "./thermal-evidence.js";
 
 /** Treat every provider-supplied name and diagnostic as text, never HTML. */
@@ -75,9 +75,6 @@ function sourceSelect(parent, store, {key, label, help, choices}, changed) {
     return select;
 }
 
-/** Offer eligible catalogue entities with their device context to distinguish similar sensors. */
-function metadata(current, predicate) { return (current?.catalogue?.entities || []).filter(predicate).map(source => [source.entity_id, `${sourceName(source, message("Sensor"))}: ${source.name} (${source.entity_id})`]); }
-
 
 /** Admit Home Assistant temperature sensors and water heaters with a supported unit. */
 function isBoilerTemperatureSensor(source) {
@@ -113,16 +110,25 @@ function renderBoilerSources(editor, store, {current, energySources, changed, re
         changed();
         queueMicrotask(sync);
     };
-    sourceSelect(sources, store, {
-        key: "temperature_entity", label: "Measured water temperature",
-        help: "Use a temperature sensor or water heater reporting °C or °F. Home Assistant report time determines freshness.",
-        choices: metadata(current, isBoilerTemperatureSensor),
-    }, changed);
-    sourceSelect(sources, store, {
-        key: "power_entity", label: "Measured heater power",
-        help: "Use the boiler's own electrical power sensor in W or kW.",
-        choices: metadata(current, isBoilerPowerSensor),
-    }, changed);
+    const entities = current?.catalogue?.entities || [];
+    createSensorTrigger(sources, {
+        label: message("Measured water temperature"),
+        help: message("Use a temperature sensor or water heater reporting °C or °F. Home Assistant report time determines freshness."),
+        field: "temperature_entity", value: store.temperature_entity || "",
+        entities, matches: isBoilerTemperatureSensor,
+        note: message("Only temperature sensors and water heaters reporting °C or °F are listed."),
+        title: message("Measured water temperature"),
+        onChange: next => { store.temperature_entity = next; changed(); },
+    });
+    createSensorTrigger(sources, {
+        label: message("Measured heater power"),
+        help: message("Use the boiler's own electrical power sensor in W or kW."),
+        field: "power_entity", value: store.power_entity || "",
+        entities, matches: isBoilerPowerSensor,
+        note: message("Only electrical power sensors in W or kW are listed."),
+        title: message("Measured heater power"),
+        onChange: next => { store.power_entity = next; changed(); },
+    });
     editor.append(sources);
 }
 

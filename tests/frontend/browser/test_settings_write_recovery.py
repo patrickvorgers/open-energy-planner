@@ -10,6 +10,7 @@ from tests.frontend.browser.helpers import (
     discover_boiler_sources,
     wait_for_product_reads,
 )
+from tests.frontend.browser.sensor_picker import pick_sensor
 
 
 def _edit_settings(page, url, editor, headers):
@@ -21,19 +22,17 @@ def _edit_settings(page, url, editor, headers):
     page.get_by_role("button", name="Connect", exact=True).click()
     if editor == "ev":
         add_ev_appliance(page, "vehicle")
-        page.get_by_label("Home Assistant integration", exact=True).select_option("other")
-        page.locator('[data-field="soc_entity"]').select_option("sensor.soc0")
+        pick_sensor(page, "Vehicle state of charge", "sensor.soc0", search="sensor.soc0")
         field = page.locator('[data-field="capacity_kwh"]')
         field.fill("64")
         page.locator('[data-field="maximum_w"]').fill("11")
     else:
         add_thermal_appliance(page)
-        for key, value in (
-            ("energy_entity", "sensor.roof"),
-            ("temperature_entity", "sensor.temperature"),
-            ("power_entity", "sensor.grid"),
-        ):
-            page.locator(f'[data-field="{key}"]').select_option(value)
+        page.locator('[data-field="energy_entity"]').select_option("sensor.roof")
+        pick_sensor(
+            page, "Measured water temperature", "sensor.temperature", search="sensor.temperature"
+        )
+        pick_sensor(page, "Measured heater power", "sensor.grid", search="sensor.grid")
         for key, value in (
             ("volume_litres", "180"),
             ("minimum_c", "45"),

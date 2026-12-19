@@ -15,6 +15,7 @@ from tests.frontend.browser.helpers import (
     open_primary_navigation,
     show_installation_sources,
 )
+from tests.frontend.browser.sensor_picker import pick_sensor
 
 
 def add_vehicle_draft(content):
@@ -214,8 +215,7 @@ def test_navigation_waits_for_save_and_preserves_failed_write_edits(app_page):
     page.goto(url + "/appliance-settings/ev")
     expect(page.locator("#settings")).to_be_visible()
     capacity = add_vehicle_draft(page)
-    page.get_by_label("Home Assistant integration", exact=True).select_option("other")
-    page.get_by_label("Vehicle state of charge", exact=True).select_option("sensor.soc0")
+    pick_sensor(page, "Vehicle state of charge", "sensor.soc0", search="sensor.soc0")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     held = []
     page.route("**/v1/ev/configuration", lambda route: held.append(route))
