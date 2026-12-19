@@ -1,0 +1,811 @@
+"""Generic publication schedule and asynchronous source coordination."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, time, timedelta
+from functools import partial
+from typing import Protocol
+from zoneinfo import ZoneInfo
+
+from open_energy_planner.core.units import MINUTES_PER_HOUR, SECONDS_PER_MINUTE
+from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
+
+from ..planning_policy import PLANNING_HORIZON_HOURS, PRICE_COVERAGE_HOURS
+from .model import (
+    MAX_PRICE_SERIES,
+    MarketPriceSource,
+    PriceCoverage,
+    PriceForecastSource,
+    PriceKind,
+    PricePoint,
+    PriceSeries,
+    PricesUnavailable,
+    combine,
+)
+from .policy import (
+    FORECAST_FAILURE_RETRY_MINUTES,
+    FORECAST_REFRESH_INTERVAL_HOURS,
+    LEAD_BUCKET_COUNT,
+    LEAD_BUCKET_HOURS,
+    MAE_WINDOW_DAYS,
+    MIN_ABSOLUTE_MAE_IMPROVEMENT_EUR_PER_KWH,
+    MIN_MATCHED_HOURS,
+    MIN_RELATIVE_MAE_IMPROVEMENT,
+    MIN_SETTLED_DAYS,
+    PUBLISHED_RETRY_MINUTES,
+    REQUIRED_CONSECUTIVE_ASSESSMENTS,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _activity_coverage(timeline):
+    """Describe the exact retained coverage used to report source availability."""
+    if timeline.entries:
+        return f"Usable prices cover through {timeline.covered_until.astimezone(UTC):%Y-%m-%d %H:%M} UTC. Coverage: {timeline.status.value.replace('_', ' ')}. Original source expiry still applies."
+    return "No currently usable prices remain. Planning requires usable price coverage."
+
+
+def price_failure_reason(error):
+    """Explain owned provider codes without copying arbitrary exception bodies into logs."""
+    if not isinstance(error, PricesUnavailable):
+        return None
+    code = str(error)
+    if re.fullmatch(r"price_http_[1-5][0-9]{2}", code):
+        return f"HTTP {code[-3:]}"
+    return {
+        "published_prices_not_final": "the provider has not finalized this delivery day",
+        "home_assistant_prices_pending": "Home Assistant prices have not arrived yet",
+        "published_day_incomplete": "the provider's delivery day is incomplete",
+        "price_forecast_expired": "the provider forecast has expired",
+        "price_response_unavailable": "the provider request could not be read",
+        "price_response_too_large": "the provider response exceeded its size limit",
+        "source_identity_mismatch": "the provider area or currency does not match",
+        "invalid_price_forecast": "the provider forecast failed validation",
+        "invalid_epex_forecast": "the EPEX forecast failed validation",
+        "invalid_jeroen_forecast": "the Jeroen forecast failed validation",
+    }.get(code, "no usable provider prices")
+
+
+def _selection_coverage(entries, left, right):
+    """Describe sources used in a lead period without counting boundary-only contact."""
+    overlapping = tuple(entry for entry in entries if entry.start < right and entry.end > left)
+    used = sorted({entry.source_id for entry in overlapping if entry.kind == PriceKind.FORECAST})
+    published = any(entry.kind == PriceKind.PUBLISHED for entry in overlapping)
+    return used, published
+
+
+def _selection_usage_reason(used, published, preferred, state):
+    """Give actual fallback and published coverage priority over stored preferences."""
+    if not used:
+        return "published_prices" if published else state.get("reason", "no_forecast_coverage")
+    if preferred and any(source != preferred for source in used):
+        return "available_source_fallback"
+    if state.get("selection_mode") == "manual":
+        return "manual_preference"
+    return state.get("reason", "available_forecast")
+
+
+class PriceStore(Protocol):
+    """Persist normalized versions and current references behind an application port."""
+
+    def load(self) -> tuple[PriceSeries, ...]:
+        """Load cached normalized responses. Preserve their original issue/receipt times."""
+        ...
+
+    def save(self, series: tuple[PriceSeries, ...]) -> None:
+        """Preserve immutable versions and atomically replace current references."""
+        ...
+
+
+@dataclass(frozen=True)
+class PublicationSchedule:
+    """Automatic source policy. The application does not know a provider's clock."""
+
+    timezone: str = "Europe/Amsterdam"
+    publication: time = time(13, 5)
+    correction: time = time(16, 5)
+    retry: timedelta = timedelta(minutes=PUBLISHED_RETRY_MINUTES)
+
+    def bounds(self, day):
+        """Return UTC delivery-day bounds, including 23/25-hour daylight-saving days."""
+        zone = ZoneInfo(self.timezone)
+        return (
+            datetime.combine(day, time(), zone).astimezone(UTC),
+            datetime.combine(day + timedelta(days=1), time(), zone).astimezone(UTC),
+        )
+
+
+def _today_diagnostics(entries, today):
+    """Keep nonpublication activity and today's or future delivery-day statuses."""
+    first = today.isoformat()
+    return {
+        label: entry
+        for label, entry in entries.items()
+        if not label.startswith("published:") or label.split(":", 1)[1] >= first
+    }
+
+
+def _stable_preferences(preferences):
+    """Reuse a digest only for canonical immutable forecast preference values."""
+    return all(
+        type(choice) is tuple and all(source is None or type(source) is str for source in choice)
+        for choice in preferences
+    )
+
+
+def _stable_series(source):
+    """Reuse a digest only for real immutable series and point objects."""
+    return type(source) is PriceSeries and all(type(point) is PricePoint for point in source.points)
+
+
+def _matching_price_digest(cache, series, preferences):
+    """Reuse only the digest for this immutable series and these effective preferences."""
+    if cache is None:
+        return None
+    cached_series, cached_preferences, digest = cache
+    if series is cached_series and preferences == cached_preferences:
+        return digest
+    return None
+
+
+def _price_digest(series, preferences):
+    """Hash only effective market inputs and native evidence, excluding receipt clocks."""
+    evidence = sorted(
+        {
+            (
+                series_item.source_id,
+                series_item.market_area,
+                series_item.currency,
+                point.start.isoformat(),
+                point.end.isoformat(),
+                point.value,
+                point.kind.value,
+                point.native_resolution_minutes,
+            )
+            for series_item in series
+            for point in series_item.points
+        }
+    )
+    evidence.extend(preferences)
+    digest = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+    return digest
+
+
+class PriceService:
+    """Own cache, due fetching and semantic change detection, independent of providers.
+
+    Refresh calls are serialized. Synchronous timeline/document reads use the
+    immutable tuple replaced atomically on the event loop, without locking.
+    Each source failure preserves already accepted data.
+    Forecasts remain usable only until their original expiry. A changed receipt
+    or issue timestamp alone does not request new optimization. The independent
+    persistence_lock covers durable acceptance only. The app composition root
+    assigns its shared financial-publication barrier before refresh starts.
+    """
+
+    def __init__(
+        self,
+        market_area: str,
+        published: MarketPriceSource | None,
+        forecast: PriceForecastSource | None,
+        store: PriceStore,
+        *,
+        schedule=None,
+        alternative: PriceForecastSource | None = None,
+        selection=None,
+        extra_forecasts=(),
+    ):
+        """Restore typed prices and initialize source-specific retry/periodic state."""
+        self.market_area, self.published, self.forecast, self.store = (
+            market_area,
+            published,
+            forecast,
+            store,
+        )
+        self.schedule = schedule or PublicationSchedule()
+        self.alternative, self.selection = alternative, selection
+        self.extra_forecasts = tuple(extra_forecasts)
+        self.selection_input_version = None
+        self._version_cache = None
+        self.issues = {}
+        self.refresh_logs = {}
+        self.series = self._restore_prices(store)
+        self.attempts = {}
+        self.corrections = set()
+        self.forecast_attempts = {}
+        self.last_coverage = None
+        self.lock = asyncio.Lock()
+        # The composition root replaces this before refresh starts to coordinate durable consumers.
+        self.persistence_lock = asyncio.Lock()
+        self.events = None
+        self.activity_requests = {}
+
+    def _restore_prices(self, store):
+        """Recover current-market publications and permitted forecasts from saved evidence."""
+        try:
+            loaded = store.load()
+        except (ValueError, OSError, TypeError, KeyError):
+            loaded = ()
+            self.issues["cache"] = "cache_unreadable"
+        accepted = tuple(
+            source_item
+            for source_item in loaded
+            if self._matches_market(source_item) and self._restore_eligible_source(source_item)
+        )
+        if any(not self._matches_market(source_item) for source_item in loaded):
+            self.issues["cache"] = "cache_identity_mismatch"
+        if "cache" in self.issues:
+            _LOGGER.warning(
+                "Price cache could not be fully restored (%s). Only accepted current-area prices will be used while sources refresh.",
+                self.issues["cache"],
+            )
+        return accepted
+
+    def _matches_market(self, series):
+        """Apply the exact market and currency contract shared by restoration and admission."""
+        return series.market_area == self.market_area and series.currency == "EUR"
+
+    def _restore_eligible_source(self, series):
+        """Keep publications regardless of forecast preference and filter inactive predictions."""
+        return (
+            self.selection is None
+            or series.source_id in self.selection.sources
+            or all(point.kind == PriceKind.PUBLISHED for point in series.points)
+        )
+
+    async def fetch_activity(self, source, now, day=None):
+        """Record actual requests and keep an asynchronous HA delivery request under one ID."""
+        from ..activities.events import Health, Outcome
+
+        if self.events is None:
+            return await self._fetch_and_accept(source, now, day)
+        owner = self.activity_owner(source)
+        title = "Fetch published prices" if day else "Fetch price forecast"
+        request_key = owner, day
+        identity = self.activity_requests.get(request_key)
+        if identity is None:
+            identity = await self.events.start(owner, "prices", title)
+            self.activity_requests[request_key] = identity
+        try:
+            candidate = await self._fetch_and_accept(source, now, day)
+        except asyncio.CancelledError:
+            await self.events.finish(
+                identity, Outcome.INTERRUPTED, "Stopped before the price request finished."
+            )
+            self.activity_requests.pop(request_key, None)
+            raise
+        except Exception as error:
+            await self._failed_fetch(source, now, request_key, error)
+            raise
+        transport = getattr(source, "last_transport", None)
+        detail = f"Adapter: {candidate.source_id}. Market: {self.market_area}. "
+        if transport:
+            detail += f"Transport: {transport}. "
+        if day:
+            detail += f"Delivery day: {day.isoformat()}. "
+        detail += _activity_coverage(self.timeline(now))
+        await self.events.finish(identity, Outcome.COMPLETED, detail, usable=True)
+        self.activity_requests.pop(request_key, None)
+        self.events.availability(owner, Health.AVAILABLE, detail)
+        return candidate
+
+    async def _fetch_and_accept(self, source, now, day):
+        """Finish provider I/O before making the candidate visible to tariff readers."""
+        candidate = await source.fetch_day(day, now) if day else await source.fetch(now)
+        await self._accept(candidate, day)
+        return candidate
+
+    async def _failed_fetch(self, source, now, request_key, error):
+        """Keep a pending HA activity open and close only a terminal fetch failure."""
+        from ..activities.events import Health, Outcome
+
+        owner = request_key[0]
+        identity = self.activity_requests[request_key]
+        timeline = self.timeline(now)
+        coverage = _activity_coverage(timeline)
+        if isinstance(error, PricesUnavailable) and str(error) == "home_assistant_prices_pending":
+            await self.events.update(
+                identity,
+                f"Waiting for the requested Home Assistant price delivery. Market: {self.market_area}. "
+                + coverage,
+            )
+            self.events.availability(
+                owner,
+                Health.UNKNOWN,
+                "Waiting for the requested Home Assistant price delivery. " + coverage,
+            )
+            return
+        detail = (
+            f"Adapter: {getattr(source, 'SOURCE_ID', 'unknown')}. Market: {self.market_area}. "
+            + coverage
+        )
+        await self.events.finish(identity, Outcome.FAILED, detail)
+        self.activity_requests.pop(request_key, None)
+        self.events.availability(
+            owner, Health.DEGRADED if timeline.entries else Health.UNAVAILABLE, detail
+        )
+
+    def activity_owner(self, source):
+        """Keep failure/recovery episodes independent when the bidding area changes."""
+        return f"prices:{getattr(source, 'SOURCE_ID', 'home_assistant')}:{self.market_area}"
+
+    def publish_schedule(self, now):
+        """Project existing publication, correction and retry clocks without running providers."""
+        if not self.events or self.published is None:
+            return
+        local = now.astimezone(ZoneInfo(self.schedule.timezone))
+        today = local.date()
+        tomorrow = today + timedelta(days=1)
+        due = [datetime.combine(tomorrow, self.schedule.publication, local.tzinfo)]
+        for day in (today, tomorrow):
+            deadline = self._delivery_deadline(day, today, local, now)
+            if deadline is not None:
+                due.append(deadline)
+        self.events.scheduled(
+            self.activity_owner(self.published), "prices", "Fetch published prices", min(due)
+        )
+
+    def _delivery_deadline(self, day, today, local, now):
+        """Report the next existing retry or correction for one delivery day."""
+        if not self.complete(day):
+            publication = datetime.combine(today, self.schedule.publication, local.tzinfo)
+            if day > today and local < publication:
+                return publication
+            return self.attempts.get(day, now) + self.schedule.retry
+        correction = datetime.combine(today, self.schedule.correction, local.tzinfo)
+        if day > today and day not in self.corrections and local < correction:
+            return correction
+        return None
+
+    @property
+    def version(self):
+        """Reuse the semantic digest of an unchanged immutable cache and effective preferences."""
+        series, selection = self.series, self.selection
+        preferences = (selection.preferred,) if selection is not None else ()
+        stable_preferences = _stable_preferences(preferences)
+        if stable_preferences:
+            cached = _matching_price_digest(self._version_cache, series, preferences)
+            if cached is not None:
+                return cached
+        digest = _price_digest(series, preferences)
+        # Keep only one reusable snapshot. Mutable injected inputs still get a fresh digest.
+        stable_series = type(series) is tuple and all(_stable_series(source) for source in series)
+        self._version_cache = (
+            (series, preferences, digest) if stable_series and stable_preferences else None
+        )
+        return digest
+
+    def complete(self, day):
+        """Check final published coverage of the complete delivery day, not a fixed slot count."""
+        start, end = self.schedule.bounds(day)
+        sources = tuple(
+            series_item
+            for series_item in self.series
+            if all(point.kind == PriceKind.PUBLISHED for point in series_item.points)
+        )
+        timeline = combine(
+            sources, start, market_area=self.market_area, hours=(end - start).total_seconds() / 3600
+        )
+        return timeline.status == PriceCoverage.READY
+
+    def timeline(self, now, *, hours=PLANNING_HORIZON_HOURS, market_area=None, currency="EUR"):
+        """Return selected normalized prices. Published values always outrank preferences."""
+        if market_area is not None and market_area != self.market_area or currency != "EUR":
+            raise ValueError("Price area/currency mismatch")
+        return combine(
+            self.series,
+            now,
+            market_area=self.market_area,
+            hours=hours,
+            preferred=self.selection.preferred if self.selection else (),
+        )
+
+    def daily_timeline(self, now):
+        """Capture immutable source/preference evidence for off-loop calendar-day processing."""
+        return partial(
+            combine,
+            self.series,
+            market_area=self.market_area,
+            preferred=self.selection.preferred if self.selection else (),
+            as_of=now,
+        )
+
+    async def _accept(self, candidate, day=None):
+        """Persist and publish one accepted cache under the app's persistence barrier.
+
+        Provider fetching and candidate validation happen before acquiring this
+        lock. The app shares it with financial publication, preventing a retained
+        correction from overtaking an evaluation's final price-cursor update.
+
+        Cancellation drains the owned writer before returning. A completed disk
+        write may be loaded on restart even when cancellation prevents publishing
+        it in memory. No background writer outlives this acceptance operation.
+        """
+        if not self._matches_market(candidate):
+            raise PricesUnavailable("source_identity_mismatch")
+        retained = (
+            self._retain_other_published_series(candidate, day)
+            if day is not None
+            else self._retain_other_forecast_series(candidate)
+        )
+        # Old delivery data stays in immutable archive files, not the live working set.
+        proposed = (
+            *(
+                source_item
+                for source_item in retained
+                if source_item.points[-1].end > candidate.received_at
+            ),
+            candidate,
+        )
+        if len(proposed) > MAX_PRICE_SERIES:
+            raise PricesUnavailable("price_source_limit")
+        async with self.persistence_lock:
+            writer = asyncio.create_task(asyncio.to_thread(self.store.save, proposed))
+            try:
+                await asyncio.shield(writer)
+            except asyncio.CancelledError:
+                # Shutdown must drain the actual thread before releasing service ownership.
+                await asyncio.gather(writer, return_exceptions=True)
+                raise
+            self.series = proposed
+            self.issues.pop("cache", None)
+
+    def _retain_other_published_series(self, candidate, day):
+        """Require complete daylight-aware coverage before replacing one published day."""
+        left, right = self.schedule.bounds(day)
+        if any(
+            point.kind != PriceKind.PUBLISHED or point.start < left or point.end > right
+            for point in candidate.points
+        ):
+            raise PricesUnavailable("invalid_published_day")
+        coverage = combine(
+            (candidate,),
+            left,
+            market_area=self.market_area,
+            hours=(right - left).total_seconds() / 3600,
+        )
+        if coverage.status != PriceCoverage.READY:
+            raise PricesUnavailable("published_day_incomplete")
+        return tuple(
+            series_item
+            for series_item in self.series
+            if series_item.source_id != candidate.source_id
+            or not any(left <= point.start < right for point in series_item.points)
+        )
+
+    def _retain_other_forecast_series(self, candidate):
+        """Keep only other forecasts after validating the submitted series kind."""
+        if any(point.kind != PriceKind.FORECAST for point in candidate.points):
+            raise PricesUnavailable("invalid_forecast_kind")
+        return tuple(item for item in self.series if item.source_id != candidate.source_id)
+
+    async def refresh(self, now):
+        """Fetch missing expected days at 30-minute retry intervals and one correction check.
+
+        Tomorrow is expected after the publication clock. Today's missing prices
+        are requested immediately on startup. Forecast request intervals are
+        measured from the start of the previous attempt: 60 minutes when it
+        succeeded or 30 minutes when it failed. Usable cached data retains its
+        original expiry. Exceptions are source readiness, not synthetic fallback.
+
+        Returns:
+            True for changed semantic prices, readiness or usable coverage, including
+            expiry between calls. Full rolling-horizon end movement alone is not a
+            source change. Expected fetch/storage failures are recorded in issues.
+            Unexpected programming errors propagate to the runtime logger.
+        """
+        async with self.lock:
+            before = self.version
+            previous_timeline = self.timeline(now)
+            previous_coverage = self.last_coverage or self._coverage(previous_timeline)
+            await self._refresh_published_prices(now)
+            paired = await self._refresh_forecasts(now)
+            await self.assess(now, paired)
+            current_timeline = self.timeline(now)
+            current_coverage = self._coverage(current_timeline)
+            if self.last_coverage is None or previous_coverage != current_coverage:
+                _LOGGER.info(
+                    "Market price coverage: %s. Usable intervals: %d. Only current, unexpired source data is admitted.",
+                    current_timeline.status.value.replace("_", " "),
+                    len(current_timeline.entries),
+                )
+            self.last_coverage = current_coverage
+            self.publish_schedule(now)
+            if self.events:
+                from ..activities.events import Health
+
+                self.events.availability(
+                    "prices",
+                    Health.AVAILABLE
+                    if current_timeline.status == PriceCoverage.READY
+                    else Health.DEGRADED
+                    if current_timeline.entries
+                    else Health.UNAVAILABLE,
+                    _activity_coverage(current_timeline),
+                )
+            return before != self.version or previous_coverage != current_coverage
+
+    async def _refresh_published_prices(self, now):
+        """Request expected delivery days and retire their obsolete diagnostics."""
+        local = now.astimezone(ZoneInfo(self.schedule.timezone))
+        today = local.date()
+        await self._retire_expired_publications(today)
+        self.issues = _today_diagnostics(self.issues, today)
+        self.refresh_logs = _today_diagnostics(self.refresh_logs, today)
+        days = [today]
+        if local.time() >= self.schedule.publication:
+            days.append(today + timedelta(days=1))
+        for day in days if self.published is not None else ():
+            correction = (
+                day > today
+                and local.time() >= self.schedule.correction
+                and day not in self.corrections
+            )
+            await self._refresh_published_day(now, day, correction)
+
+    async def _retire_expired_publications(self, today):
+        """Close pending activities for delivery days no longer polled by this service."""
+        for request_key in tuple(self.activity_requests):
+            _, day = request_key
+            if day is not None and day < today:
+                await self._cancel_publication_activity(
+                    request_key,
+                    f"The {day.isoformat()} delivery day ended before the requested market prices arrived.",
+                )
+
+    async def _cancel_publication_activity(self, request_key, detail):
+        """Finish one waiting publication without changing source availability."""
+        if self.events is None:
+            return
+
+        from ..activities.events import Outcome
+
+        identity = self.activity_requests.get(request_key)
+        if identity in self.events.running:
+            await self.events.finish(identity, Outcome.CANCELLED, detail)
+        self.activity_requests.pop(request_key, None)
+
+    def _publication_retry_due(self, day, now, correction):
+        """Admit a scheduled correction even when an earlier missing-day retry was recent."""
+        previous = self.attempts.get(day)
+        if previous is None or now - previous >= self.schedule.retry:
+            return True
+        if not correction:
+            return False
+        local_previous = previous.astimezone(ZoneInfo(self.schedule.timezone))
+        return local_previous.time() < self.schedule.correction
+
+    async def _refresh_published_day(self, now, day, correction):
+        """Keep published-day completeness, retry and correction rules together."""
+        issue_key = f"published:{day.isoformat()}"
+        if self.complete(day) and not correction:
+            await self._cancel_publication_activity(
+                (self.activity_owner(self.published), day),
+                f"Waiting ended. Complete market prices for {day.isoformat()} are already available.",
+            )
+            self.issues.pop(issue_key, None)
+            return
+        if not self._publication_retry_due(day, now, correction):
+            return
+        self.attempts[day] = now
+        status = self.refresh_logs.setdefault(
+            issue_key,
+            BackgroundLog(_LOGGER, f"Published market prices for {day.isoformat()}"),
+        )
+        try:
+            await self.fetch_activity(self.published, now, day)
+            if correction and self.complete(day):
+                self.corrections.add(day)
+            self.issues.pop(issue_key, None)
+            status.success(
+                "The complete delivery day is available. Scheduled correction checks remain enabled."
+            )
+        except (PricesUnavailable, OSError) as error:
+            self.issues[issue_key] = str(error)
+            status.exception(
+                "Previously accepted prices keep their original expiry. Planning requires usable price coverage.",
+                retry_seconds=self.schedule.retry.total_seconds(),
+                expected=True,
+                reason=price_failure_reason(error),
+                waiting=str(error)
+                in {
+                    "published_prices_not_final",
+                    "home_assistant_prices_pending",
+                    "published_day_incomplete",
+                },
+            )
+
+    async def _refresh_forecasts(self, now):
+        """Poll due forecast sources and collect accepted receipts for assessment."""
+        paired = []
+        for key, source in (
+            ("forecast", self.forecast),
+            ("alternative_forecast", self.alternative),
+            *((source.SOURCE_ID, source) for source in self.extra_forecasts),
+        ):
+            if source is None:
+                continue
+            previous = self.forecast_attempts.get(key)
+            interval = (
+                timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
+                if key in self.issues
+                else timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
+            )
+            if previous is not None and now - previous < interval:
+                continue
+            candidate = await self._refresh_forecast_source(key, source, now)
+            if candidate is not None:
+                paired.append(candidate)
+        return tuple(paired)
+
+    async def _refresh_forecast_source(self, key, source, now):
+        """Capture one due source outcome and schedule its existing retry policy."""
+        self.forecast_attempts[key] = now
+        status = self.refresh_logs.setdefault(
+            key,
+            BackgroundLog(_LOGGER, f"Price forecast {getattr(source, 'SOURCE_ID', key)}"),
+        )
+        try:
+            candidate = await self.fetch_activity(source, now)
+            self.issues.pop(key, None)
+            status.success(
+                f"Received {len(candidate.points)} price intervals. Next refresh in {FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR:g} minutes."
+            )
+            return candidate
+        except (PricesUnavailable, OSError) as error:
+            self.issues[key] = str(error)
+            status.exception(
+                "Previously accepted prices keep their original expiry. Other available sources remain usable.",
+                retry_seconds=FORECAST_FAILURE_RETRY_MINUTES * SECONDS_PER_MINUTE,
+                expected=True,
+                reason=price_failure_reason(error),
+            )
+            return None
+        finally:
+            if self.events:
+                minutes = (
+                    FORECAST_FAILURE_RETRY_MINUTES
+                    if key in self.issues
+                    else FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR
+                )
+                self.events.scheduled(
+                    self.activity_owner(source),
+                    "prices",
+                    "Fetch price forecast",
+                    now + timedelta(minutes=minutes),
+                )
+
+    async def assess(self, now, paired=()):
+        """Own the comparison writer through completion. Failed storage retains the previous preference."""
+        if self.selection is not None:
+            day = now.astimezone(ZoneInfo("UTC")).date().isoformat()
+            if (
+                not paired
+                and self.selection_input_version == self.version
+                and all(
+                    self.selection.states.get(bucket, {}).get("assessed_on") == day
+                    for bucket in range(LEAD_BUCKET_COUNT)
+                )
+            ):
+                return
+            writer = asyncio.create_task(
+                asyncio.to_thread(self.selection.update, self.series, now, tuple(paired))
+            )
+            try:
+                self.selection.states = await asyncio.shield(writer)
+                self.selection.issue = None
+                self.selection_input_version = self.version
+                self.issues.pop("selection", None)
+                if "selection" in self.refresh_logs:
+                    self.refresh_logs["selection"].success(
+                        "Price source selection is stored again."
+                    )
+            except asyncio.CancelledError:
+                await asyncio.gather(writer, return_exceptions=True)
+                raise
+            except OSError as error:
+                self.selection.issue = str(error)
+                self.issues["selection"] = str(error)
+                self.refresh_logs.setdefault(
+                    "selection", BackgroundLog(_LOGGER, "Price source selection storage")
+                ).exception(
+                    "The previous source preference remains active. Check storage availability. A later price refresh will retry.",
+                )
+
+    def _coverage(self, timeline):
+        """Compare usable prefixes without treating a full rolling horizon's moving end as a new input."""
+        return (
+            timeline.status,
+            None
+            if timeline.status in (PriceCoverage.READY, PriceCoverage.UNAVAILABLE)
+            else timeline.covered_until,
+        )
+
+    def document(self, now):
+        """Expose source-neutral readiness, provenance and coverage to the local API."""
+        timeline = self.timeline(now)
+        document = {
+            "version": self.version,
+            "status": timeline.status,
+            "market_area": self.market_area,
+            "currency": "EUR",
+            "requested_until": timeline.requested_end.isoformat(),
+            "covered_until": timeline.covered_until.isoformat(),
+            "issues": dict(self.issues),
+            "entries": [asdict(price_entry) for price_entry in timeline.entries],
+            "forecast_selection": self.selection_document(now),
+            "source_status": [
+                {
+                    "source_id": source.source_id,
+                    "issued_at": source.issued_at,
+                    "received_at": source.received_at,
+                    "covered_until": source.points[-1].end,
+                    "available": (source.expires_at is None or source.expires_at > now)
+                    and source.points[-1].end > now,
+                }
+                for source in self.series
+                if any(point.kind == PriceKind.FORECAST for point in source.points)
+            ],
+            "source_preferences": {
+                "available_sources": list(getattr(self.selection, "sources", ())),
+                "source_horizons_hours": dict(getattr(self.selection, "source_horizons", {})),
+                "preferences": list(getattr(self.selection, "active_manual", ())),
+                "stored_preferences": list(getattr(self.selection, "manual", ())),
+                "configuration_version": getattr(self.selection, "configuration_version", None),
+            },
+            "selection_policy": {
+                "planning_horizon_hours": PLANNING_HORIZON_HOURS,
+                "price_coverage_hours": PRICE_COVERAGE_HOURS,
+                "relative_improvement": MIN_RELATIVE_MAE_IMPROVEMENT,
+                "absolute_improvement_eur_per_kwh": MIN_ABSOLUTE_MAE_IMPROVEMENT_EUR_PER_KWH,
+                "consecutive_days": REQUIRED_CONSECUTIVE_ASSESSMENTS,
+                "window_days": MAE_WINDOW_DAYS,
+                "minimum_days": MIN_SETTLED_DAYS,
+                "minimum_hours": MIN_MATCHED_HOURS,
+            },
+        }
+        return json.loads(json.dumps(document, default=lambda value: value.isoformat()))
+
+    def supports_identity(self, market_area, currency):
+        """A fixed-area injected service accepts only its original normalized identity."""
+        return (market_area, currency) == (self.market_area, "EUR")
+
+    def selection_document(self, now):
+        """Explain preference versus actual use per lead bucket, including safe fallback."""
+        extended = self.timeline(now, hours=PRICE_COVERAGE_HOURS)
+        rows = []
+        for bucket in range(LEAD_BUCKET_COUNT):
+            left, right = (
+                now + timedelta(hours=LEAD_BUCKET_HOURS * bucket),
+                now + timedelta(hours=LEAD_BUCKET_HOURS * (bucket + 1)),
+            )
+            used, published = _selection_coverage(extended.entries, left, right)
+            state = dict(self.selection.state(bucket)) if self.selection else {}
+            preferred = self.selection.preferred[bucket] if self.selection else None
+            reason = _selection_usage_reason(used, published, preferred, state)
+            rows.append(
+                {
+                    **state,
+                    "lead_start_hours": bucket * LEAD_BUCKET_HOURS,
+                    "lead_end_hours": (bucket + 1) * LEAD_BUCKET_HOURS,
+                    "preferred_source": preferred,
+                    "primary_source": state.get("primary_source", self.selection.primary)
+                    if self.selection
+                    else None,
+                    "alternative_source": state.get(
+                        "alternative_source", self.selection.alternative
+                    )
+                    if self.selection
+                    else None,
+                    "active_sources": used,
+                    "published_prices_used": published,
+                    "usage_reason": reason,
+                    "selection_issue": self.selection.issue if self.selection else None,
+                }
+            )
+        return rows
