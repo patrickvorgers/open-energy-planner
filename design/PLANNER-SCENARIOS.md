@@ -52,23 +52,28 @@ no import or export. Check the independent costs, the command powers and all
 ### X02: Reserve, EV and a dishwasher share limited grid capacity
 
 Four quarters at EUR 0.05, 0.60, 0.20 and 0.01/kWh share a 2 kW grid cap. The
-battery starts empty with a 0.50 kWh reserve. The EV asks for 0.50 kWh at unit
-efficiency. The dishwasher consumes 0.50 kWh in one quarter and must finish
-within 45 minutes once the five-minute execution allowance is reserved. The
-fourth quarter is outside the dishwasher window.
+battery starts empty with a 0.50 kWh reserve on a 2 kWh capacity. Mandatory
+recovery therefore targets 0.50 + 2% of 2 = 0.52 kWh. The EV asks for 0.50 kWh
+at unit efficiency. The dishwasher consumes 0.50 kWh in one quarter and must
+finish within 45 minutes once the five-minute execution allowance is reserved.
+The fourth quarter is outside the dishwasher window.
 
 | Variant | Battery energy restored | EV energy served | Dishwasher start | Cash cost |
 | --- | ---: | ---: | --- | ---: |
-| Mandatory reserve, EV leaves after quarter 2 | 0.50 kWh in quarter 1 | 0.50 kWh in quarter 2 | Quarter 3 | EUR 0.425 |
+| Mandatory reserve, EV leaves after quarter 2 | 0.50 kWh in quarter 1, 0.52 kWh from quarter 2 | 0.48 kWh in quarter 2 | Quarter 3 | EUR 0.425 |
 | Optional reserve, EV leaves after quarter 2 | 0 kWh | 0.50 kWh in quarter 1 | Quarter 3 | EUR 0.125 |
-| Mandatory reserve, EV leaves after quarter 1 | 0.50 kWh in quarter 1 | 0 kWh | Quarter 3 | EUR 0.125 |
+| Mandatory reserve, EV leaves after quarter 1 | 0.50 kWh in quarter 1, 0.52 kWh from quarter 2 | 0 kWh | Quarter 3 | EUR 0.137 |
 
-Each served task fills a full grid quarter. In the first variant all first
-three quarters are needed. In the second the two cheapest eligible quarters
-cost EUR 0.025 and EUR 0.100. In the third the hard reserve consumes all
-capacity before the EV deadline. Both strategies must satisfy the same
-service priorities and connection limit. The tests check grid imports, each
-battery state, EV delivery, appliance start and independent cost.
+Each EV or dishwasher task uses a full grid quarter when served. In the first
+variant quarter 1 fills 0.50 kWh, quarter 2 adds the 0.02 kWh hysteresis top-up
+and serves 0.48 kWh EV, and quarter 3 serves the dishwasher. The EV misses
+0.02 kWh because mandatory recovery has priority. Its cost is
+`0.50 * (0.05 + 0.60 + 0.20) = EUR 0.425`. In the second the two cheapest
+eligible quarters cost EUR 0.025 and EUR 0.100. In the third the hard reserve and
+hysteresis top-up consume capacity through quarter 2 (`0.50 * 0.05 + 0.02 *
+0.60 + 0.50 * 0.20 = EUR 0.137`) before the EV deadline. Both strategies must
+satisfy the same service priorities and connection limit. The tests check grid
+imports, each battery state, EV delivery, appliance start and independent cost.
 
 ### X03: Local contract-year reset during a 48-hour plan
 
@@ -91,19 +96,24 @@ counter. See the [contract regressions](../tests/app/contract/test_contract_bonu
 ### X04: Two batteries, two EVs and hot water on a 2 kW connection
 
 Use 192 quarters, two separately measured stationary batteries at 0.10 and
-0.25 kWh, and mandatory reserves at 0.60 and 0.75 kWh respectively.
-The first two quarters together import at most 1 kWh and must restore both
-reserves. The two EVs each need 0.50 kWh at unit efficiency. The first leaves
-after quarter 3 and the second after quarter 4. Each therefore needs its own
-full 2 kW quarter. A lossless tank starts at 35 °C, must finish at 40 °C and
-stores 0.10 kWh per degree, requiring one more 0.50 kWh heating quarter. The
-only cheap heating quarter is index 100 on day two.
+0.25 kWh, and mandatory reserves at 0.60 and 0.75 kWh respectively. On 1 kWh
+capacities the hysteresis targets are 0.62 and 0.77 kWh, so combined recovery
+needs 1.39 - 0.35 = 1.04 kWh. The first two quarters together import at most
+1 kWh toward that target. The two EVs each need 0.50 kWh at unit efficiency.
+The first leaves after quarter 3 and the second after quarter 4. Quarter 3 must
+reserve 0.04 kWh for the remaining hysteresis recovery, so the first EV receives
+only 0.46 kWh. The second receives its full 0.50 kWh in quarter 4. A lossless
+tank starts at 35 °C, must finish at 40 °C and stores 0.10 kWh per degree,
+requiring one more 0.50 kWh heating quarter. The only cheap heating quarter is
+index 100 on day two.
 
 The five imports cost `0.50 * (0.50 + 0.60 + 0.70 + 0.80 + 0.02) = 1.31 EUR`.
-Under either strategy, verify the two independent battery end states, the EV
-delivery in the assigned quarters and the final tank temperature. Do not select
-an arbitrary battery split within reserve recovery where more than one split
-is optimal. [Combined solver tests](../tests/app/solver_regression/test_competing_loads.py)
+Under either strategy, verify the combined battery state stays within both
+targets after quarter 2, both end at 0.62 and 0.77 kWh after quarter 3, the EV
+delivery matches the shared recovery quarter, and the final tank reaches 40 °C.
+Do not select an arbitrary battery split within reserve recovery where more than
+one split is optimal.
+[Combined solver tests](../tests/app/solver_regression/test_competing_loads.py)
 
 ### X05: A warm EV calculation times out after the EV session changes
 
@@ -425,9 +435,22 @@ Proof: exporting a kWh earns at most 0.14 EUR but forfeits 0.28 EUR of terminal 
 
 Two quarter-hour intervals. No PV or household load. One 2-kWh battery initially contains 0.50 kWh. The configured minimum is 1 kWh and mandatory recovery is enabled. Charge limit 2000 W, grid import limit 4000 W, unit efficiency, no wear/bonus, zero terminal value. Buy prices are 0.50 and 0.10 EUR/kWh. Sell price is zero in both intervals.
 
-Expected for either strategy: charge 0.50 kWh in t0 (command -2000 W), reach the reserve at t0's end, then hold 1 kWh with command 0 W. Imported energy is 0.50 kWh and cost is 0.25 EUR. Waiting until t1 would cost 0.05 EUR but violates the confirmed earliest-feasible recovery priority. Charging more than 0.50 kWh is neither required for recovery nor beneficial under the fixture's prices/terminal value. The measured initial state below the reserve must not cause false infeasibility.
+Expected for either strategy: charge 0.50 kWh in t0 (command -2000 W) to
+reach the 1.00 kWh physical reserve, then charge the remaining 0.04 kWh
+hysteresis top-up in t1 to reach the 1.04 kWh target and hold it. Imported
+energy is 0.54 kWh and cost is `0.50 * 0.50 + 0.10 * 0.04 = EUR 0.254`.
+Waiting until t1 cannot restore the reserve at its earliest feasible time and
+would violate mandatory recovery. Charging more than 0.54 kWh is neither
+required for the target nor beneficial under the fixture's prices/terminal
+value. The measured initial state below the reserve must not cause false
+infeasibility.
 
-The charge limit makes the first interval's end the earliest feasible recovery time. No assumption about subinterval switching is needed. This numerical recovery example supplements the four initial economic cases and P07. Without mandatory recovery the behavior must instead follow the chosen objective and its ordinary bounds. Do not apply the recovery override unconditionally.
+The charge limit makes the first interval's end the earliest feasible physical
+reserve recovery time, while the 0.04 kWh hysteresis top-up starts immediately
+in t1. No assumption about subinterval switching is needed. This numerical
+recovery example supplements the four initial economic cases and P07. Without
+mandatory recovery the behavior must instead follow the chosen objective and
+its ordinary bounds. Do not apply the recovery override unconditionally.
 
 ### Oracle requirements
 

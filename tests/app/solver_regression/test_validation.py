@@ -130,8 +130,8 @@ def test_accept_reserve_recovery_and_clipped_export_across_bonus_reset(solver):
     result = solver.solve(problem)
     assert result.status == Status.OPTIMAL
     first, second, third = result.plan.flows
-    first_export = 1 - 0.25 / 0.95
-    assert first.batteries[0].end_kwh == pytest.approx(0.5)
+    first_export = 1 - 0.29 / 0.95
+    assert first.batteries[0].end_kwh == pytest.approx(0.54)
     assert first.inverters[0].clipping is True
     assert (first.grid_export, second.grid_export, third.grid_export) == pytest.approx(
         (first_export, 1, 1)

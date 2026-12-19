@@ -5,7 +5,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
+from open_energy_planner.installation.model import (
+    BatteryState,
+    InstallationProblem,
+    InstalledBattery,
+    PVUnit,
+)
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.installation.valuation import TerminalValuation
 from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -16,9 +21,11 @@ from open_energy_planner.solar.calculation.model import SolarInverter
 START = datetime(2026, 10, 23, tzinfo=UTC)
 
 
-def problem(*, mandatory=True, power=4000, count=2, grid=4000):
-    """Use lossless quarter-hours so 4000 W restores exactly one internal kWh per interval."""
-    battery = Battery(2, 0, minimum_kwh=1, charge_limit_w=power, recover_reserve=mandatory)
+def problem(*, mandatory=True, power=4000, count=2, grid=4000, minimum_kwh=1):
+    """Use lossless quarters where 4000 W stores one kWh. The default reserve targets 1.04 kWh."""
+    battery = Battery(
+        2, 0, minimum_kwh=minimum_kwh, charge_limit_w=power, recover_reserve=mandatory
+    )
     return InstallationProblem(
         tuple(
             Interval(START + timedelta(minutes=15 * index), 0.25, 10 if index == 0 else 0, 0)
@@ -43,20 +50,143 @@ def solve(value):
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("mandatory", [False, True])
 def test_reserve_recovery_precedes_prices_only_when_enabled(mandatory):
-    """One missing kWh costs 10 now and zero later: mandatory restores now. Optional may stay below without discharging."""
+    """The 1.04 kWh recovery target buys 1 kWh now and 0.04 later only when enabled.
+
+    Optional recovery may stay below reserve without discharging. Mandatory
+    recovery restores the reserve plus 0.04 kWh hysteresis despite the later
+    zero price.
+    """
     plan = solve(problem(mandatory=mandatory))
     assert plan.flows[0].batteries[0].charge_kwh == pytest.approx(1 if mandatory else 0)
+    assert plan.flows[1].batteries[0].charge_kwh == pytest.approx(0.04 if mandatory else 0)
+    assert plan.flows[1].batteries[0].end_kwh == pytest.approx(1.04 if mandatory else 0)
     assert plan.costs.cash_cost == pytest.approx(10 if mandatory else 0)
     assert all(flow_item.batteries[0].discharge_kwh == 0 for flow_item in plan.flows)
 
 
 @pytest.mark.planner_scenario
 def test_reserve_restores_across_several_power_limited_steps():
-    """1000 W for four quarters restores one kWh, giving independent end stocks 0.25/0.5/0.75/1."""
-    plan = solve(problem(power=1000, count=4))
+    """1000 W restores the 1.04 kWh target over five quarters as 0.25/0.5/0.75/1/1.04."""
+    plan = solve(problem(power=1000, count=5))
     assert [flow_item.batteries[0].end_kwh for flow_item in plan.flows] == pytest.approx(
-        [0.25, 0.5, 0.75, 1]
+        [0.25, 0.5, 0.75, 1, 1.04]
     )
+
+
+@pytest.mark.planner_scenario
+def test_ten_percent_reserve_recovers_to_twelve_percent():
+    """A 10% reserve on 2 kWh starts at 5% and charges to the 12% recovery target."""
+    installed = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.soc",
+        "sensor.power",
+        2,
+        4000,
+        4000,
+        minimum_soc=10,
+        recover_reserve=True,
+        charge_efficiency=1,
+        discharge_efficiency=1,
+    )
+    value = replace(
+        problem(),
+        batteries=(BatteryState("battery", "inv", installed.state(5)),),
+        intervals=tuple(replace(step, buy_price=10, sell_price=-1) for step in problem().intervals),
+    )
+    plan = solve(value)
+    assert plan.flows[0].batteries[0].charge_kwh == pytest.approx(0.14)
+    assert plan.flows[0].batteries[0].end_kwh == pytest.approx(0.24)
+    assert plan.flows[1].batteries[0].end_kwh == pytest.approx(0.24)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(("maximum_soc", "expected_end"), [(10, 0.20), (11, 0.22), (100, 0.24)])
+def test_reserve_recovery_target_is_capped_by_maximum_soc(maximum_soc, expected_end):
+    """A 12% target stays reachable only when the configured charge ceiling allows it."""
+    installed = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.soc",
+        "sensor.power",
+        2,
+        4000,
+        4000,
+        minimum_soc=10,
+        maximum_soc=maximum_soc,
+        recover_reserve=True,
+        charge_efficiency=1,
+        discharge_efficiency=1,
+    )
+    value = replace(
+        problem(),
+        batteries=(BatteryState("battery", "inv", installed.state(5)),),
+        intervals=tuple(replace(step, buy_price=10, sell_price=-1) for step in problem().intervals),
+    )
+    plan = solve(value)
+    assert plan.flows[0].batteries[0].end_kwh == pytest.approx(expected_end)
+    assert plan.flows[0].batteries[0].charge_kwh == pytest.approx(expected_end - 0.1)
+
+
+@pytest.mark.planner_scenario
+def test_soc_inside_hysteresis_band_does_not_trigger_recovery():
+    """An 11% starting state is above the 10% trigger, so mandatory recovery does not charge to 12%."""
+    installed = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.soc",
+        "sensor.power",
+        2,
+        4000,
+        4000,
+        minimum_soc=10,
+        recover_reserve=True,
+        charge_efficiency=1,
+        discharge_efficiency=1,
+    )
+    value = replace(
+        problem(),
+        batteries=(BatteryState("battery", "inv", installed.state(11)),),
+        intervals=tuple(replace(step, buy_price=10, sell_price=-1) for step in problem().intervals),
+    )
+    plan = solve(value)
+    assert all(flow_item.batteries[0].charge_kwh == 0 for flow_item in plan.flows)
+    assert all(flow_item.batteries[0].discharge_kwh == 0 for flow_item in plan.flows)
+    assert all(flow_item.batteries[0].end_kwh == pytest.approx(0.22) for flow_item in plan.flows)
+
+
+@pytest.mark.planner_scenario
+def test_normal_strategy_can_use_hysteresis_buffer_above_physical_reserve():
+    """After recovery to 0.24 kWh, a 0.04 kWh load uses the buffer and ends at the 0.20 kWh reserve."""
+    installed = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.soc",
+        "sensor.power",
+        2,
+        4000,
+        4000,
+        minimum_soc=10,
+        recover_reserve=True,
+        charge_efficiency=1,
+        discharge_efficiency=1,
+    )
+    base = problem()
+    value = replace(
+        base,
+        batteries=(BatteryState("battery", "inv", installed.state(0)),),
+        intervals=(
+            replace(base.intervals[0], buy_price=10, load_kwh=0),
+            replace(base.intervals[1], buy_price=10, load_kwh=0.04),
+        ),
+    )
+    plan = solve(value)
+    assert plan.flows[0].batteries[0].charge_kwh == pytest.approx(0.24)
+    assert plan.flows[0].batteries[0].end_kwh == pytest.approx(0.24)
+    assert plan.flows[1].batteries[0].discharge_kwh == pytest.approx(0.04)
+    assert plan.flows[1].batteries[0].end_kwh == pytest.approx(0.20)
+    assert plan.flows[1].grid_import == pytest.approx(0)
+    assert plan.costs.cash_cost == pytest.approx(2.4)
 
 
 @pytest.mark.planner_scenario
@@ -83,16 +213,16 @@ def test_no_recovery_capacity_remains_usable_and_has_no_inventory_value():
 
 @pytest.mark.planner_scenario
 def test_two_batteries_share_recovery_capacity_before_money():
-    """Two 0.5 kWh deficits share 1000 W: total deficits must be 0.75/0.5/0.25/0, irrespective of allocation ties."""
-    base = problem(power=1000, count=4, grid=1000)
+    """Two 0.54 kWh targets share 1000 W: deficits must be 0.83/0.58/0.33/0.08/0, irrespective of ties."""
+    base = problem(power=1000, count=5, grid=1000)
     first = replace(base.batteries[0], battery=replace(base.batteries[0].battery, minimum_kwh=0.5))
     second = replace(first, device_id="other")
     value = replace(base, batteries=(first, second))
     plan = solve(value)
     assert [
-        sum(max(0, 0.5 - battery_item.end_kwh) for battery_item in flow_item.batteries)
+        sum(max(0, 0.54 - battery_item.end_kwh) for battery_item in flow_item.batteries)
         for flow_item in plan.flows
-    ] == pytest.approx([0.75, 0.5, 0.25, 0])
+    ] == pytest.approx([0.83, 0.58, 0.33, 0.08, 0])
 
 
 @pytest.mark.planner_scenario
@@ -225,7 +355,7 @@ def test_unproven_priority_cannot_publish_a_financial_candidate(monkeypatch, ter
 def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
     monkeypatch, power, count, positive_checkpoints, termination, reported_zero
 ):
-    """Use real HiGHS incumbents and verify that a zero proof preserves earlier power-limited recovery."""
+    """A 0.96 kWh reserve targets 1.0 kWh, and the zero proof preserves earlier power-limited recovery."""
     import highspy
 
     from open_energy_planner.optimization.adapters.highs import recovery
@@ -258,7 +388,7 @@ def test_feasible_zero_finishes_checkpoint_and_keeps_earlier_locks(
     monkeypatch.setattr(highspy.Highs, "getObjectiveValue", objective_with_roundoff)
     # Exercise native stop statuses even when the previous incumbent could prove zero.
     monkeypatch.setattr(recovery, "_incumbent_recovers_units", lambda *_args: False)
-    value = problem(power=power, count=count)
+    value = problem(power=power, count=count, minimum_kwh=0.96)
     plan = solve(value)
     assert checkpoints == pytest.approx([*positive_checkpoints, 0])
     expected = [1] * count if not positive_checkpoints else [0.5, 1, 1]
@@ -361,7 +491,7 @@ def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatc
             model = super().build(problem)
             for key, _target in recovery._reserve_targets(problem):
                 energy = model.context.binding(key).variables["energy"]
-                model.context.native.addConstr(energy[checkpoints[1]] >= 0.75)
+                model.context.native.addConstr(energy[checkpoints[1]] >= 0.79)
             return model
 
     native_proof = recovery._prove_reserve_checkpoint
@@ -391,16 +521,16 @@ def test_reuses_full_incumbent_at_next_original_ev_refined_checkpoint(monkeypatc
     events = []
     result = HighsSolver(factory=Factory(), observe_progress=events.append).solve(value)
     assert result.status == Status.OPTIMAL, result
-    assert proofs == [(pytest.approx(0.5), None)]
+    assert proofs == [(pytest.approx(0.58), None)]
     reserve = [event.evidence for event in events if isinstance(event, ReserveProofProgress)]
-    assert reserve[0] == ReserveProof(1, 1, 0, "proved", pytest.approx(0.5), pytest.approx(0.5))
+    assert reserve[0] == ReserveProof(1, 1, 0, "proved", pytest.approx(0.58), pytest.approx(0.58))
     assert reserve[1:] == [ReserveProof(2, 1, 1, "proved", 0, 0)]
     assert seeds[0] == [*first_vector, 0, 0]
     assert [row.end_kwh for row in result.plan.flows[checkpoints[0]].batteries] == pytest.approx(
         [0.5, 0.5]
     )
     assert all(
-        row.end_kwh >= 0.75 - recovery.RESERVE_PRIORITY_TOLERANCE_KWH
+        row.end_kwh >= 0.79 - recovery.RESERVE_PRIORITY_TOLERANCE_KWH
         for flow in result.plan.flows[checkpoints[1] :]
         for row in flow.batteries
     )
@@ -554,7 +684,7 @@ def test_partial_reserve_proof_restores_money_settings_without_seeding(monkeypat
 
 
 def test_proved_recovery_seeds_a_feasible_financial_incumbent(monkeypatch):
-    """The final priority row must retain the known 1 kWh recovered stock as a column-only seed for the money solve."""
+    """The final priority row retains a known 1 kWh hysteresis target as a column-only financial seed."""
     from time import perf_counter
 
     import highspy
@@ -564,7 +694,8 @@ def test_proved_recovery_seeds_a_feasible_financial_incumbent(monkeypatch):
     )
     from open_energy_planner.optimization.adapters.highs.recovery import prioritize_reserve
 
-    model = InstallationModelFactory().build(problem())
+    value = problem(minimum_kwh=0.96)
+    model = InstallationModelFactory().build(value)
     seeds = []
     native = model.context.native
     native.setOptionValue("objective_target", -123.0)
@@ -577,7 +708,7 @@ def test_proved_recovery_seeds_a_feasible_financial_incumbent(monkeypatch):
         return original(native, solution)
 
     monkeypatch.setattr(highspy.Highs, "setSolution", seed)
-    assert prioritize_reserve(model, problem(), perf_counter() + 10) is None
+    assert prioritize_reserve(model, value, perf_counter() + 10) is None
     assert len(seeds) == 1 and seeds[0][1] == [] and seeds[0][2] is True
     first = model.context.binding("bat:battery").variables["energy"][0]
     assert seeds[0][0][int(first)] == pytest.approx(1)

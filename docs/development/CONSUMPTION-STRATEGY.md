@@ -12,8 +12,9 @@ by leaving an empty battery just outside the calculation.
 
 Consumption planning uses these lexicographic priorities:
 
-1. Restore mandatory minimum reserves at the earliest feasible interval ends,
-   using the existing reserve-recovery policy and all physical limits.
+1. Restore mandatory reserves to their 2.0-point hysteresis targets at the
+   earliest feasible interval ends, using the existing reserve-recovery policy
+   and all physical limits.
 2. Minimize **corrected grid import**, in grid-side kWh:
 
    ```text

@@ -13,19 +13,31 @@ control and safety. Device membership still comes exclusively from Energy.
 
 Below reserve, the battery can idle or charge, but cannot discharge. Partial
 recovery cannot be undone. Once its reserve is reached, every subsequent planned
-state must remain at or above it. Independent validation and the pre-publication
-measurement gate apply this same invariant using energy conservation, without
-importing native solver constraints. All capacity, charge/discharge, converter,
-AC/DC efficiency, shared-inverter and grid limits continue to apply.
+state must remain at or above the physical reserve. Independent validation and
+the pre-publication measurement gate apply this same invariant using energy
+conservation, without importing native solver constraints. All capacity,
+charge/discharge, converter, AC/DC efficiency, shared-inverter and grid limits
+continue to apply.
+
+Mandatory recovery has a fixed **2.0-percentage-point hysteresis**. It triggers
+only when the battery's initial energy is below the configured minimum SoC
+(reserve). Its target is the minimum plus 2.0 percentage points of usable
+capacity, capped by the configured maximum SoC. An initial state between the
+minimum and the target, or at the minimum, does not trigger mandatory recovery.
+After reaching the target, the normal strategy may use the hysteresis buffer
+down to the physical minimum. A 10% reserve on a 2 kWh battery therefore has a
+physical reserve of 0.20 kWh and a recovery target of 0.24 kWh. The configured
+maximum caps the target when it is lower.
 
 With immediate recovery **off**, the financial strategy chooses when to charge.
-With it **on**, the planner first minimizes total missing reserve energy at the
-end of the first planning interval, fixes that proved minimum, and repeats for
-successive intervals until all participating batteries have recovered or the
-horizon ends. Then it optimizes the existing financial objective within those
-constraints. There is no monetary penalty that a sufficiently favourable price
-could outweigh. Both `minimize cost` and `minimize consumption` now run after
-these mandatory priorities. See [consumption strategy](CONSUMPTION-STRATEGY.md).
+With it **on**, the planner first minimizes total missing energy toward those
+recovery targets at the end of the first planning interval, fixes that proved
+minimum, and repeats for successive intervals until all participating batteries
+have reached their targets or the horizon ends. Then it optimizes the existing
+financial objective within those constraints. There is no monetary penalty that
+a sufficiently favourable price could outweigh. Both `minimize cost` and
+`minimize consumption` now run after these mandatory priorities. See
+[consumption strategy](CONSUMPTION-STRATEGY.md).
 
 Recovery uses an absolute numerical proof/fixation tolerance of `1e-8 kWh`.
 It must not spend the shared budget proving distinctions below that precision.
@@ -72,13 +84,16 @@ the analytical zero bound. A killed worker can report only the last received
 checkpoint summary and its separate timeout phase. If the EV fallback ran,
 the attempt keeps the primary and fallback summaries separately. Older records,
 rounds without reserve checkpoints and the daily list omit this evidence.
-Once all reserves are restored, explicitly bound subsequent energy stocks by
-that reserve (within the same numerical tolerance). This is already implied by
-the no-discharge invariant, and gives native presolve a stronger formulation.
+Once all recovery targets are restored, explicitly bound subsequent energy
+stocks at the physical reserve (within the same numerical tolerance). This is
+already implied by the no-discharge invariant, gives native presolve a stronger
+formulation, and leaves the hysteresis buffer available to the normal strategy.
 
-For example, a lossless battery at 0 kWh with a 1 kWh reserve and a 1 kW charging
-limit recovers to 0.25, 0.50, 0.75 and 1 kWh over four quarters. A cheaper later
-quarter cannot postpone that trajectory when recovery is enabled. Household
+For example, a lossless 2 kWh battery at 0 kWh with a 1 kWh minimum reserve and
+a 1 kW charging limit has a 1.04 kWh recovery target and recovers to 0.25, 0.50,
+0.75, 1.00 and 1.04 kWh over five quarters. A cheaper later quarter cannot
+postpone that trajectory when recovery is enabled. After reaching 1.04 kWh, the
+normal strategy can use energy down to the 1.00 kWh physical reserve. Household
 load consumes grid headroom first through the ordinary hard balance constraints.
 Unavailable headroom can make recovery partial or impossible. A remaining
 shortfall alone is not physical infeasibility: an idle battery below reserve is
@@ -206,12 +221,15 @@ Both scenarios retain independent real battery inventories.
 ## Regression proof
 
 `tests/app/installation/test_reserve_recovery.py` contains independent numeric oracles for enabled
-versus optional recovery, expensive-first charging, power/grid headroom, several
-batteries sharing a converter, direct-DC losses, post-recovery arbitrage,
-unreachable recovery, zero accessible terminal value, and the complete 192-quarter
-horizon. It also checks deadline/status failure, original-objective restoration,
-fixed commands and unchanged reference dispatch. Legacy scalar/shared-AC model
-paths use the same policy.
+versus optional recovery, the 2.0-point hysteresis target and its maximum-SoC cap,
+an initial state inside the hysteresis band, usable buffer after recovery,
+expensive-first charging, power/grid headroom, several batteries sharing a
+converter, direct-DC losses, post-recovery arbitrage, unreachable recovery, zero
+accessible terminal value, and the complete 192-quarter horizon. It also checks
+deadline/status failure, original-objective restoration, fixed commands and
+unchanged reference dispatch. Legacy scalar/shared-AC model paths use the same
+policy. Solver regressions cover hysteresis in competing-load, multi-battery,
+validation, EV/calibration-priority and planning-pipeline scenarios.
 
 `tests/app/installation/test_installation_app.py` proves real HTTP bootstrap from measured SoC
 below reserve through validated commands and consistent setup/snapshot/status

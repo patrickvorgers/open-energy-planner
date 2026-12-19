@@ -696,7 +696,7 @@ The fixed reference asks what the same installation would do without price plann
 
 ### Calculation sequence and horizon
 
-If required reserve recovery is enabled below minimum SoC, restore as soon as feasible before either primary objective. All battery/route/inverter/grid limits remain hard. Do not defer recovery for cheap prices or block it under consumption minimization. Normal strategy resumes after recovery. Keep the actually below-reserve initial measurement, forbid further discharge and report limiting capacity rather than relaxing limits. Physical control/protection remains HA's responsibility.
+If required reserve recovery is enabled below minimum SoC, restore as soon as feasible before either primary objective. The target is minimum SoC plus a fixed 2.0 percentage points of usable capacity, capped by configured maximum SoC. All battery/route/inverter/grid limits remain hard. Do not defer recovery for cheap prices or block it under consumption minimization. Normal strategy resumes after the target is reached. The physical minimum remains the hard floor, so the normal strategy may use the hysteresis buffer. Keep the actually below-reserve initial measurement, forbid further discharge and report limiting capacity rather than relaxing limits. Physical control/protection remains HA's responsibility.
 
 1. Coalesce ordinary measurements. A live timer schedules each UTC quarter plus intervening five-minute boundaries with pending requests. A busy boundary leaves work pending for the next eligible boundary. The first ready plan, recovery from a required measurement fault or expired measurement report, and explicit operator requests may start when idle outside the boundary window. If a fault revoked an in-flight plan, recovery waits for that round to drain and revalidates the latest inputs before submitting. Hard invalidation remains immediate. Measurement freshness is checked on every report and before submission. A scheduled round can skip a short initial device interval when the last comparable round is expected to outlast it. Retry with newly prepared inputs and preserve the independent publication deadline. See [workspace and cadence](../docs/development/EMS-VISUALIZATION.md).
 2. Validate current required state. Refresh only needed weather/prices/forecasts/contracts, not every download/training on each round.
@@ -1331,9 +1331,12 @@ See [planning notifications](../docs/development/PLANNING-NOTIFICATIONS.md).
 The [reserve-recovery increment](../docs/development/RESERVE-RECOVERY.md) keeps
 measured energy below reserve valid, forbids further discharge, and applies the
 optional per-battery priority in successive proved HiGHS stages before financial
-optimization. All stages share one solve budget and the existing isolated model.
-No physical regulation or optimization policy moves into the HA integration.
-App diagnostics and frozen inputs expose the policy and current reserve need.
+optimization. Enabled recovery targets minimum SoC plus a fixed 2.0 percentage
+points of usable capacity, capped by configured maximum SoC, then resumes the
+normal strategy above the physical reserve. All stages share one solve budget and
+the existing isolated model. No physical regulation or optimization policy moves
+into the HA integration. App diagnostics and frozen inputs expose the policy and
+current reserve need.
 
 ### Reference chart projection and price inputs
 
