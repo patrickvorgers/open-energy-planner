@@ -71,16 +71,21 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     dialog.get_by_role("button", name="Original", exact=True).click()
     assert_simulation_bands(dialog)
     dialog.get_by_role("button", name="Simulated", exact=True).click()
+    assert_original_interval_restored(page, dialog, optimizer, time, original_details)
+    expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
+    assert page.request.get(archive_url, headers=HEADERS).json() == original
+
+
+def assert_original_interval_restored(page, dialog, optimizer, time, original_details):
+    """Require the original evidence to return after closing an inspected alternative."""
     click_optimizer_quarter(optimizer, time)
     page.wait_for_function(
         "before => document.querySelector('#inspect-values').textContent !== before",
         arg=original_details,
     )
     dialog.get_by_role("button", name="Close", exact=True).click()
-    expect(details).to_have_text(original_details)
+    expect(page.locator("#inspect-values")).to_have_text(original_details)
     expect(dialog).not_to_be_visible()
-    expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
-    assert page.request.get(archive_url, headers=HEADERS).json() == original
 
 
 def click_optimizer_quarter(optimizer, time):
