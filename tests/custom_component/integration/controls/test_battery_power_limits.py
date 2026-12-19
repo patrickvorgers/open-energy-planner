@@ -1,6 +1,7 @@
 """Verify the battery's live power caps on an isolated Home Assistant installation."""
 
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -83,5 +84,18 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
             await hass.async_block_till_done()
             assert hass.states.get(charge).state == "unavailable"
             assert hass.states.get(discharge).state == "unavailable"
+
+            store.current.batteries = (replace(battery, soc_entity="sensor.rebound_battery_soc"),)
+            coordinator.devices = service_devices(
+                catalogue(store, SimpleNamespace(configuration=None))
+            )
+            coordinator.refresh(utcnow())
+            hass.states.async_set("sensor.rebound_battery_soc", 90, {"unit_of_measurement": "%"})
+            await hass.async_block_till_done()
+            assert hass.states.get(charge).state == "300"
+            hass.states.async_set("sensor.live_battery_soc", 40, {"unit_of_measurement": "%"})
+            await hass.async_block_till_done()
+            assert hass.states.get(charge).state == "300"
+            assert coordinator.schedule.plan is plan
 
     asyncio.run(scenario())

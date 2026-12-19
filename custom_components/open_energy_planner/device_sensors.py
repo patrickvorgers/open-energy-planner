@@ -243,7 +243,9 @@ class BatteryPowerLimit(PlannerEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.POWER
     _attr_native_unit_of_measurement = UnitOfPower.WATT
     _attr_suggested_display_precision = 0
+    _attr_available = False
     planning_group = "battery"
+    kind = "battery"
 
     def __init__(self, coordinator, device, key):
         """Keep entity identity stable when settings or the physical SoC source change."""
@@ -251,7 +253,7 @@ class BatteryPowerLimit(PlannerEntity, SensorEntity):
         super().__init__(coordinator, "unit_" + device["id"], key, None)
         self._attr_translation_key = key
         self.device_id = device["id"]
-        self._attr_device_info["name"] = device.get("name", self.device_id)
+        self._attr_device_info.name = device.get("name", self.device_id)
         self._binding = None
         self._cancel_source = None
 
@@ -270,23 +272,20 @@ class BatteryPowerLimit(PlannerEntity, SensorEntity):
         """Follow both SoC events and catalogue changes without waiting for planning."""
         self.async_on_remove(self.coordinator.subscribe(self._catalogue_changed))
         self.async_on_remove(self._unsubscribe_source)
-        self._bind_source()
+        self._update_limit()
 
     @callback
     def _catalogue_changed(self):
-        """Reconnect when the app changes the configured SoC source."""
-        self._bind_source()
+        """Refresh limits after settings, binding or availability changes."""
+        self._update_limit()
         self.async_write_ha_state()
 
     @callback
-    def _bind_source(self):
-        """Subscribe to the configured physical SoC entity."""
-        device = self.definition()
-        entity_id = device["configuration"]["soc_entity"] if device else None
-        if entity_id == (self._binding.entity_id if self._binding else None):
+    def _bind_source(self, entity_id):
+        """Subscribe once per configured physical SoC entity."""
+        if self._binding and self._binding.entity_id == entity_id:
             return
         self._unsubscribe_source()
-        self._binding = None
         if entity_id is not None:
             self._binding = SourceBinding("battery.soc", entity_id, Quantity.SOC)
             self._cancel_source = async_track_state_change_event(
@@ -299,23 +298,24 @@ class BatteryPowerLimit(PlannerEntity, SensorEntity):
         if self._cancel_source is not None:
             self._cancel_source()
             self._cancel_source = None
+        self._binding = None
 
     @callback
     def _source_changed(self, _event):
         """Publish the new limit immediately after the physical SoC changes."""
-        self.async_write_ha_state()
+        self._catalogue_changed()
 
-    @property
-    def available(self):
-        """Mark missing or invalid SoC unavailable without falling back to the rated maximum."""
-        return self.native_value is not None
-
-    @property
-    def native_value(self):
-        """Select the tighter band at a threshold and respect the normal SoC operating window."""
+    @callback
+    def _update_limit(self):
+        """Compute availability and the limit from one normalized SoC read."""
         device = self.definition()
-        if device is None or self._binding is None or self.hass is None:
-            return None
+        self._bind_source(device["configuration"]["soc_entity"] if device else None)
+        value = self._read_limit(device) if device else None
+        self._attr_native_value = value
+        self._attr_available = value is not None
+
+    def _read_limit(self, device):
+        """Read the selected entity without substituting a rating for invalid SoC."""
         measurement = HomeAssistantMeasurementSource(self.hass.states).read(
             (self._binding,), utcnow()
         )
@@ -333,18 +333,26 @@ def _effective_battery_limit(device, direction, soc):
     """Apply the app's directional bands, rounding down to executable whole watts."""
     configuration = device["configuration"]
     charging = direction == "charge"
-    if (
-        soc >= configuration.get("maximum_soc", FULL_SOC_PERCENT)
-        if charging
-        else soc <= configuration.get("minimum_soc", 0)
-    ):
+    if _outside_battery_window(configuration, soc, charging=charging):
         return 0
     powers = (
         point["power_w"]
         for point in device["soc_power_limits"][direction]
-        if (soc >= point["soc_percent"] if charging else soc <= point["soc_percent"])
+        if _soc_limit_applies(soc, point["soc_percent"], charging=charging)
     )
     return floor(min(powers, default=configuration[f"{direction}_limit_w"]))
+
+
+def _outside_battery_window(configuration, soc, *, charging):
+    """Block power further toward the battery's configured charge ceiling or reserve."""
+    if charging:
+        return soc >= configuration.get("maximum_soc", FULL_SOC_PERCENT)
+    return soc <= configuration.get("minimum_soc", 0)
+
+
+def _soc_limit_applies(soc, threshold, *, charging):
+    """Select the tighter band at a threshold in either direction."""
+    return soc >= threshold if charging else soc <= threshold
 
 
 def _solar_command_allowed(device: dict) -> bool:
@@ -360,15 +368,20 @@ def _capability_keys(device: dict) -> list[str]:
         return keys
 
     keys.append("setup_status")
-    configured = device.get("configured", True)
     if kind == "battery":
-        keys.append("reserve_status")
-        if configured:
-            keys.extend(("power", "mode", "planned_soc"))
-            if "soc_power_limits" in device:
-                keys.extend(_BATTERY_LIMIT_SENSORS)
+        keys.extend(_battery_sensor_keys(device))
     elif _solar_command_allowed(device):
         keys.append("enabled")
+    return keys
+
+
+def _battery_sensor_keys(device):
+    """Keep setup diagnostics and add commands and limits only for configured batteries."""
+    if not device.get("configured", True):
+        return ["reserve_status"]
+    keys = ["reserve_status", "power", "mode", "planned_soc"]
+    if "soc_power_limits" in device:
+        keys.extend(_BATTERY_LIMIT_SENSORS)
     return keys
 
 
