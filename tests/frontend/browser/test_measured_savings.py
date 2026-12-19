@@ -54,8 +54,8 @@ def measured_response():
                     "actual": {
                         "missing": [
                             {
-                                "start": "2026-10-04T06:00:00+00:00",
-                                "end": "2026-10-04T10:00:00+00:00",
+                                "start": "2026-10-25T00:15:00+00:00",
+                                "end": "2026-10-25T01:15:00+00:00",
                             }
                         ]
                     },
@@ -300,11 +300,18 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
     dialog.get_by_role("button", name="Custom period", exact=True).click()
     dialog.get_by_label("From", exact=True).fill("2026-10-01")
     dialog.get_by_label("To", exact=True).fill("2026-10-30")
+    page.evaluate("""async () => {
+        const overview = document.querySelector('script[src$="/overview.js"]');
+        const {useHomeAssistantTimezone} = await import(new URL("./display.js", overview.src).href);
+        useHomeAssistantTimezone("Europe/Amsterdam");
+    }""")
     with page.expect_request(
-        lambda request: "/v1/savings?" in request.url and "2026-10-01" in request.url
+        lambda request: "/v1/savings?" in request.url and "2026-09-30T22" in request.url
     ):
         dialog.get_by_role("button", name="Apply period", exact=True).click()
     expect(dialog).not_to_be_visible()
+    expect(page.locator("#savings-status")).to_contain_text("GMT+2")
+    expect(page.locator("#savings-status")).to_contain_text("GMT+1")
     expect(page.locator("#savings-chart")).to_have_attribute("tabindex", "0")
     page.locator("#savings-chart").focus()
     page.keyboard.press("ArrowRight")

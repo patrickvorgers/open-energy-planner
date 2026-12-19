@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
@@ -240,6 +241,7 @@ def simulation_view(result):
 
 
 SAVINGS_WORKER_SECONDS = 30
+CAPTURE_PICKUP_SECONDS = 300
 CAPTURE_REQUEST_FAILURE = "Settlement capture unavailable. Inspect application logs"
 _LOGGER = logging.getLogger(__name__)
 
@@ -446,24 +448,33 @@ def register(
                 generation == capture_generation
                 and arguments.identity() == capture_bindings().identity()
             ):
-                cached_request = arguments, result
+                cached_request = arguments, result, monotonic(), False
 
     def cached_capture():
         """Return recent settlement evidence and start at most one independent archive read."""
-        nonlocal refresh_task
+        nonlocal cached_request, refresh_task
         arguments = capture_bindings()
         if cached_request is not None:
-            captured, result = cached_request
-            age = (arguments.now - captured.now).total_seconds()
-            if captured.identity() == arguments.identity() and 0 <= age < SAVINGS_WORKER_SECONDS:
-                return result
+            captured, result, completed, offered = cached_request
+            if captured.identity() == arguments.identity():
+                age = monotonic() - completed
+                if age < SAVINGS_WORKER_SECONDS or (
+                    result is not None and not offered and age < CAPTURE_PICKUP_SECONDS
+                ):
+                    cached_request = captured, result, completed, True
+                    return result
         if refresh_task is None or refresh_task.done():
             refresh_task = asyncio.create_task(refresh_capture(arguments, capture_generation))
         return None
 
+    def invalidate_capture():
+        """Discard completed and in-flight reads after settlement storage advances."""
+        nonlocal cached_request, capture_generation
+        capture_generation += 1
+        cached_request = None
+
     async def receive(request):
         """Validate the current peer request before saving a bounded batch. Never control hardware."""
-        nonlocal cached_request, capture_generation
         try:
             body = await request.json()
         except ValueError:
@@ -495,8 +506,7 @@ def register(
                     )
                 ) from None
             finally:
-                capture_generation += 1
-                cached_request = None
+                invalidate_capture()
         return web.json_response({"accepted": True})
 
     async def daily_overview(start, end, now):
@@ -692,12 +702,28 @@ def register(
             last_document_failure = failure
         return last_document_failure
 
+    async def process_daily_capture(contract, site):
+        """Drain the day write and invalidate readers when the finalized boundary can move."""
+        finalized = False
+
+        def process():
+            """Retain the finalized result for installation on the event loop."""
+            nonlocal finalized
+            report = daily.process(contract, datetime.now(UTC), site)
+            finalized = bool(report and report["finalized_at"])
+
+        try:
+            return await complete_write(process)
+        finally:
+            if finalized:
+                invalidate_capture()
+
     async def financial_round():
         """Capture configuration, then serialize one settlement day and its repricing."""
         async with lock:
             contract, book, site = contracts.current, counters.current, location()
         async with mutation_lock:
-            cancelled = await complete_write(daily.process, contract, datetime.now(UTC), site)
+            cancelled = await process_daily_capture(contract, site)
             if cancelled:
                 raise cancelled
             cancelled = await complete_write(valuations.process, contract, book, datetime.now(UTC))

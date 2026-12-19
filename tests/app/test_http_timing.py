@@ -149,7 +149,18 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
         loop = asyncio.get_running_loop()
         entered, release = asyncio.Event(), Event()
         capture = {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:15:00+00:00"}
+        from open_energy_planner.savings import api as savings_api
+
         reads = []
+        ready = asyncio.Event()
+        current_ticks = [0.0]
+
+        def settlement_clock():
+            """Expose the completed-cache timestamp without sleeping through a HA poll."""
+            ready.set()
+            return current_ticks[0]
+
+        monkeypatch.setattr(savings_api, "monotonic", settlement_clock)
         next_capture = {"start": capture["end"], "end": "2026-01-01T00:30:00+00:00"}
         committed = Event()
 
@@ -191,9 +202,8 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
                 assert reads == [True]
             finally:
                 release.set()
-            async with asyncio.timeout(2):
-                while await poll() is None:
-                    await asyncio.sleep(0.01)
+            await asyncio.wait_for(ready.wait(), 2)
+            current_ticks[0] = 45.0
             assert await poll() == capture
             assert reads == [True]
 
@@ -247,3 +257,78 @@ def test_slow_ha_request_logs_bounded_correlation_after_client_timeout(monkeypat
 
     with caplog.at_level("INFO", logger=http.__name__):
         asyncio.run(check())
+
+
+def test_daily_finalization_discards_an_in_flight_settlement_request(tmp_path, monkeypatch):
+    """A read started before the day advances cannot publish the superseded capture."""
+
+    async def check():
+        """Control the real financial worker and archive reader with independent barriers."""
+        from threading import Event
+
+        from open_energy_planner.savings import api as savings_api
+        from open_energy_planner.savings.daily import DailySavings
+
+        loop = asyncio.get_running_loop()
+        reading, finalized = asyncio.Event(), asyncio.Event()
+        allow_read, allow_finalization, advanced = Event(), Event(), Event()
+        old_capture = {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:15:00+00:00"}
+        new_capture = {"start": old_capture["end"], "end": "2026-01-01T00:30:00+00:00"}
+
+        def archive_request(*_arguments):
+            """Read the old location before the daily archive advances."""
+            if advanced.is_set():
+                return new_capture
+            loop.call_soon_threadsafe(reading.set)
+            assert allow_read.wait(5)
+            return old_capture
+
+        def finalize_day(*_arguments):
+            """Model one durable finalized day on the financial worker."""
+            assert allow_finalization.wait(5)
+            advanced.set()
+            return {"finalized_at": "2026-01-02T00:00:00+00:00"}
+
+        complete_write = savings_api.complete_write
+
+        async def watch_finalization(operation, *arguments):
+            """Signal after the app has drained the completed financial write."""
+            cancellation = await complete_write(operation, *arguments)
+            if operation.__name__ == "process" and advanced.is_set():
+                loop.call_soon(finalized.set)
+            return cancellation
+
+        monkeypatch.setattr(SavingsRuntime, "request", archive_request)
+        monkeypatch.setattr(DailySavings, "process", finalize_day)
+        monkeypatch.setattr(savings_api, "complete_write", watch_finalization)
+        token = "synthetic-ha-daily-finalization-test-token"
+        headers = {
+            "Authorization": "Bearer " + token,
+            "X-OEP-Release": BUILD_INFO["version"],
+            "X-OEP-Build": BUILD_INFO["build"] or "",
+        }
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+
+            async def poll():
+                """Read the application-owned capture from the authenticated service endpoint."""
+                response = await client.get("/v1/ha/requests", headers=headers)
+                assert response.status == 200
+                return (await response.json())["settlement_request"]
+
+            try:
+                assert await poll() is None
+                await asyncio.wait_for(reading.wait(), 2)
+                allow_finalization.set()
+                await asyncio.wait_for(finalized.wait(), 2)
+                allow_read.set()
+                async with asyncio.timeout(2):
+                    while (request := await poll()) is None:
+                        await asyncio.sleep(0.01)
+                assert request == new_capture
+            finally:
+                allow_finalization.set()
+                allow_read.set()
+
+    asyncio.run(check())

@@ -535,3 +535,27 @@ def test_persistent_history_failure_warns_once_without_a_traceback(monkeypatch, 
             )
     assert [(record.levelname, record.exc_info) for record in caplog.records] == [("WARNING", None)]
     assert "Settlement history is still unavailable" in caplog.text
+
+
+def test_missing_forecast_work_retires_only_the_confirmed_history_episode():
+    """An authoritative forecast poll resets a failure while a settlement cache miss does not."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from custom_components.open_energy_planner.coordinator import PlanCoordinator
+
+    forecast = "/v1/forecast-quality/history"
+    settlement = "/v1/settlement"
+    peer = SimpleNamespace(
+        forecast_history_bridge=object(),
+        settlement_bridge=object(),
+        history_failures={forecast: (0, True), settlement: (0, True)},
+        _transfer_service_history=AsyncMock(),
+    )
+    assert asyncio.run(
+        PlanCoordinator._sync_quality_and_settlement(
+            peer, {"forecast_quality_request": None, "settlement_request": None}, None, 0
+        )
+    )
+    assert peer.history_failures == {settlement: (0, True)}
+    peer._transfer_service_history.assert_not_awaited()

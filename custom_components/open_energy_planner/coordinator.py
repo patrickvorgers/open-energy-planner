@@ -931,6 +931,8 @@ class PlanCoordinator:
         ):
             pending_history = data.get(request_key)
             if not pending_history:
+                if request_key == "forecast_quality_request" and request_key in data:
+                    self.history_failures.pop(endpoint, None)
                 continue
             self.refresh()
             await self._transfer_service_history(bridge, endpoint, pending_history, label)

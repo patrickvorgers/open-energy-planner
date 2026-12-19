@@ -37,7 +37,7 @@ function coverageStatus(data) {
     const first = missing.reduce((earliest, gap) =>
         !earliest || Date.parse(gap.start) < Date.parse(earliest.start) ? gap : earliest, null);
     if (first) {
-        const options = {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"};
+        const options = {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset"};
         details.push(`${translate("First recorded gap")}: ${when(first.start, options)} – ${when(first.end, options)}.`);
     }
     return details.join(" ");

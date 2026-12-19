@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from itertools import count
 
 import pytest
 from aiohttp import ClientResponseError, ClientSession, web
@@ -18,7 +19,7 @@ from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 
 def test_request_logs_failures_and_recovery_without_private_values(caplog, monkeypatch):
     """Report failures, repeats, a changed HTTP status and recovery with safe timing."""
-    ticks = iter(range(10))
+    ticks = count()
     monkeypatch.setattr(client_module, "monotonic", lambda: next(ticks))
     caplog.set_level(logging.DEBUG, logger=client_module.__name__)
 
@@ -54,20 +55,20 @@ def test_request_logs_failures_and_recovery_without_private_values(caplog, monke
     assert [(record.levelno, record.getMessage()) for record in records] == [
         (
             logging.WARNING,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 503)).",
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 503), after response headers at 1.000 s, request ID unavailable).",
         ),
         (
             logging.DEBUG,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 503)).",
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 503), after response headers at 1.000 s, request ID unavailable).",
         ),
         (
             logging.WARNING,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 409)).",
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 409), after response headers at 1.000 s, request ID unavailable).",
         ),
-        (logging.INFO, "App request GET /v1/ha/plan-status recovered in 1.000 s."),
+        (logging.DEBUG, "App request GET /v1/ha/plan-status recovered in 2.000 s."),
         (
-            logging.WARNING,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 503)).",
+            logging.DEBUG,
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 503), after response headers at 1.000 s, request ID unavailable).",
         ),
     ]
     assert "synthetic-private" not in caplog.text
@@ -98,7 +99,7 @@ def test_measurement_timeout_logs_the_actual_route(caplog, monkeypatch):
 
     asyncio.run(scenario())
     assert "App request POST /v1/observations failed after " in caplog.text
-    assert "(TimeoutError)" in caplog.text
+    assert "(TimeoutError, waiting for response headers, request ID unavailable)" in caplog.text
     assert "synthetic-private" not in caplog.text
 
 
@@ -128,4 +129,4 @@ def test_request_logs_status_for_app_rejections(caplog, status, headers, error_t
                 await client.plan_status()
 
     asyncio.run(scenario())
-    assert f"({error_type.__name__} (HTTP {status}))" in caplog.text
+    assert f"({error_type.__name__} (HTTP {status}), after response headers" in caplog.text
