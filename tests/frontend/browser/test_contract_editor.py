@@ -2099,6 +2099,7 @@ def _prepare_concurrent_budget_save(app_page, panel):
     headers = {"Authorization": "Bearer " + TOKEN}
     edit_price_rule(page)
     page.get_by_label("Annual export cap (kWh)", exact=True).first.fill("90000")
+    page.clock.run_for(650)
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
 
     def reject_confirmation_after_save(route):
@@ -2123,6 +2124,7 @@ def _prepare_concurrent_budget_save(app_page, panel):
 
     edit_price_rule(page)
     page.get_by_label("Import formula", exact=True).first.fill("market + 0.04")
+    page.clock.run_for(650)
     expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
     panel.get_by_role("button", name="Confirm opening volume", exact=True).evaluate(
         """button => {
