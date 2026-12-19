@@ -32,7 +32,7 @@ def test_ha_container_compose_builds_stamped_release_on_port_8099():
         "      - ${OEP_MARKET_AREA:-NL}\n",
     ]
     assert "".join(command) in app
-    assert '      - "8099:8099"\n' in app
+    assert '      - "127.0.0.1:8099:8099"\n' in app
     assert "      - oep-data:/data\n" in app
     assert "    restart: unless-stopped\n" in app
     assert "http://127.0.0.1:8099/setup/session" in app

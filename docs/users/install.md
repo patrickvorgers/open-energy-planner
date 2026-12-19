@@ -174,28 +174,33 @@ Use an AMD64 Linux Docker host.
 
 5. In Home Assistant, open **Settings > Devices & services**, select **Add
    integration**, search for **Open Energy Planner** and open it. The form is
-   titled **Advanced manual connection**. Enter the planner address that Home
-   Assistant can reach in **App URL**, for example `http://192.168.1.10:8099`,
-   and the token from step 4 in **Local API token**. Select **Submit**. When Home
-   Assistant and the planner run on the same Docker host, use the LAN address of
-   that host. If both containers share one Docker network, you can use the planner
-   service name instead.
+   titled **Advanced manual connection**. Enter an address that stays on the
+   Docker host in **App URL**: `http://127.0.0.1:8099` when Home Assistant uses
+   host networking, or `http://app:8099` when both containers share one Docker
+   network. Enter the token from step 4 in **Local API token**. Select **Submit**.
+   Do not enter the host's LAN address. If Home Assistant runs on another host,
+   use the HTTPS reverse proxy address described in step 7.
 
    **Check:** **Settings > Devices & services** shows one **Open Energy Planner**
    entry without a connection error.
 
-6. Open the planner address in your browser, for example
-   `http://192.168.1.10:8099`. Enter the same token in **Installation API token**
-   and select **Connect**. Follow [Set up your first plan](first-plan.md). Use the
+6. On the Docker host, open `http://127.0.0.1:8099` in your browser. From another
+   device, open the HTTPS reverse proxy address from step 7. Enter the same token
+   in **Installation API token** and select **Connect**. Follow
+   [Set up your first plan](first-plan.md). Use the
    [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
    to verify connectivity and measurements while you configure the plan.
 
    **Check:** the page shows **Connected** and the setup wizard shows your Home
    Assistant Energy sources.
 
-7. Keep the container's port `8099` on your trusted local network. The browser
-   connection uses plain HTTP and is not encrypted. Back up the `oep-data` volume
-   together with Home Assistant. See [Data storage](data-storage.md).
+7. The compose file binds port `8099` to `127.0.0.1` only, so the admin token
+   never crosses the LAN over plain HTTP. To use the browser interface from
+   another device or connect Home Assistant on another host, put an HTTPS reverse
+   proxy with a trusted certificate in front of `127.0.0.1:8099` and use its
+   `https://` address. Do not publish port `8099` directly on a LAN interface.
+   Back up the `oep-data` volume together with Home Assistant. See
+   [Data storage](data-storage.md).
 
 To update this route, update the integration in Home Assistant, set
 `OEP_RELEASE_TAG` in `.env` to the matching release tag, stop the container with

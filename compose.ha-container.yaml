@@ -22,7 +22,7 @@ services:
       - --market-area
       - ${OEP_MARKET_AREA:-NL}
     ports:
-      - "8099:8099"
+      - "127.0.0.1:8099:8099"
     volumes:
       - oep-data:/data
     restart: unless-stopped
