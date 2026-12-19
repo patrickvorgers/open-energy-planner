@@ -30,11 +30,22 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     )
     page.evaluate("window.originalOptimizerCanvas = document.querySelector('#plan-chart')")
     page.evaluate("window.originalPriceCanvas = document.querySelector('#price-chart')")
+    optimizer = page.locator("#plan-chart")
+    point = optimizer.evaluate(
+        """(canvas, time) => {
+            const chart = Chart.getChart(canvas);
+            return {x: chart.scales.x.getPixelForValue(time), y: chart.chartArea.top + 10};
+        }""",
+        int(quarter.timestamp() * 1000) + 60_000,
+    )
+    optimizer.click(position=point)
     page.locator("#battery-plan-panel > summary").click()
     page.get_by_role("button", name="Simulate period", exact=True).click()
     dialog = page.get_by_role("dialog", name="Battery simulation")
     expect(dialog).to_be_visible()
-    dialog.locator("#battery-simulation-start").select_option(str(int(quarter.timestamp() * 1000)))
+    expect(dialog.locator("#battery-simulation-start")).to_have_value(
+        str(int(quarter.timestamp() * 1000))
+    )
     dialog.locator("#battery-simulation-end").select_option(
         str(int(quarter.timestamp() * 1000) + 3_600_000)
     )
@@ -62,3 +73,28 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     expect(dialog).not_to_be_visible()
     expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
     assert page.request.get(archive_url, headers=HEADERS).json() == original
+
+
+@pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
+def test_exact_power_requires_one_battery_and_reports_infeasibility(app_page):
+    """The real route refuses a high terminal demand and never replaces the archived charts."""
+    page, url = app_page
+    open_plan(page, url)
+    page.locator("#battery-plan-panel > summary").click()
+    page.get_by_role("button", name="Simulate period", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Battery simulation")
+    submit = dialog.get_by_role("button", name="Simulate this period")
+    dialog.locator("#battery-simulation-action").select_option("charge")
+    expect(submit).to_be_disabled()
+    dialog.locator("#battery-simulation-device").select_option("battery")
+    dialog.locator("#battery-simulation-power").fill("100000")
+    expect(submit).to_be_enabled()
+    with page.expect_response(
+        lambda response: response.url.endswith("/battery-simulation")
+    ) as request:
+        submit.click()
+    assert request.value.json()["status"] == "infeasible"
+    expect(dialog.locator("#battery-simulation-status")).to_contain_text("infeasible")
+    expect(dialog.locator("#plan-chart")).to_have_count(0)
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()

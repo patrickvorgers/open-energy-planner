@@ -79,3 +79,29 @@ def test_impossible_terminal_power_has_no_preview():
         original, Scenario(START, START + timedelta(minutes=15), "A", "charge", 5000)
     )
     assert result == {"status": "infeasible"}
+
+
+@pytest.mark.parametrize(
+    ("action", "device", "power", "duration"),
+    [
+        ("charge", None, 1000, 15),
+        ("charge", "A", 0, 15),
+        ("discharge", "A", 1000, 30),
+        ("skip_charge", "A", 1000, 15),
+        ("unknown", "A", None, 15),
+        ("idle", None, None, 10),
+    ],
+)
+def test_simulation_rejects_ambiguous_actions(action, device, power, duration):
+    """Refuse invalid targets, unexpected watt values and partial control quarters."""
+    with pytest.raises(ValueError):
+        Scenario(START, START + timedelta(minutes=duration), device, action, power)
+
+
+def test_archive_refuses_outside_range_and_unknown_battery():
+    """Reject an invalid frozen-plan scope before running the native solver."""
+    original = recorded_plan(network(slots((0.30,), (0,)), (storage("A"),)))
+    with pytest.raises(ValueError, match="within the original plan"):
+        solve_scenario(original, Scenario(START, START + timedelta(minutes=30), None, "idle"))
+    with pytest.raises(ValueError, match="Select a battery"):
+        solve_scenario(original, Scenario(START, START + timedelta(minutes=15), "B", "idle"))

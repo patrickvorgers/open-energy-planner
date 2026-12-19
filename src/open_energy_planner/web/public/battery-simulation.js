@@ -42,6 +42,7 @@ export function bindBatterySimulation({request, renderCharts, restoreCharts}) {
     const result = find("battery-simulation-result");
     const costs = find("battery-simulation-costs").querySelector("tbody tr");
     const chartHost = find("battery-simulation-charts");
+    const selectors = [start, end, device, action, power];
     const chartSlot = find("optimizer-plot-host");
     const mainChartHome = chartSlot.parentElement;
     const homeMarker = document.createComment("optimizer plot position");
@@ -50,27 +51,20 @@ export function bindBatterySimulation({request, renderCharts, restoreCharts}) {
 
     /** Keep range selectors valid even after changing the start or toggling an exact power. */
     function updateControls() {
-        for (const entry of end.options) entry.disabled = Number(entry.value) <= Number(start.value);
-        if (Number(end.value) <= Number(start.value)) end.value = String(Number(start.value) + QUARTER_MILLISECONDS);
+        constrainEnd(start, end);
         const exact = FORCED.has(action.value);
         power.closest("label").hidden = !exact;
         power.required = exact;
-        submit.disabled = Boolean(active) || (exact && (!device.value || Number(end.value) - Number(start.value) !== QUARTER_MILLISECONDS));
-        if (!active && exact && submit.disabled) status.textContent = message("Choose one battery and one quarter for an exact power.");
-        else if (!active) status.textContent = "";
+        const invalidPowerScope = exact && !isSingleBatteryQuarter(device, start, end);
+        submit.disabled = Boolean(active) || invalidPowerScope;
+        if (!active) status.textContent = invalidPowerScope ? message("Choose one battery and one quarter for an exact power.") : "";
     }
 
     /** Fill selectors from the original publication and keep the selected quarter if covered. */
     function open() {
         const boundaries = quarterBounds(plan);
-        const batteries = plan.input_snapshot.problem.batteries;
-        const chosen = Math.floor((selected ?? boundaries[0]) / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
-        const first = boundaries.includes(chosen) && chosen < boundaries.at(-1) ? chosen : boundaries[0];
-        start.replaceChildren(); end.replaceChildren(); device.replaceChildren();
-        for (const value of boundaries.slice(0, -1)) option(start, value, when(value));
-        for (const value of boundaries.slice(1)) option(end, value, when(value));
-        if (batteries.length > 1) option(device, "", message("All batteries"));
-        for (const unit of batteries) option(device, unit.device_id, plan.comparison_names?.[unit.device_id] || unit.device_id);
+        const first = startingQuarter(boundaries, selected);
+        fillSimulationOptions({start, end, device}, plan, boundaries);
         start.value = String(first);
         end.value = String(first + QUARTER_MILLISECONDS);
         action.value = "idle";
@@ -112,48 +106,54 @@ export function bindBatterySimulation({request, renderCharts, restoreCharts}) {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SIMULATION_TIMEOUT_MS)]);
         const selection = {start: Number(start.value), end: Number(end.value)};
         active = controller;
-        submit.disabled = true;
+        setBusy(true);
         result.hidden = true;
-        progress.hidden = false;
         status.textContent = message("Recalculating the remaining plan.");
         try {
-            const response = await request(original.plan_id, {
-                start: new Date(selection.start).toISOString(),
-                end: new Date(selection.end).toISOString(),
-                action: action.value,
-                device_id: device.value || null,
-                ...(FORCED.has(action.value) ? {power_w: Number(power.value)} : {})
-            }, signal);
-            if (active !== controller || !dialog.open) return;
-            if (response.plan_id !== original.plan_id || !response.plan) {
-                status.textContent = response.status === "infeasible"
-                    ? message("This action is infeasible within the original installation limits.")
-                    : message("This simulation could not be completed for the original plan.");
-                return;
-            }
-            simulation = {original, alternative: response.plan, ...selection};
-            chartHost.append(chartSlot);
-            hasMoved = true;
-            result.hidden = false;
-            renderCosts(original, response.economics);
-            showCharts(SIMULATED);
-            status.textContent = response.status === "optimal" ? "" : message("The solver returned a feasible alternative without proving it optimal.");
+            const response = await request(original.plan_id, simulationCommand(selection, action, device, power), signal);
+            if (isActive(controller)) receive(original, response, selection);
         } catch {
-            if (active === controller && dialog.open) status.textContent = message("This simulation could not be completed for the original plan.");
+            if (isActive(controller)) status.textContent = simulationFailure();
         } finally {
             if (active === controller) {
                 active = null;
-                progress.hidden = true;
-                submit.disabled = false;
+                setBusy(false);
             }
         }
+    }
+
+    /** Keep request controls frozen until the result or cancellation is observed. */
+    function setBusy(busy) {
+        for (const selector of selectors) selector.disabled = busy;
+        submit.disabled = busy;
+        progress.hidden = !busy;
+    }
+
+    /** Associate a response with the request that still owns the live dialog. */
+    function isActive(controller) {
+        return active === controller && dialog.open;
+    }
+
+    /** Apply only validated results for the same original publication. */
+    function receive(original, response, selection) {
+        if (response.plan_id !== original.plan_id || !response.plan) {
+            status.textContent = simulationFailure(response.status);
+            return;
+        }
+        simulation = {original, alternative: response.plan, ...selection};
+        chartHost.append(chartSlot);
+        hasMoved = true;
+        result.hidden = false;
+        renderCosts(original, response.economics);
+        showCharts(SIMULATED);
+        status.textContent = response.status === "optimal" ? "" : message("The solver returned a feasible alternative without proving it optimal.");
     }
 
     /** Restore the existing chart owner immediately on close without retaining the alternative. */
     function close() {
         active?.abort();
         active = null;
-        progress.hidden = true;
+        setBusy(false);
         if (hasMoved) {
             mainChartHome.insertBefore(chartSlot, homeMarker.nextSibling);
             hasMoved = false;
@@ -186,6 +186,52 @@ export function bindBatterySimulation({request, renderCharts, restoreCharts}) {
         /** Keep normal chart refresh from replacing the frozen dialog view. */
         viewingResult() { return hasMoved; }
     };
+}
+
+/** Keep a strictly increasing range and preserve the existing valid endpoint. */
+function constrainEnd(start, end) {
+    const minimum = Number(start.value);
+    for (const entry of end.options) entry.disabled = Number(entry.value) <= minimum;
+    if (Number(end.value) <= minimum) end.value = String(minimum + QUARTER_MILLISECONDS);
+}
+
+/** Identify the one battery and one control quarter needed for a watt target. */
+function isSingleBatteryQuarter(device, start, end) {
+    return device.value !== "" && Number(end.value) - Number(start.value) === QUARTER_MILLISECONDS;
+}
+
+/** Start the form at the inspected time when it covers a complete quarter. */
+function startingQuarter(boundaries, time = boundaries[0]) {
+    const chosen = Math.floor((time ?? boundaries[0]) / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
+    return boundaries.slice(0, -1).includes(chosen) ? chosen : boundaries[0];
+}
+
+/** Rebuild datetime and battery selections from the frozen source, never the active configuration. */
+function fillSimulationOptions({start, end, device}, plan, boundaries) {
+    start.replaceChildren(); end.replaceChildren(); device.replaceChildren();
+    for (const value of boundaries.slice(0, -1)) option(start, value, when(value));
+    for (const value of boundaries.slice(1)) option(end, value, when(value));
+    const batteries = plan.input_snapshot.problem.batteries;
+    if (batteries.length > 1) option(device, "", message("All batteries"));
+    for (const unit of batteries) option(device, unit.device_id, plan.comparison_names?.[unit.device_id] || unit.device_id);
+}
+
+/** Serialize the frozen action using the native request contract. */
+function simulationCommand(selection, action, device, power) {
+    return {
+        start: new Date(selection.start).toISOString(),
+        end: new Date(selection.end).toISOString(),
+        action: action.value,
+        device_id: device.value || null,
+        ...(FORCED.has(action.value) ? {power_w: Number(power.value)} : {})
+    };
+}
+
+/** Keep unexpected native status details out of the installation UI. */
+function simulationFailure(status) {
+    return status === "infeasible"
+        ? message("This action is infeasible within the original installation limits.")
+        : message("This simulation could not be completed for the original plan.");
 }
 
 /** Paint the requested period and later moves with distinct hatch directions on both linked charts. */

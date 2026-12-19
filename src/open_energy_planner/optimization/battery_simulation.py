@@ -36,30 +36,39 @@ class Scenario:
 
     def __post_init__(self):
         """Refuse ambiguous scopes, watt values and partial control quarters."""
-        if (
-            any(
-                instant.utcoffset() is None or instant.timestamp() % QUARTER.total_seconds()
-                for instant in (self.start, self.end)
-            )
-            or self.start >= self.end
-        ):
-            raise ValueError("Select an increasing range of whole planning quarters.")
-        if self.device_id is not None and (
-            not isinstance(self.device_id, str) or not self.device_id
-        ):
-            raise ValueError("Select a battery from this plan.")
+        _require_quarter_range(self.start, self.end)
+        _require_battery_identity(self.device_id)
         if not isinstance(self.action, str):
             raise TypeError("Choose a supported battery action.")
         if self.action in FORCED:
-            if (
-                self.device_id is None
-                or type(self.power_w) is not int
-                or self.power_w <= 0
-                or self.end - self.start != QUARTER
-            ):
-                raise ValueError("Choose one battery, one quarter and a positive whole-watt power.")
+            self._require_fixed_power()
         elif self.action not in EXCLUSIONS or self.power_w is not None:
             raise ValueError("Choose a supported battery action.")
+
+    def _require_fixed_power(self):
+        """Keep exact directional power unambiguous in both identity and duration."""
+        if self.device_id is None or self.end - self.start != QUARTER:
+            raise ValueError("Choose one battery and one quarter for an exact power.")
+        if type(self.power_w) is not int or self.power_w <= 0:
+            raise ValueError("Enter a positive whole-watt battery power.")
+
+
+def _require_quarter_range(start, end):
+    """Check time ordering and absolute control boundaries, independent of DST."""
+    boundaries = (start, end)
+    if start >= end or any(not _quarter_boundary(instant) for instant in boundaries):
+        raise ValueError("Select an increasing range of whole planning quarters.")
+
+
+def _quarter_boundary(instant):
+    """Return whether an aware timestamp begins an absolute control quarter."""
+    return instant.utcoffset() is not None and instant.timestamp() % QUARTER.total_seconds() == 0
+
+
+def _require_battery_identity(device_id):
+    """Reserve null for the explicit all-batteries choice."""
+    if device_id is not None and (not isinstance(device_id, str) or not device_id):
+        raise ValueError("Select a battery from this plan.")
 
 
 def _lock(native, expression, value):
@@ -71,24 +80,20 @@ def _lock(native, expression, value):
         native.addConstr(expression == value)
 
 
-def _lock_rows(context, index, rows, prefix, identity, names, *, ports=False):
-    """Preserve each recorded device flow in the prefix on its original energy boundary."""
-    for row in rows:
-        binding = context.binding(prefix + row[identity])
-        variables = binding.ports if ports else binding.variables
-        for variable, field in names:
-            _lock(context.native, variables[variable][index], row[field])
+@dataclass(frozen=True)
+class FlowColumns:
+    """Map one archived device collection to the corresponding native binding."""
+
+    collection: str
+    prefix: str
+    identity: str
+    names: tuple[tuple[str, str], ...]
+    ports: bool = False
 
 
-def _lock_interval(context, index, flow):
-    """Keep energy, prices and device decisions before the editable range fixed."""
-    grid = context.binding("grid").variables
-    for direction in ("import", "export"):
-        _lock(context.native, grid[direction][index], flow["grid_" + direction])
-    _lock_rows(
-        context,
-        index,
-        flow["batteries"],
+_PREFIX_FLOWS = (
+    FlowColumns(
+        "batteries",
         "bat:",
         "device_id",
         (
@@ -96,11 +101,9 @@ def _lock_interval(context, index, flow):
             ("discharge", "discharge_kwh"),
             ("energy", "end_kwh"),
         ),
-    )
-    _lock_rows(
-        context,
-        index,
-        flow["inverters"],
+    ),
+    FlowColumns(
+        "inverters",
         "inv:",
         "inverter_id",
         (
@@ -108,22 +111,10 @@ def _lock_interval(context, index, flow):
             ("export", "export_kwh"),
             ("clip", "clipping"),
         ),
-    )
-    _lock_rows(
-        context,
-        index,
-        flow["solar"],
-        "pv:",
-        "source_id",
-        (
-            ("used", "used_kwh"),
-            ("on", "enabled"),
-        ),
-    )
-    _lock_rows(
-        context,
-        index,
-        flow.get("ev", ()),
+    ),
+    FlowColumns("solar", "pv:", "source_id", (("used", "used_kwh"), ("on", "enabled"))),
+    FlowColumns(
+        "ev",
         "ev:",
         "session_id",
         (
@@ -132,11 +123,9 @@ def _lock_interval(context, index, flow):
             ("power", "power_w"),
         ),
         ports=True,
-    )
-    _lock_rows(
-        context,
-        index,
-        flow.get("thermal", ()),
+    ),
+    FlowColumns(
+        "thermal",
         "thermal:",
         "device_id",
         (
@@ -146,7 +135,26 @@ def _lock_interval(context, index, flow):
             ("unmet_draw", "unmet_draw_kwh"),
         ),
         ports=True,
-    )
+    ),
+)
+
+
+def _lock_rows(context, index, rows, columns):
+    """Preserve each recorded device flow in the prefix on its original energy boundary."""
+    for row in rows:
+        binding = context.binding(columns.prefix + row[columns.identity])
+        variables = binding.ports if columns.ports else binding.variables
+        for variable, field in columns.names:
+            _lock(context.native, variables[variable][index], row[field])
+
+
+def _lock_interval(context, index, flow):
+    """Keep energy, prices and device decisions before the editable range fixed."""
+    grid = context.binding("grid").variables
+    for direction in ("import", "export"):
+        _lock(context.native, grid[direction][index], flow["grid_" + direction])
+    for columns in _PREFIX_FLOWS:
+        _lock_rows(context, index, flow.get(columns.collection, ()), columns)
 
 
 def _lock_starts(context, plan, start, problem):
@@ -164,7 +172,7 @@ def _lock_starts(context, plan, start, problem):
                 _lock(context.native, variable, instant == archived)
 
 
-def _apply_action(context, interval, index, scenario, devices):
+def _apply_action(context, index, scenario, devices):
     """Use physical terminal energy for each retained billing segment."""
     for device_id in devices:
         variables = context.binding("bat:" + device_id).variables
@@ -174,7 +182,7 @@ def _apply_action(context, interval, index, scenario, devices):
         else:
             opposite = "discharge" if scenario.action == "charge" else "charge"
             _lock(context.native, variables[opposite][index], 0)
-            target_kwh = scenario.power_w * interval.duration_h / WATTS_PER_KW
+            target_kwh = scenario.power_w * context.intervals[index].duration_h / WATTS_PER_KW
             _lock(context.native, variables[scenario.action][index], target_kwh)
 
 
@@ -199,7 +207,6 @@ class ScenarioFactory:
             elif interval.start < scenario.end:
                 _apply_action(
                     model.context,
-                    interval,
                     index,
                     scenario,
                     (scenario.device_id,) if scenario.device_id else devices,
@@ -209,26 +216,28 @@ class ScenarioFactory:
 
 def _check_archive(problem, original, scenario):
     """Reject controls outside coverage and archives that cannot reproduce their original prefix."""
-    start, last = problem.intervals[0].start, problem.intervals[-1]
-    end = last.start + timedelta(hours=last.duration_h)
-    if (
-        scenario.start < start
-        or scenario.end > end
-        or not any(interval.start == scenario.start for interval in problem.intervals)
-    ):
-        raise ValueError("Choose complete quarters within the original plan.")
-    if (
-        not problem.batteries
-        or scenario.device_id is not None
-        and scenario.device_id not in {unit.device_id for unit in problem.batteries}
-    ):
+    _check_archive_range(problem.intervals, scenario)
+    devices = {unit.device_id for unit in problem.batteries}
+    if not devices or (scenario.device_id is not None and scenario.device_id not in devices):
         raise ValueError("Select a battery from this plan.")
-    if any(
-        unit.calibration_due_at or unit.calibration_hold_until for unit in problem.batteries
-    ) or any(work.buffer for work in problem.thermal_work):
-        raise ValueError(
-            "This plan has a calibration or thermal buffer that cannot yet be replayed."
-        )
+    _require_replayable_dispatch(problem, original)
+
+
+def _check_archive_range(intervals, scenario):
+    """Accept only a complete retained quarter range without splitting existing billing segments."""
+    boundaries = {interval.start for interval in intervals}
+    last = intervals[-1]
+    boundaries.add(last.start + timedelta(hours=last.duration_h))
+    if scenario.start not in boundaries or scenario.end not in boundaries:
+        raise ValueError("Choose complete quarters within the original plan.")
+
+
+def _require_replayable_dispatch(problem, original):
+    """Refuse archived service state whose prefix cannot be fixed by the replay model."""
+    if any(unit.calibration_due_at or unit.calibration_hold_until for unit in problem.batteries):
+        raise ValueError("This plan has a calibration that cannot yet be replayed.")
+    if any(work.buffer for work in problem.thermal_work):
+        raise ValueError("This plan has a thermal buffer that cannot yet be replayed.")
     if original.get("ev_control_deferred"):
         raise ValueError("This plan deferred vehicle control and cannot be simulated.")
 
