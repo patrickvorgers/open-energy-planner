@@ -1218,7 +1218,9 @@ def _register_financial_and_forecast_apis(
     from .installation.api.battery_simulation import register as register_battery_simulation
     from .savings.api import register as register_savings
 
-    register_battery_simulation(app, repository, setup_catalogue)
+    register_battery_simulation(
+        app, repository, setup_catalogue, mark_command_free=mark_command_free
+    )
 
     settlement_request, savings_runtime = register_savings(
         app,

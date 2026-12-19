@@ -4,6 +4,7 @@ import {QUARTER_MILLISECONDS} from "./balance.js";
 
 const SIMULATION_TIMEOUT_MS = 35_000;
 const MINUTE_MS = 60_000;
+const ENERGY_CHANGE_TOLERANCE_KWH = 0.0001;
 const ORIGINAL = "original";
 const SIMULATED = "simulated";
 const FORCED = new Set(["charge", "discharge"]);
@@ -268,7 +269,7 @@ function differentEnergy(before, after) {
 
 /** Keep tolerances below any meaningful displayed energy change. */
 function differs(before, after) {
-    return Math.abs((before || 0) - (after || 0)) > 0.0001;
+    return Math.abs((before || 0) - (after || 0)) > ENERGY_CHANGE_TOLERANCE_KWH;
 }
 
 /** Draw matching patterns at identical absolute positions in the two canvases. */

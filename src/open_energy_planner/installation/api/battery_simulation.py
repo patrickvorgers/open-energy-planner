@@ -13,7 +13,6 @@ from open_energy_planner.optimization.battery_simulation import (
     Scenario,
     run_simulation,
 )
-from open_energy_planner.runtime.settings_reads import mark_command_free
 
 
 async def _scenario(request):
@@ -39,7 +38,7 @@ async def _scenario(request):
         raise web.HTTPBadRequest(text="Invalid battery simulation request.") from None
 
 
-def register(app, repository, catalogue):
+def register(app, repository, catalogue, *, mark_command_free):
     """Register one independent simulation lane per app without changing its published plan."""
     running = asyncio.Lock()
 
@@ -50,7 +49,14 @@ def register(app, repository, catalogue):
         if running.locked():
             raise web.HTTPConflict(text="A battery simulation is already running.")
         async with running:
-            original = await asyncio.to_thread(repository.get_plan, request.match_info["plan_id"])
+            try:
+                original = await asyncio.to_thread(
+                    repository.get_plan, request.match_info["plan_id"]
+                )
+            except (OSError, ValueError):
+                raise web.HTTPServiceUnavailable(
+                    text="Plan archive unavailable or invalid"
+                ) from None
             if original is None:
                 raise web.HTTPNotFound(text="Original plan not found.")
             result = await _run(original, scenario)

@@ -7,8 +7,6 @@ from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.installation.commands import simulation_document
 from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.installation.validation import validate
-from open_energy_planner.optimization.adapters.highs import HighsSolver
-from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
 from open_energy_planner.optimization.adapters.process.worker import configure_worker_threads
 from open_energy_planner.optimization.domain import FinancialTolerance, SolveOptions
 from open_energy_planner.runtime.diagnostics.solver_replay import restore_problem
@@ -195,6 +193,10 @@ class ScenarioFactory:
 
     def build(self, problem: InstallationProblem):
         """Compose the ordinary model, pin the original prefix, and restrict the selection."""
+        from open_energy_planner.optimization.adapters.highs.installation import (
+            InstallationModelFactory,
+        )
+
         model = InstallationModelFactory().build(problem)
         scenario = self.scenario
         devices = tuple(unit.device_id for unit in problem.batteries)
@@ -244,6 +246,8 @@ def _require_replayable_dispatch(problem, original):
 
 def solve_scenario(original, scenario):
     """Return a validated, non-executable chart projection or a typed unavailable result."""
+    from open_energy_planner.optimization.adapters.highs import HighsSolver
+
     problem = restore_problem(original["input_snapshot"]["problem"])
     _check_archive(problem, original, scenario)
     margin = original["input_snapshot"].get("financial_tolerance")
