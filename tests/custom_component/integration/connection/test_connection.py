@@ -481,3 +481,57 @@ def test_dutch_translations_are_loaded_from_the_integration():
             )
 
     asyncio.run(scenario())
+
+
+def test_transient_measurement_issue_is_quiet_during_core_startup(monkeypatch):
+    """Suppress only the startup warning and restore it once the grace interval expires."""
+    from unittest.mock import Mock
+
+    from custom_components.open_energy_planner import coordinator as integration
+
+    peer = Mock(spec=integration.PlanCoordinator)
+    peer.issue = None
+    peer.observations = {}
+    peer.observation_bridge = None
+    peer.planning_status = None
+    peer.hass = Mock()
+    peer.measurement_grace_until = 60.0
+    now = [30.0]
+    monkeypatch.setattr(integration, "monotonic", lambda: now[0])
+    notice = ["measurement_sources_unusable", "Check the selected measurements"]
+    monkeypatch.setattr(integration, "select_snapshot_notification", lambda *_args: tuple(notice))
+
+    peer.hass.is_running = False
+    integration.PlanCoordinator._update_snapshot_notification(peer, {})
+    peer.hass.is_running = True
+    integration.PlanCoordinator._update_snapshot_notification(peer, {})
+    peer.action_required.assert_not_called()
+
+    notice[:] = ["installation_configuration_unreadable", "Restore installation configuration"]
+    integration.PlanCoordinator._update_snapshot_notification(peer, {})
+    peer.action_required.assert_called_once_with(*notice)
+    peer.action_required.reset_mock()
+
+    notice[:] = ["measurement_sources_unusable", "Check the selected measurements"]
+    now[0] = 60.0
+    integration.PlanCoordinator._update_snapshot_notification(peer, {})
+    peer.action_required.assert_called_once_with(*notice)
+
+
+def test_persistent_history_failure_warns_once_without_a_traceback(monkeypatch, caplog):
+    """Repeated transient refreshes stay quiet and one sustained episode becomes actionable."""
+    from types import SimpleNamespace
+
+    from custom_components.open_energy_planner import coordinator as integration
+
+    peer = SimpleNamespace(history_failures={})
+    now = [0.0]
+    monkeypatch.setattr(integration, "monotonic", lambda: now[0])
+    with caplog.at_level("WARNING", logger=integration.__name__):
+        for elapsed in (0.0, 30.0, 299.0, 300.0, 600.0):
+            now[0] = elapsed
+            integration.PlanCoordinator._record_history_failure(
+                peer, "/v1/settlement", "Settlement", "TimeoutError"
+            )
+    assert [(record.levelname, record.exc_info) for record in caplog.records] == [("WARNING", None)]
+    assert "Settlement history is still unavailable" in caplog.text

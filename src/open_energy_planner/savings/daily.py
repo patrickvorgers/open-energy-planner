@@ -376,6 +376,15 @@ class DailySavings:
             )
         return day
 
+    @staticmethod
+    def _publication_message(report):
+        """Give a single actionable daily summary once recovery has finalized a gap."""
+        if not report["finalized_at"]:
+            return "Provisional daily savings were updated. Missing evidence remains visible during recovery."
+        if report["cash"]["coverage_seconds"] < report["expected_seconds"]:
+            return "Daily savings were finalized with partial coverage. Open Savings to inspect the first recorded gap and check the corresponding Home Assistant statistics."
+        return "Daily savings were finalized with their recorded coverage."
+
     def _publish_day(self, day, end, report):
         """Persist the report and next checkpoint before emitting a meaningful activity event."""
         current = self.store.day(before=end, latest=True)
@@ -402,9 +411,7 @@ class DailySavings:
                 self.runtime.events.finish_thread(
                     identity,
                     Outcome.COMPLETED,
-                    "Daily savings were finalized with their recorded coverage. Missing evidence remains visible."
-                    if report["finalized_at"]
-                    else "Provisional daily savings were updated. Missing evidence remains visible during recovery.",
+                    self._publication_message(report),
                     usable=True,
                 )
 

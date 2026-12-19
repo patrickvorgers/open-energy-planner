@@ -380,7 +380,7 @@ def register(
     serializes financial writes/publication with price-cache acceptance. Provider
     fetching never holds that mutation lock. It is separate from control state
     so slow settlement cannot hold plan publication or HA snapshot reads.
-    Return the capture-request callback and runtime for the composition root.
+    Return the capture-request callbacks and runtime for the composition root.
     """
     runtime = SavingsRuntime(
         SettlementStore(plans.engine), SqlDocuments(plans.engine, "savings"), plans
@@ -434,8 +434,37 @@ def register(
         """Capture source ownership synchronously, then return an independently awaited archive read."""
         return read_request(capture_bindings())
 
+    cached_request = None
+    refresh_task = None
+    capture_generation = 0
+
+    async def refresh_capture(arguments, generation):
+        """Publish only a bounded read of the current bindings and archive generation."""
+        nonlocal cached_request
+        result = await read_request(arguments)
+        async with lock:
+            if (
+                generation == capture_generation
+                and arguments.identity() == capture_bindings().identity()
+            ):
+                cached_request = arguments, result
+
+    def cached_capture():
+        """Return recent settlement evidence and start at most one independent archive read."""
+        nonlocal refresh_task
+        arguments = capture_bindings()
+        if cached_request is not None:
+            captured, result = cached_request
+            age = (arguments.now - captured.now).total_seconds()
+            if captured.identity() == arguments.identity() and 0 <= age < SAVINGS_WORKER_SECONDS:
+                return result
+        if refresh_task is None or refresh_task.done():
+            refresh_task = asyncio.create_task(refresh_capture(arguments, capture_generation))
+        return None
+
     async def receive(request):
         """Validate the current peer request before saving a bounded batch. Never control hardware."""
+        nonlocal cached_request, capture_generation
         try:
             body = await request.json()
         except ValueError:
@@ -466,6 +495,9 @@ def register(
                         fallback="Settlement history could not be accepted. Refresh the requested history and inspect application diagnostics.",
                     )
                 ) from None
+            finally:
+                capture_generation += 1
+                cached_request = None
         return web.json_response({"accepted": True})
 
     async def daily_overview(start, end, now):
@@ -761,13 +793,18 @@ def register(
         """Cancel only between drained off-loop operations before the shared engine is disposed."""
         task = asyncio.create_task(worker())
         yield
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        tasks = [task]
+        if refresh_task is not None:
+            tasks.append(refresh_task)
+        for pending in tasks:
+            pending.cancel()
+        for pending in tasks:
+            with suppress(asyncio.CancelledError):
+                await pending
 
     app.cleanup_ctx.append(lifecycle)
     app.router.add_post("/v1/settlement", receive)
     app.router.add_get("/v1/savings", overview)
     app.router.add_get("/v1/evaluations", evaluations)
     app.router.add_get("/v1/plans/{plan_id}/comparison", expected)
-    return capture_request, runtime
+    return capture_request, cached_capture, runtime

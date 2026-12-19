@@ -2,9 +2,11 @@
 
 import json
 import logging
+from dataclasses import dataclass
 from http import HTTPStatus
 from time import monotonic
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout, Fingerprint
 
@@ -19,7 +21,29 @@ from .wire_limits import (
 RESPONSE_READ_CHUNK_BYTES = 16384
 
 HTTP_TIMEOUT_SECONDS = 5
+HA_REQUESTS_PATH = "/v1/ha/requests"
+FORECAST_HISTORY_PATH = "/v1/forecast-quality/history"
+FAILURE_LOG_INTERVAL_SECONDS = 300
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class _ExchangeTiming:
+    """Track dispatch through response headers separately from reading the body."""
+
+    started: float
+    correlation: str | None
+    response_started: float | None = None
+
+    def phase(self):
+        """Describe which bound expired without exposing transport data."""
+        if self.response_started is None:
+            return "waiting for response headers"
+        return f"after response headers at {self.response_started - self.started:.3f} s"
+
+
+class ForecastHistoryStaleError(ValueError):
+    """The app replaced the forecast history request while HA was capturing it."""
 
 
 class _HTTPRejection(ValueError):
@@ -55,6 +79,12 @@ def _validate_response_status(response, path):
         raise ReleaseMismatchError(
             "App rejected a different integration release build", status=response.status
         )
+    if (
+        path == FORECAST_HISTORY_PATH
+        and response.status == HTTPStatus.CONFLICT
+        and response.headers.get("X-OEP-Conflict") == "forecast-history-stale"
+    ):
+        raise ForecastHistoryStaleError("Forecast history request changed")
     response.raise_for_status()
     received = {
         "version": response.headers.get("X-OEP-Release"),
@@ -112,6 +142,7 @@ class LocalClient:
         self.instance_mismatch = False
         self.instance_generation = 0
         self._request_failures: dict[tuple[str, str], str] = {}
+        self._request_failure_warnings: dict[tuple[tuple[str, str], str], float] = {}
 
     async def _require_installation(self):
         """Confirm the configured installation before an ordinary exchange can reach the peer."""
@@ -142,12 +173,12 @@ class LocalClient:
         if not identity_status:
             await self._require_installation()
         operation = (method, path.partition("?")[0])
-        started_at = monotonic()
+        timing = _ExchangeTiming(monotonic(), uuid4().hex if path == HA_REQUESTS_PATH else None)
         generation = self.instance_generation
         try:
-            result = await self._exchange(method, path, body)
+            result = await self._exchange(method, path, body, timing)
             self._confirm_exchange_identity(result, generation, identity_status)
-        except SupersededInstallationExchangeError:
+        except (SupersededInstallationExchangeError, ForecastHistoryStaleError):
             raise
         except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
             if generation != self.instance_generation and not isinstance(
@@ -156,11 +187,11 @@ class LocalClient:
                 raise SupersededInstallationExchangeError(
                     "Installation exchange was superseded"
                 ) from None
-            self._log_request_failure(operation, started_at, error)
+            self._log_request_failure(operation, timing, error)
             raise
         if self._request_failures.pop(operation, None) is not None:
-            _LOGGER.info(
-                "App request %s %s recovered in %.3f s.", *operation, monotonic() - started_at
+            _LOGGER.debug(
+                "App request %s %s recovered in %.3f s.", *operation, monotonic() - timing.started
             )
         return result
 
@@ -182,24 +213,42 @@ class LocalClient:
                 self.instance_mismatch = False
                 self.instance_confirmed = True
 
-    def _log_request_failure(self, operation, started_at, error):
+    def _log_request_failure(self, operation, timing, error):
         """Log only the owned method and path, failure type, status and elapsed time."""
         failure = type(error).__name__
         if isinstance(error, (ClientResponseError, _HTTPRejection)) and error.status is not None:
             failure = f"{failure} (HTTP {error.status})"
-        level = (
-            logging.DEBUG if self._request_failures.get(operation) == failure else logging.WARNING
+        now = monotonic()
+        level = logging.DEBUG
+        optional_history = operation in (
+            ("POST", FORECAST_HISTORY_PATH),
+            ("POST", "/v1/settlement"),
+        ) and not isinstance(
+            error, (AuthenticationError, ReleaseMismatchError, InstallationMismatchError)
         )
+        last_warning = self._request_failure_warnings.get((operation, failure))
+        if not optional_history and (
+            last_warning is None
+            or now - last_warning >= FAILURE_LOG_INTERVAL_SECONDS
+            or isinstance(
+                error, (AuthenticationError, ReleaseMismatchError, InstallationMismatchError)
+            )
+            and self._request_failures.get(operation) != failure
+        ):
+            self._request_failure_warnings[operation, failure] = now
+            level = logging.WARNING
         self._request_failures[operation] = failure
         _LOGGER.log(
             level,
-            "App request %s %s failed after %.3f s (%s).",
+            "App request %s %s failed after %.3f s (%s, %s, request ID %s).",
             *operation,
-            monotonic() - started_at,
+            now - timing.started,
             failure,
+            timing.phase(),
+            timing.correlation or "unavailable",
         )
 
-    async def _exchange(self, method, path, body):
+    async def _exchange(self, method, path, body, timing):
         """Perform one HTTP exchange and validate the bounded response and release."""
         timeout = (
             WATCH_TIMEOUT_SECONDS
@@ -213,6 +262,7 @@ class LocalClient:
             headers={
                 "Authorization": f"Bearer {self.token}",
                 "X-OEP-View": "commands",
+                **({"X-OEP-Request-ID": timing.correlation} if timing.correlation else {}),
                 "X-OEP-Release": BUILD_INFO["version"],
                 "X-OEP-Build": BUILD_INFO["build"] or "",
             },
@@ -220,6 +270,7 @@ class LocalClient:
             allow_redirects=False,
             ssl=self.fingerprint,
         ) as response:
+            timing.response_started = monotonic()
             _validate_response_status(response, path)
             return await _read_response_object(response, path)
 

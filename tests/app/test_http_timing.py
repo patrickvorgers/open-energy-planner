@@ -137,3 +137,96 @@ def test_ha_command_snapshot_attributes_waiting_settlement_to_its_own_phase(tmp_
             assert all(value >= 0 for value in timings.values())
 
     asyncio.run(check())
+
+
+def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
+    """Repeated service polls return immediately and only start one settlement reader."""
+
+    async def check():
+        """Hold the real endpoint's worker, then check publication of the captured request."""
+        from threading import Event
+
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), Event()
+        capture = {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:15:00+00:00"}
+        reads = []
+
+        def settlement_request(*_arguments):
+            """Block storage before publishing the latest requested capture."""
+            reads.append(True)
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+            return capture
+
+        monkeypatch.setattr(SavingsRuntime, "request", settlement_request)
+        token = "synthetic-ha-service-capture-test-token"
+        headers = {
+            "Authorization": "Bearer " + token,
+            "X-OEP-Release": BUILD_INFO["version"],
+            "X-OEP-Build": BUILD_INFO["build"] or "",
+        }
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+
+            async def poll():
+                """Read the exact HA service route with a short deadline."""
+                response = await asyncio.wait_for(client.get("/v1/ha/requests", headers=headers), 2)
+                assert response.status == 200
+                assert "snapshot_settlement" not in response.headers["Server-Timing"]
+                return (await response.json())["settlement_request"]
+
+            try:
+                assert await poll() is None
+                await asyncio.wait_for(entered.wait(), 2)
+                assert await poll() is None
+                assert reads == [True]
+            finally:
+                release.set()
+            async with asyncio.timeout(2):
+                while await poll() is None:
+                    await asyncio.sleep(0.01)
+            assert await poll() == capture
+            assert reads == [True]
+
+    asyncio.run(check())
+
+
+def test_slow_ha_request_logs_bounded_correlation_after_client_timeout(monkeypatch, caplog):
+    """The slow server timing record is independent of whether the client receives headers."""
+
+    async def check():
+        """Time out the client while the server is waiting for its shared lock."""
+        monkeypatch.setattr(http, "SLOW_REQUEST_SECONDS", 0)
+        app = web.Application()
+        http.register(app)
+        lock = asyncio.Lock()
+        entered, ended = asyncio.Event(), asyncio.Event()
+
+        async def handler(request):
+            """Make the server wait until after the HTTP client has timed out."""
+            entered.set()
+            async with http.timed_lock(request, "snapshot_state_wait", lock):
+                ended.set()
+            return web.json_response({})
+
+        app.router.add_get("/v1/ha/requests", handler)
+        correlation = "3a73f8a7a9ac4ff88caadc8761e6510a"
+        async with TestClient(TestServer(app)) as client:
+            async with lock:
+                request = asyncio.create_task(
+                    client.get(
+                        "/v1/ha/requests?opaque=PRIVATE-QUERY-SENTINEL",
+                        headers={"X-OEP-Request-ID": correlation},
+                    )
+                )
+                await asyncio.wait_for(entered.wait(), 2)
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(request, 0.02)
+            await asyncio.wait_for(ended.wait(), 2)
+        assert correlation in caplog.text
+        assert "snapshot_state_wait;dur=" in caplog.text
+        assert "PRIVATE-QUERY-SENTINEL" not in caplog.text
+
+    with caplog.at_level("INFO", logger=http.__name__):
+        asyncio.run(check())

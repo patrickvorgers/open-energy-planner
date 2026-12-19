@@ -229,7 +229,7 @@ def _scan_settlement_frames(records, window, report_bytes):
             report_bytes += added_bytes
         except (ValueError, TypeError) as error:
             if not unavailable:
-                _LOGGER.warning(
+                _LOGGER.debug(
                     "Settlement interval unavailable at %s: %s. Later intervals continue. "
                     "Missing measurements remain uncovered and are retried during daily recovery.",
                     cursor.isoformat(),

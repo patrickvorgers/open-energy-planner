@@ -129,7 +129,7 @@ def _settlement_app(repository):
 
     app = _create_http_application(TOKEN, repository, lock, save_state)
     terms = (EnergyTerm(IMPORT, 1), EnergyTerm(DISCHARGE, 1))
-    capture, runtime = savings_api.register(
+    capture, _, runtime = savings_api.register(
         app,
         repository,
         SimpleNamespace(current=contract()),

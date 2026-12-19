@@ -1,6 +1,5 @@
 """Assemble the shared HTTP snapshot for app reads and installation save responses."""
 
-import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,7 +21,7 @@ from open_energy_planner.home_assistant.source_choices import configured_sources
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings as installation_warnings
 from open_energy_planner.installation.storage import document as installation_document
-from open_energy_planner.runtime.diagnostics.http import phase, timed_lock
+from open_energy_planner.runtime.diagnostics.http import phase, timed_lock, timed_thread
 from open_energy_planner.solar.runtime import learning_document
 from open_energy_planner.storage.writes import complete_write
 
@@ -126,7 +125,7 @@ def create_snapshot_handler(
     now,
     source,
     repository,
-    settlement_request,
+    settlement_requests,
     savings_runtime,
     live,
     current_prices,
@@ -150,18 +149,20 @@ def create_snapshot_handler(
     outside the app lock. Refresh and capture state under it before projecting and encoding.
     """
 
-    async def snapshot(request, *, ha_requests=False):
-        """Capture settlement inputs under the state lock and await their archive read outside it.
+    settlement_request, cached_settlement_request = settlement_requests
 
-        Reacquire the lock to refresh live validity and assemble current state, so
-        intervening controls are reflected rather than overwritten by captured state.
-        """
-        async with timed_lock(request, "snapshot_capture_wait", lock):
-            pending_settlement = settlement_request()
-        with phase(request, "snapshot_settlement"):
-            settlement = await pending_settlement
+    async def snapshot(request, *, ha_requests=False):
+        """Read cached settlement for HA, or await fresh settlement for the full snapshot."""
+        settlement = None
+        if not ha_requests:
+            async with timed_lock(request, "snapshot_capture_wait", lock):
+                pending_settlement = settlement_request()
+            with phase(request, "snapshot_settlement"):
+                settlement = await pending_settlement
         async with timed_lock(request, "snapshot_state_wait", lock):
-            if not ha_requests:
+            if ha_requests:
+                settlement = cached_settlement_request()
+            else:
                 with phase(request, "snapshot_appliance_tick"):
                     cancellation = await complete_write(
                         appliances.tick,
@@ -176,10 +177,12 @@ def create_snapshot_handler(
                         await live.refresh_async()
             projection = capture_projection(request, settlement, now(), ha_requests=ha_requests)
         while True:
-            with phase(request, "snapshot_document"):
-                document = await asyncio.to_thread(projection.project)
-            with phase(request, "snapshot_json"):
-                response = await asyncio.to_thread(web.json_response, document)
+            document = await timed_thread(
+                request, "snapshot_document_queue", "snapshot_document", projection.project
+            )
+            response = await timed_thread(
+                request, "snapshot_json_queue", "snapshot_json", web.json_response, document
+            )
             state = repository.state
             current_appliances = lock.settings.appliances
             state_locked = lock.locked()
@@ -187,6 +190,8 @@ def create_snapshot_handler(
             if projection.can_respond(authority, current_appliances, state_locked, document):
                 return response
             async with timed_lock(request, "snapshot_state_wait", lock):
+                if ha_requests:
+                    settlement = cached_settlement_request()
                 projection = capture_projection(request, settlement, now(), ha_requests=ha_requests)
 
     def capture_projection(request, settlement, now, *, ha_requests):

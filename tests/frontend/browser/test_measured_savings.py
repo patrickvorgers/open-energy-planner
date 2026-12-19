@@ -48,7 +48,20 @@ def measured_response():
     return {
         "daily": True,
         "currency": "EUR",
-        "days": [],
+        "days": [
+            {
+                "scenarios": {
+                    "actual": {
+                        "missing": [
+                            {
+                                "start": "2026-10-04T06:00:00+00:00",
+                                "end": "2026-10-04T10:00:00+00:00",
+                            }
+                        ]
+                    },
+                },
+            }
+        ],
         "cash": {
             "savings": _cash_total(chart, "savings"),
             "actual_cost": _cash_total(chart, "actual_cost"),
@@ -277,6 +290,8 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
         page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#savings-total")).to_contain_text(f"{data['cash']['savings']:.2f}")
     expect(page.locator("#savings-status")).to_contain_text("Partial period")
+    expect(page.locator("#savings-status")).to_contain_text("Comparable measurement coverage")
+    expect(page.locator("#savings-status")).to_contain_text("First recorded gap")
     expect(page.get_by_text("Evaluation version", exact=True)).to_have_count(0)
     page.locator("#savings-period").get_by_role("button", name="Choose period").click()
     dialog = page.get_by_role("dialog", name="Choose period")

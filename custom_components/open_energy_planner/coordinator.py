@@ -5,6 +5,7 @@ import logging
 from dataclasses import replace
 from datetime import timedelta
 from http import HTTPStatus
+from time import monotonic
 from uuid import uuid4
 
 from aiohttp import ClientError, ClientResponseError, ServerFingerprintMismatch
@@ -27,6 +28,7 @@ from homeassistant.util import dt as dt_util
 from .catalogue_discovery import CatalogueDiscovery
 from .client import (
     AuthenticationError,
+    ForecastHistoryStaleError,
     InstallationMismatchError,
     ReleaseMismatchError,
     SupersededInstallationExchangeError,
@@ -49,6 +51,8 @@ CATALOGUE_CONFIRM_SECONDS = 60
 SOLAR_FORECAST_REFRESH_MINUTES = 5
 PLAN_WATCH_RETRY_SECONDS = 5
 SERVICE_REQUEST_INTERVAL_SECONDS = 15
+STARTUP_MEASUREMENT_GRACE_SECONDS = 60
+HISTORY_FAILURE_WARNING_SECONDS = 300
 PLAN_CONNECTION_ISSUES = {
     "installation_identity_changed",
     "release_mismatch",
@@ -123,6 +127,8 @@ class PlanCoordinator:
         self.boundary_cancel = None
         self.plan_watch_task = None
         self.startup_cancel = None
+        self.measurement_grace_until = 0.0
+        self.history_failures = {}
         self.shutdown_cancel = None
         self.lock = asyncio.Lock()
         self.services_lock = asyncio.Lock()
@@ -933,10 +939,28 @@ class PlanCoordinator:
                 await self.client.request("POST", endpoint, historical)
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
-        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+        except ForecastHistoryStaleError:
+            self._record_history_failure(endpoint, label, "request changed")
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
+            self._record_history_failure(endpoint, label, type(error).__name__)
+        else:
+            if historical is not None:
+                self.history_failures.pop(endpoint, None)
+
+    def _record_history_failure(self, endpoint, label, reason):
+        """Report a sustained history failure once per episode, independently of controls."""
+        now = monotonic()
+        first, warned = self.history_failures.get(endpoint, (now, False))
+        if not warned and now - first >= HISTORY_FAILURE_WARNING_SECONDS:
             _LOGGER.warning(
-                "%s transfer failed. Retained commands remain independent", label, exc_info=True
+                "%s history is still unavailable (%s). Check app connectivity and Savings or forecast diagnostics.",
+                label,
+                reason,
             )
+            warned = True
+        else:
+            _LOGGER.debug("%s history transfer will be refreshed (%s).", label, reason)
+        self.history_failures[endpoint] = first, warned
 
     def _same_service_intent(self, resume_after, ev_generation):
         """Detect withdrawal or a local intent change while independent service work awaited."""
@@ -1214,6 +1238,10 @@ class PlanCoordinator:
             data, self.planning_status, issues, required_sources
         )
         if notification is not None:
+            if notification[0] == "measurement_sources_unusable" and (
+                not self.hass.is_running or monotonic() < self.measurement_grace_until
+            ):
+                return
             self.action_required(*notification)
             return
         if self.issue:
@@ -1254,6 +1282,7 @@ class PlanCoordinator:
         async def started(_event):
             """Replace early placeholder metadata without waiting for the normal catalogue refresh period."""
             self.startup_cancel = None
+            self.measurement_grace_until = monotonic() + STARTUP_MEASUREMENT_GRACE_SECONDS
             self.catalogue_sent = None
             await asyncio.gather(self._report_lifecycle("started"), self.sync_services())
 

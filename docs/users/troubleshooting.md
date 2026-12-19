@@ -161,7 +161,9 @@ Review effective tariff dates, formula preview, bonus opening evidence and the d
 
 ## Savings or quality is incomplete
 
-Check the reported coverage and first blocked source or interval. Recorder needs time to finalize statistics. A missing published price can delay settlement. Current readings do not replace missing historical endpoints, and a counter reset requires valid new evidence.
+Open **Savings** and check the comparable measurement coverage and first recorded gap. Check the relevant meter history in Home Assistant if the gap persists. Recorder needs time to finalize statistics. Temporary gaps are retried during daily recovery, and uncovered intervals do not contribute to either displayed cost. A missing published price can delay settlement. Current readings do not replace missing historical endpoints, and a counter reset requires valid new evidence.
+
+For recurring app request time-outs, match the request ID in the Home Assistant log with a slow HA service request in the app log. The app records time waiting for shared state and executor capacity, document projection and JSON encoding. Home Assistant records whether response headers arrived before the request failed. The app records only requests that reached it and uses bounded, rate-limited log entries. The HA service poll reads the latest available settlement request without waiting for a historical archive read. A refreshed request is picked up on a subsequent poll.
 
 Forecast quality needs an actually captured midnight baseline and complete comparable evidence before it scores a full day. Startup after midnight cannot invent that baseline. Controlled consumption and some PV boundaries may remain unscored for a stated reason.
 

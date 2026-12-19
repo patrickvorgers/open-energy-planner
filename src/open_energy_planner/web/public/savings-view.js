@@ -25,6 +25,24 @@ function resultStatus(cash, known, issue) {
     return issue ? `${message} ${translate(issue)}` : message;
 }
 
+/** Summarize known missing coverage without inventing timestamps for unretained days. */
+function coverageStatus(data) {
+    const cash = data.cash;
+    if (!(cash?.expected_seconds > 0) || cash.coverage_seconds >= cash.expected_seconds) return "";
+    const coverage = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1})
+        .format(cash.coverage_seconds / cash.expected_seconds);
+    const details = [`${translate("Comparable measurement coverage")}: ${coverage}.`];
+    const missing = (data.days || []).flatMap(day =>
+        ["actual", "without_battery"].flatMap(kind => day.scenarios?.[kind]?.missing || []));
+    const first = missing.reduce((earliest, gap) =>
+        !earliest || Date.parse(gap.start) < Date.parse(earliest.start) ? gap : earliest, null);
+    if (first) {
+        const options = {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"};
+        details.push(`${translate("First recorded gap")}: ${when(first.start, options)} – ${when(first.end, options)}.`);
+    }
+    return details.join(" ");
+}
+
 /** Keep selection, loading and failed reads coherent across all amounts and the daily chart. */
 export function createSavingsView(host, api) {
     const find = id => host.querySelector(`#${id}`);
@@ -124,7 +142,7 @@ export function createSavingsView(host, api) {
         const known = cash?.savings != null && cash.coverage_seconds > 0;
         renderCosts(cash, currency, known);
         renderBreakdown(cash, currency);
-        find("savings-status").textContent = resultStatus(cash, known, data.issue);
+        find("savings-status").textContent = [resultStatus(cash, known, data.issue), coverageStatus(data)].filter(Boolean).join(" ");
         draw(cash?.chart || [], currency, start, end, cash?.aggregation);
     }
     /** Read only stored results. Date changes never start a simulation or reset a bonus counter. */

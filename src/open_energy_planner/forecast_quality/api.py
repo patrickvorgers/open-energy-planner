@@ -272,7 +272,10 @@ def register(
                 now = datetime.now(UTC)
                 expected = pending(now)
                 if expected is None or body.get("request_version") != expected["version"]:
-                    raise web.HTTPConflict(text="Forecast history request changed")
+                    raise web.HTTPConflict(
+                        text="Forecast history request changed",
+                        headers={"X-OEP-Conflict": "forecast-history-stale"},
+                    )
                 cancellation = await complete_write(archive.receive, expected, body, now)
                 if cancellation:
                     raise cancellation
