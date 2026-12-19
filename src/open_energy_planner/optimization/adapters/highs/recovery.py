@@ -96,7 +96,7 @@ def _protect_recovered_units(context, problem, units, interval_index):
     The hysteresis energy above the reserve stays available to the normal strategy.
     """
     native = context.native
-    participating = {key for key, _target in units}
+    participating = {key for key, _ in units}
     for unit in problem.batteries:
         key = "bat:" + unit.device_id
         if key not in participating:

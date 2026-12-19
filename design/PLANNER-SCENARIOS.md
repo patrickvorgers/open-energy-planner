@@ -69,10 +69,11 @@ variant quarter 1 fills 0.50 kWh, quarter 2 adds the 0.02 kWh hysteresis top-up
 and serves 0.48 kWh EV, and quarter 3 serves the dishwasher. The EV misses
 0.02 kWh because mandatory recovery has priority. Its cost is
 `0.50 * (0.05 + 0.60 + 0.20) = EUR 0.425`. In the second the two cheapest
-eligible quarters cost EUR 0.025 and EUR 0.100. In the third the hard reserve and
-hysteresis top-up consume capacity through quarter 2 (`0.50 * 0.05 + 0.02 *
-0.60 + 0.50 * 0.20 = EUR 0.137`) before the EV deadline. Both strategies must
-satisfy the same service priorities and connection limit. The tests check grid
+eligible quarters cost EUR 0.025 and EUR 0.100. In the third the physical
+reserve consumes quarter 1 (`0.50 * 0.05`) before the EV departure deadline,
+which prevents service. The quarter-2 hysteresis top-up after departure and the
+quarter-3 dishwasher cost `0.02 * 0.60 + 0.50 * 0.20`; the total is EUR 0.137.
+Both strategies must satisfy the same service priorities and connection limit. The tests check grid
 imports, each battery state, EV delivery, appliance start and independent cost.
 
 ### X03: Local contract-year reset during a 48-hour plan

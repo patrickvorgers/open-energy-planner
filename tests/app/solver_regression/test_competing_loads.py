@@ -100,7 +100,7 @@ def test_reserve_ev_and_non_interruptible_appliance_share_grid(
     The 0.50 kWh reserve recovers to 0.52 kWh, using 0.02 kWh before the EV
     can receive its remaining 0.48 kWh. Three occupied quarters cost
     0.50 * (0.05 + 0.60 + 0.20) = EUR 0.425. When only the earliest EV
-    departure is reachable, the 0.02 kWh second-quarter recovery and 0.50 kWh
+    departure is unreachable, the 0.02 kWh second-quarter recovery and 0.50 kWh
     third-quarter appliance cost 0.50 * 0.05 + 0.02 * 0.60 + 0.50 * 0.20
     = EUR 0.137. The respective service priorities are specified in
     design/PLANNER-SCENARIOS.md X02.

@@ -110,7 +110,7 @@ def test_partial_production_cannot_masquerade_as_on_off_control(solver):
 
 
 def test_accept_reserve_recovery_and_clipped_export_across_bonus_reset(solver):
-    """Retain physical recovery and independently settle the original and reset bonus periods."""
+    """A 2 kWh battery recovers to 0.54 kWh with 0.29 kWh stored charge while export bonuses reset."""
     problem = installation(
         intervals((0.20, 0.07, 0.30), (0.03, 0.05, 0.11), pv=1.5),
         battery=Battery(2, 0.25, minimum_kwh=0.5, recover_reserve=True),

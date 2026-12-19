@@ -317,7 +317,7 @@ def test_financial_dispatch_resumes_above_restored_reserve():
 
 
 def test_blocked_recovery_covers_the_full_quarter_hour_horizon():
-    """With zero connection headroom, all 192 deficit optima remain one kWh. Planning still completes within its solve budget."""
+    """With zero connection headroom, each of the 192 checkpoint deficits is 1.04 kWh. Planning still completes within its solve budget."""
     base = problem(grid=0)
     intervals = tuple(
         Interval(START + timedelta(minutes=15 * index), 0.25, 1, 0) for index in range(192)
