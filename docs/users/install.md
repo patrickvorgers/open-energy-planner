@@ -127,21 +127,25 @@ create for this route. The app does not install or overwrite integration files.
 Home Assistant Container has no Supervisor app store. Run the planner as a Docker
 container next to Home Assistant. The integration still installs through
 Marketplace with steps 1 and 2 above. The planner and the integration must use
-the same release version.
+the same release version. The project does not publish a prebuilt Docker image,
+so this route builds the container from the repository. Use an AMD64 Linux Docker
+host.
 
-1. Get the repository at the release tag that matches your integration version:
+1. Get the repository at the release tag that matches your integration version.
+   For example, tag `v0.4.0` belongs to release `0.4.0`.
 
    ```console
    git clone https://github.com/patrickvorgers/open-energy-planner.git
    cd open-energy-planner
-   git checkout <release-tag>
+   git tag --list
+   git checkout v0.4.0
    ```
 
-   For example use `git tag --list` to find the tag for the installed version.
-
-2. Optional: create a `.env` file in the repository root to set your bidding area
-   and the address your browser uses to open the planner. The defaults are `NL`
-   and `http://homeassistant.local:8099/setup`.
+2. Optional: create a `.env` file in the repository root to set your bidding
+   area for price inputs and the address your browser uses to open the planner.
+   Change these values when the defaults do not match your network. The default
+   bidding area is `NL` and the default browser address is
+   `http://homeassistant.local:8099/setup`.
 
    ```text
    OEP_MARKET_AREA=NL
@@ -153,29 +157,52 @@ the same release version.
 
    ```console
    docker compose -f compose.ha-container.yaml up -d --build
+   docker compose -f compose.ha-container.yaml ps
    ```
 
+   **Check:** the container shows status `running` and the health column shows
+   `healthy`. The first build can take several minutes.
+
 4. Read the local API token. You need it for the integration and for the browser.
+   Keep the token private and do not paste it in screenshots or issues.
 
    ```console
    docker compose -f compose.ha-container.yaml exec app cat /data/administration-token
    ```
 
+   **Check:** the command prints one long value. In Git Bash on Windows, add
+   `MSYS_NO_PATHCONV=1` before the command so that `/data/administration-token`
+   is not rewritten to a Windows path.
+
 5. In Home Assistant, open **Settings > Devices & services**, select **Add
-   integration** and choose **Open Energy Planner**. The form is titled **Advanced
-   manual connection**. Enter the planner address that Home Assistant can reach,
-   for example `http://192.168.1.10:8099`, and the token from step 4 in **Local
-   API token**. When Home Assistant and the planner run on the same Docker host,
-   use the LAN address of that host. If both containers share one Docker network,
-   you can use the planner service name instead.
+   integration**, search for **Open Energy Planner** and open it. The form is
+   titled **Advanced manual connection**. Enter the planner address that Home
+   Assistant can reach in **App URL**, for example `http://192.168.1.10:8099`,
+   and the token from step 4 in **Local API token**. Select **Submit**. When Home
+   Assistant and the planner run on the same Docker host, use the LAN address of
+   that host. If both containers share one Docker network, you can use the planner
+   service name instead.
+
+   **Check:** **Settings > Devices & services** shows one **Open Energy Planner**
+   entry without a connection error.
 
 6. Open the planner address in your browser, for example
-   `http://192.168.1.10:8099`. Enter the same token in **Installation API token**,
-   select **Connect** and follow [Set up your first plan](first-plan.md).
+   `http://192.168.1.10:8099`. Enter the same token in **Installation API token**
+   and select **Connect**. Follow [Set up your first plan](first-plan.md). Use the
+   [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
+   to verify connectivity and measurements while you configure the plan.
+
+   **Check:** the page shows **Connected** and the setup wizard shows your Home
+   Assistant Energy sources.
 
 7. Keep the container's port `8099` on your trusted local network. The browser
    connection uses plain HTTP and is not encrypted. Back up the `oep-data` volume
    together with Home Assistant. See [Data storage](data-storage.md).
+
+To update this route, stop the container, update the integration in Home
+Assistant, check out the matching release tag and run
+`docker compose -f compose.ha-container.yaml up -d --build` again. Keep the
+`oep-data` volume.
 
 This route uses the manual connection form instead of automatic Supervisor
 pairing. The [developer pairing guide](../development/AUTOMATIC-PAIRING.md)
