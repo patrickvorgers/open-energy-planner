@@ -833,19 +833,8 @@ def _seed_duplicate_price_rules(page, url, latest_year):
     return headers, page.request.get(url + "/v1/contracts", headers=headers).json()
 
 
-@pytest.mark.parametrize("latest_year", [2026, 2027])
-def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest_year):
-    """Copy the selected saved rule into an editable, unsaved draft on both viewports."""
-    page, url = app_page
-    headers, before = _seed_duplicate_price_rules(page, url, latest_year)
-    page.clock.set_fixed_time(datetime(2026, 12, 20, tzinfo=UTC))
-    page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    selector = page.locator("#price-rule-select")
-    selector.select_option("0")
-    expect(page.locator("#selected-rule-until")).to_have_text(f"Until 10/1/{latest_year}")
-
+def _confirm_duplicate_price_rule_menu(page, selector, latest_year):
+    """Check spacing, confirmation and keyboard dismissal before reopening the dialog."""
     more = page.get_by_label("More price rule actions", exact=True)
     duplicate = page.get_by_role("button", name="Duplicate price rule", exact=True)
     delete = page.get_by_role("button", name="Delete selected price rule", exact=True)
@@ -876,18 +865,11 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest
 
     more.click()
     duplicate.click()
-    dialog.get_by_role("button", name="Create copy", exact=True).click()
-    draft = page.locator("#contract-periods > details:not([hidden])")
-    start = draft.get_by_label("Price rule starts", exact=True)
-    expect(start).to_have_value(f"{latest_year + 1}-01-01")
-    expect(start).to_be_focused()
-    expect(draft.get_by_label("Contract starts", exact=True)).to_have_value("2026-05-12")
-    expect(draft.get_by_label("Import formula", exact=True)).to_have_value("market + 0.11")
-    expect(draft.get_by_label("Export formula", exact=True)).to_have_value("market - 0.02")
-    expect(draft.get_by_role("checkbox", name="Include export bonus", exact=True)).to_be_checked()
-    expect(draft.get_by_label("Extra export rate", exact=True)).to_have_value("0.03")
-    assert page.request.get(url + "/v1/contracts", headers=headers).json() == before
+    return dialog
 
+
+def _save_and_check_copied_price_rule(page, url, headers, draft, start):
+    """Verify the saved copy preserves inherited terms and adjacent rule boundaries."""
     start.fill("2026-09-01")
     draft.get_by_label("Import formula", exact=True).fill("market + 0.12")
     save = page.get_by_role("button", name="Save contract", exact=True)
@@ -904,6 +886,35 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest
     assert copied["contract_start"] == first["contract_start"]
     assert saved["bonuses"][0]["rule_id"] == saved["bonuses"][1]["rule_id"]
     assert saved["bonuses"][1]["cap_kwh"] == 1000
+
+
+@pytest.mark.parametrize("latest_year", [2026, 2027])
+def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest_year):
+    """Copy the selected saved rule into an editable, unsaved draft on both viewports."""
+    page, url = app_page
+    headers, before = _seed_duplicate_price_rules(page, url, latest_year)
+    page.clock.set_fixed_time(datetime(2026, 12, 20, tzinfo=UTC))
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    selector = page.locator("#price-rule-select")
+    selector.select_option("0")
+    expect(page.locator("#selected-rule-until")).to_have_text(f"Until 10/1/{latest_year}")
+
+    dialog = _confirm_duplicate_price_rule_menu(page, selector, latest_year)
+    dialog.get_by_role("button", name="Create copy", exact=True).click()
+    draft = page.locator("#contract-periods > details:not([hidden])")
+    start = draft.get_by_label("Price rule starts", exact=True)
+    expect(start).to_have_value(f"{latest_year + 1}-01-01")
+    expect(start).to_be_focused()
+    expect(draft.get_by_label("Contract starts", exact=True)).to_have_value("2026-05-12")
+    expect(draft.get_by_label("Import formula", exact=True)).to_have_value("market + 0.11")
+    expect(draft.get_by_label("Export formula", exact=True)).to_have_value("market - 0.02")
+    expect(draft.get_by_role("checkbox", name="Include export bonus", exact=True)).to_be_checked()
+    expect(draft.get_by_label("Extra export rate", exact=True)).to_have_value("0.03")
+    assert page.request.get(url + "/v1/contracts", headers=headers).json() == before
+
+    _save_and_check_copied_price_rule(page, url, headers, draft, start)
 
 
 def _save_three_price_rule_periods(page, url):
