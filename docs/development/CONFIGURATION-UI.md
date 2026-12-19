@@ -43,6 +43,10 @@ still work. Keep screenshots of the changed interface in the PR.
 
 ## Interface wording
 
+Use verb-led button labels without a trailing ellipsis, including actions that
+open a dialog. An ellipsis can serve as the icon for a More actions menu with
+an accessible name. Separate buttons inside that menu with the shared vertical gap.
+
 ### Date presentation
 
 All app-owned dates use `dateLabel` or `when` from `display.js`, including

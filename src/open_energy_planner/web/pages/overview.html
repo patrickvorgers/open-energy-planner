@@ -31,15 +31,17 @@
         <p id="plan-publication-status" role="status" hidden data-i18n>Latest plan updates are temporarily unavailable. Showing the last loaded plan.</p>
         <p id="plan-description" class="muted"></p>
         <div class="panel-stack"><div class="chart-grid">
-            <figure class="chart-card wide scenario-card optimizer-scenario" aria-labelledby="optimizer-heading"><figcaption><h3 id="optimizer-heading" data-i18n>Optimizer</h3><p data-i18n>Smart energy planning using the original forecast and contract.</p><div id="ems-costs" class="scenario-costs"></div><p id="smart-benefit-period" class="scenario-period" role="status" data-i18n>Select a plan to see expected costs for its displayed period.</p><p id="expected-benefit"></p></figcaption><div id="plan-chart-legend" class="chart-legend compact-planning-legend"></div><div class="chart-wrap"><canvas id="plan-chart" role="img" aria-label="Planned energy supply and use with battery state of charge" data-i18n-label></canvas></div>
+            <figure class="chart-card wide scenario-card optimizer-scenario" aria-labelledby="optimizer-heading"><figcaption><h3 id="optimizer-heading" data-i18n>Optimizer</h3><p data-i18n>Smart energy planning using the original forecast and contract.</p><div id="ems-costs" class="scenario-costs"></div><p id="smart-benefit-period" class="scenario-period" role="status" data-i18n>Select a plan to see expected costs for its displayed period.</p><p id="expected-benefit"></p></figcaption><div id="optimizer-plot-host"><div id="plan-chart-legend" class="chart-legend compact-planning-legend"></div><div class="chart-wrap"><canvas id="plan-chart" role="img" aria-label="Planned energy supply and use with battery state of charge" data-i18n-label></canvas></div>
                 <section class="linked-price" aria-labelledby="linked-price-heading"><header><h4 id="linked-price-heading" data-i18n>Price inputs</h4><span id="price-line-description" class="price-daily-description" data-i18n>Solid lines show published prices. Dotted lines show forecasts. Export rates including bonus are shown before the volume cap.</span><p id="current-price-status" role="status" data-i18n>Loading price inputs…</p></header><div class="chart-wrap"><canvas id="price-chart" role="img" aria-label="Price inputs" data-i18n-label aria-describedby="current-price-status price-line-description price-daily-status"></canvas></div><div id="price-chart-legend" class="chart-legend"></div><div class="price-daily-key" title="Includes all quarters tied at the cutoff price." data-i18n-title><span><i class="price-daily-low" aria-hidden="true"></i><span data-i18n>Cheapest spot-price quarters</span></span><span><i class="price-daily-high" aria-hidden="true"></i><span data-i18n>Most expensive spot-price quarters</span></span></div><p id="price-daily-status" class="price-daily-description" role="status"></p></section>
                 <p id="linked-chart-reading" class="price-daily-description" role="status"></p>
+                </div>
                 <details id="battery-plan-panel" class="battery-plan" hidden>
                     <summary data-i18n>Battery plan</summary>
                     <p class="muted" id="battery-plan-key" data-i18n>Below zero: Charging sources. Above zero: Discharge destinations. Lines show planned state of charge.</p>
                     <div class="chart-wrap"><canvas id="battery-plan-chart" role="img" aria-label="Planned power and state of charge by battery" data-i18n-label aria-describedby="battery-plan-key battery-flow-key"></canvas></div>
                     <div id="battery-flow-key" class="battery-flow-key"></div>
                     <div id="battery-plan-chart-legend" class="chart-legend"></div>
+                    <button id="simulate-battery-period" type="button" class="secondary" hidden data-i18n>Simulate period</button>
                 </details>
             </figure>
             <figure class="chart-card wide scenario-card" aria-labelledby="self-consumption-heading"><figcaption><h3 id="self-consumption-heading" data-i18n>Battery self-consumption</h3><p data-i18n>Aim for zero on the meter: Store solar surplus and cover household demand without price optimization. Battery and converter limits can still leave grid import or export.</p><div id="self-consumption-costs" class="scenario-costs"></div><p id="self-consumption-issue" role="status"></p><p class="scenario-period" data-i18n>Select a plan to see expected costs for its displayed period.</p></figcaption><div class="chart-wrap"><canvas id="self-consumption-chart" role="img" aria-label="Battery self-consumption reference energy balance" data-i18n-label></canvas></div><div id="self-consumption-chart-legend" class="chart-legend"></div></figure>
@@ -62,4 +64,40 @@
         </section><p id="savings-status" class="savings-status" role="status"></p>
     </section>
 
-</main></body></html>
+</main>
+<dialog id="battery-simulation" class="confirmation-dialog battery-simulation" aria-labelledby="battery-simulation-title">
+    <h2 id="battery-simulation-title" data-i18n>Battery simulation</h2>
+    <form id="battery-simulation-form">
+        <div class="battery-simulation-fields">
+            <label><span data-i18n>From</span><select id="battery-simulation-start" required></select></label>
+            <label><span data-i18n>To</span><select id="battery-simulation-end" required></select></label>
+            <label><span data-i18n>Battery</span><select id="battery-simulation-device"></select></label>
+            <label><span data-i18n>Action</span><select id="battery-simulation-action">
+                <option value="idle" data-i18n>Do nothing</option>
+                <option value="skip_charge" data-i18n>Skip charging</option>
+                <option value="skip_discharge" data-i18n>Skip discharging</option>
+                <option value="charge" data-i18n>Charge at fixed power</option>
+                <option value="discharge" data-i18n>Discharge at fixed power</option>
+            </select></label>
+            <label hidden><span data-i18n>Battery terminal power (W)</span><input id="battery-simulation-power" type="number" min="1" step="1"></label>
+        </div>
+        <button id="battery-simulation-submit" type="submit" class="secondary" data-i18n>Simulate this period</button>
+    </form>
+    <p id="battery-simulation-status" role="status"></p>
+    <progress id="battery-simulation-progress" aria-label="Simulation progress" data-i18n-label hidden></progress>
+    <section id="battery-simulation-result" hidden>
+        <table id="battery-simulation-costs">
+            <caption data-i18n>Expected economic cost over the full plan</caption>
+            <thead><tr><th scope="col" data-i18n>Original</th><th scope="col" data-i18n>Simulated</th><th scope="col" data-i18n>Difference</th></tr></thead>
+            <tbody><tr></tr></tbody>
+        </table>
+        <div class="battery-simulation-views">
+            <button type="button" class="secondary" data-simulation-plan="original" data-i18n>Original</button>
+            <button type="button" class="secondary" data-simulation-plan="simulated" data-i18n>Simulated</button>
+        </div>
+        <div id="battery-simulation-charts"></div>
+        <p data-i18n>In Optimizer, blue marks the selected period. Orange marks later quarters with changed flows.</p>
+    </section>
+    <div class="confirmation-actions"><button id="battery-simulation-close" type="button" class="secondary" data-i18n>Close</button></div>
+</dialog>
+</body></html>

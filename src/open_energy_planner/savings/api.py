@@ -34,7 +34,7 @@ from .repricing import PlanValuations
 from .runtime import SavingsRuntime, SettlementRequest, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
-from .windows import plan_ere_interval_credits, window_summary
+from .windows import window_summary, with_plan_ere_evidence
 
 DAILY_SAVINGS = web.AppKey("daily_savings", Callable)
 PLAN_WINDOW = web.AppKey("plan_window", Callable)
@@ -174,6 +174,7 @@ def _initial_tariff_evidence(snapshot):
 
 def initial_plan_view(plan):
     """Project first-chart inputs without changing or retransmitting the full archived evidence."""
+    plan = with_plan_ere_evidence(plan)
     result = {field: plan[field] for field in PLAN_VIEW_FIELDS if field in plan}
     if "input_snapshot" in plan:
         snapshot = plan["input_snapshot"]
@@ -191,8 +192,6 @@ def initial_plan_view(plan):
             )
         if snapshot.get("tariff_evidence") is not None:
             result["input_snapshot"]["tariff_evidence"] = _initial_tariff_evidence(snapshot)
-    if result.get("ere"):
-        result["ere"] = {**result["ere"], "interval_credits": plan_ere_interval_credits(plan)}
     return result
 
 

@@ -178,13 +178,13 @@ def test_unproved_primary_never_returns_a_publishable_candidate(monkeypatch, iss
 
 @pytest.mark.planner_scenario
 def test_mandatory_reserve_precedes_minimum_import():
-    """Restoring one internal kWh requires one grid kWh even though the unconstrained import optimum is zero."""
+    """Restoring 1.04 internal kWh requires 1.04 grid kWh even though the unconstrained import optimum is zero."""
     problem = installation_problem(
         (Interval(START, 1, 10, 0),), Battery(2, 0, minimum_kwh=1, recover_reserve=True)
     )
     result = solve(problem)
-    assert result.plan.flows[-1].batteries[0].end_kwh == pytest.approx(1)
-    assert result.consumption_optimum_kwh == pytest.approx(1)
+    assert result.plan.flows[-1].batteries[0].end_kwh == pytest.approx(1.04)
+    assert result.consumption_optimum_kwh == pytest.approx(1.04)
 
 
 @pytest.mark.planner_scenario

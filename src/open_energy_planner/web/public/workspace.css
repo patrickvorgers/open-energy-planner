@@ -546,3 +546,16 @@
 .workspace .language-dialog input[type="radio"] { width:auto; margin:0; accent-color:var(--oep-blue); }
 .language-dialog .confirmation-actions { margin-top:16px; }
 .language-dialog .language-error { color:var(--oep-danger); }
+
+.workspace dialog.battery-simulation { width:min(940px,calc(100vw - 32px)); }
+.battery-simulation-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); gap:8px; }
+.battery-simulation-fields :is(input, select) { display:block; min-width:0; width:100%; }
+#battery-simulation-submit { margin:12px 0; }
+#battery-simulation-progress { width:100%; accent-color:var(--oep-blue); }
+.battery-simulation-views { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+#optimizer-plot-host > .chart-wrap { height:270px; }
+#battery-simulation-charts #optimizer-plot-host > .chart-wrap { height:230px; }
+#battery-simulation-charts .linked-price .chart-wrap { height:155px; }
+#battery-simulation-costs { width:100%; text-align:left; }
+#battery-simulation-costs caption { text-align:left; font-weight:650; }
+@media(max-width:640px) { #optimizer-plot-host > .chart-wrap { height:220px; } }

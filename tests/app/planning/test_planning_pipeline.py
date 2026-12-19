@@ -814,7 +814,7 @@ def test_worker_deadline_retains_last_phase_without_returning_a_plan(
         assert stopped.reserve_proof is None
     else:
         assert stopped.reserve_proof.status == "proved"
-        assert stopped.reserve_proof.native_proved == 1
+        assert stopped.reserve_proof.native_proved == 2
 
 
 def test_worker_returns_final_result_without_progress_observer():

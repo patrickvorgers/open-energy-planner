@@ -125,8 +125,6 @@ function recordSavedRule(inputs, value, bonuses) {
 function showSavedRules(result) {
     const values = result.periods || [], title = "Price rule";
     activeStarts[title] = values.filter((value) => Date.parse(value.effective_from) <= Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from)).at(-1)?.effective_from;
-    const nextStart = values.filter(value => Date.parse(value.effective_from) > Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from))[0]?.effective_from;
-    find("rule-context").textContent = message("In effect: {0}{1}", activeStarts[title] ? dateLabel(activeStarts[title]) : message("No rule"), nextStart ? message(": Next change: {0}", dateLabel(nextStart)) : "");
     periods.forEach((inputs, index) => recordSavedRule(inputs, values[index], result.bonuses || []));
     refreshRows(periods, title);
     for (const inputs of periods) inputs.effective_from.closest("details").open = true;
@@ -1069,7 +1067,7 @@ function renderContractSummary() {
     for (const [label, value] of facts) contractFact(summary, label, value);
     if (editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
     const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;
-    find("selected-rule-until").textContent = selectedEnd ? message("Until {0} (exclusive)", dateLabel(selectedEnd)) : message("No end date");
+    find("selected-rule-until").textContent = selectedEnd ? message("Until {0}", dateLabel(selectedEnd)) : message("No end date");
 }
 
 find("show-price-examples").onclick = () => find("price-rule-help").showModal();

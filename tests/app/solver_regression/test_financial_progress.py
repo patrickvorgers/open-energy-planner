@@ -116,7 +116,8 @@ def test_financial_telemetry_begins_only_after_proved_reserve(monkeypatch, toler
     if tolerance is None:
         assert objective == pytest.approx(-0.18)
     else:
-        assert 0 < objective - result.best_bound <= tolerance.absolute
+        # An exact proven optimum can have a tiny negative floating-point gap.
+        assert -1e-12 <= objective - result.best_bound <= tolerance.absolute
     assert result.plan.flows[-1].batteries[0].end_kwh >= 0.25 - RESERVE_PRIORITY_TOLERANCE_KWH
     assert result.progress[-1].objective == pytest.approx(objective)
     assert result.progress[0].elapsed_seconds >= result.financial_started_seconds

@@ -8,11 +8,13 @@ from time import perf_counter
 
 import highspy
 
+from ....core.units import FULL_SOC_PERCENT
 from ....installation.model import InstallationProblem
 from ...domain import ReserveProof
 from .priority_seed import reserve_checkpoint_seed
 
 RESERVE_PRIORITY_TOLERANCE_KWH = 1e-08
+RESERVE_RECOVERY_HYSTERESIS_POINTS = 2.0
 RESERVE_SEED_CHECKPOINT_LIMIT = 2
 # HiGHS checks its target with a strict comparison. No positive deficit meets this target.
 RESERVE_ZERO_OBJECTIVE_TARGET_KWH = nextafter(0.0, 1.0)
@@ -88,11 +90,20 @@ def _feasible_zero_shortfall(native):
     )
 
 
-def _protect_recovered_units(context, native, units, interval_index):
-    """Make the implied future reserve floors explicit for native presolve."""
-    for key, target in units:
+def _protect_recovered_units(context, problem, units, interval_index):
+    """Keep future stocks above the physical reserve after reaching the recovery target.
+
+    The hysteresis energy above the reserve stays available to the normal strategy.
+    """
+    native = context.native
+    participating = {key for key, _ in units}
+    for unit in problem.batteries:
+        key = "bat:" + unit.device_id
+        if key not in participating:
+            continue
+        floor = unit.battery.minimum_kwh
         for end in context.binding(key).variables["energy"][interval_index + 1 :]:
-            native.addConstr(end >= target - RESERVE_PRIORITY_TOLERANCE_KWH)
+            native.addConstr(end >= floor - RESERVE_PRIORITY_TOLERANCE_KWH)
 
 
 def prioritize_reserve(model, problem: InstallationProblem, deadline, *, observe=None):
@@ -101,8 +112,9 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline, *, observe
     Nonempty reserve_checkpoints restrict priority to those interval ends, so EV
     refinement cannot add new reserve priorities. Empty checkpoints retain every end.
 
-    Opted-in batteries initially below reserve target their configured reserve.
-    A calibration charge without a scheduled completion boundary targets full
+    Opted-in batteries initially below reserve target their configured reserve plus
+    a fixed hysteresis band of 2.0 percentage points of capacity, capped by the
+    configured maximum state of charge. A calibration charge without a scheduled completion boundary targets full
     capacity. The calibration priority stage handles scheduled holds. Fix each
     proven optimum before advancing and stop once all participating targets
     are restored.
@@ -171,6 +183,12 @@ def _reserve_options(native):
             raise ValueError("Rejected original solver options")
 
 
+def _reserve_recovery_target(battery):
+    """Return reserve plus hysteresis, capped by the configured charge ceiling."""
+    hysteresis_kwh = battery.capacity_kwh * RESERVE_RECOVERY_HYSTERESIS_POINTS / FULL_SOC_PERCENT
+    return min(battery.minimum_kwh + hysteresis_kwh, battery.charging_limit_kwh)
+
+
 def _reserve_targets(problem):
     """Select opted-in reserve shortfalls and calibration charges without a due date."""
     targets = []
@@ -179,7 +197,7 @@ def _reserve_targets(problem):
         if unit.calibration_charge and unit.calibration_due_at is None:
             target = battery.capacity_kwh
         elif battery.recover_reserve and battery.initial_kwh < battery.minimum_kwh:
-            target = battery.minimum_kwh
+            target = _reserve_recovery_target(battery)
         else:
             continue
         targets.append(("bat:" + unit.device_id, target))
@@ -278,8 +296,8 @@ def _restore_checkpoints(request):
             return None, issue
         native.addConstr(sum(shortfall) <= lock)
         if optimum <= RESERVE_PRIORITY_TOLERANCE_KWH:
-            # Recovery cannot be undone. Make that implied future floor explicit for presolve.
-            _protect_recovered_units(context, native, units, interval_index)
+            # Recovery cannot be undone. Make the future physical reserve floor explicit for presolve.
+            _protect_recovered_units(context, problem, units, interval_index)
             break
     return columns, None
 

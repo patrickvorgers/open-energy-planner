@@ -110,7 +110,7 @@ def test_partial_production_cannot_masquerade_as_on_off_control(solver):
 
 
 def test_accept_reserve_recovery_and_clipped_export_across_bonus_reset(solver):
-    """Retain physical recovery and independently settle the original and reset bonus periods."""
+    """A 2 kWh battery recovers to 0.54 kWh with 0.29 kWh stored charge while export bonuses reset."""
     problem = installation(
         intervals((0.20, 0.07, 0.30), (0.03, 0.05, 0.11), pv=1.5),
         battery=Battery(2, 0.25, minimum_kwh=0.5, recover_reserve=True),
@@ -130,8 +130,8 @@ def test_accept_reserve_recovery_and_clipped_export_across_bonus_reset(solver):
     result = solver.solve(problem)
     assert result.status == Status.OPTIMAL
     first, second, third = result.plan.flows
-    first_export = 1 - 0.25 / 0.95
-    assert first.batteries[0].end_kwh == pytest.approx(0.5)
+    first_export = 1 - 0.29 / 0.95
+    assert first.batteries[0].end_kwh == pytest.approx(0.54)
     assert first.inverters[0].clipping is True
     assert (first.grid_export, second.grid_export, third.grid_export) == pytest.approx(
         (first_export, 1, 1)

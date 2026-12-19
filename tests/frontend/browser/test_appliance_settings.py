@@ -498,7 +498,7 @@ def test_ev_selected_device_summary_add_edit_cancel_and_remove_preserve_saved_id
     _assert_ev_removal_confirmation_owns_selection(app_page, second["id"], before["vehicles"])
     for save_removal in (False, True):
         page.locator("#ev-more summary").click()
-        page.get_by_role("button", name="Remove appliance…", exact=True).click()
+        page.get_by_role("button", name="Remove appliance", exact=True).click()
         page.get_by_role("alertdialog").get_by_role(
             "button", name="Remove vehicle", exact=True
         ).click()
@@ -556,7 +556,7 @@ def _assert_ev_removal_confirmation_owns_selection(app_page, second_id, saved_ve
     page.locator("#ev-device-select").select_option(second_id)
     for dismissal in ("Cancel", "Escape"):
         page.locator("#ev-more summary").click()
-        page.get_by_role("button", name="Remove appliance…", exact=True).click()
+        page.get_by_role("button", name="Remove appliance", exact=True).click()
         confirmation = page.get_by_role("alertdialog", name="Remove vehicle?", exact=True)
         expect(confirmation).to_contain_text(
             "Home Assistant sources and historical evidence are retained"
@@ -575,7 +575,7 @@ def _assert_ev_removal_confirmation_owns_selection(app_page, second_id, saved_ve
             page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
         )
     page.locator("#ev-more summary").click()
-    page.get_by_role("button", name="Remove appliance…", exact=True).click()
+    page.get_by_role("button", name="Remove appliance", exact=True).click()
     with page.expect_response(url + "/v1/ev"):
         page.evaluate("document.getElementById('reload-ev').click()")
     expect(page.locator("#ev-device-select")).to_be_enabled()
@@ -627,7 +627,7 @@ def _configure_two_vehicles_and_bound_point(page, url):
 def _remove_selected_ev_appliance(page):
     """Use the dependency-aware More action and its confirmation when available."""
     page.locator("#ev-more summary").click()
-    page.get_by_role("button", name="Remove appliance…", exact=True).click()
+    page.get_by_role("button", name="Remove appliance", exact=True).click()
     confirmation = page.get_by_role("alertdialog")
     if confirmation.count():
         confirmation.get_by_role(
@@ -1331,7 +1331,7 @@ def test_appliance_settings_lock_writes_reload_and_open_cycle_removal(app_page):
     page.locator("#appliance-more summary").click()
     page.get_by_role("button", name="Reload appliance settings", exact=True).click()
     page.locator("#appliance-more summary").click()
-    page.get_by_role("button", name="Remove appliance…", exact=True).click()
+    page.get_by_role("button", name="Remove appliance", exact=True).click()
     expect(page.locator("#save-state")).to_contain_text("Resolve this appliance's open cycle")
     expect(permission).to_be_disabled()
 
@@ -1382,7 +1382,7 @@ def test_appliance_settings_refreshes_the_open_cycle_removal_guard(app_page):
     page.get_by_role("button", name="Connect", exact=True).click()
     membership = page.locator("#appliance-membership")
     expect(membership).to_have_text("Added")
-    remove = page.get_by_role("button", name="Remove appliance…", exact=True)
+    remove = page.get_by_role("button", name="Remove appliance", exact=True)
     page.locator("#appliance-more summary").click()
     remove.click()
     confirmation = page.get_by_role("alertdialog", name="Remove appliance?", exact=True)
@@ -1576,7 +1576,7 @@ def test_appliance_settings_releases_removal_after_a_learned_task_is_cancelled(a
     open_appliance_view(page, url, "/appliance-settings")
     membership = page.locator("#appliance-membership")
     expect(membership).to_have_text("Added")
-    remove = page.get_by_role("button", name="Remove appliance…", exact=True)
+    remove = page.get_by_role("button", name="Remove appliance", exact=True)
     page.locator("#appliance-more summary").click()
     remove.click()
     confirmation = page.get_by_role("alertdialog", name="Remove appliance?", exact=True)
@@ -1748,7 +1748,7 @@ def test_removing_appliance_revokes_shifting_before_source_removal(app_page):
     permission = page.get_by_label("Allow shifting complete cycles", exact=True)
     expect(permission).to_be_checked()
     page.locator("#appliance-more summary").click()
-    page.get_by_role("button", name="Remove appliance…", exact=True).click()
+    page.get_by_role("button", name="Remove appliance", exact=True).click()
     page.get_by_role("alertdialog").get_by_role(
         "button", name="Remove appliance", exact=True
     ).click()
