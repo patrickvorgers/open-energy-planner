@@ -892,8 +892,8 @@ async function duplicatePriceRule() {
 
     const openingVersion = version;
     const sourceDate = source.effective_from.value;
-    const year = Math.max(Number(localDate().slice(0, 4)), Number(sourceDate.slice(0, 4)));
-    const start = `${year + 1}-01-01`;
+    const latestStart = periods.at(-1).effective_from.value;
+    const start = `${Number(latestStart.slice(0, 4)) + 1}-01-01`;
     const confirmed = await confirmAction({
         title: "Duplicate price rule?",
         message: message("Copy the price rule from {0}, including its formulas and any export bonus settings. The copy starts on {1}. You can change the date and terms before saving the contract.", dateLabel(sourceDate), dateLabel(start)),
