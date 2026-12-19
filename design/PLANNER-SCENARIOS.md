@@ -52,8 +52,8 @@ no import or export. Check the independent costs, the command powers and all
 ### X02: Reserve, EV and a dishwasher share limited grid capacity
 
 Four quarters at EUR 0.05, 0.60, 0.20 and 0.01/kWh share a 2 kW grid cap. The
-battery starts empty with a 0.50 kWh reserve on a 2 kWh capacity. Mandatory
-recovery therefore targets 0.50 + 2% of 2 = 0.52 kWh. The EV asks for 0.50 kWh
+battery starts empty with a 0.50 kWh reserve on a 1 kWh capacity. Mandatory
+recovery therefore targets 0.50 + 2% of 1 = 0.52 kWh. The EV asks for 0.50 kWh
 at unit efficiency. The dishwasher consumes 0.50 kWh in one quarter and must
 finish within 45 minutes once the five-minute execution allowance is reserved.
 The fourth quarter is outside the dishwasher window.
