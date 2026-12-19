@@ -94,36 +94,74 @@ def test_configuration_retains_the_first_reported_validation_error(device, messa
     assert str(error.value) == message
 
 
+def _battery_limit_metadata():
+    """Model the app's two directional bands and the physical HA SoC binding."""
+    return {
+        "id": "battery-a",
+        "kind": "battery",
+        "configuration": {
+            "soc_entity": "sensor.soc",
+            "charge_limit_w": 1000,
+            "discharge_limit_w": 1000,
+            "minimum_soc": 10,
+            "maximum_soc": 99,
+        },
+        "soc_power_limits": {
+            "charge": [{"soc_percent": 90, "power_w": 300}],
+            "discharge": [{"soc_percent": 20, "power_w": 150}],
+        },
+    }
+
+
+def test_soc_power_limits_preserve_the_measurement_binding_and_both_limits():
+    """Preserve valid bands and optional legacy catalogue entries without an active plan."""
+    device = _battery_limit_metadata()
+    assert service_devices([device]) == [device]
+    del device["soc_power_limits"]
+    assert service_devices([device]) == [device]
+
+
 @pytest.mark.parametrize(
-    ("source", "charge"),
+    ("section", "key", "invalid"),
     [
-        ("number.soc", []),
-        ("sensor.soc", [{"soc_percent": 100, "power_w": 300}]),
-        ("sensor.soc", [{"soc_percent": 90, "power_w": 1001}]),
-        ("sensor.soc", [{"soc_percent": 90, "power_w": float("nan")}]),
+        ("configuration", "soc_entity", "number.soc"),
+        ("configuration", "charge_limit_w", -1),
+        ("configuration", "minimum_soc", 101),
+        ("soc_power_limits", "charge", {}),
+        ("soc_power_limits", "charge", [{"soc_percent": 100, "power_w": 300}]),
+        ("soc_power_limits", "charge", [{"power_w": 300}]),
+        ("soc_power_limits", "charge", [{"soc_percent": 90, "power_w": 1001}]),
+        ("soc_power_limits", "charge", [{"soc_percent": 90, "power_w": float("nan")}]),
         (
-            "sensor.soc",
+            "soc_power_limits",
+            "charge",
             [
                 {"soc_percent": 90, "power_w": 100},
                 {"soc_percent": 95, "power_w": 200},
             ],
         ),
+        (
+            "soc_power_limits",
+            "discharge",
+            [
+                {"soc_percent": 20, "power_w": 100},
+                {"soc_percent": 10, "power_w": 200},
+            ],
+        ),
+        ("soc_power_limits", "unrecognized", []),
     ],
 )
-def test_soc_power_limits_reject_invalid_bindings_and_bands(source, charge):
+def test_soc_power_limits_reject_invalid_bindings_and_bands(section, key, invalid):
     """Reject malformed source bindings and limits before they reach the live battery sensors."""
+    device = _battery_limit_metadata()
+    device[section][key] = invalid
     with pytest.raises(ValueError):
-        service_devices(
-            [
-                {
-                    "id": "battery-a",
-                    "kind": "battery",
-                    "configuration": {
-                        "soc_entity": source,
-                        "charge_limit_w": 1000,
-                        "discharge_limit_w": 1000,
-                    },
-                    "soc_power_limits": {"charge": charge, "discharge": []},
-                }
-            ]
-        )
+        service_devices([device])
+
+
+def test_soc_power_limits_reject_a_nonbattery_device():
+    """Keep battery limits out of the catalogue for other device types."""
+    device = _battery_limit_metadata()
+    device["kind"] = "solar"
+    with pytest.raises(ValueError, match="Invalid battery SoC power limits"):
+        service_devices([device])

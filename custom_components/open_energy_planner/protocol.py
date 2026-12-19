@@ -186,14 +186,16 @@ def _validate_soc_power_limits(device, configuration):
     if not isinstance(limits, dict) or set(limits) != {"charge", "discharge"}:
         raise ValueError("Invalid battery SoC power limits")
     SourceBinding("battery.soc", identifier(configuration.get("soc_entity")), Quantity.SOC)
-    _validate_soc_direction(
-        limits["charge"], configuration, "charge", "maximum_soc", FULL_SOC_PERCENT
-    )
-    _validate_soc_direction(limits["discharge"], configuration, "discharge", "minimum_soc", 0)
+    for direction, points in limits.items():
+        _validate_soc_direction(points, configuration, direction)
 
 
-def _validate_soc_direction(points, configuration, direction, boundary_key, default_boundary):
+def _validate_soc_direction(points, configuration, direction):
     """Check directional ratings, the normal operating boundary and band count."""
+    charging = direction == "charge"
+    boundary_key, default_boundary = (
+        ("maximum_soc", FULL_SOC_PERCENT) if charging else ("minimum_soc", 0)
+    )
     rating = configuration.get(f"{direction}_limit_w")
     boundary = configuration.get(boundary_key, default_boundary)
     if not _in_numeric_range(rating, MAX_COMMAND_POWER_W):
@@ -202,7 +204,7 @@ def _validate_soc_direction(points, configuration, direction, boundary_key, defa
         raise ValueError("Invalid battery SoC power limits")
     if not isinstance(points, list) or len(points) > MAX_BATTERY_SOC_LIMITS:
         raise ValueError("Invalid battery SoC power limits")
-    _validate_soc_limit_points(points, rating, charging=direction == "charge")
+    _validate_soc_limit_points(points, rating, charging=charging)
 
 
 def _in_numeric_range(value, maximum):
