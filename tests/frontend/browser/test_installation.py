@@ -1507,6 +1507,13 @@ def _finish_hybrid_wizard(page, url, wear_rate):
             assert item.get_by_label(
                 "Restore minimum reserve immediately", exact=True
             ).get_attribute("aria-describedby")
+            expect(
+                item.get_by_text(
+                    "continue to 2.0 percentage points above the minimum, capped by the "
+                    "configured maximum",
+                    exact=False,
+                )
+            ).to_be_visible()
     finish(page)
 
 

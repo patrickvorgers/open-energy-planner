@@ -145,7 +145,7 @@ const help = {
     maximum_soc:
         "Highest charge level in percent that planning may charge to. Periodic calibration may still charge to 100%. Physical battery protection remains local.",
     recover_reserve:
-        "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.",
+        "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow and continue to 2.0 percentage points above the minimum, capped by the configured maximum, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.",
     wear_cost_per_kwh:
         "Wear cost in your contract currency per kWh discharged from internal battery storage. Cell losses are included. Charging is not charged again. Zero excludes wear cost.",
 };

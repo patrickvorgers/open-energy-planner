@@ -111,7 +111,7 @@ Energy supplies each battery's usable capacity, state-of-charge source and norma
 
 *Usable capacity and SoC define the stored-energy basis. Power limits and reserve constrain what may be planned. Values in this image are examples, not recommended equipment settings.*
 
-Review efficiency and rating defaults against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits.
+Review efficiency and rating defaults against the manufacturer's information and your physical configuration. A planning reserve is not a battery-management-system protection setting. If the battery is below reserve, the measured value remains real. The optional reserve-recovery policy can prioritize restoring it within the modeled limits. When enabled and the battery is below reserve, recovery targets 2.0 percentage points of usable capacity above reserve, capped by the configured maximum state of charge. For example, a 10% reserve recovers to 12% when the maximum allows it. This hysteresis avoids repeated recovery around the threshold. After recovery, normal planning can use the extra buffer down to the reserve.
 
 ### Battery efficiency
 

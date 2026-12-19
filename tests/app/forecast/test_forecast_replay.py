@@ -88,7 +88,7 @@ def test_replay_preserves_fixed_target_and_pv_decision_before_grid_following():
 
 
 def test_replay_recovers_reserve_before_following_a_fixed_discharge():
-    """The frozen power objective cannot trade away the first-tier reserve proof."""
+    """Replay charges from 0.25 to the 0.77 kWh hysteresis target before a fixed discharge."""
     inputs = problem(prices=(5,), loads=(0,), pv=(0,), initial=0.25)
     unit = inputs.batteries[0]
     inputs = replace(
@@ -103,10 +103,10 @@ def test_replay_recovers_reserve_before_following_a_fixed_discharge():
         {"battery": 0.25},
         {"battery": {"mode": "fixed_power", "power_w": 500}},
     )
-    assert flow.batteries[0].end_kwh == pytest.approx(0.75)
+    assert flow.batteries[0].end_kwh == pytest.approx(0.77)
     assert flow.batteries[0].discharge_kwh == 0
-    assert flow.batteries[0].charge_kwh == pytest.approx(0.5)
-    assert flow.grid_import == pytest.approx(0.5)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.52)
+    assert flow.grid_import == pytest.approx(0.52)
 
 
 @pytest.mark.parametrize("stage", ("deadline", "reserve", "native"))

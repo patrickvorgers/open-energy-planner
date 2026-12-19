@@ -1061,7 +1061,7 @@ export const dutch = {
     "West": "West",
     "West-northwest": "West-noordwest",
     "West-southwest": "West-zuidwest",
-    "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.": "Als de gemeten energie onder het minimum ligt, herstel deze dan zo vroeg mogelijk volgens de planningsintervallen en fysieke grenzen, voordat kosten worden geoptimaliseerd. Als dit uit staat, kiest de strategie wanneer wordt geladen. Verder ontladen onder de reserve is altijd verboden.",
+    "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow and continue to 2.0 percentage points above the minimum, capped by the configured maximum, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.": "Als de gemeten energie onder het minimum ligt, herstel deze dan zo vroeg mogelijk volgens de planningsintervallen en fysieke grenzen en laad door tot 2,0 procentpunt boven het minimum, begrensd door het ingestelde maximum, voordat kosten worden geoptimaliseerd. Als dit uit staat, kiest de strategie wanneer wordt geladen. Verder ontladen onder de reserve is altijd verboden.",
     "{0} inverter": "{0} omvormer",
     "{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.": "{0} zonnebron(nen), {1} batterij(en), {2} kWh jaarlijks huishoudverbruik.",
     "{0}. Verification code: {1}": "{0}. Verificatiecode: {1}",

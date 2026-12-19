@@ -1225,7 +1225,13 @@ def _reserve_ev_calibration_case(deadline_minutes=60):
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("scenario", ["usual_search", "ordinary_proofs", "unreachable_ev_target"])
 def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkeypatch, scenario):
-    """Verify the plan under the real proofs regardless of optional search timing."""
+    """Reserve hysteresis blocks an on/off EV window before later EV service and calibration.
+
+    A 4 kW on/off control window stores 0.8484027778 kWh. Reserve recovery
+    fills the first window with 1.0 kWh and needs 0.04 kWh in the second,
+    preventing full-power EV service there. Deadlines of 60 and 30 minutes
+    leave two and zero usable windows, giving 1.6968055556 and 0 kWh.
+    """
     from open_energy_planner.optimization.adapters.highs import ev as native_ev
     from open_energy_planner.optimization.adapters.highs import recovery
 
@@ -1248,11 +1254,9 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery(monkey
     assert reserve_at_boundary == pytest.approx(1)
     stored_kwh = sum(flow.stored_kwh for row in result.plan.flows for flow in row.ev)
     if scenario == "unreachable_ev_target":
-        # Only the second quarter is available. The 4 kW delivery curve provides
-        # 0.8484 kWh there after the first quarter's full reserve recovery.
-        assert stored_kwh == pytest.approx(0.8484027778)
+        assert stored_kwh == pytest.approx(0)
     else:
-        assert stored_kwh == pytest.approx(2.0)
+        assert stored_kwh == pytest.approx(1.6968055556)
     assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) > deadline
 
 

@@ -157,8 +157,10 @@ seven warmed baseline/current timing samples are saved as CI artifacts. These ch
 
 See [reserve-recovery scenarios](../docs/development/RESERVE-RECOVERY.md#regression-proof).
 P07/P08 now have executable independent numeric coverage for the implemented cost
-strategy. Unreachable restoration alone is valid partial recovery. P09 explicit
-hard-deadline infeasibility remains a separate fixture, not a product setting.
+strategy, including the 2.0-point hysteresis target, its maximum-SoC cap and use
+of the recovered buffer down to the physical reserve. Unreachable restoration
+alone is valid partial recovery. P09 explicit hard-deadline infeasibility remains
+a separate fixture, not a product setting.
 
 ## Implemented consumption-priority proof
 
