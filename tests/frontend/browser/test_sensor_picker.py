@@ -9,6 +9,7 @@ from tests.frontend.browser.helpers import TOKEN, discover
 from tests.frontend.browser.sensor_picker import (
     choice_labels,
     choose_sensor_in_dialog,
+    click_choice,
     expect_sensor,
     open_sensor_picker,
     sensor_labels,
@@ -77,7 +78,7 @@ def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
     selected = dialog.locator(f'button[data-sensor="{OTHER}"]')
     expect(selected).to_have_attribute("aria-pressed", "true")
-    expect(selected).to_contain_text("Current choice")
+    expect(selected).to_contain_text("Other car: Current choice")
     dialog.locator("#sensor-picker-search").fill("no matching name")
     expect(
         dialog.get_by_text("No matching sensors. Adjust your search.", exact=True)
@@ -85,3 +86,41 @@ def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_
     dialog.locator("#sensor-picker-cancel").click()
     expect(dialog).to_be_hidden()
     expect_sensor(page, "Vehicle state of charge", OTHER)
+
+
+def test_sensor_picker_scopes_sourceless_devices_to_their_integration(app_page):
+    """Two integration domains without devices must not share one sensor list."""
+    page, url = app_page
+    body = discover(page, url)
+    for entity_id, domain, display_name, sensor_name in (
+        ("sensor.template_battery", "template", "Template", "Template battery"),
+        ("sensor.derivative_battery", "derivative", "Derivative", "Derivative battery"),
+    ):
+        body["entities"].append(
+            {
+                "entity_id": entity_id,
+                "device_id": "",
+                "device_name": "",
+                "name": sensor_name,
+                "unit": "%",
+                "device_class": "battery",
+                "state_class": "measurement",
+                "integration_domain": domain,
+                "integration_display_name": display_name,
+            }
+        )
+    assert page.request.post(
+        url + "/v1/ha/catalogue",
+        headers={"Authorization": "Bearer " + TOKEN},
+        data=body,
+    ).ok
+    page.goto(url + "/appliance-settings/ev")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    add_ev_appliance(page, "vehicle")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    click_choice(dialog, "integration", "Template")
+    assert choice_labels(dialog, "device") == ["Sources without a Home Assistant device"]
+    assert sensor_labels(dialog) == [["Template battery", "sensor.template_battery"]]
+    dialog.locator("#sensor-picker-cancel").click()
+    expect(dialog).to_be_hidden()

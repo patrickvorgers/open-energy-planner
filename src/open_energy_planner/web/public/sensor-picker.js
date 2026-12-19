@@ -88,35 +88,45 @@ function dialog() {
     return element;
 }
 
+/** Stable grouping key for an integration type, including the synthetic current binding. */
 function integrationKey(entity) {
     if (entity._pickerCurrent) return CURRENT;
     return entity.integration_domain || entity.integration_id || "other";
 }
 
+/** Public Home Assistant name used to label an integration grouping. */
 function integrationName(entity) {
     if (entity._pickerCurrent) return message("Current selection outside this list");
     return entity.integration_display_name || entity.integration_name || message("Other Home Assistant sources");
 }
 
+/** Config-entry grouping key, with one fallback bucket for unregistered sources. */
 function accountKey(entity) {
     return entity._pickerCurrent ? CURRENT : entity.integration_id || "other";
 }
 
+/** Account label displayed only when an integration type has multiple instances. */
 function accountName(entity) {
     return entity.integration_name || message("Other Home Assistant sources");
 }
 
+/**
+ * Unique device grouping key. The integration type is part of the key because
+ * distinct domains can each expose unregistered sources without a device.
+ */
 function deviceKey(entity) {
     if (entity._pickerCurrent) return CURRENT;
-    return `${accountKey(entity)}\u0000${entity.device_id || NO_DEVICE}`;
+    return `${integrationKey(entity)}\u0000${accountKey(entity)}\u0000${entity.device_id || NO_DEVICE}`;
 }
 
+/** Human-readable device label, with explicit fallback for unregistered helpers. */
 function deviceBaseName(entity) {
     if (entity._pickerCurrent) return message("Previously selected device (unavailable)");
     if (entity.device_id) return entity.device_name || message("Home Assistant device");
     return message("Sources without a Home Assistant device");
 }
 
+/** Sensor display name, preferring the entity name over its device name. */
 function sensorLabel(entity) {
     if (entity._pickerCurrent) return entity.entity_id;
     for (const key of ["name", "friendly_name", "device_name"]) {
@@ -126,6 +136,7 @@ function sensorLabel(entity) {
     return message("Sensor");
 }
 
+/** Disambiguate repeated labels deterministically with numeric colon suffixes. */
 function uniqueLabels(entries) {
     const totals = new Map();
     for (const [, label] of entries) totals.set(label, (totals.get(label) || 0) + 1);
@@ -138,6 +149,7 @@ function uniqueLabels(entries) {
     }));
 }
 
+/** Filter compatible entities by the current search across every visible dimension. */
 function matchedEntities() {
     const query = picker.query.trim().toLocaleLowerCase();
     return picker.entities.filter(entity => {
@@ -149,6 +161,7 @@ function matchedEntities() {
     });
 }
 
+/** Group entities by integration type and attach unique display labels. */
 function typeEntries(entities) {
     const labels = new Map();
     const types = new Map();
@@ -163,6 +176,7 @@ function typeEntries(entities) {
         .sort((left, right) => left.label.localeCompare(right.label));
 }
 
+/** Group one integration type's entities by device and label account collisions. */
 function deviceEntries(entities, typeKey) {
     const rows = entities.filter(entity => integrationKey(entity) === typeKey);
     const accounts = new Set(rows.map(accountKey));
@@ -181,6 +195,7 @@ function deviceEntries(entities, typeKey) {
         .sort((left, right) => left.label.localeCompare(right.label));
 }
 
+/** Select the only sensor in the active scope without overriding multiple choices. */
 function autoSelectUniqueSensor() {
     const matched = matchedEntities();
     const scope = picker.deviceKey
@@ -193,6 +208,7 @@ function autoSelectUniqueSensor() {
     }
 }
 
+/** Drop navigation or selection state that no longer exists in the filtered scope. */
 function normalize() {
     const matched = matchedEntities();
     const types = typeEntries(matched);
@@ -218,6 +234,7 @@ function normalize() {
     }
 }
 
+/** Open the first matching integration and device so search results can render. */
 function autoScopeForSearch() {
     if (!picker.query.trim()) return;
     const matched = matchedEntities();
@@ -233,6 +250,7 @@ function autoScopeForSearch() {
     }
 }
 
+/** Build a labelled integration or device choice with its pressed state. */
 function choiceButton(kind, key, label, detail, selected) {
     const button = document.createElement("button");
     button.type = "button";
@@ -247,6 +265,7 @@ function choiceButton(kind, key, label, detail, selected) {
     return button;
 }
 
+/** Build a sensor row with identity, context and current-choice metadata. */
 function sensorButton(entity, selected) {
     const button = document.createElement("button");
     button.type = "button";
@@ -267,17 +286,19 @@ function sensorButton(entity, selected) {
     meta.textContent = context;
     if (entity.entity_id === picker.current) {
         meta.textContent = meta.textContent
-            ? `${meta.textContent} · ${message("Current choice")}`
+            ? `${meta.textContent}: ${message("Current choice")}`
             : message("Current choice");
     }
     button.append(top, code, meta);
     return button;
 }
 
+/** Format a localized pluralized sensor count for column and result summaries. */
 function countLabel(count) {
     return message(count === 1 ? "{0} sensor" : "{0} sensors", count);
 }
 
+/** Render the mobile path back through the selected integration and device. */
 function renderCrumbs(types, devices) {
     const container = document.getElementById("sensor-picker-crumbs");
     container.replaceChildren();
@@ -317,6 +338,7 @@ function renderCrumbs(types, devices) {
     }
 }
 
+/** Redraw every column, crumb and footer from the current picker state. */
 function render() {
     if (!picker) return;
     normalize();
@@ -385,6 +407,7 @@ function render() {
     renderSelection(matched);
 }
 
+/** Show the active sensor, primary action availability and optional clear action. */
 function renderSelection(matched) {
     const selected = matched.find(entity => entity.entity_id === picker.sensorId);
     const selection = document.getElementById("sensor-picker-selection");
@@ -403,6 +426,7 @@ function renderSelection(matched) {
     none.textContent = picker.allowNone ? picker.noneLabel || message("Clear sensor") : "";
 }
 
+/** Switch integration, auto-advance a sole device and clear incompatible sensors. */
 function chooseIntegration(key) {
     picker.integrationKey = key;
     const matched = matchedEntities();
@@ -416,6 +440,7 @@ function chooseIntegration(key) {
     render();
 }
 
+/** Switch device, clear an out-of-scope sensor and auto-select a sole option. */
 function chooseDevice(key) {
     picker.deviceKey = key;
     if (picker.sensorId && !matchedEntities().some(entity =>
@@ -426,6 +451,7 @@ function chooseDevice(key) {
     render();
 }
 
+/** Select one sensor and keep keyboard focus on its redrawn row. */
 function selectSensor(id) {
     picker.sensorId = id;
     render();
@@ -433,8 +459,13 @@ function selectSensor(id) {
     if (refreshed) refreshed.focus();
 }
 
+/**
+ * Close the singleton modal, drop a committed value when its trigger was
+ * replaced during a background render and restore focus when still connected.
+ */
 function close(value) {
     if (!picker) return;
+    const active = picker;
     const resolve = resolvePicker;
     picker = null;
     resolvePicker = null;
@@ -442,10 +473,12 @@ function close(value) {
     if (element?.open) element.close();
     const focus = returnFocus;
     returnFocus = null;
-    resolve?.(value);
+    const detached = value !== undefined && active.trigger && !active.trigger.isConnected;
+    resolve?.(detached ? undefined : value);
     if (focus?.isConnected) focus.focus({preventScroll: true});
 }
 
+/** Commit the highlighted sensor through the normal close path. */
 function apply() {
     if (!picker || !picker.sensorId) return;
     close(picker.sensorId);
@@ -453,7 +486,7 @@ function apply() {
 
 /**
  * Open the shared sensor chooser. Resolve a sensor ID, null for an explicit
- * empty optional binding, or undefined when the user cancels.
+ * empty optional binding, or undefined when the user cancels or its trigger is replaced.
  */
 export function pickSensor({
     label, note = "", entities = [], matches = () => true, current = "",
@@ -477,7 +510,7 @@ export function pickSensor({
     picker = {
         label, note, all: compatible, entities: compatible, current, query: "",
         integrationKey: null, deviceKey: null, sensorId: null,
-        allowNone, noneLabel,
+        allowNone, noneLabel, trigger,
     };
     const currentEntity = compatible.find(entity => entity.entity_id === current);
     if (currentEntity) {
@@ -532,6 +565,7 @@ export function createSensorTrigger(parent, {
     let currentEntities = entities;
     let currentMatches = matches;
 
+    /** Redraw the committed name, entity identity or unavailable-selection hint. */
     function refresh() {
         const entity = currentEntities.find(item => item.entity_id === current);
         const compatible = current && entity && currentMatches(entity);
@@ -572,6 +606,9 @@ export function createSensorTrigger(parent, {
         wrapper.append(hint);
     }
     parent.append(wrapper);
+    queueMicrotask(() => {
+        if (picker?.trigger && !picker.trigger.isConnected) close(undefined);
+    });
     const api = {
         wrapper, button, refresh,
         get value() { return current; },
