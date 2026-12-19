@@ -868,9 +868,9 @@ def _confirm_duplicate_price_rule_menu(page, selector, latest_year):
     return dialog
 
 
-def _save_and_check_copied_price_rule(page, url, headers, draft, start):
+def _save_and_check_copied_price_rule(page, url, headers, draft):
     """Verify the saved copy preserves inherited terms and adjacent rule boundaries."""
-    start.fill("2026-09-01")
+    draft.get_by_label("Price rule starts", exact=True).fill("2026-09-01")
     draft.get_by_label("Import formula", exact=True).fill("market + 0.12")
     save = page.get_by_role("button", name="Save contract", exact=True)
     expect(save).to_be_enabled()
@@ -914,7 +914,7 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest
     expect(draft.get_by_label("Extra export rate", exact=True)).to_have_value("0.03")
     assert page.request.get(url + "/v1/contracts", headers=headers).json() == before
 
-    _save_and_check_copied_price_rule(page, url, headers, draft, start)
+    _save_and_check_copied_price_rule(page, url, headers, draft)
 
 
 def _save_three_price_rule_periods(page, url):
@@ -969,12 +969,13 @@ def _assert_saved_price_rule_context(page, starts):
             f"Price rule: {dates[index]}: {status}"
         )
     expect(rows.nth(1).get_by_label("Import formula", exact=True)).to_be_disabled()
-    return rows, dates
+    return dates[0]
 
 
-def _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates):
+def _assert_older_price_rule_edits_stay_unsaved(page, url, headers, older_start):
     """Open only the older rule, then discard changes without rewriting the active rule."""
     page.locator("#price-rule-select").select_option("0")
+    rows = page.locator("#contract-periods > details")
     older = rows.nth(0)
     expect(older).to_be_hidden()
     edit_price_rule(page)
@@ -982,7 +983,7 @@ def _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates)
     expect(rows.nth(1)).to_be_hidden()
     older.get_by_label("Extra export rate", exact=True).fill("0.04")
     expect(older.locator(":scope > summary")).to_have_text(
-        f"Price rule: {dates[0]}: Superseded: Unsaved changes"
+        f"Price rule: {older_start}: Superseded: Unsaved changes"
     )
     saved = page.request.get(url + "/v1/contracts", headers=headers).json()
     assert saved["bonuses"][0]["rate_formula"] == "0.03"
@@ -1000,8 +1001,8 @@ def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(a
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    rows, dates = _assert_saved_price_rule_context(page, starts)
-    _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates)
+    older_start = _assert_saved_price_rule_context(page, starts)
+    _assert_older_price_rule_edits_stay_unsaved(page, url, headers, older_start)
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
