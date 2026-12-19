@@ -168,6 +168,10 @@ def test_every_selection_partitions_without_expansion_or_duplicate_suites(profil
             {"native": ["native"], **BACKEND_IMAGES, "databases": ["native"], "supervisor": []},
         ),
         (
+            "selected:ci,container",
+            {"native": ["native"], "supervisor": []},
+        ),
+        (
             "selected:ci,databases,performance-queries",
             {
                 "native": ["native"],
@@ -227,7 +231,7 @@ def prepare_plan(profile):
             "full",
             {"native", "app", "ha-tests", "ui-tests"},
             {"native", "ha", "browser", *BACKEND_LANES, "databases", "supervisor"},
-            {"native", "ha", "browser", "databases", "supervisor"},
+            {"native", "ha", "browser", "databases", "supervisor", "container"},
         ),
         (
             "full+performance-queries",
@@ -241,7 +245,15 @@ def prepare_plan(profile):
                 "performance-queries",
                 "supervisor",
             },
-            {"native", "ha", "browser", "databases", "performance-queries", "supervisor"},
+            {
+                "native",
+                "ha",
+                "browser",
+                "databases",
+                "performance-queries",
+                "supervisor",
+                "container",
+            },
         ),
         (
             "selected:ci,performance-queries",

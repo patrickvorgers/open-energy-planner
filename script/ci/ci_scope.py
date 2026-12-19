@@ -152,6 +152,7 @@ SETUP_PYTHON_REFERENCE = (
 # Most-specific directories win. New files inherit their area's reviewed contract.
 DIRECTORY_PROFILES = {
     "script/ci/": "full",
+    "script/ha_container/": focused_profile("container"),
     "script/supervisor/": focused_profile("unit-supervisor", "supervisor"),
     "script/release/": "full",
     "script/runtime/": focused_profile("unit-supervisor", "supervisor", "provisioning"),
@@ -894,6 +895,7 @@ def selection_summary(profile, reasons):
         "database-migrations",
         "performance-queries",
         "supervisor",
+        "container",
     ):
         owner = suite
         evidence = [

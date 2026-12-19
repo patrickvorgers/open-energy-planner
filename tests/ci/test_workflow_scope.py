@@ -180,7 +180,7 @@ def test_reference_update_preserves_every_other_owner(workflow_trees, extra):
     tested = tree(UPDATED_WORKFLOW, extra)
     suites = selected_suites(select_profile(base, tested, root))
     if extra == "script/ci/future.py":
-        assert suites == {"native", "browser", "ha", "databases", "supervisor"}
+        assert suites == {"native", "browser", "ha", "databases", "supervisor", "container"}
     else:
         assert "performance-queries" in suites
         assert "databases" in suites or "database-contracts" in suites

@@ -145,7 +145,7 @@ def test_review_metadata_cannot_remove_shared_workload_coverage(monkeypatch, met
         ),
         (
             "script/ci/future.py",
-            {"native", "browser", "ha", "databases", "supervisor"},
+            {"native", "browser", "ha", "databases", "supervisor", "container"},
         ),
     ],
 )
