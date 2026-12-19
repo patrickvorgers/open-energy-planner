@@ -290,7 +290,9 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
         page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#savings-total")).to_contain_text(f"{data['cash']['savings']:.2f}")
     expect(page.locator("#savings-status")).to_contain_text("Partial period")
-    expect(page.locator("#savings-status")).to_contain_text("Comparable measurement coverage: 95.0%")
+    expect(page.locator("#savings-status")).to_contain_text(
+        "Comparable measurement coverage: 95.0%"
+    )
     expect(page.locator("#savings-status")).to_contain_text("First recorded gap")
     expect(page.get_by_text("Evaluation version", exact=True)).to_have_count(0)
     page.locator("#savings-period").get_by_role("button", name="Choose period").click()
