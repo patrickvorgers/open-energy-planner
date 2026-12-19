@@ -69,9 +69,9 @@ function fieldGroup(parent, title) {
 }
 
 /** Native disclosure rows keep saved activation separate from unsaved form edits. */
-function row(parent, collection, title, savedStart) {
+function row(parent, collection, title) {
     const details = document.createElement("details"), summary = document.createElement("summary");
-    details.className = "contract-rule"; details.open = true; details.dataset.savedStart = savedStart || "";
+    details.className = "contract-rule"; details.open = true;
     details.append(summary);
     const box = document.createElement("fieldset");
     const legend = document.createElement("legend"); legend.textContent = message(title); box.append(legend);
@@ -200,7 +200,7 @@ function attachBonusEditor(box, inputs, value, inherited) {
 function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const inherited = previous && bonusEditors.get(previous);
     const source = value.effective_from ? value : previous ? {import_formula: previous.import_formula.value, export_formula: previous.export_formula.value} : value;
-    const [box, inputs] = row(find("contract-periods"), periods, "Price rule", loading ? value.effective_from : undefined);
+    const [box, inputs] = row(find("contract-periods"), periods, "Price rule");
     addPriceRuleDates(box, inputs, value, previous);
     const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
@@ -516,14 +516,19 @@ async function preview() {
         if (result.bonus_history_pending) previewTimer = setTimeout(preview, BONUS_HISTORY_REFRESH_MS);
     } catch (error) {
         if (!ownsPreview()) return;
-        previewed = -1;
-        find("save-contract").disabled = true;
-        const timedOut = error.name === "TimeoutError";
-        const retryable = timedOut || error instanceof TypeError || error.cause >= 500;
-        find("preview-contract").hidden = !retryable;
-        const reason = timedOut ? message("The rate check timed out") : error.message;
-        say(message("{0}. Changes remain unsaved.", reason));
+        showPreviewFailure(error);
     }
+}
+
+/** Report a failed check and allow an explicit retry of temporary failures. */
+function showPreviewFailure(error) {
+    previewed = -1;
+    find("save-contract").disabled = true;
+    const timedOut = error.name === "TimeoutError";
+    const retryable = timedOut || error instanceof TypeError || error.cause >= 500;
+    find("preview-contract").hidden = !retryable;
+    const reason = timedOut ? message("The rate check timed out") : error.message;
+    say(message("{0}. Changes remain unsaved.", reason));
 }
 
 /** Append one text-only label/value fact to saved contract or budget evidence. */
@@ -883,6 +888,11 @@ find("price-rule-select").onchange = event => {
     editing = false; selectPeriod(Number(event.target.value));
 };
 find("edit-period").onclick = () => { editing = true; syncEditor(); };
+/** Recheck the same saved rule before changing it after a confirmation. */
+function sameSavedRule(source, openingVersion) {
+    return !priceRuleEditPending() && version === openingVersion && periods[selectedPeriod] === source;
+}
+
 /** Draft a copy of the selected rule after explicit consent. */
 async function duplicatePriceRule() {
     const menu = find("contract-more");
@@ -901,7 +911,7 @@ async function duplicatePriceRule() {
         returnFocus: menu.querySelector("summary"),
         destructive: false,
     });
-    if (!confirmed || priceRuleEditPending() || version !== openingVersion || periods[selectedPeriod] !== source) return;
+    if (!confirmed || !sameSavedRule(source, openingVersion)) return;
 
     addPeriod({
         effective_from: start,
@@ -922,7 +932,7 @@ find("delete-period").onclick = async () => {
     const selected = periods[selectedPeriod];
     const openingVersion = version;
     if (!await confirmAction({title: message("Delete price rule?"), message: message("Price rule starting {0} will be removed.\n\nThe preceding rule extends until the next rule. Deleting the first rule removes coverage before the next rule. Save contract applies this change. Original plans remain unchanged.", selected.effective_from.value), confirmLabel: message("Delete price rule"), returnFocus: find("contract-more").querySelector("summary")})) return;
-    if (priceRuleEditPending() || version !== openingVersion || periods[selectedPeriod] !== selected || periods.length <= 1) return;
+    if (!sameSavedRule(selected, openingVersion) || periods.length <= 1) return;
     removeRule(periods, selected, "Price rule"); editing = true; syncEditor();
 };
 find("preview-contract").onclick = preview;
