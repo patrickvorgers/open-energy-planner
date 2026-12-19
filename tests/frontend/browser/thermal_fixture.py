@@ -62,7 +62,12 @@ def document():
             ]
         },
         "energy_consumers": [
-            {"entity_id": "sensor.boiler_energy", "name": "Utility boiler", "upstream": None}
+            {
+                "entity_id": "sensor.boiler_energy",
+                "name": "Utility boiler",
+                "power_entity": "sensor.boiler_power",
+                "upstream": None,
+            }
         ],
         "devices": [
             {

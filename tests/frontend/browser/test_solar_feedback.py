@@ -12,6 +12,11 @@ from tests.frontend.browser.helpers import (
     installation_area,
     read_settings,
 )
+from tests.frontend.browser.sensor_picker import (
+    clear_sensor,
+    expect_sensor,
+    pick_sensor,
+)
 from tests.frontend.browser.test_solar_imports import connect_solar_setup
 
 
@@ -65,25 +70,40 @@ def test_feedback_link_is_optional_persisted_and_independent_of_commands(app_pag
     """Desktop/mobile save the selected sensor, retain it across command toggles and restore it after reload."""
     page, url = app_page
     source = solar_setup(page, url)
-    feedback = source.get_by_label("Solar on/off feedback sensor", exact=True)
-    expect(feedback).to_have_value("")
-    expect(feedback.locator("option:checked")).to_have_text("No feedback sensor")
+    feedback = source.get_by_role("button", name="Solar on/off feedback sensor", exact=True)
+    expect(feedback).to_have_attribute("data-value", "")
+    expect(feedback).to_contain_text("No feedback sensor")
     settings = source.locator(".solar-inverter-settings")
     for left, right in [("rating", "hybrid"), ("can_curtail", "curtailment_entity_id")]:
         assert_installation_columns(
             settings.locator(f'label:has([data-key="{left}"])'),
-            settings.locator(f'label:has([data-key="{right}"])'),
+            settings.locator(
+                f'.sensor-field:has([data-field="{right}"])'
+                if right == "curtailment_entity_id"
+                else f'label:has([data-key="{right}"])'
+            ),
             desktop=page.viewport_size["width"] > 700,
         )
     expect(feedback).to_have_accessible_description(
         "Optional. Select a Home Assistant sensor that reports whether this solar group was switched off. "
         "The sensor is on when the group is switched off and off when it is allowed to produce."
     )
-    feedback.select_option("binary_sensor.synthetic_curtailment")
+    pick_sensor(
+        page,
+        "Solar on/off feedback sensor",
+        "binary_sensor.synthetic_curtailment",
+        container=source,
+        search="synthetic_curtailment",
+    )
     commands = source.get_by_label("Allow proposed solar on/off commands", exact=True)
     commands.check()
     commands.uncheck()
-    expect(feedback).to_have_value("binary_sensor.synthetic_curtailment")
+    expect_sensor(
+        page,
+        "Solar on/off feedback sensor",
+        "binary_sensor.synthetic_curtailment",
+        container=source,
+    )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.get_by_role("button", name="Continue", exact=True).click()
     finish(page)
@@ -94,12 +114,22 @@ def test_feedback_link_is_optional_persisted_and_independent_of_commands(app_pag
     connect_solar_setup(page, url)
     installation_area(page, 1, edit=True)
     source.get_by_role("button", name="Change solar on/off feedback sensor", exact=True).click()
-    expect(feedback).to_have_value("binary_sensor.synthetic_curtailment")
+    expect_sensor(
+        page,
+        "Solar on/off feedback sensor",
+        "binary_sensor.synthetic_curtailment",
+        container=source,
+    )
     commands.evaluate("(element) => element.closest('label').scrollIntoView({block: 'center'})")
     page.screenshot(
         path=f"results/ci/solar-feedback-settings-{page.viewport_size['width']}-{'ingress' if '/api/hassio_ingress/' in url else 'standalone'}.png",
     )
-    feedback.select_option("")
+    clear_sensor(
+        page,
+        "Solar on/off feedback sensor",
+        "No feedback sensor",
+        container=source,
+    )
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     assert read_settings(page, url)["solar"]["sources"][0].get("curtailment_entity_id") is None
@@ -117,12 +147,17 @@ def test_optional_feedback_draft_follows_existing_save_and_cancel_behavior(app_p
     assert saved["can_curtail"] is True
     assert saved.get("curtailment_entity_id") is None
     installation_area(page, 1, edit=True)
-    feedback = source.get_by_label("Solar on/off feedback sensor", exact=True)
-    feedback.select_option("binary_sensor.synthetic_curtailment")
+    pick_sensor(
+        page,
+        "Solar on/off feedback sensor",
+        "binary_sensor.synthetic_curtailment",
+        container=source,
+        search="synthetic_curtailment",
+    )
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     page.get_by_role("button", name="Cancel", exact=True).click()
     page.get_by_role("button", name="Edit installation", exact=True).click()
-    expect(feedback).to_have_value("")
+    expect_sensor(page, "Solar on/off feedback sensor", "", container=source)
     assert read_settings(page, url)["solar"]["sources"][0] == saved
 
 
@@ -139,8 +174,12 @@ def test_feedback_restore_failure_publishes_only_owned_message(app_page, monkeyp
     monkeypatch.setattr(runtime, "load_feedback", fail_restore)
     page, url = app_page
     source = solar_setup(page, url)
-    source.get_by_label("Solar on/off feedback sensor", exact=True).select_option(
-        "binary_sensor.synthetic_curtailment"
+    pick_sensor(
+        page,
+        "Solar on/off feedback sensor",
+        "binary_sensor.synthetic_curtailment",
+        container=source,
+        search="synthetic_curtailment",
     )
     page.get_by_role("button", name="Continue", exact=True).click()
     finish(page)

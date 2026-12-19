@@ -102,6 +102,7 @@ function renderEditor() {
     renderBoilerEditor(editor, store, profileOpen, {
         current,
         energySources,
+        editing,
         changed: () => saveState.update(),
         rerender: () => retainInputs(renderEditor),
         sync: syncEditor,
