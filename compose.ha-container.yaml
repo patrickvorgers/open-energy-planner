@@ -1,0 +1,44 @@
+# Home Assistant Container (Docker) route for Open Energy Planner.
+# Usage and connection steps: docs/users/install.md#home-assistant-container-docker
+# Builds the planner from this checkout at the release tag that matches the HA integration.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+    command:
+      - python
+      - -m
+      - open_energy_planner.app
+      - --live
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8099"
+      - --data
+      - /data
+      - --market-area
+      - ${OEP_MARKET_AREA:-NL}
+      - --ui-url
+      - ${OEP_PUBLIC_UI_URL:-http://homeassistant.local:8099/setup}
+    environment:
+      # Pass OEP_DATABASE_URL through when you set it on the host or in a local .env file.
+      - OEP_DATABASE_URL
+    ports:
+      - "8099:8099"
+    volumes:
+      - oep-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/setup/session', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  oep-data:

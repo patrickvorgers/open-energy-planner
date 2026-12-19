@@ -40,10 +40,9 @@ version for both components. Home Assistant retrieves the app and integration
 through their respective channels, so you can leave the release files on GitHub.
 
 The Marketplace works on Home Assistant Container too, but Container has no
-Supervisor app store. Its planner container must be managed separately. A beginner
-installation guide for that route is not available yet. The developer guide covers
-[standalone discovery and pairing](../development/AUTOMATIC-PAIRING.md), not
-container deployment. The following steps describe Home Assistant OS.
+Supervisor app store. Its planner container must be managed separately. See
+[Home Assistant Container (Docker)](#home-assistant-container-docker) for that
+route. The following steps describe Home Assistant OS.
 
 ## 1. Install the OEP integration through Marketplace
 
@@ -122,6 +121,65 @@ URL, including the branch, as part of the app's identity. See Home Assistant's
 Supervisor establishes the authenticated connection. The app interface uses your
 existing Home Assistant browser session. There is no general HA access token to
 create for this route. The app does not install or overwrite integration files.
+
+## Home Assistant Container (Docker)
+
+Home Assistant Container has no Supervisor app store. Run the planner as a Docker
+container next to Home Assistant. The integration still installs through
+Marketplace with steps 1 and 2 above. The planner and the integration must use
+the same release version.
+
+1. Get the repository at the release tag that matches your integration version:
+
+   ```console
+   git clone https://github.com/patrickvorgers/open-energy-planner.git
+   cd open-energy-planner
+   git checkout <release-tag>
+   ```
+
+   For example use `git tag --list` to find the tag for the installed version.
+
+2. Optional: create a `.env` file in the repository root to set your bidding area
+   and the address your browser uses to open the planner. The defaults are `NL`
+   and `http://homeassistant.local:8099/setup`.
+
+   ```text
+   OEP_MARKET_AREA=NL
+   OEP_PUBLIC_UI_URL=http://192.168.1.10:8099/setup
+   ```
+
+3. Build and start the planner container. It stores its data, including the
+   SQLite database and credentials, in the `oep-data` volume.
+
+   ```console
+   docker compose -f compose.ha-container.yaml up -d --build
+   ```
+
+4. Read the local API token. You need it for the integration and for the browser.
+
+   ```console
+   docker compose -f compose.ha-container.yaml exec app cat /data/administration-token
+   ```
+
+5. In Home Assistant, open **Settings > Devices & services**, select **Add
+   integration** and choose **Open Energy Planner**. The form is titled **Advanced
+   manual connection**. Enter the planner address that Home Assistant can reach,
+   for example `http://192.168.1.10:8099`, and the token from step 4 in **Local
+   API token**. When Home Assistant and the planner run on the same Docker host,
+   use the LAN address of that host. If both containers share one Docker network,
+   you can use the planner service name instead.
+
+6. Open the planner address in your browser, for example
+   `http://192.168.1.10:8099`. Enter the same token in **Installation API token**,
+   select **Connect** and follow [Set up your first plan](first-plan.md).
+
+7. Keep the container's port `8099` on your trusted local network. The browser
+   connection uses plain HTTP and is not encrypted. Back up the `oep-data` volume
+   together with Home Assistant. See [Data storage](data-storage.md).
+
+This route uses the manual connection form instead of automatic Supervisor
+pairing. The [developer pairing guide](../development/AUTOMATIC-PAIRING.md)
+describes the local discovery and pairing flow for standalone containers.
 
 ## Configure your first plan
 

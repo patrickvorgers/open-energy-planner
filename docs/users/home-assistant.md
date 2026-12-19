@@ -17,7 +17,7 @@ For a populated isolated laboratory instead of a user-managed installation, foll
 
 In the Supervisor route, open OEP through its Home Assistant app/ingress entry. Supervisor handles authenticated discovery and connection. Ingress uses the existing HA browser session. No app administration token, copied address or pairing approval should be needed.
 
-For a standalone container, administration uses the app's own token and the integration uses its separate explicit pairing flow. Follow [connection discovery and pairing](../development/AUTOMATIC-PAIRING.md). Do not paste the app administration token into an unrelated HA integration field.
+For Home Assistant Container, follow [Home Assistant Container (Docker)](install.md#home-assistant-container-docker). Administration uses the app's own token and the integration uses the **Advanced manual connection** form. The [connection discovery and pairing](../development/AUTOMATIC-PAIRING.md) guide covers the local discovery and pairing flow for standalone containers. Do not paste the app administration token into an unrelated HA integration field.
 
 **Check:** the app opens, the connection is ready and both loaded component identities match the intended package. A token prompt in trusted ingress calls for connection diagnosis rather than copying another installation's credentials.
 
