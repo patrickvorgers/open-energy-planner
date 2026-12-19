@@ -394,6 +394,7 @@ def main():
             print(f"Container timing: {phase}: {timings[phase]}s", flush=True)
 
     def build_release_container():
+        """Resolve the release tag, build the disposable image and record its version."""
         tag = latest_release_tag()
         state["version"] = release_version(tag)
         env["OEP_RELEASE_TAG"] = tag
@@ -403,13 +404,16 @@ def main():
         )
 
     def verify_healthcheck():
+        """Resolve the running container and wait for its authenticated healthcheck."""
         state["container"] = container_id(compose, env)
         timed("healthcheck", lambda: wait_for_healthy(state["container"]))
 
     def verify_token():
+        """Read and validate the local API token for the readiness checks."""
         state["token"] = read_token(compose, env)
 
     def verify_readiness():
+        """Check the stamped release version and authenticated planner readiness."""
         check_session_version(state["version"])
         check_planning_readiness(state["token"])
 
