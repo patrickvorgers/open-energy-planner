@@ -198,7 +198,7 @@ function attachBonusEditor(box, inputs, value, inherited) {
 function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const inherited = previous && bonusEditors.get(previous);
     const source = value.effective_from ? value : previous ? {import_formula: previous.import_formula.value, export_formula: previous.export_formula.value} : value;
-    const [box, inputs] = row(find("contract-periods"), periods, "Price rule", value.effective_from);
+    const [box, inputs] = row(find("contract-periods"), periods, "Price rule", loading ? value.effective_from : undefined);
     addPriceRuleDates(box, inputs, value, previous);
     const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
@@ -876,6 +876,38 @@ find("price-rule-select").onchange = event => {
     editing = false; selectPeriod(Number(event.target.value));
 };
 find("edit-period").onclick = () => { editing = true; syncEditor(); };
+/** Draft a copy of the selected rule after explicit consent. */
+async function duplicatePriceRule() {
+    const menu = find("contract-more");
+    menu.open = false;
+    const source = periods[selectedPeriod];
+    if (!source || priceRuleEditPending()) return;
+
+    const openingVersion = version;
+    const sourceDate = source.effective_from.value;
+    const year = Math.max(Number(localDate().slice(0, 4)), Number(sourceDate.slice(0, 4)));
+    const start = `${year + 1}-01-01`;
+    const confirmed = await confirmAction({
+        title: "Duplicate price rule?",
+        message: message("Copy the price rule from {0}, including its formulas and any export bonus settings. The copy starts on {1}. You can change the date and terms before saving the contract.", dateLabel(sourceDate), dateLabel(start)),
+        confirmLabel: "Create copy",
+        returnFocus: menu.querySelector("summary"),
+        destructive: false,
+    });
+    if (!confirmed || priceRuleEditPending() || version !== openingVersion || periods[selectedPeriod] !== source) return;
+
+    addPeriod({
+        effective_from: start,
+        import_formula: source.import_formula.value,
+        export_formula: source.export_formula.value,
+    }, undefined, source);
+    editing = true;
+    selectedPeriod = periods.length - 1;
+    sortPeriods();
+    periods[selectedPeriod].effective_from.focus();
+}
+
+find("duplicate-period").onclick = duplicatePriceRule;
 find("delete-period").onclick = async () => {
     find("contract-more").open = false;
     if (priceRuleEditPending()) { say("Save or cancel your changes before deleting a rule."); return; }
@@ -960,7 +992,7 @@ function syncEditorActions(locked) {
     for (const id of ["edit-period", "add-period", "contract-more"]) find(id).hidden = editing;
     for (const id of ["edit-period", "add-period"]) find(id).disabled = locked;
     find("price-rule-select").disabled = locked || editing;
-    find("delete-period").disabled = locked;
+    for (const id of ["duplicate-period", "delete-period"]) find(id).disabled = locked;
     // Cancel also exits explicit edit mode when no values changed.
     if (editing && !locked) find("reload-contract").disabled = false;
 }

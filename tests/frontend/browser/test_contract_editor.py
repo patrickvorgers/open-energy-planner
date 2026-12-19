@@ -750,6 +750,102 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     assert len(body["periods"]) == 1 and body["periods"][0]["effective_until"] is None
 
 
+def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page):
+    """Copy the selected saved rule into an editable, unsaved draft on both viewports."""
+    page, url = app_page
+    discover(page, url)
+    headers = {"Authorization": "Bearer " + TOKEN}
+    response = page.request.put(
+        url + "/v1/contracts",
+        headers=headers,
+        data={
+            "contract_id": "duplicate-example",
+            "market_area": "NL",
+            "currency": "EUR",
+            "expected_version": None,
+            "periods": [
+                {
+                    "contract_start": "2026-05-11T22:00:00+00:00",
+                    "effective_from": "2026-05-31T22:00:00+00:00",
+                    "effective_until": "2027-02-28T23:00:00+00:00",
+                    "import_formula": "market + 0.11",
+                    "export_formula": "market - 0.02",
+                },
+                {
+                    "contract_start": "2026-05-11T22:00:00+00:00",
+                    "effective_from": "2027-02-28T23:00:00+00:00",
+                    "import_formula": "market + 0.30",
+                    "export_formula": "market",
+                    "effective_until": None,
+                },
+            ],
+            "bonuses": [
+                {
+                    "rule_id": "annual-bonus",
+                    "effective_from": "2026-05-31T22:00:00+00:00",
+                    "rate_formula": "0.03",
+                    "cap_kwh": 1000,
+                    "timezone": "Europe/Amsterdam",
+                },
+            ],
+        },
+    )
+    assert response.ok, response.text()
+    before = page.request.get(url + "/v1/contracts", headers=headers).json()
+    page.clock.set_fixed_time(datetime(2026, 12, 20, tzinfo=UTC))
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    selector = page.locator("#price-rule-select")
+    selector.select_option("0")
+
+    more = page.get_by_label("More price rule actions", exact=True)
+    duplicate = page.get_by_role("button", name="Duplicate price rule…", exact=True)
+    more.click()
+    duplicate.click()
+    dialog = page.get_by_role("alertdialog", name="Duplicate price rule?")
+    expect(dialog).to_contain_text("1/1/2027")
+    expect(dialog).to_contain_text("export bonus settings")
+    captures = Path("results/ci/duplicate-price-rule")
+    captures.mkdir(parents=True, exist_ok=True)
+    page.evaluate("document.fonts.ready")
+    page.screenshot(path=str(captures / f"confirmation-{page.viewport_size['width']}.png"))
+    page.keyboard.press("Escape")
+    expect(more).to_be_focused()
+    expect(selector.locator("option")).to_have_count(2)
+
+    more.click()
+    duplicate.click()
+    dialog.get_by_role("button", name="Create copy", exact=True).click()
+    draft = page.locator("#contract-periods > details:not([hidden])")
+    start = draft.get_by_label("Price rule starts", exact=True)
+    expect(start).to_have_value("2027-01-01")
+    expect(start).to_be_focused()
+    expect(draft.get_by_label("Contract starts", exact=True)).to_have_value("2026-05-12")
+    expect(draft.get_by_label("Import formula", exact=True)).to_have_value("market + 0.11")
+    expect(draft.get_by_label("Export formula", exact=True)).to_have_value("market - 0.02")
+    expect(draft.get_by_role("checkbox", name="Include export bonus", exact=True)).to_be_checked()
+    expect(draft.get_by_label("Extra export rate", exact=True)).to_have_value("0.03")
+    assert page.request.get(url + "/v1/contracts", headers=headers).json() == before
+
+    start.fill("2027-02-01")
+    draft.get_by_label("Import formula", exact=True).fill("market + 0.12")
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    expect(save).to_be_enabled()
+    save.click()
+    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+    saved = page.request.get(url + "/v1/contracts", headers=headers).json()
+    first, copied, later = saved["periods"]
+    assert first["import_formula"] == "market + 0.11"
+    assert first["effective_until"] == copied["effective_from"] == "2027-01-31T23:00:00+00:00"
+    assert copied["effective_until"] == later["effective_from"]
+    assert copied["import_formula"] == "market + 0.12"
+    assert copied["export_formula"] == first["export_formula"]
+    assert copied["contract_start"] == first["contract_start"]
+    assert saved["bonuses"][0]["rule_id"] == saved["bonuses"][1]["rule_id"]
+    assert saved["bonuses"][1]["cap_kwh"] == 1000
+
+
 def _save_three_price_rule_periods(page, url):
     """Record historical, active and scheduled rule choices against the real contract store."""
     discover(page, url)

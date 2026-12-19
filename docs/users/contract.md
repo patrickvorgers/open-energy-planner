@@ -21,6 +21,8 @@ Negative prices are valid inputs. An effective export rate can be negative, mean
 5. Inspect the server-evaluated examples at negative, zero and positive market prices.
 6. Save the contract and wait for confirmation.
 
+To reuse a rule for a new year, select it and choose **More price rule actions > Duplicate price rule**. Confirm to open a draft with the same supplier start, import and export formulas, and optional export bonus settings. The copy starts on 1 January of the next year. If you copy a rule dated in a future year, the default is 1 January after that rule's year. Adjust the date and any changed terms, preview the rates, then choose **Save contract** to apply them.
+
 [![A saved January 2027 bonus rule with separate base export and bonus formulas, monthly hours, annual allowance and battery-export protection.](../assets/contract-rule.png)](../assets/contract-rule.png)
 
 *This synthetic Budget Energie-style example enables the export bonus. Read the saved extra rate, monthly paid-window choice, 5,000-kWh cap, contract-anniversary reset and battery-export protection alongside the rate examples. The bonus is separate from the base export formula. The import formula is illustrative, not a supplier tariff.*
