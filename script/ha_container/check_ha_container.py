@@ -7,6 +7,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
@@ -35,12 +36,8 @@ def release_version(tag):
     return tag.removeprefix("v")
 
 
-def latest_release_tag():
-    """Use an explicit tag or resolve the latest published GitHub release."""
-    configured = os.environ.get("OEP_RELEASE_TAG", "").strip()
-    if configured:
-        release_version(configured)
-        return configured
+def _release_headers():
+    """Return GitHub release headers with optional read-only authentication."""
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "open-energy-planner-ha-container-acceptance",
@@ -48,7 +45,16 @@ def latest_release_tag():
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = "Bearer " + token
-    request = urllib.request.Request(RELEASE_API, headers=headers)
+    return headers
+
+
+def latest_release_tag():
+    """Use an explicit tag or resolve the latest published GitHub release."""
+    configured = os.environ.get("OEP_RELEASE_TAG", "").strip()
+    if configured:
+        release_version(configured)
+        return configured
+    request = urllib.request.Request(RELEASE_API, headers=_release_headers())
     try:
         with urllib.request.urlopen(request, timeout=API_TIMEOUT_SECONDS) as response:
             release = json.load(response)
@@ -82,6 +88,22 @@ def capture_failure(compose, env):
     )
 
 
+def _append_testcase(suite, name, passed, message):
+    """Append one JUnit case and its optional safe failure detail."""
+    case = ElementTree.SubElement(suite, "testcase", classname="ha_container_acceptance", name=name)
+    if not passed:
+        detail = message or "Container acceptance failed"
+        failure = ElementTree.SubElement(case, "failure", message=detail)
+        failure.text = detail
+
+
+def _single_inspection(document):
+    """Return the single inspect record or reject an unexpected Docker response."""
+    if not isinstance(document, list) or len(document) != 1 or not isinstance(document[0], dict):
+        raise RuntimeError("Unexpected Home Assistant Container inspection result")
+    return document[0]
+
+
 class AcceptanceReport:
     """Collect executed acceptance cases and write JUnit evidence."""
 
@@ -104,14 +126,7 @@ class AcceptanceReport:
             failures=str(sum(not passed for _, passed, _ in self.cases)),
         )
         for name, passed, message in self.cases:
-            case = ElementTree.SubElement(
-                suite, "testcase", classname="ha_container_acceptance", name=name
-            )
-            if not passed:
-                failure = ElementTree.SubElement(
-                    case, "failure", message=message or "Container acceptance failed"
-                )
-                failure.text = message or "Container acceptance failed"
+            _append_testcase(suite, name, passed, message)
         ElementTree.ElementTree(suite).write(self.path, encoding="utf-8", xml_declaration=True)
 
 
@@ -159,10 +174,7 @@ def inspect_container(identifier):
     )
     if result.returncode != 0:
         raise RuntimeError("Could not inspect the Home Assistant Container app container")
-    document = json.loads(result.stdout)
-    if not isinstance(document, list) or len(document) != 1 or not isinstance(document[0], dict):
-        raise RuntimeError("Unexpected Home Assistant Container inspection result")
-    return document[0]
+    return _single_inspection(json.loads(result.stdout))
 
 
 def verify_healthcheck_config(document):
@@ -174,28 +186,42 @@ def verify_healthcheck_config(document):
         raise RuntimeError("Container healthcheck does not check authenticated planner readiness")
 
 
-def wait_for_healthy(compose, env, identifier):
-    """Wait until Compose reports healthy with a successful latest health probe."""
+def _container_status(document):
+    """Return the recorded status name and health details of one inspection."""
+    state = document.get("State") or {}
+    return state.get("Status"), state.get("Health") or {}
+
+
+def _wait_until_running_healthy(identifier):
+    """Poll the container until Docker reports a healthy running state."""
     deadline = monotonic() + HEALTH_TIMEOUT_SECONDS
     while True:
         document = inspect_container(identifier)
-        state = document.get("State") or {}
-        status = state.get("Status")
-        health = state.get("Health") or {}
+        status, health = _container_status(document)
         health_status = health.get("Status")
         if status != "running":
             raise RuntimeError(f"Home Assistant Container app stopped with status {status}")
         if health_status == "healthy":
-            break
+            return document
         if monotonic() >= deadline:
             raise RuntimeError(f"Container did not become healthy, last status {health_status}")
         sleep(HEALTH_POLL_SECONDS)
+
+
+def _verify_healthy_probe(document):
+    """Require the effective probe and its latest result to be successful."""
     verify_healthcheck_config(document)
+    _, health = _container_status(document)
     if health.get("FailingStreak") != 0:
         raise RuntimeError("Container is healthy with a failing healthcheck streak")
     logs = health.get("Log") or []
     if not logs or logs[-1].get("ExitCode") != 0:
         raise RuntimeError("Container healthcheck has no successful probe result")
+
+
+def wait_for_healthy(identifier):
+    """Wait until Compose reports healthy with a successful latest health probe."""
+    _verify_healthy_probe(_wait_until_running_healthy(identifier))
 
 
 def read_token(compose, env):
@@ -225,34 +251,66 @@ def http_status(url, token=None):
         return error.code, b""
 
 
-def check_session_version(expected_version):
-    """Verify the started app was stamped from the matching release bundle."""
+def _session_document():
+    """Load the setup session document from the running app."""
     status, body = http_status(APP_URL + "/setup/session")
     if status != 200:
         raise RuntimeError(f"Setup session returned HTTP {status}")
     document = json.loads(body)
-    build_info = document.get("build_info") if isinstance(document, dict) else None
+    if not isinstance(document, dict):
+        raise TypeError("Setup session returned an unexpected response")
+    return document
+
+
+def _stamped_app_info(document):
+    """Return stamped app build information from the setup session."""
+    build_info = document.get("build_info")
     app_info = build_info.get("app") if isinstance(build_info, dict) else None
-    if not isinstance(app_info, dict) or not app_info.get("build") or not app_info.get("version"):
+    if not isinstance(app_info, dict):
+        raise TypeError("Setup session did not report stamped release build information")
+    if not app_info.get("build") or not app_info.get("version"):
         raise RuntimeError("Setup session did not report stamped release build information")
+    return app_info
+
+
+def check_session_version(expected_version):
+    """Verify the started app was stamped from the matching release bundle."""
+    app_info = _stamped_app_info(_session_document())
     if app_info["version"] != expected_version:
         raise RuntimeError("Container app version does not match the selected release tag")
 
 
-def check_planning_readiness(token):
-    """Verify the token authenticates planner readiness and anonymous access is refused."""
+def _readiness_document(token):
+    """Return the authenticated planning readiness document or fail safely."""
     status, body = http_status(APP_URL + "/v1/planning-readiness", token=token)
     if status != 200:
         raise RuntimeError(f"Planning readiness returned HTTP {status}")
     document = json.loads(body)
     if not isinstance(document, dict) or "message" not in document:
         raise RuntimeError("Planning readiness returned an unexpected response")
+    return document
+
+
+def check_planning_readiness(token):
+    """Verify the token authenticates planner readiness and anonymous access is refused."""
+    _readiness_document(token)
     anonymous_status, _ = http_status(APP_URL + "/v1/planning-readiness")
     if anonymous_status != 401:
         raise RuntimeError(f"Anonymous planning readiness returned HTTP {anonymous_status}")
 
 
-def finish_acceptance(compose, project, report, env, timings, primary_error):
+@dataclass
+class AcceptanceRun:
+    """Own the disposable Compose project, environment and evidence for one acceptance run."""
+
+    compose: list[str]
+    project: str
+    report: AcceptanceReport
+    env: dict[str, str]
+    timings: dict[str, float]
+
+
+def finish_acceptance(run, primary_error):
     """Write evidence and always attempt cleanup of the disposable project and image."""
     cleanup_errors = []
 
@@ -265,27 +323,27 @@ def finish_acceptance(compose, project, report, env, timings, primary_error):
 
     cleanup(
         (RESULTS / "container-timings.json").write_text,
-        json.dumps(timings, indent=2) + "\n",
+        json.dumps(run.timings, indent=2) + "\n",
         encoding="utf-8",
     )
     if primary_error is not None:
-        cleanup(capture_failure, compose, env)
+        cleanup(capture_failure, run.compose, run.env)
     cleanup(
         subprocess.run,
-        [*compose, "down", "--volumes", "--remove-orphans"],
+        [*run.compose, "down", "--volumes", "--remove-orphans"],
         cwd=ROOT,
         check=True,
         timeout=PROCESS_TIMEOUT_SECONDS,
-        env=env,
+        env=run.env,
     )
     cleanup(
         subprocess.run,
-        ["docker", "image", "rm", project + "-app"],
+        ["docker", "image", "rm", run.project + "-app"],
         capture_output=True,
         check=True,
         timeout=QUERY_TIMEOUT_SECONDS,
     )
-    cleanup(report.write)
+    cleanup(run.report.write)
     if cleanup_errors:
         error = primary_error if primary_error is not None else cleanup_errors.pop(0)
         for cleanup_error in cleanup_errors:
@@ -304,6 +362,7 @@ def main():
     env.setdefault("OEP_MARKET_AREA", "NL")
     timings = {}
     primary_error = None
+    run = AcceptanceRun(compose, project, report, env, timings)
     state = {"container": None, "token": None, "version": None}
 
     def timed(phase, operation):
@@ -326,7 +385,7 @@ def main():
 
     def verify_healthcheck():
         state["container"] = container_id(compose, env)
-        timed("healthcheck", lambda: wait_for_healthy(compose, env, state["container"]))
+        timed("healthcheck", lambda: wait_for_healthy(state["container"]))
 
     def verify_token():
         state["token"] = read_token(compose, env)
@@ -345,7 +404,7 @@ def main():
         raise
     finally:
         env.setdefault("OEP_RELEASE_TAG", "v0.0.0")
-        finish_acceptance(compose, project, report, env, timings, primary_error)
+        finish_acceptance(run, primary_error)
 
 
 if __name__ == "__main__":
