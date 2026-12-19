@@ -29,7 +29,7 @@ function resultStatus(cash, known, issue) {
 function coverageStatus(data) {
     const cash = data.cash;
     if (!(cash?.expected_seconds > 0) || cash.coverage_seconds >= cash.expected_seconds) return "";
-    const coverage = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1})
+    const coverage = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1, roundingMode: "trunc"})
         .format(cash.coverage_seconds / cash.expected_seconds);
     const details = [`${translate("Comparable measurement coverage")}: ${coverage}.`];
     const missing = (data.days || []).flatMap(day =>

@@ -549,7 +549,10 @@ def test_missing_forecast_work_retires_only_the_confirmed_history_episode():
     peer = SimpleNamespace(
         forecast_history_bridge=object(),
         settlement_bridge=object(),
-        history_failures={forecast: (0, True), settlement: (0, True)},
+        history_failures={
+            forecast: (0, True, "TimeoutError"),
+            settlement: (0, True, "TimeoutError"),
+        },
         _transfer_service_history=AsyncMock(),
     )
     assert asyncio.run(
@@ -557,5 +560,38 @@ def test_missing_forecast_work_retires_only_the_confirmed_history_episode():
             peer, {"forecast_quality_request": None, "settlement_request": None}, None, 0
         )
     )
-    assert peer.history_failures == {settlement: (0, True)}
+    assert peer.history_failures == {settlement: (0, True, "TimeoutError")}
     peer._transfer_service_history.assert_not_awaited()
+
+
+def test_history_transfer_warns_during_recorder_backoff(monkeypatch, caplog):
+    """Keep the original failed transfer actionable while the bridge defers another read."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from custom_components.open_energy_planner import coordinator as integration
+
+    async def scenario():
+        """Fail one upload and serve subsequent polls from the bridge's backoff."""
+        now = [0.0]
+        monkeypatch.setattr(integration, "monotonic", lambda: now[0])
+        peer = SimpleNamespace(
+            closed=False,
+            history_failures={},
+            client=SimpleNamespace(request=AsyncMock(side_effect=TimeoutError)),
+        )
+        peer._record_history_failure = integration.PlanCoordinator._record_history_failure.__get__(
+            peer
+        )
+        bridge = SimpleNamespace(capture=AsyncMock(side_effect=[{}, None, None, None]))
+        for instant in (0.0, 299.0, 300.0, 600.0):
+            now[0] = instant
+            await integration.PlanCoordinator._transfer_service_history(
+                peer, bridge, "/v1/settlement", {"version": "fixture"}, "Settlement"
+            )
+        peer.client.request.assert_awaited_once()
+
+    asyncio.run(scenario())
+    messages = [row.getMessage() for row in caplog.records if row.levelno == 30]
+    assert len(messages) == 1
+    assert "Settlement history is still unavailable (TimeoutError)" in messages[0]

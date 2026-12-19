@@ -336,6 +336,10 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
         ),
         full_page=False,
     )
+    page.keyboard.press("Escape")
+    data["cash"]["coverage_seconds"] = data["cash"]["expected_seconds"] - 900
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#savings-status")).to_contain_text("99.9%")
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

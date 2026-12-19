@@ -32,7 +32,7 @@ from .daily import (
 from .evidence import evidence
 from .forecast import comparison
 from .repricing import PlanValuations
-from .runtime import SavingsRuntime, SettlementRequest, quarter
+from .runtime import SETTLEMENT_RECORDER_DELAY, SavingsRuntime, SettlementRequest, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
 from .windows import window_summary, with_plan_ere_evidence
@@ -361,6 +361,13 @@ async def _expected_window(plan, scenario_rows, window):
         ) from None
 
 
+def _capture_window_current(captured, current):
+    """Retire a cached read when its rolling Recorder availability boundary advances."""
+    return quarter(captured.now - SETTLEMENT_RECORDER_DELAY) == quarter(
+        current.now - SETTLEMENT_RECORDER_DELAY
+    )
+
+
 def _capture_max_age(result, offered):
     """Allow first pickup across a skipped poll, then use the normal refresh period."""
     if offered or result is None:
@@ -463,7 +470,9 @@ def register(
         arguments = capture_bindings()
         if cached_request is not None:
             captured, result, completed, offered = cached_request
-            if captured.identity() == arguments.identity():
+            if captured.identity() == arguments.identity() and _capture_window_current(
+                captured, arguments
+            ):
                 max_age = _capture_max_age(result, offered)
                 if monotonic() - completed < max_age:
                     cached_request = captured, result, completed, True

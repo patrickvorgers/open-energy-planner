@@ -953,13 +953,18 @@ class PlanCoordinator:
         except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
             self._record_history_failure(endpoint, label, type(error).__name__)
         else:
-            if historical is not None:
+            if historical is None:
+                self._record_history_failure(endpoint, label)
+            else:
                 self.history_failures.pop(endpoint, None)
 
-    def _record_history_failure(self, endpoint, label, reason):
-        """Report a sustained history failure once per episode, independently of controls."""
+    def _record_history_failure(self, endpoint, label, reason=None):
+        """Report a sustained failure even while the bridge is waiting to retry."""
         now = monotonic()
-        first, warned = self.history_failures.get(endpoint, (now, False))
+        first, warned, previous = self.history_failures.get(endpoint, (now, False, None))
+        reason = reason or previous
+        if reason is None:
+            return
         if not warned and now - first >= HISTORY_FAILURE_WARNING_SECONDS:
             _LOGGER.warning(
                 "%s history is still unavailable (%s). Check app connectivity and Savings or forecast diagnostics.",
@@ -969,7 +974,7 @@ class PlanCoordinator:
             warned = True
         else:
             _LOGGER.debug("%s history transfer will be refreshed (%s).", label, reason)
-        self.history_failures[endpoint] = first, warned
+        self.history_failures[endpoint] = first, warned, reason
 
     def _same_service_intent(self, resume_after, ev_generation):
         """Detect withdrawal or a local intent change while independent service work awaited."""

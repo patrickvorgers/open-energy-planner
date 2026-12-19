@@ -332,3 +332,20 @@ def test_daily_finalization_discards_an_in_flight_settlement_request(tmp_path, m
                 allow_read.set()
 
     asyncio.run(check())
+
+
+def test_settlement_capture_window_changes_at_recorder_cutoff():
+    """Detect the Recorder quarter boundary without touching the settlement store."""
+    from datetime import UTC, datetime, timedelta
+
+    from open_energy_planner.savings.api import _capture_window_current
+    from open_energy_planner.savings.runtime import SettlementRequest
+
+    def bindings(instant):
+        """Use identical binding identities while the Recorder window advances."""
+        return SettlementRequest(instant, None, None, None, None)
+
+    before_cutoff = datetime(2026, 12, 19, 12, 24, 58, tzinfo=UTC)
+    captured = bindings(before_cutoff)
+    assert _capture_window_current(captured, bindings(before_cutoff + timedelta(seconds=1)))
+    assert not _capture_window_current(captured, bindings(before_cutoff + timedelta(seconds=2)))
