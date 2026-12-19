@@ -9,7 +9,7 @@ PROFILES = {
     "ha": frozenset({"native", "browser", "ha"}),
     "storage": frozenset({"native", "browser", "ha", "databases"}),
     "integration": frozenset({"native", "browser", "ha", "databases"}),
-    "full": frozenset({"native", "browser", "ha", "databases", "supervisor"}),
+    "full": frozenset({"native", "browser", "ha", "databases", "supervisor", "container"}),
 }
 APP_TEST_AREAS = (
     "appliance",
@@ -66,6 +66,7 @@ ATOMIC_SUITES = frozenset(PYTEST_AREAS) | {
     "performance-queries",
     "provisioning",
     "supervisor",
+    "container",
 }
 FUNCTIONAL_DATABASE_SUITES = ("databases", "database-contracts", "database-migrations")
 HA_TEST_DIRECTORIES = ("tests/custom_component/integration", "tests/test_environment/integration")

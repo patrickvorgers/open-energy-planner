@@ -51,7 +51,7 @@ def lane_suites(profile):
         | (required & {"provisioning"}),
         "databases": required & {"databases", "database-migrations"},
         "performance-queries": required & {"performance-queries"},
-        "supervisor": required & {"supervisor"},
+        "supervisor": required & {"supervisor", "container"},
     }
     contracts = required & {"databases", "database-contracts"}
     groups.update(dict.fromkeys(DATABASE_CONTRACT_LANES, contracts))
