@@ -19,11 +19,6 @@ services:
       - /data
       - --market-area
       - ${OEP_MARKET_AREA:-NL}
-      - --ui-url
-      - ${OEP_PUBLIC_UI_URL:-http://homeassistant.local:8099/setup}
-    environment:
-      # Pass OEP_DATABASE_URL through when you set it on the host or in a local .env file.
-      - OEP_DATABASE_URL
     ports:
       - "8099:8099"
     volumes:

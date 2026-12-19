@@ -142,14 +142,11 @@ host.
    ```
 
 2. Optional: create a `.env` file in the repository root to set your bidding
-   area for price inputs and the address your browser uses to open the planner.
-   Change these values when the defaults do not match your network. The default
-   bidding area is `NL` and the default browser address is
-   `http://homeassistant.local:8099/setup`.
+   area for price inputs. The default is `NL`. Set your own area when the
+   planner does not serve your market.
 
    ```text
    OEP_MARKET_AREA=NL
-   OEP_PUBLIC_UI_URL=http://192.168.1.10:8099/setup
    ```
 
 3. Build and start the planner container. It stores its data, including the
@@ -199,10 +196,11 @@ host.
    connection uses plain HTTP and is not encrypted. Back up the `oep-data` volume
    together with Home Assistant. See [Data storage](data-storage.md).
 
-To update this route, stop the container, update the integration in Home
-Assistant, check out the matching release tag and run
-`docker compose -f compose.ha-container.yaml up -d --build` again. Keep the
-`oep-data` volume.
+To update this route, stop the container with
+`docker compose -f compose.ha-container.yaml down`, update the integration in
+Home Assistant, check out the matching release tag and run
+`docker compose -f compose.ha-container.yaml up -d --build` again. The
+`oep-data` volume keeps the saved data.
 
 This route uses the manual connection form instead of automatic Supervisor
 pairing. The [developer pairing guide](../development/AUTOMATIC-PAIRING.md)
