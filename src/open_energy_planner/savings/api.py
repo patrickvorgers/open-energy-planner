@@ -361,6 +361,13 @@ async def _expected_window(plan, scenario_rows, window):
         ) from None
 
 
+def _capture_max_age(result, offered):
+    """Allow first pickup across a skipped poll, then use the normal refresh period."""
+    if offered or result is None:
+        return SAVINGS_WORKER_SECONDS
+    return CAPTURE_PICKUP_SECONDS
+
+
 def register(
     app,
     plans,
@@ -457,10 +464,8 @@ def register(
         if cached_request is not None:
             captured, result, completed, offered = cached_request
             if captured.identity() == arguments.identity():
-                age = monotonic() - completed
-                if age < SAVINGS_WORKER_SECONDS or (
-                    result is not None and not offered and age < CAPTURE_PICKUP_SECONDS
-                ):
+                max_age = _capture_max_age(result, offered)
+                if monotonic() - completed < max_age:
                     cached_request = captured, result, completed, True
                     return result
         if refresh_task is None or refresh_task.done():
