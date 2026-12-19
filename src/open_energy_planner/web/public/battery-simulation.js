@@ -237,7 +237,7 @@ function simulationFailure(status) {
         : message("This simulation could not be completed for the original plan.");
 }
 
-/** Paint the requested period and later moves with distinct hatch directions on both linked charts. */
+/** Paint the requested period and later moves with distinct hatch directions on the Optimizer chart. */
 export function simulationBands(frame) {
     const before = frame.original.expected_flows || [];
     const after = frame.alternative.expected_flows || [];
@@ -250,7 +250,7 @@ export function simulationBands(frame) {
     }
     return {
         id: "batteryScenarioBands",
-        /** Draw chronological intervals behind the existing data and price series. */
+        /** Draw chronological intervals behind the existing energy series. */
         beforeDatasetsDraw(chart) {
             hatch(chart, frame.start, frame.end, false);
             for (const time of changed) hatch(chart, time, time + QUARTER_MILLISECONDS, true);

@@ -1195,7 +1195,7 @@ function batteryPlanTouchInspection(canvas, hideTooltip, signal) {
 /** Install chart overlays in drawing order and dispose every listener with its owner. */
 function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}) {
     const plugins = [intervalWidths];
-    if (linked && simulationFrame) plugins.push(simulationBands(simulationFrame));
+    if (id === "plan-chart" && simulationFrame) plugins.push(simulationBands(simulationFrame));
     if (id === "price-chart") plugins.push(dailyPriceExtremes);
     if (!calendarDates) plugins.push(calendarDays);
     if (gridSteps) plugins.push(gridModeStrip(gridSteps, positionDayTooltip));

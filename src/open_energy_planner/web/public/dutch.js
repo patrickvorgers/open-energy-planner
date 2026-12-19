@@ -14,7 +14,7 @@ export const dutch = {
     "Simulate this period": "Simuleer deze periode",
     "Simulation progress": "Voortgang simulatie",
     "Simulated": "Gesimuleerd",
-    "Blue marks the selected period. Orange marks later quarters with changed flows.": "Blauw markeert de gekozen periode. Oranje markeert latere kwartieren met gewijzigde stromen.",
+    "In Optimizer, blue marks the selected period. Orange marks later quarters with changed flows.": "In Optimizer markeert blauw de gekozen periode. Oranje markeert latere kwartieren met gewijzigde stromen.",
     "All batteries": "Alle batterijen",
     "Choose one battery and one quarter for an exact power.": "Kies één batterij en één kwartier voor een vast vermogen.",
     "Expected economic cost over the full plan": "Verwachte economische kosten over het hele plan",
