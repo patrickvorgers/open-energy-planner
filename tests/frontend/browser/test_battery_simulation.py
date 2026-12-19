@@ -1,0 +1,64 @@
+"""Exercise read-only battery simulation through the Planning dialog and real solver."""
+
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import expect
+
+from tests.frontend.browser.test_planning_window_costs import HEADERS, open_plan
+
+
+@pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1440, "height": 900}, {"width": 390, "height": 900}], indirect=True
+)
+def test_simulation_reuses_optimizer_and_price_canvases(app_page):
+    """The actual scenario route changes saved dispatch only in a transient shared chart view."""
+    page, url = app_page
+    identity = open_plan(page, url)
+    archive_url = f"{url}/v1/plans/{identity}"
+    original = page.request.get(archive_url, headers=HEADERS).json()
+    intervals = original["input_snapshot"]["problem"]["intervals"]
+    quarter = next(
+        datetime.fromisoformat(step["start"])
+        for step, flow in zip(intervals, original["expected_flows"], strict=True)
+        if any(
+            battery["charge_kwh"] + battery["discharge_kwh"] > 0.01 for battery in flow["batteries"]
+        )
+        and datetime.fromisoformat(step["start"]).minute % 15 == 0
+    )
+    page.evaluate("window.originalOptimizerCanvas = document.querySelector('#plan-chart')")
+    page.evaluate("window.originalPriceCanvas = document.querySelector('#price-chart')")
+    page.locator("#battery-plan-panel > summary").click()
+    page.get_by_role("button", name="Simulate period", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Battery simulation")
+    expect(dialog).to_be_visible()
+    dialog.locator("#battery-simulation-start").select_option(str(int(quarter.timestamp() * 1000)))
+    dialog.locator("#battery-simulation-end").select_option(
+        str(int(quarter.timestamp() * 1000) + 3_600_000)
+    )
+    dialog.locator("#battery-simulation-action").select_option("idle")
+    with page.expect_response(
+        lambda response: response.url.endswith("/battery-simulation"), timeout=35_000
+    ) as request:
+        dialog.get_by_role("button", name="Simulate this period").click()
+    assert request.value.ok
+    response = request.value.json()
+    assert response["status"] in {"optimal", "feasible"}, response
+    assert response["plan"]["device_commands"] is False
+    expect(dialog.locator("#battery-simulation-costs")).to_contain_text("Expected economic cost")
+    expect(dialog.locator("#battery-simulation-costs tbody td")).to_have_count(3)
+    assert page.evaluate("""() => {
+        const dialog = document.querySelector('#battery-simulation');
+        return dialog.contains(window.originalOptimizerCanvas) && dialog.contains(window.originalPriceCanvas);
+    }""")
+    captures = Path("results/ci/battery-simulation")
+    captures.mkdir(parents=True, exist_ok=True)
+    dialog.screenshot(path=str(captures / f"comparison-{page.viewport_size['width']}.png"))
+    dialog.get_by_role("button", name="Original", exact=True).click()
+    dialog.get_by_role("button", name="Simulated", exact=True).click()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(dialog).not_to_be_visible()
+    expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
+    assert page.request.get(archive_url, headers=HEADERS).json() == original

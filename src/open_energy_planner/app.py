@@ -1215,7 +1215,10 @@ def _register_financial_and_forecast_apis(
     weather_documents,
 ):
     """Wire savings and the forecast APIs that share its retained planning evidence."""
+    from .installation.api.battery_simulation import register as register_battery_simulation
     from .savings.api import register as register_savings
+
+    register_battery_simulation(app, repository, setup_catalogue)
 
     settlement_request, savings_runtime = register_savings(
         app,

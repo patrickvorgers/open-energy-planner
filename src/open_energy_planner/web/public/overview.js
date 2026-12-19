@@ -5,6 +5,7 @@ import {calendarDays, calendarTime, calendarDayStart} from "./chart_days.js";
 import {money, configuredRate, when, dateLabel, localDate, localInstant, nextDate, percentage, optionLabel, planName, useHomeAssistantTimezone, watchSourceNames} from "./display.js";
 import {BATTERY_FLOW_GROUPS, batteryPlanSeries, batteryRouteValues, energyBalances, householdForecastEnergy, quarterBalanceSeries, balancePeriodEnergy, QUARTER_MILLISECONDS} from "./balance.js";
 import {createPlanningCosts} from "./planning-costs.js";
+import {bindBatterySimulation, simulationBands} from "./battery-simulation.js";
 import {planningQuarterReadouts} from "./planning-quarter.js";
 import {message} from "./app-language.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
@@ -113,7 +114,45 @@ let linkedInterval = null;
 let planningQuarters = new Map();
 const isLinkedChart = id => LINKED_CHART_IDS.includes(id);
 const DEVICE_PATTERN_SIZE_PX = 8;
+let simulationFrame = null;
 let inspectSteps = [], planningHours = 0, planEvidence = null, currentPriceWindow = null, priceRequest = 0, priceInputPlanId = null;
+
+const batterySimulation = bindBatterySimulation({
+    async request(id, body, signal) {
+        const headers = {"Content-Type": "application/json", ...(token ? {Authorization: `Bearer ${token}`} : {})};
+        const response = await fetch(base + `v1/plans/${encodeURIComponent(id)}/battery-simulation`, {
+            method: "POST", headers, body: JSON.stringify(body), redirect: "error", cache: "no-store", signal
+        });
+        if (!response.ok) throw new Error("Battery simulation request failed.");
+        return response.json();
+    },
+    renderCharts(plan, frame) {
+        simulationFrame = frame;
+        drawSimulationCharts(plan);
+    },
+    restoreCharts(plan) {
+        simulationFrame = null;
+        drawSimulationCharts(plan);
+        applyRange();
+    }
+});
+
+/** Render the same linked Optimizer and Price inputs at full horizon within the dialog. */
+function drawSimulationCharts(plan) {
+    const {balance, points, bonusRules} = prepareOriginalPlanEvidence(plan, plan.currency || "");
+    renderOptimizerCharts(plan, balance, points, {currency: plan.currency || "", bonusRules, samePlan: true});
+    if (simulationFrame) {
+        const start = Math.floor(inspectSteps[0].start / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
+        const end = Math.ceil(inspectSteps.at(-1).end / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
+        for (const id of LINKED_CHART_IDS) {
+            const instance = charts.get(id);
+            instance.options.scales.x.min = start;
+            instance.options.scales.x.max = end;
+            syncChartLegends.get(instance)?.(instance);
+            instance.update("none");
+        }
+    }
+}
 
 /** Stripe reserved device use while concrete schedules retain the same device's solid color. */
 function deviceFill(color, state) {
@@ -468,6 +507,7 @@ function linkedChartInteraction(canvas, tooltip, hideTooltip, signal) {
         selectLinkedInterval(interval);
         hideTooltip();
         if (!interval) return;
+        if (!simulationFrame) batterySimulation.select(interval.start);
         const peerTooltip = $(`${LINKED_CHART_IDS.find(id => id !== canvas.id)}-tooltip`);
         if (peerTooltip && !peerTooltip.classList.contains("chart-tooltip-day")) peerTooltip.hidden = true;
         tooltip.classList.remove("chart-tooltip-balance", "chart-tooltip-day");
@@ -987,7 +1027,8 @@ function dayHeadingIsVisible(owner) {
 function createOverviewTooltip(id) {
     $(`${id}-tooltip`)?.remove();
     const tooltip = document.createElement("div"); tooltip.id = `${id}-tooltip`; tooltip.className = "chart-tooltip chart-tooltip-point";
-    tooltip.hidden = true; tooltip.setAttribute("role", "tooltip"); document.body.append(tooltip);
+    tooltip.hidden = true; tooltip.setAttribute("role", "tooltip");
+    ($(id).closest("dialog") || document.body).append(tooltip);
     const daySummary = {owner: null, pinned: false};
     /** Shared dismissal also revokes date ownership when scrolling or interval inspection replaces it. */
     const hideTooltip = () => {
@@ -1145,6 +1186,7 @@ function batteryPlanTouchInspection(canvas, hideTooltip, signal) {
 /** Install chart overlays in drawing order and dispose every listener with its owner. */
 function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}) {
     const plugins = [intervalWidths];
+    if (linked && simulationFrame) plugins.push(simulationBands(simulationFrame));
     if (id === "price-chart") plugins.push(dailyPriceExtremes);
     if (!calendarDates) plugins.push(calendarDays);
     if (gridSteps) plugins.push(gridModeStrip(gridSteps, positionDayTooltip));
@@ -1285,6 +1327,7 @@ function planChartBounds(instance, start, end) {
  * Savings and realization charts keep their independent date ranges.
  */
 function applyRange() {
+    if (simulationFrame) return;
     const range = visiblePlanningRange();
     updatePlanningChartWindows(range);
     showChartRangeCosts(range);
@@ -1435,6 +1478,15 @@ function clearBatteryPlan() {
     charts.delete("battery-plan-chart");
     $("battery-plan-chart-legend").replaceChildren();
 }
+
+$("battery-plan-chart").addEventListener("click", event => {
+    const instance = charts.get("battery-plan-chart");
+    if (!instance) return;
+    const pixel = event.clientX - instance.canvas.getBoundingClientRect().left;
+    if (pixel >= instance.chartArea.left && pixel <= instance.chartArea.right) {
+        batterySimulation.select(instance.scales.x.getValueForPixel(pixel));
+    }
+});
 
 batteryPlanPanel.addEventListener("toggle", () => {
     if (batteryPlanPanel.open) drawBatteryPlan();
@@ -1624,6 +1676,7 @@ function intervalContractRates({plan, bonusRules, index, start, end, prices, tar
 
 /** Clear only chart data owned by the prior plan; a running standalone preview can stay. */
 function clearSelectedPlanCharts(clearPrices) {
+    batterySimulation.setPlan(null);
     for (const chartId of ["plan-chart", "reference-chart", "self-consumption-chart", "energy-chart", "forecast-chart", "price-chart"]) {
         if (chartId === "price-chart" && !clearPrices) continue;
         if (charts.has(chartId)) chart(chartId, [], {deferRange: true});
@@ -1952,41 +2005,49 @@ function plannedErePriceSegments(steps) {
     return segments;
 }
 
-/** Render the selected plan's original charts together on the active range. */
-function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, currency, samePlan, bonusRules}) {
-    const {spot, buy, sell, bonusSell, demandForecast, solarForecast} = points;
+/** Draw the original or simulated Optimizer and Price inputs using the same linked charts. */
+function renderOptimizerCharts(plan, balance, points, {currency, samePlan, bonusRules}) {
+    const {spot, buy, sell, bonusSell} = points;
     chart("plan-chart", balance.series, {unit: "kW", balance: true, preserveVisibility: samePlan, deferRange: true, gridSteps: plan.steps});
-    pendingBatterySeries = batteryPlanSeries(plan, batteryLabels);
-    if (pendingBatterySeries.length) {
-        batteryPlanPanel.hidden = false;
-        drawBatteryPlan(true);
-    } else clearBatteryPlan();
     if (balance.missing) {
         const warning = document.createElement("p"); warning.className = "balance-warning";
         warning.textContent = message("{0} interval(s) have missing or inconsistent physical evidence. Their balance bars are unavailable. No losses or flows are invented.", balance.missing);
         $("plan-chart-legend").append(warning);
     }
-    chart("energy-chart", gridExchangeSeries(plan, periodCosts.plan?.projection.comparison || periodCosts.plan?.scenarios?.self_consumption?.comparison, periodCosts.plan?.scenarios?.without_battery?.comparison), {unit: "W", preserveVisibility: samePlan, deferRange: true});
-    chart("forecast-chart", [{name: message("Household demand forecast: AC"), points: demandForecast, color: "#23965e"}, {name: message("Available solar forecast: DC"), points: solarForecast, color: "#b58900"}], {unit: "kW", minimum: 0, preserveVisibility: samePlan, deferRange: true});
     applyIntervalTariffEvidence(plan, {spot, buy, sell});
     const priceSeries = [{...PRICE_SERIES.spot, points: spot}, {...PRICE_SERIES.buy, points: buy}, {...PRICE_SERIES.sell, points: sell}];
     if (bonusRules.length) priceSeries.push({...PRICE_SERIES.bonus, points: bonusSell});
     const ereSegments = plannedErePriceSegments(inspectSteps);
     if (ereSegments.length) priceSeries.push({...PRICE_SERIES.ere, segments: ereSegments});
-    priceInputPlanId = id;
+    priceInputPlanId = plan.plan_id;
     currentPriceWindow = null;
     $("price-chart").closest(".chart-wrap").hidden = false;
     $("current-price-status").textContent = "";
     chart("price-chart", priceSeries, {unit: `${currency}/kWh`, deferRange: true});
+}
+
+/** Render the selected plan's original charts together on the active range. */
+function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {currency, samePlan, bonusRules}) {
+    const {demandForecast, solarForecast} = points;
+    renderOptimizerCharts(plan, balance, points, {currency, samePlan, bonusRules});
+    pendingBatterySeries = batteryPlanSeries(plan, batteryLabels);
+    if (pendingBatterySeries.length) {
+        batteryPlanPanel.hidden = false;
+        drawBatteryPlan(true);
+    } else clearBatteryPlan();
+    chart("energy-chart", gridExchangeSeries(plan, periodCosts.plan?.projection.comparison || periodCosts.plan?.scenarios?.self_consumption?.comparison, periodCosts.plan?.scenarios?.without_battery?.comparison), {unit: "W", preserveVisibility: samePlan, deferRange: true});
+    chart("forecast-chart", [{name: message("Household demand forecast: AC"), points: demandForecast, color: "#23965e"}, {name: message("Available solar forecast: DC"), points: solarForecast, color: "#b58900"}], {unit: "kW", minimum: 0, preserveVisibility: samePlan, deferRange: true});
     if (samePlan && periodCosts.plan) renderPlanComparisons(periodCosts.plan.projection, plan, {deferRange: true});
     $("inspect-time").max = Math.max(0, inspectSteps.length - 1); $("inspect-time").value = 0; inspect(); applyRange();
 }
 
 /** Rebuild rendering for the admitted original before any supplemental transition. */
 function renderSelectedOriginal(plan, id) {
+    batterySimulation.setPlan(plan);
+    if (batterySimulation.viewingResult()) return;
     const {samePlan, currency} = renderOriginalPlanHeader(plan, id);
     const {balance, batteryLabels, points, bonusRules} = prepareOriginalPlanEvidence(plan, currency);
-    renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, currency, samePlan, bonusRules});
+    renderOriginalPlanCharts(plan, balance, batteryLabels, points, {currency, samePlan, bonusRules});
 }
 
 /** Keep an already displayed plan on failed refresh, or show a failed explicit selection. */

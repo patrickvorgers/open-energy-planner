@@ -419,6 +419,22 @@ def plan_document(snapshot, result, costs, now):
     }
 
 
+def simulation_document(original, problem, plan, costs):
+    """Project validated alternative flows for Planning without creating an executable plan."""
+    hold_ends = calibration_hold_ends(problem, plan)
+    return {
+        **original,
+        "device_commands": False,
+        "independent_costs": costs,
+        "expected_flows": [asdict(flow) for flow in plan.flows],
+        "expected_bonuses": [asdict(bonus) for bonus in plan.export_bonus_results],
+        "appliance_schedule": _appliance_schedule(problem, dict(plan.appliance_starts)),
+        "ev_schedule": _ev_schedule(problem.ev_work, plan.flows),
+        "steps": _plan_steps(problem, plan.flows, hold_ends),
+        **({"ere": _ere_schedule(problem, plan)} if problem.ere_credits else {}),
+    }
+
+
 def execution_document(plan):
     """Keep native execution transport bounded, leaving original physical/financial evidence in the archive API."""
     if plan is None:
