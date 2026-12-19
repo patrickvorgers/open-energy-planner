@@ -90,11 +90,12 @@ def _feasible_zero_shortfall(native):
     )
 
 
-def _protect_recovered_units(context, native, problem, units, interval_index):
+def _protect_recovered_units(context, problem, units, interval_index):
     """Keep future stocks above the physical reserve after reaching the recovery target.
 
     The hysteresis energy above the reserve stays available to the normal strategy.
     """
+    native = context.native
     participating = {key for key, _target in units}
     for unit in problem.batteries:
         key = "bat:" + unit.device_id
@@ -296,7 +297,7 @@ def _restore_checkpoints(request):
         native.addConstr(sum(shortfall) <= lock)
         if optimum <= RESERVE_PRIORITY_TOLERANCE_KWH:
             # Recovery cannot be undone. Make the future physical reserve floor explicit for presolve.
-            _protect_recovered_units(context, native, problem, units, interval_index)
+            _protect_recovered_units(context, problem, units, interval_index)
             break
     return columns, None
 

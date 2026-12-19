@@ -48,8 +48,13 @@ def solve(value):
 
 
 @pytest.mark.planner_scenario
-@pytest.mark.parametrize("mandatory", [False, True])
-def test_reserve_recovery_precedes_prices_only_when_enabled(mandatory):
+@pytest.mark.parametrize(
+    ("mandatory", "first_charge", "second_charge", "end_kwh", "cash_cost"),
+    [(False, 0, 0, 0, 0), (True, 1, 0.04, 1.04, 10)],
+)
+def test_reserve_recovery_precedes_prices_only_when_enabled(
+    mandatory, first_charge, second_charge, end_kwh, cash_cost
+):
     """The 1.04 kWh recovery target buys 1 kWh now and 0.04 later only when enabled.
 
     Optional recovery may stay below reserve without discharging. Mandatory
@@ -57,10 +62,10 @@ def test_reserve_recovery_precedes_prices_only_when_enabled(mandatory):
     zero price.
     """
     plan = solve(problem(mandatory=mandatory))
-    assert plan.flows[0].batteries[0].charge_kwh == pytest.approx(1 if mandatory else 0)
-    assert plan.flows[1].batteries[0].charge_kwh == pytest.approx(0.04 if mandatory else 0)
-    assert plan.flows[1].batteries[0].end_kwh == pytest.approx(1.04 if mandatory else 0)
-    assert plan.costs.cash_cost == pytest.approx(10 if mandatory else 0)
+    assert plan.flows[0].batteries[0].charge_kwh == pytest.approx(first_charge)
+    assert plan.flows[1].batteries[0].charge_kwh == pytest.approx(second_charge)
+    assert plan.flows[1].batteries[0].end_kwh == pytest.approx(end_kwh)
+    assert plan.costs.cash_cost == pytest.approx(cash_cost)
     assert all(flow_item.batteries[0].discharge_kwh == 0 for flow_item in plan.flows)
 
 
