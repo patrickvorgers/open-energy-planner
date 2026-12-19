@@ -789,7 +789,8 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     assert len(body["periods"]) == 1 and body["periods"][0]["effective_until"] is None
 
 
-def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page):
+@pytest.mark.parametrize("latest_year", [2026, 2027])
+def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest_year):
     """Copy the selected saved rule into an editable, unsaved draft on both viewports."""
     page, url = app_page
     discover(page, url)
@@ -806,13 +807,13 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page):
                 {
                     "contract_start": "2026-05-11T22:00:00+00:00",
                     "effective_from": "2026-05-31T22:00:00+00:00",
-                    "effective_until": "2027-02-28T23:00:00+00:00",
+                    "effective_until": f"{latest_year}-09-30T22:00:00+00:00",
                     "import_formula": "market + 0.11",
                     "export_formula": "market - 0.02",
                 },
                 {
                     "contract_start": "2026-05-11T22:00:00+00:00",
-                    "effective_from": "2027-02-28T23:00:00+00:00",
+                    "effective_from": f"{latest_year}-09-30T22:00:00+00:00",
                     "import_formula": "market + 0.30",
                     "export_formula": "market",
                     "effective_until": None,
@@ -843,12 +844,13 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page):
     more.click()
     duplicate.click()
     dialog = page.get_by_role("alertdialog", name="Duplicate price rule?")
-    expect(dialog).to_contain_text("1/1/2028")
+    expect(dialog).to_contain_text(f"1/1/{latest_year + 1}")
     expect(dialog).to_contain_text("export bonus settings")
-    captures = Path("results/ci/duplicate-price-rule")
-    captures.mkdir(parents=True, exist_ok=True)
-    page.evaluate("document.fonts.ready")
-    page.screenshot(path=str(captures / f"confirmation-{page.viewport_size['width']}.png"))
+    if latest_year == 2026:
+        captures = Path("results/ci/duplicate-price-rule")
+        captures.mkdir(parents=True, exist_ok=True)
+        page.evaluate("document.fonts.ready")
+        page.screenshot(path=str(captures / f"confirmation-{page.viewport_size['width']}.png"))
     page.keyboard.press("Escape")
     expect(more).to_be_focused()
     expect(selector.locator("option")).to_have_count(2)
@@ -858,7 +860,7 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page):
     dialog.get_by_role("button", name="Create copy", exact=True).click()
     draft = page.locator("#contract-periods > details:not([hidden])")
     start = draft.get_by_label("Price rule starts", exact=True)
-    expect(start).to_have_value("2028-01-01")
+    expect(start).to_have_value(f"{latest_year + 1}-01-01")
     expect(start).to_be_focused()
     expect(draft.get_by_label("Contract starts", exact=True)).to_have_value("2026-05-12")
     expect(draft.get_by_label("Import formula", exact=True)).to_have_value("market + 0.11")
@@ -867,7 +869,7 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page):
     expect(draft.get_by_label("Extra export rate", exact=True)).to_have_value("0.03")
     assert page.request.get(url + "/v1/contracts", headers=headers).json() == before
 
-    start.fill("2027-02-01")
+    start.fill("2026-09-01")
     draft.get_by_label("Import formula", exact=True).fill("market + 0.12")
     save = page.get_by_role("button", name="Save contract", exact=True)
     expect(save).to_be_enabled()
@@ -876,7 +878,7 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page):
     saved = page.request.get(url + "/v1/contracts", headers=headers).json()
     first, copied, later = saved["periods"]
     assert first["import_formula"] == "market + 0.11"
-    assert first["effective_until"] == copied["effective_from"] == "2027-01-31T23:00:00+00:00"
+    assert first["effective_until"] == copied["effective_from"] == "2026-08-31T22:00:00+00:00"
     assert copied["effective_until"] == later["effective_from"]
     assert copied["import_formula"] == "market + 0.12"
     assert copied["export_formula"] == first["export_formula"]
