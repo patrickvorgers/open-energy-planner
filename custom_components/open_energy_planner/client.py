@@ -24,6 +24,10 @@ HTTP_TIMEOUT_SECONDS = 5
 HA_REQUESTS_PATH = "/v1/ha/requests"
 FORECAST_HISTORY_PATH = "/v1/forecast-quality/history"
 FAILURE_LOG_INTERVAL_SECONDS = 300
+OPTIONAL_HISTORY_OPERATIONS = {
+    ("POST", FORECAST_HISTORY_PATH),
+    ("POST", "/v1/settlement"),
+}
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -75,16 +79,8 @@ def _validate_response_status(response, path):
     """Map status failures and require the paired release before reading a command response."""
     if response.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
         raise AuthenticationError("Local API token rejected", status=response.status)
-    if response.status == HTTPStatus.CONFLICT and response.headers.get("X-OEP-Mismatch") == "true":
-        raise ReleaseMismatchError(
-            "App rejected a different integration release build", status=response.status
-        )
-    if (
-        path == FORECAST_HISTORY_PATH
-        and response.status == HTTPStatus.CONFLICT
-        and response.headers.get("X-OEP-Conflict") == "forecast-history-stale"
-    ):
-        raise ForecastHistoryStaleError("Forecast history request changed")
+    if response.status == HTTPStatus.CONFLICT:
+        _raise_request_conflict(response, path)
     response.raise_for_status()
     received = {
         "version": response.headers.get("X-OEP-Release"),
@@ -94,6 +90,19 @@ def _validate_response_status(response, path):
         raise ReleaseMismatchError(
             "App and integration release builds differ", status=response.status
         )
+
+
+def _raise_request_conflict(response, path):
+    """Distinguish release and forecast revision markers from generic HTTP conflicts."""
+    if response.headers.get("X-OEP-Mismatch") == "true":
+        raise ReleaseMismatchError(
+            "App rejected a different integration release build", status=response.status
+        )
+    if (
+        path == FORECAST_HISTORY_PATH
+        and response.headers.get("X-OEP-Conflict") == "forecast-history-stale"
+    ):
+        raise ForecastHistoryStaleError("Forecast history request changed")
 
 
 async def _read_response_object(response, path):
@@ -219,24 +228,7 @@ class LocalClient:
         if isinstance(error, (ClientResponseError, _HTTPRejection)) and error.status is not None:
             failure = f"{failure} (HTTP {error.status})"
         now = monotonic()
-        level = logging.DEBUG
-        optional_history = operation in (
-            ("POST", FORECAST_HISTORY_PATH),
-            ("POST", "/v1/settlement"),
-        ) and not isinstance(
-            error, (AuthenticationError, ReleaseMismatchError, InstallationMismatchError)
-        )
-        last_warning = self._request_failure_warnings.get((operation, failure))
-        if not optional_history and (
-            last_warning is None
-            or now - last_warning >= FAILURE_LOG_INTERVAL_SECONDS
-            or isinstance(
-                error, (AuthenticationError, ReleaseMismatchError, InstallationMismatchError)
-            )
-            and self._request_failures.get(operation) != failure
-        ):
-            self._request_failure_warnings[operation, failure] = now
-            level = logging.WARNING
+        level = self._request_failure_level(operation, error, failure, now)
         self._request_failures[operation] = failure
         _LOGGER.log(
             level,
@@ -247,6 +239,20 @@ class LocalClient:
             timing.phase(),
             timing.correlation or "unavailable",
         )
+
+    def _request_failure_level(self, operation, error, failure, now):
+        """Rate-limit transport failures and let the history coordinator own optional warnings."""
+        actionable = isinstance(
+            error, (AuthenticationError, ReleaseMismatchError, InstallationMismatchError)
+        )
+        if not actionable and operation in OPTIONAL_HISTORY_OPERATIONS:
+            return logging.DEBUG
+        new_actionable = actionable and self._request_failures.get(operation) != failure
+        last_warning = self._request_failure_warnings.get((operation, failure), -float("inf"))
+        if new_actionable or now - last_warning >= FAILURE_LOG_INTERVAL_SECONDS:
+            self._request_failure_warnings[operation, failure] = now
+            return logging.WARNING
+        return logging.DEBUG
 
     async def _exchange(self, method, path, body, timing):
         """Perform one HTTP exchange and validate the bounded response and release."""

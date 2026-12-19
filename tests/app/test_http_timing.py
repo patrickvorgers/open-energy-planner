@@ -150,15 +150,23 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
         entered, release = asyncio.Event(), Event()
         capture = {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:15:00+00:00"}
         reads = []
+        next_capture = {"start": capture["end"], "end": "2026-01-01T00:30:00+00:00"}
+        committed = Event()
 
         def settlement_request(*_arguments):
             """Block storage before publishing the latest requested capture."""
             reads.append(True)
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(5)
-            return capture
+            return next_capture if committed.is_set() else capture
+
+        def receive(_runtime, expected, _body, _now, _site):
+            """Model the archive receipt committing the requested interval."""
+            assert expected == capture
+            committed.set()
 
         monkeypatch.setattr(SavingsRuntime, "request", settlement_request)
+        monkeypatch.setattr(SavingsRuntime, "receive", receive)
         token = "synthetic-ha-service-capture-test-token"
         headers = {
             "Authorization": "Bearer " + token,
@@ -188,6 +196,15 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
                     await asyncio.sleep(0.01)
             assert await poll() == capture
             assert reads == [True]
+
+            receipt = await client.post("/v1/settlement", headers=headers, json={})
+            assert receipt.status == 200 and (await receipt.json())["accepted"]
+            assert await poll() is None
+            async with asyncio.timeout(2):
+                while await poll() is None:
+                    await asyncio.sleep(0.01)
+            assert await poll() == next_capture
+            assert reads == [True, True, True]
 
     asyncio.run(check())
 

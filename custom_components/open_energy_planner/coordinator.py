@@ -66,6 +66,13 @@ PLAN_CONNECTION_ISSUES = {
 _LOGGER = logging.getLogger(__name__)
 
 
+def _defer_startup_notice(reason, running, grace_until):
+    """Defer measurement recovery advice while Core is still settling."""
+    if reason != "measurement_sources_unusable":
+        return False
+    return not running or monotonic() < grace_until
+
+
 def _plan_status_fields(status):
     """Validate the authoritative status fields before any local state changes."""
     if status.get("release") != RELEASE:
@@ -1238,11 +1245,10 @@ class PlanCoordinator:
             data, self.planning_status, issues, required_sources
         )
         if notification is not None:
-            if notification[0] == "measurement_sources_unusable" and (
-                not self.hass.is_running or monotonic() < self.measurement_grace_until
+            if not _defer_startup_notice(
+                notification[0], self.hass.is_running, self.measurement_grace_until
             ):
-                return
-            self.action_required(*notification)
+                self.action_required(*notification)
             return
         if self.issue:
             persistent_notification.async_dismiss(self.hass, f"{DOMAIN}.{self.entry.entry_id}")
