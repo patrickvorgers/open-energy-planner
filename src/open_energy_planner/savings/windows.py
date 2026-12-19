@@ -293,6 +293,13 @@ def plan_ere_interval_credits(plan):
         return {}
 
 
+def with_plan_ere_evidence(plan):
+    """Attach the same conditional price evidence to every chart projection."""
+    if not plan.get("ere"):
+        return plan
+    return {**plan, "ere": {**plan["ere"], "interval_credits": plan_ere_interval_credits(plan)}}
+
+
 def _uses_forecast_prices(plan, start, end):
     """Identify forecast inputs overlapping this exact original plan window."""
     for tariff in plan["input_snapshot"].get("tariff_evidence") or ():

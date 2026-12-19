@@ -200,6 +200,27 @@ to one model context. Cross-scenario binding reuse is rejected. Forecasting,
 transport, persistence, physical constraints and settlement do not share native
 solver/provider/HA objects.
 
+## Archived battery simulations
+
+Planning submits the original plan ID, a half-open range of complete control quarters and a battery action. The API reads the private archive, starts one bounded worker and returns validated scenario evidence. The worker restores the typed inputs, locks the saved prefix flows and past appliance starts, and constrains battery terminal energy over the selected billing fragments. A fixed whole-watt request is converted per fragment using duration. The remaining solve uses the standard installation model, priorities and original strategy. The response is a transient chart projection, never a new archive entry or a publication request. The original and alternative use the same opening inventory basis for economic comparison. The same Optimizer and Price inputs canvases move into the dialog for comparison and return to Planning when it closes.
+
+```mermaid
+sequenceDiagram
+    accTitle: Planning battery simulation
+    accDescr: Planning reads the original plan, starts a detached worker and compares validated results without writing or publishing a plan.
+    participant UI as Planning dialog
+    participant App as Authenticated simulation route
+    participant Archive as Plan archive
+    participant Worker as HiGHS worker
+    UI->>App: Original plan ID, quarter range and action
+    App->>Archive: Read immutable original evidence
+    Archive-->>App: Frozen inputs and original flows
+    App->>Worker: Fix prefix and apply scenario constraints
+    Worker->>Worker: Solve remaining horizon and validate independently
+    Worker-->>App: Status and optional chart projection
+    App-->>UI: Transient result for the original plan ID
+```
+
 ## AC/DC model
 
 Each converter has a local DC bus behind the shared household AC bus. PV retains
