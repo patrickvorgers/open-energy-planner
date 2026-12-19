@@ -790,10 +790,8 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     assert len(body["periods"]) == 1 and body["periods"][0]["effective_until"] is None
 
 
-@pytest.mark.parametrize("latest_year", [2026, 2027])
-def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest_year):
-    """Copy the selected saved rule into an editable, unsaved draft on both viewports."""
-    page, url = app_page
+def _seed_duplicate_price_rules(page, url, latest_year):
+    """Store two dated price rules with a bonus on the older one."""
     discover(page, url)
     headers = {"Authorization": "Bearer " + TOKEN}
     response = page.request.put(
@@ -832,13 +830,21 @@ def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest
         },
     )
     assert response.ok, response.text()
-    before = page.request.get(url + "/v1/contracts", headers=headers).json()
+    return headers, page.request.get(url + "/v1/contracts", headers=headers).json()
+
+
+@pytest.mark.parametrize("latest_year", [2026, 2027])
+def test_duplicate_price_rule_confirms_and_saves_selected_terms(app_page, latest_year):
+    """Copy the selected saved rule into an editable, unsaved draft on both viewports."""
+    page, url = app_page
+    headers, before = _seed_duplicate_price_rules(page, url, latest_year)
     page.clock.set_fixed_time(datetime(2026, 12, 20, tzinfo=UTC))
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     selector = page.locator("#price-rule-select")
     selector.select_option("0")
+    expect(page.locator("#selected-rule-until")).to_have_text(f"Until 10/1/{latest_year}")
 
     more = page.get_by_label("More price rule actions", exact=True)
     duplicate = page.get_by_role("button", name="Duplicate price rule", exact=True)
