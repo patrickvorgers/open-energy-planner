@@ -132,6 +132,7 @@ async def _record_calibration_observation(installation, live, report):
 
 def _register_plan_archive(app, repository):
     """Expose immutable archive reads independently of live command state."""
+    from .installation.api.archive import read_archived_plan
     from .runtime.diagnostics.http import phase
 
     async def plan_history(request):
@@ -152,12 +153,7 @@ def _register_plan_archive(app, repository):
 
     async def archived_plan(request):
         """Read original content for inspection only. Never reinstall archived commands."""
-        try:
-            plan = await asyncio.to_thread(repository.get_plan, request.match_info["plan_id"])
-        except (OSError, ValueError):
-            raise web.HTTPServiceUnavailable(text="Plan archive unavailable or invalid") from None
-        if plan is None:
-            raise web.HTTPNotFound(text="Archived plan not found")
+        plan = await read_archived_plan(repository, request.match_info["plan_id"])
         return await asyncio.to_thread(lambda: web.json_response(public_reference_plan(plan)))
 
     app.router.add_get("/v1/plans", plan_history)

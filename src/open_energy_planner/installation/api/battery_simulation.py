@@ -7,6 +7,7 @@ from threading import Event
 from aiohttp import web
 
 from open_energy_planner.home_assistant.names import display_plan
+from open_energy_planner.installation.api.archive import read_archived_plan
 from open_energy_planner.optimization.adapters.process.worker import run_child
 from open_energy_planner.optimization.battery_simulation import (
     SIMULATION_WORKER_SECONDS,
@@ -49,16 +50,7 @@ def register(app, repository, catalogue, *, mark_command_free):
         if running.locked():
             raise web.HTTPConflict(text="A battery simulation is already running.")
         async with running:
-            try:
-                original = await asyncio.to_thread(
-                    repository.get_plan, request.match_info["plan_id"]
-                )
-            except (OSError, ValueError):
-                raise web.HTTPServiceUnavailable(
-                    text="Plan archive unavailable or invalid"
-                ) from None
-            if original is None:
-                raise web.HTTPNotFound(text="Original plan not found.")
+            original = await read_archived_plan(repository, request.match_info["plan_id"])
             result = await _run(original, scenario)
             if result.get("plan") is not None:
                 result["plan"] = display_plan(result["plan"], catalogue.value)

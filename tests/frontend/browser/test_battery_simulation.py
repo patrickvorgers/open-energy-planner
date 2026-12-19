@@ -68,6 +68,17 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     captures = Path("results/ci/battery-simulation")
     captures.mkdir(parents=True, exist_ok=True)
     dialog.screenshot(path=str(captures / f"comparison-{page.viewport_size['width']}.png"))
+    assert_simulation_chart_controls(dialog)
+    dialog.get_by_role("button", name="Original", exact=True).click()
+    dialog.get_by_role("button", name="Simulated", exact=True).click()
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(dialog).not_to_be_visible()
+    expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
+    assert page.request.get(archive_url, headers=HEADERS).json() == original
+
+
+def assert_simulation_chart_controls(dialog):
+    """Exercise inherited calendar tooltips and single/bulk legend controls."""
     for chart_id in ("plan-chart", "price-chart"):
         heading = dialog.locator(f".chart-day-headings:has(+ #{chart_id}) button").first
         heading.focus()
@@ -82,12 +93,6 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     bulk.click()
     expect(checkbox).to_be_checked()
     legend.get_by_text("Chart series", exact=True).click()
-    dialog.get_by_role("button", name="Original", exact=True).click()
-    dialog.get_by_role("button", name="Simulated", exact=True).click()
-    dialog.get_by_role("button", name="Close", exact=True).click()
-    expect(dialog).not_to_be_visible()
-    expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
-    assert page.request.get(archive_url, headers=HEADERS).json() == original
 
 
 @pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
