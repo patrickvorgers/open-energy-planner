@@ -253,7 +253,8 @@ thermal settings pages load the shared stylesheet. Source refresh updates the
 trigger candidates and keeps explicitly selected identities visible when their
 parent disappears. The initial device selection from the Energy dashboard in
 `energy-source-picker.js` stays unchanged because one device supplies both the
-consumption meter and power sensor.
+consumption meter and power sensor. Charge points and electric boilers display
+both Energy-owned sources as read-only text instead of separate selectors.
 
 ### EV charging sources
 
@@ -270,9 +271,10 @@ confirmed settings and a source list without compatible metadata explains what
 to check instead of showing an unexplained empty list.
 
 For a charge point, choose Charge point and then select the device from the shared
-Home Assistant Energy list. Select its consumption meter separately from the
-Home Assistant Energy dashboard. A utility-meter integration may own this meter
-while a charging integration owns the live sensors. The **Vehicle connected**
+Home Assistant Energy list. The selected device owns its consumption meter and
+configured device power sensor, and both are shown read-only. To use another
+device, remove the charge point and add it again. A utility-meter integration may
+own the meter while a charging integration owns the live sensors. The **Vehicle connected**
 binding uses the shared sensor chooser to select a binary sensor that is On while
 the cable is connected, including when charging is paused. Charging activity,
 door and fault sensors do not prove a connection. No connection source or vehicle
@@ -293,8 +295,18 @@ Source-option rendering retains the focused native number input, including
 incomplete text such as an exponent and its editing position. Programmatic focus
 restoration must not rerun precision-formatting or select-all handlers.
 The same guarantee includes percentage formatters registered with event listeners.
-The boiler's hourly-demand disclosure retains its open state during rendering so
-that a focused hourly field stays visible and typing can continue.
+### Electric boiler sources
+
+Adding an electric boiler selects one device from the shared Home Assistant Energy
+list. Its consumption meter and configured device power sensor are shown as
+read-only Energy source and Power source fields. The editor does not offer a
+separate meter selector or power-sensor chooser. A missing or changed power link
+is configured in Home Assistant Energy and adopted by **Refresh Home Assistant
+sources** without discarding other edits. To use another Energy device, remove
+the boiler and add the intended device. Only the water temperature sensor and
+the boiler model fields remain editable. The boiler's hourly-demand disclosure
+retains its open state during rendering so that a focused hourly field stays
+visible and typing can continue.
 Reading and validating a chooser POST body happens before acquiring the shared app lock.
 Only the resulting bounded request/status operations hold that lock.
 Ordinary consumption, EV and boiler settings GETs use the shared 30-second read deadline,

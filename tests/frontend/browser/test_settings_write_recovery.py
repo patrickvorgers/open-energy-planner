@@ -15,7 +15,9 @@ from tests.frontend.browser.sensor_picker import pick_sensor
 
 def _edit_settings(page, url, editor, headers):
     body = discover_boiler_sources(page, url)
-    body["suggestions"]["consumers"] = [{"entity_id": "sensor.roof", "upstream": None}]
+    body["suggestions"]["consumers"] = [
+        {"entity_id": "sensor.roof", "power_entity": "sensor.grid", "upstream": None}
+    ]
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body).ok
     page.goto(url + "/appliance-settings/" + editor)
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -28,11 +30,9 @@ def _edit_settings(page, url, editor, headers):
         page.locator('[data-field="maximum_w"]').fill("11")
     else:
         add_thermal_appliance(page)
-        page.locator('[data-field="energy_entity"]').select_option("sensor.roof")
         pick_sensor(
             page, "Measured water temperature", "sensor.temperature", search="sensor.temperature"
         )
-        pick_sensor(page, "Measured heater power", "sensor.grid", search="sensor.grid")
         for key, value in (
             ("volume_litres", "180"),
             ("minimum_c", "45"),

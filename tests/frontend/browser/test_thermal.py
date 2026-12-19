@@ -555,7 +555,12 @@ def _multiple_boilers(state, count):
         stores.append(store)
         devices.append({**deepcopy(device), **store, "name": f"Boiler {index}"})
         consumers.append(
-            {"entity_id": store["energy_entity"], "name": f"Boiler {index}", "upstream": None}
+            {
+                "entity_id": store["energy_entity"],
+                "name": f"Boiler {index}",
+                "power_entity": store["power_entity"],
+                "upstream": None,
+            }
         )
         entities.extend(
             {
@@ -594,18 +599,16 @@ def test_fifth_boiler_can_be_cancelled_configured_saved_and_reloaded(thermal_pag
     expect(page.locator("#thermal-store-select option")).to_have_count(4)
     assert state["posts"] == []
     add_thermal_appliance(page)
-    page.locator('[data-field="energy_entity"]').select_option(available[4]["energy_entity"])
+    editor = page.locator("#thermal-editor")
+    expect(editor.locator('[data-field="energy-source"]')).to_have_text(
+        available[4]["energy_entity"]
+    )
+    expect(editor.locator('[data-field="power-source"]')).to_have_text(available[4]["power_entity"])
     pick_sensor(
         page,
         "Measured water temperature",
         available[4]["temperature_entity"],
         search=available[4]["temperature_entity"],
-    )
-    pick_sensor(
-        page,
-        "Measured heater power",
-        available[4]["power_entity"],
-        search=available[4]["power_entity"],
     )
     for field, value in (
         ("volume_litres", "120"),
@@ -679,7 +682,12 @@ def test_selected_boiler_remove_cancel_and_save_preserve_other_identity_and_phys
     second["energy_entity"] = "sensor.second_boiler_energy"
     state["document"]["configuration"]["stores"].append(second)
     state["document"]["energy_consumers"].append(
-        {"entity_id": second["energy_entity"], "name": "Second boiler", "upstream": None}
+        {
+            "entity_id": second["energy_entity"],
+            "name": "Second boiler",
+            "power_entity": second["power_entity"],
+            "upstream": None,
+        }
     )
     page.reload()
     selector = page.locator("#thermal-store-select")
@@ -970,7 +978,12 @@ def _add_loft_boiler(document):
         enabled=False,
     )
     document["energy_consumers"].append(
-        {"entity_id": "sensor.loft_boiler_energy", "name": "Loft boiler", "upstream": None}
+        {
+            "entity_id": "sensor.loft_boiler_energy",
+            "name": "Loft boiler",
+            "power_entity": "sensor.loft_boiler_power",
+            "upstream": None,
+        }
     )
     for entity_id, device_class, unit in (
         ("sensor.loft_boiler_temperature", "temperature", "°C"),

@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from tests.app.ev.support.devices import settings
 from tests.frontend.browser.helpers import TOKEN, start_electric_boiler_setup
-from tests.frontend.browser.sensor_picker import expect_sensor, pick_sensor
+from tests.frontend.browser.sensor_picker import pick_sensor
 from tests.frontend.browser.test_charge_point_energy_selection import (
     prepare_charge_point,
     publish_choices,
@@ -33,6 +33,11 @@ def assigned_devices(page, url):
     next(source for source in body["entities"] if source["entity_id"] == "sensor.not_in_energy")[
         "energy_name"
     ] = "Available energy device"
+    next(
+        source
+        for source in body["suggestions"]["consumers"]
+        if source["entity_id"] == "sensor.second_meter"
+    )["power_entity"] = "sensor.grid"
     body["suggestions"]["consumers"].extend(
         [
             {"entity_id": "sensor.already_appliance", "upstream": None},
@@ -224,7 +229,6 @@ def _save_readded_boiler(page, url, headers, original):
     pick_sensor(
         page, "Measured water temperature", "sensor.temperature", search="sensor.temperature"
     )
-    pick_sensor(page, "Measured heater power", "sensor.grid", search="sensor.grid")
     for field, value in {
         "volume_litres": "120",
         "minimum_c": "45",
@@ -239,6 +243,7 @@ def _save_readded_boiler(page, url, headers, original):
     saved = page.request.get(url + "/v1/thermal", headers=headers).json()["configuration"]["stores"]
     assert len(saved) == 1 and saved[0]["id"] != original["id"]
     assert saved[0]["energy_entity"] == "sensor.second_meter"
+    assert saved[0]["power_entity"] == "sensor.grid"
     consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
     assert sum(row["entity_id"] == "sensor.second_meter" for row in consumers["selected"]) == 1
     assert consumers["thermal_meters"] == ["sensor.second_meter"]
@@ -363,19 +368,18 @@ def test_shared_picker_excludes_every_assigned_category_and_preserves_cancel(app
     if category == "consumption":
         expect(page.locator("#appliance-title")).to_have_text("Available energy device")
         expect(page.locator("#appliance-detail")).to_contain_text("sensor.battery1")
-    else:
-        meter = "Charging consumption meter" if category == "point" else "Boiler consumption meter"
-        power = "Measured AC charging power" if category == "point" else "Measured heater power"
-        editor = page.locator(
-            "#points > section:visible" if category == "point" else "#thermal-editor"
-        )
-        expect(editor.get_by_label(meter, exact=category == "point")).to_have_value(
+    elif category == "point":
+        editor = page.locator("#points > section:visible")
+        expect(editor.get_by_label("Charging consumption meter", exact=True)).to_have_value(
             "sensor.not_in_energy"
         )
-        if category == "point":
-            expect(editor.get_by_label(power, exact=True)).to_have_value("sensor.battery1")
-        else:
-            expect_sensor(editor, power, "sensor.battery1")
+        expect(editor.get_by_label("Measured AC charging power", exact=True)).to_have_value(
+            "sensor.battery1"
+        )
+    else:
+        editor = page.locator("#thermal-editor")
+        expect(editor.locator('[data-field="energy-source"]')).to_have_text("sensor.not_in_energy")
+        expect(editor.locator('[data-field="power-source"]')).to_have_text("sensor.battery1")
     page.screenshot(
         path=f"results/ci/energy-details-{category}-{page.viewport_size['width']}.png",
         full_page=True,
@@ -465,8 +469,8 @@ def test_generic_routes_cannot_release_or_enable_a_specialized_meter(app_page):
         assert "already added as an appliance" in rejected.text()
 
 
-def test_boiler_energy_pair_override_refresh_and_cancel_match_charge_point_behavior(app_page):
-    """Boiler meter changes apply only explicit power links, preserve overrides on refresh and leave Cancel available."""
+def test_boiler_energy_pair_is_read_only_and_refresh_adopts_device_power(app_page):
+    """The boiler derives its Energy and Power sources from the selected device and refreshes both read-only."""
     page, url = app_page
     body, headers = prepare_charge_point(page, url)
     before = page.request.get(url + "/v1/thermal", headers=headers).json()
@@ -492,23 +496,39 @@ def test_boiler_energy_pair_override_refresh_and_cancel_match_charge_point_behav
         lambda: page.get_by_role("button", name="Edit settings", exact=True).click(),
         scope="thermal",
     )
-    meter = page.get_by_label("Boiler consumption meter", exact=False)
-    meter.select_option("sensor.second_meter")
-    expect_sensor(page, "Measured heater power", "")
-    pick_sensor(page, "Measured heater power", "sensor.grid", search="sensor.grid")
+    editor = page.locator("#thermal-editor")
+    expect(editor.locator('[data-field="energy-source"]')).to_have_text("sensor.charger_energy")
+    expect(editor.locator('[data-field="power-source"]')).to_have_text("sensor.charger_power")
+    expect(editor.get_by_label("Boiler consumption meter", exact=False)).to_have_count(0)
+    expect(editor.get_by_role("button", name="Measured heater power", exact=True)).to_have_count(0)
+    unlinked = _updated_picker_catalogue(body, "unlinked")
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=unlinked).ok
     publish_choices(
         page,
         url,
         headers,
-        body,
+        unlinked,
         lambda: page.get_by_role(
             "button", name="Refresh Home Assistant sources", exact=True
         ).click(),
         scope="thermal",
     )
-    expect_sensor(page, "Measured heater power", "sensor.grid")
-    meter.select_option("sensor.charger_energy")
-    expect_sensor(page, "Measured heater power", "sensor.charger_power")
+    expect(editor.locator('[data-field="power-source"]')).to_have_count(0)
+    expect(editor.locator('[data-field="power-source-missing"]')).to_be_visible()
+    expect(page.locator("#save-thermal")).to_be_disabled()
+    linked = _updated_picker_catalogue(body, "linked")
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=linked).ok
+    publish_choices(
+        page,
+        url,
+        headers,
+        linked,
+        lambda: page.get_by_role(
+            "button", name="Refresh Home Assistant sources", exact=True
+        ).click(),
+        scope="thermal",
+    )
+    expect(editor.locator('[data-field="power-source"]')).to_have_text("sensor.grid")
     cancel = page.get_by_role("button", name="Cancel", exact=True)
     expect(cancel).to_be_enabled()
     cancel.click()
@@ -582,9 +602,15 @@ def _assert_picker_selection_uses_current_evidence(page, category, change):
                 "sensor.grid" if change == "linked" else ""
             )
         else:
-            expect_sensor(
-                page, "Measured heater power", "sensor.grid" if change == "linked" else ""
+            editor = page.locator("#thermal-editor")
+            expect(editor.locator('[data-field="energy-source"]')).to_have_text(
+                "sensor.charger_energy"
             )
+            if change == "linked":
+                expect(editor.locator('[data-field="power-source"]')).to_have_text("sensor.grid")
+            else:
+                expect(editor.locator('[data-field="power-source"]')).to_have_count(0)
+                expect(editor.locator('[data-field="power-source-missing"]')).to_be_visible()
     else:
         expect(page.locator("#status")).to_contain_text("no longer available")
         expect(

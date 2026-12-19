@@ -15,8 +15,8 @@ Home Assistant Energy owns consumer meters and their relationships. Do not selec
 ## Choose a Home Assistant sensor
 
 Sensor bindings such as the EV state of charge, recognition and connection
-sensors, electric-boiler water temperature and heater power, buffer temperature
-and COP sensors, and the solar on/off feedback sensor use one shared chooser.
+sensors, electric-boiler water temperature, buffer temperature and COP sensors,
+and the solar on/off feedback sensor use one shared chooser.
 Choose an integration, device and sensor in turn. The search field filters all
 three levels by integration, device, sensor name or entity ID. On a narrow screen
 one level opens at a time with a path back. Your current choice is marked. If
@@ -281,8 +281,10 @@ The same Energy chooser is used by ordinary appliances and electric boilers.
 **Available** shows unassigned devices. **Already added** and **All sources**
 show assigned devices as disabled, regardless of their appliance category.
 Finish or cancel this choice before editing type-specific details. Cancelling
-does not add a device or save settings. To change an assigned device, use its
-existing editor. Names never determine whether two sources are the same device.
+does not add a device or save settings. To use another Energy device for a charge
+point or electric boiler, remove it and add the intended device. To change an
+ordinary appliance, change its selection under **Consumption and cycles**.
+Names never determine whether two sources are the same device.
 
 Removing a charge point or electric boiler takes effect when you choose **Save
 settings**. Its source then becomes **Available**, immediately and after reloading.
@@ -465,8 +467,11 @@ Under **Settings > Appliances > Thermal**, choose **Add application**, select
 **Electric boiler** and continue to the Energy device chooser. Its Energy meter
 and configured device power sensor are selected together. Then configure the
 temperature measurement, volume, temperatures, standing losses, electrical
-heating rating and expected hourly heat draw. A missing power link requires an
-explicit power source. Already assigned appliances cannot be added again.
+heating rating and expected hourly heat draw. The Energy source and Power source
+fields are read-only and come from the selected device. A missing power link must
+be configured in Home Assistant Energy before saving; refresh sources after
+changing it. To use another Energy device, remove the boiler and add the intended
+device. Already assigned appliances cannot be added again.
 
 Removing a boiler requires confirmation and then **Save settings**. Cancel in
 the dialog keeps it unchanged. Cancel in the editor restores the saved model.

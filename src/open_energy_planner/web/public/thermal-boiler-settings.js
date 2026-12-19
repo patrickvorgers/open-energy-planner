@@ -1,7 +1,6 @@
 /** Own the electric-boiler fields and its confirmed settings summary. */
 import {message} from "./app-language.js";
 import {settingsSummary} from "./appliance-settings-detail.js";
-import {assignedEnergySources} from "./energy-source-picker.js";
 import {createSensorTrigger} from "./sensor-picker.js";
 import {thermalDecimal as decimal} from "./thermal-evidence.js";
 
@@ -56,60 +55,41 @@ function numberInput(parent, store, field, changed) {
     parent.append(wrapper);
 }
 
-/** Retain missing configured sources as disabled choices rather than silently substituting another sensor. */
-function sourceSelect(parent, store, {key, label, help, choices}, changed) {
-    const wrapper = node("label", message(label)), select = node("select");
-    select.required = true;
-    select.dataset.field = key;
-    select.add(new Option(message("Select a source"), ""));
-    for (const [value, name] of choices) select.add(new Option(name, value));
-    if (store[key] && !choices.some(([value]) => value === store[key])) {
-        const unavailable = new Option(message("{0}: Source unavailable", store[key]), store[key]);
-        unavailable.disabled = true;
-        select.add(unavailable);
-    }
-    select.value = store[key] || "";
-    select.onchange = () => { store[key] = select.value; changed(); };
-    wrapper.append(select, node("small", message(help)));
-    parent.append(wrapper);
-    return select;
-}
-
-
 /** Admit Home Assistant temperature sensors and water heaters with a supported unit. */
 function isBoilerTemperatureSensor(source) {
     const sensor = source.entity_id.startsWith("sensor.") || source.entity_id.startsWith("water_heater.");
     return sensor && source.device_class === "temperature" && ["°C", "°F"].includes(source.unit);
 }
 
-/** Admit only electrical power measurement sensors. */
-function isBoilerPowerSensor(source) {
-    return source.entity_id.startsWith("sensor.") && source.device_class === "power" && ["W", "kW"].includes(source.unit);
+/** Render one Energy-owned source as read-only text, matching the other appliance categories. */
+function sourceFact(parent, label, field, value) {
+    parent.append(node("h3", message(label)));
+    const code = node("code", value);
+    code.dataset.field = field;
+    parent.append(code);
 }
 
-/** Resolve the saved and draft boiler meters against current Home Assistant choices. */
-function renderBoilerSources(editor, store, {current, energySources, changed, rerender, sync}) {
+/** Show the selected Energy device's read-only meter and power links beside its editable temperature sensor. */
+function renderBoilerSources(editor, store, {current, editing, changed}) {
     const sources = node("div");
     sources.className = "settings-fields";
     sources.append(node("h3", message("Home Assistant sources")));
-    const assignedSources = assignedEnergySources(energySources);
-    const savedMeter = current.configuration.stores.find(saved => saved.id === store.id)?.energy_entity;
-    const choices = (current.energy_consumers || []).filter(source =>
-        source.entity_id === store.energy_entity || source.entity_id === savedMeter || !assignedSources.has(source.entity_id)
-    ).map(source => [source.entity_id, source.name]);
-    const meter = sourceSelect(sources, store, {
-        key: "energy_entity", label: "Boiler consumption meter",
-        help: "Choose its Home Assistant Energy meter. Individual history is requested automatically. Heating commands wait until the separate consumption baseline is available. Planned heating replaces that baseline.",
-        choices,
-    }, changed);
-    meter.onchange = () => {
-        if (meter.value === store.energy_entity) return;
-        store.energy_entity = meter.value;
-        store.power_entity = current.energy_consumers.find(source => source.entity_id === meter.value)?.power_entity || "";
-        rerender();
-        changed();
-        queueMicrotask(sync);
-    };
+    const energySource = (current.energy_consumers || []).find(source => source.entity_id === store.energy_entity);
+    if (editing && energySource) store.power_entity = energySource.power_entity || "";
+    sourceFact(sources, "Energy source", "energy-source", store.energy_entity);
+    if (!energySource && store.energy_entity) {
+        const unavailable = node("p", message("This device is no longer configured in Home Assistant Energy. Restore it there, then refresh Home Assistant sources."));
+        unavailable.dataset.field = "energy-source-unavailable";
+        sources.append(unavailable);
+    }
+    if (store.power_entity) {
+        sourceFact(sources, "Power source", "power-source", store.power_entity);
+    } else {
+        sources.append(node("h3", message("Power source")));
+        const missing = node("p", message("Configure device power consumption in Home Assistant Energy, then refresh Home Assistant sources before saving."));
+        missing.dataset.field = "power-source-missing";
+        sources.append(missing);
+    }
     const entities = current?.catalogue?.entities || [];
     createSensorTrigger(sources, {
         label: message("Measured water temperature"),
@@ -119,15 +99,6 @@ function renderBoilerSources(editor, store, {current, energySources, changed, re
         note: message("Only temperature sensors and water heaters reporting °C or °F are listed."),
         title: message("Measured water temperature"),
         onChange: next => { store.temperature_entity = next; changed(); },
-    });
-    createSensorTrigger(sources, {
-        label: message("Measured heater power"),
-        help: message("Use the boiler's own electrical power sensor in W or kW."),
-        field: "power_entity", value: store.power_entity || "",
-        entities, matches: isBoilerPowerSensor,
-        note: message("Only electrical power sensors in W or kW are listed."),
-        title: message("Measured heater power"),
-        onChange: next => { store.power_entity = next; changed(); },
     });
     editor.append(sources);
 }
@@ -191,7 +162,7 @@ export function renderBoilerEditor(editor, store, profileOpen, controls) {
 
 /** Keep the approved saved view separate from editable assumptions and current Energy requests. */
 export function renderBoilerSummary(store, saved, summary, requestSummary) {
-    settingsSummary(summary, [["Home Assistant sources", [["Consumption meter", store.energy_entity, true], ["Water temperature", store.temperature_entity, true], ["Heater power", store.power_entity, true]]], ["Boiler and limits", [["Water volume", message("{0} litres", decimal(store.volume_litres))], ["Heating power", decimal(store.heater_w / 1000, 3) + " kW"], ["Comfort temperature", decimal(store.minimum_c) + " °C"], ["Maximum temperature", decimal(store.maximum_c) + " °C"], ["Planning", message(store.enabled ? "Permitted" : "Paused")]]]]);
+    settingsSummary(summary, [["Home Assistant sources", [["Energy source", store.energy_entity, true], ["Water temperature", store.temperature_entity, true], ["Power source", store.power_entity, true]]], ["Boiler and limits", [["Water volume", message("{0} litres", decimal(store.volume_litres))], ["Heating power", decimal(store.heater_w / 1000, 3) + " kW"], ["Comfort temperature", decimal(store.minimum_c) + " °C"], ["Maximum temperature", decimal(store.maximum_c) + " °C"], ["Planning", message(store.enabled ? "Permitted" : "Paused")]]]]);
     const assumptions = node("details"); assumptions.append(node("summary", message("Heat-loss and hot-water assumptions")));
     const facts = node("div"); settingsSummary(facts, [["Declared assumptions", [["Surroundings temperature", decimal(store.ambient_c) + " °C"], ["Heat loss", decimal(store.loss_w_per_c, 3) + " W/°C"]]]]);
     const list = node("dl"); list.className = "settings-summary";
