@@ -134,6 +134,7 @@ const batterySimulation = bindBatterySimulation({
         simulationFrame = null;
         drawSimulationCharts(plan);
         applyRange();
+        inspect();
     }
 });
 

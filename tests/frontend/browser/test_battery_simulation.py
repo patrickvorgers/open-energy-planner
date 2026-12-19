@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.frontend.browser.helpers import open_chart_series
-from tests.frontend.browser.test_planning_window_costs import HEADERS, open_plan
+from tests.frontend.browser.plan_helpers import HEADERS, open_plan
 
 
 @pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
@@ -32,14 +32,10 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     page.evaluate("window.originalOptimizerCanvas = document.querySelector('#plan-chart')")
     page.evaluate("window.originalPriceCanvas = document.querySelector('#price-chart')")
     optimizer = page.locator("#plan-chart")
-    point = optimizer.evaluate(
-        """(canvas, time) => {
-            const chart = Chart.getChart(canvas);
-            return {x: chart.scales.x.getPixelForValue(time), y: chart.chartArea.top + 10};
-        }""",
-        int(quarter.timestamp() * 1000) + 60_000,
-    )
-    optimizer.click(position=point)
+    time = int(quarter.timestamp() * 1000) + 60_000
+    click_optimizer_quarter(optimizer, time)
+    details = page.locator("#inspect-values")
+    original_details = details.text_content()
     page.locator("#battery-plan-panel > summary").click()
     page.get_by_role("button", name="Simulate period", exact=True).click()
     dialog = page.get_by_role("dialog", name="Battery simulation")
@@ -75,10 +71,28 @@ def test_simulation_reuses_optimizer_and_price_canvases(app_page):
     dialog.get_by_role("button", name="Original", exact=True).click()
     assert_simulation_bands(dialog)
     dialog.get_by_role("button", name="Simulated", exact=True).click()
+    click_optimizer_quarter(optimizer, time)
+    page.wait_for_function(
+        "before => document.querySelector('#inspect-values').textContent !== before",
+        arg=original_details,
+    )
     dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(details).to_have_text(original_details)
     expect(dialog).not_to_be_visible()
     expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
     assert page.request.get(archive_url, headers=HEADERS).json() == original
+
+
+def click_optimizer_quarter(optimizer, time):
+    """Inspect an absolute quarter using the shared chart in its current view."""
+    point = optimizer.evaluate(
+        """(canvas, time) => {
+            const chart = Chart.getChart(canvas);
+            return {x: chart.scales.x.getPixelForValue(time), y: chart.chartArea.top + 10};
+        }""",
+        time,
+    )
+    optimizer.click(position=point)
 
 
 def assert_simulation_bands(dialog):

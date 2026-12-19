@@ -41,20 +41,27 @@ _TOOL = "get_solver_capture"
 _COMMAND = "python -m open_energy_planner.runtime.diagnostics.solver_replay solver-failure.json"
 
 
-def _capture(directory):
+def _capture(directory, *, status=Status.NO_CANDIDATE, reason="ev_service_time_limit"):
     """Create one synthetic capture using the actual opt-in writer."""
     problem = snapshot().problem
     (directory / CAPTURE_ARM).touch()
     LocalSolveCapture(directory).store(
         (problem, SolveOptions(120), 125),
-        SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None),
+        SolveResult(status, None, reason, 0, 0, None),
         base=(problem, SolveOptions(30), 35),
         base_reason="private-exception-text",
     )
     return directory / CAPTURE_FILE
 
 
-def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path):
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (Status.NO_CANDIDATE, "ev_service_time_limit"),
+        (Status.INFEASIBLE, "appliance_admission_infeasible"),
+    ],
+)
+def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path, status, reason):
     """Require the scoped credential and expose only a stable bounded summary."""
 
     async def scenario():
@@ -68,7 +75,7 @@ def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path):
                 "status": "not_captured",
                 "installation_id": missing["installation_id"],
             }
-            path = _capture(tmp_path)
+            path = _capture(tmp_path, status=status, reason=reason)
             original = path.read_bytes()
             payload = (await _call(client, token, _TOOL))["structuredContent"]
             assert payload.pop("installation_id") == missing["installation_id"]
@@ -79,7 +86,7 @@ def test_capture_tool_reads_local_status_and_exact_replay_commands(tmp_path):
                 "primary": {
                     "solver_time_limit_seconds": 120,
                     "worker_timeout_seconds": 125,
-                    "stop_reason": "ev_service_time_limit",
+                    "stop_reason": reason,
                 },
                 "base": {
                     "solver_time_limit_seconds": 30,
