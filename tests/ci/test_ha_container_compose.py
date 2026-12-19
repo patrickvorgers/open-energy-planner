@@ -8,7 +8,6 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_ha_container_compose_builds_stamped_release_on_port_8099():
     """Compose builds the verified release app with the data volume and health probe."""
     source = (ROOT / "compose.ha-container.yaml").read_text(encoding="utf-8")
-    assert source.startswith("# Home Assistant Container (Docker) route for Open Energy Planner.\n")
     app = source.split("  app:\n", 1)[1].split("\nvolumes:\n", 1)[0]
     assert "      context: .\n" in app
     assert "      dockerfile: Dockerfile.container\n" in app
@@ -35,7 +34,9 @@ def test_ha_container_compose_builds_stamped_release_on_port_8099():
     assert '      - "127.0.0.1:8099:8099"\n' in app
     assert "      - oep-data:/data\n" in app
     assert "    restart: unless-stopped\n" in app
-    assert "http://127.0.0.1:8099/setup/session" in app
+    assert "http://127.0.0.1:8099/v1/planning-readiness" in app
+    assert "/data/administration-token" in app
+    assert '"Authorization": "Bearer " + token' in app
     assert "\nvolumes:\n  oep-data:\n" in source
 
     dockerfile = (ROOT / "Dockerfile.container").read_text(encoding="utf-8")

@@ -176,10 +176,11 @@ Use an AMD64 Linux Docker host.
    integration**, search for **Open Energy Planner** and open it. The form is
    titled **Advanced manual connection**. Enter an address that stays on the
    Docker host in **App URL**: `http://127.0.0.1:8099` when Home Assistant uses
-   host networking, or `http://app:8099` when both containers share one Docker
-   network. Enter the token from step 4 in **Local API token**. Select **Submit**.
-   Do not enter the host's LAN address. If Home Assistant runs on another host,
-   use the HTTPS reverse proxy address described in step 7.
+   host networking. If Home Assistant runs in another Docker network or on
+   another host, use the HTTPS reverse proxy address described in step 7. Do not
+   send the token over plain HTTP across a shared Docker network or the host's
+   LAN address. Enter the token from step 4 in **Local API token**. Select
+   **Submit**.
 
    **Check:** **Settings > Devices & services** shows one **Open Energy Planner**
    entry without a connection error.
@@ -196,17 +197,20 @@ Use an AMD64 Linux Docker host.
 
 7. The compose file binds port `8099` to `127.0.0.1` only, so the admin token
    never crosses the LAN over plain HTTP. To use the browser interface from
-   another device or connect Home Assistant on another host, put an HTTPS reverse
-   proxy with a trusted certificate in front of `127.0.0.1:8099` and use its
-   `https://` address. Do not publish port `8099` directly on a LAN interface.
-   Back up the `oep-data` volume together with Home Assistant. See
-   [Data storage](data-storage.md).
+   another device, connect Home Assistant from another Docker network, or connect
+   Home Assistant on another host, put an HTTPS reverse proxy with a trusted
+   certificate in front of `127.0.0.1:8099` and use its `https://` address. Do
+   not publish port `8099` directly on a LAN interface or share its plain HTTP
+   port across Docker networks. Back up the `oep-data` volume together with Home
+   Assistant. See [Data storage](data-storage.md).
 
 To update this route, update the integration in Home Assistant, set
 `OEP_RELEASE_TAG` in `.env` to the matching release tag, stop the container with
 `docker compose -f compose.ha-container.yaml down` and run
-`docker compose -f compose.ha-container.yaml up -d --build` again. The
-`oep-data` volume keeps the saved data.
+`docker compose -f compose.ha-container.yaml up -d --build` again. Wait until
+`docker compose -f compose.ha-container.yaml ps` shows the container as healthy,
+then restart Home Assistant Core so the integration reloads and reconnects with
+matching release identities. The `oep-data` volume keeps the saved data.
 
 This route uses the manual connection form instead of automatic Supervisor
 pairing. The [developer pairing guide](../development/AUTOMATIC-PAIRING.md)

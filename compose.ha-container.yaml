@@ -31,7 +31,15 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/setup/session', timeout=4)"
+        - |
+          import urllib.request
+
+          token = open("/data/administration-token", encoding="utf-8").read().strip()
+          request = urllib.request.Request(
+              "http://127.0.0.1:8099/v1/planning-readiness",
+              headers={"Authorization": "Bearer " + token},
+          )
+          urllib.request.urlopen(request, timeout=4)
       interval: 10s
       timeout: 5s
       retries: 12
