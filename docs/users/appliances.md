@@ -283,7 +283,7 @@ and retained measurement, model and request history are preserved.
 
 If a source remains **Already added** after a removal made with an older version,
 open **Settings > Appliances > Consumption and cycles**, select that source and
-choose **Remove appliance…**. Confirm the removal, then add the charge point or
+choose **Remove appliance**. Confirm the removal, then add the charge point or
 boiler again. This releases the leftover ordinary membership without deleting
 Home Assistant sources or history. Only remove it if it is not deliberately used
 as an ordinary appliance. The app cannot distinguish that deliberate selection
