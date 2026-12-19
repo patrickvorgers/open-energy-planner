@@ -14,6 +14,7 @@ from open_energy_planner.optimization.battery_simulation import (
     Scenario,
     run_simulation,
 )
+from open_energy_planner.savings.windows import with_plan_ere_evidence
 
 
 async def _scenario(request):
@@ -53,7 +54,9 @@ def register(app, repository, catalogue, *, mark_command_free):
             original = await read_archived_plan(repository, request.match_info["plan_id"])
             result = await _run(original, scenario)
             if result.get("plan") is not None:
-                result["plan"] = display_plan(result["plan"], catalogue.value)
+                result["plan"] = with_plan_ere_evidence(
+                    display_plan(result["plan"], catalogue.value)
+                )
             return web.json_response({"plan_id": original["plan_id"], **result})
 
     app.router.add_post("/v1/plans/{plan_id}/battery-simulation", simulate)

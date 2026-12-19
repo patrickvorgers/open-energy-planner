@@ -128,3 +128,33 @@ def test_exact_power_requires_one_battery_and_reports_infeasibility(app_page):
     expect(power).to_be_disabled()
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(page.locator(".optimizer-scenario #price-chart")).to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["ere_planning"], indirect=True)
+def test_simulation_price_inputs_keep_earned_ere(app_page):
+    """The real simulation produces quarter credits and the shared chart plots the ERE rate."""
+    page, url = app_page
+    open_plan(page, url)
+    page.locator("#battery-plan-panel > summary").click()
+    page.get_by_role("button", name="Simulate period", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Battery simulation")
+    with page.expect_response(
+        lambda response: response.url.endswith("/battery-simulation"), timeout=35_000
+    ) as request:
+        dialog.get_by_role("button", name="Simulate this period").click()
+    response = request.value.json()
+    assert response["status"] in {"optimal", "feasible"}, response
+    plan = response["plan"]
+    credits = plan["ere"]["interval_credits"]
+    assert sum(row["estimated_income"] for row in credits.values()) == pytest.approx(
+        plan["independent_costs"]["ere_income"]
+    )
+    assert sum(row["estimated_income"] for row in credits.values()) > 0
+    legend = open_chart_series(dialog, "price-chart")
+    expect(legend.get_by_role("checkbox", name="Import rate incl. ERE")).to_be_checked()
+    assert dialog.locator("#price-chart").evaluate("""canvas => {
+        const series = Chart.getChart(canvas).data.datasets.find(
+            dataset => dataset.label === "Import rate incl. ERE"
+        );
+        return series.data.some(point => Number.isFinite(point.y));
+    }""")
