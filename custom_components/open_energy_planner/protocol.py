@@ -11,6 +11,8 @@ from re import fullmatch
 from uuid import UUID
 
 from .const import RELEASE
+from .measurement_sources import FULL_SOC_PERCENT
+from .measurements import Quantity, SourceBinding
 from .wire_limits import MAX_SNAPSHOT_RESPONSE_BYTES, validate_projection_size
 
 MAX_INSTALLATION_STEPS = 1024
@@ -36,6 +38,7 @@ MAX_TEXT_ATTRIBUTE_LENGTH = 160
 MAX_NUMERIC_ATTRIBUTE_MAGNITUDE = 10000000.0
 MAX_DOCUMENT_FIELDS = 32
 MAX_COMMAND_POWER_W = 10000000
+MAX_BATTERY_SOC_LIMITS = 12
 
 
 class RevokedPlan(ValueError):
@@ -173,12 +176,62 @@ def _validate_device_property(item):
     raise ValueError("Invalid device property")
 
 
+def _validate_soc_power_limits(device, configuration):
+    """Admit optional app-owned bands with bounded directional thresholds and DC watts."""
+    if "soc_power_limits" not in device:
+        return
+    limits = device["soc_power_limits"]
+    if (
+        device.get("kind") != "battery"
+        or not isinstance(limits, dict)
+        or set(limits) != {"charge", "discharge"}
+    ):
+        raise ValueError("Invalid battery SoC power limits")
+    SourceBinding("battery.soc", identifier(configuration.get("soc_entity")), Quantity.SOC)
+    for direction, points in limits.items():
+        charging = direction == "charge"
+        rating = configuration.get(f"{direction}_limit_w")
+        boundary = configuration.get(
+            "maximum_soc" if charging else "minimum_soc", FULL_SOC_PERCENT if charging else 0
+        )
+        if (
+            type(rating) not in (int, float)
+            or not 0 <= rating <= MAX_COMMAND_POWER_W
+            or type(boundary) not in (int, float)
+            or not 0 <= boundary <= FULL_SOC_PERCENT
+            or not isinstance(points, list)
+            or len(points) > MAX_BATTERY_SOC_LIMITS
+        ):
+            raise ValueError("Invalid battery SoC power limits")
+        _validate_soc_limit_points(points, rating, charging=charging)
+
+
+def _validate_soc_limit_points(points, rating, *, charging):
+    """Require increasing SoC thresholds and power that tightens towards the battery extreme."""
+    previous_soc, previous_power = -1, rating if charging else 0
+    for point in points:
+        if not isinstance(point, dict) or set(point) != {"soc_percent", "power_w"}:
+            raise ValueError("Invalid battery SoC power limit")
+        soc, power = point["soc_percent"], point["power_w"]
+        if (
+            type(soc) not in (int, float)
+            or not (0 <= soc < FULL_SOC_PERCENT if charging else 0 < soc <= 100)
+            or soc <= previous_soc
+            or type(power) not in (int, float)
+            or not 0 <= power <= rating
+            or (power > previous_power if charging else power < previous_power)
+        ):
+            raise ValueError("Invalid battery SoC power limit")
+        previous_soc, previous_power = soc, power
+
+
 def validate_device_configuration(device):
     """Validate descriptive peer metadata before making it available to Home Assistant."""
     _validate_device_capabilities(device)
     configuration = device.get("configuration", {})
     if not isinstance(configuration, dict) or configuration.keys() - _DEVICE_CONFIGURATION_FIELDS:
         raise ValueError("Invalid device configuration")
+    _validate_soc_power_limits(device, configuration)
     for key, value in configuration.items():
         _validate_battery_setting(key, value)
         for item in _device_property_values(key, value):

@@ -17,7 +17,7 @@ from .grid_power_projection import grid_power_projection
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
 CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
-ZERO_GRID_MAX_EXCHANGE_W = 10
+ZERO_GRID_MAX_EXCHANGE_W = 20
 
 
 def _battery_groups(problem, flows, units, hold_ends):
@@ -45,13 +45,12 @@ def _battery_groups(problem, flows, units, hold_ends):
 
 
 def _can_follow_grid(unit, stored_kwh):
-    """Allow only unrestricted devices with enough stored energy to follow the grid."""
-    restricted = unit.charge_soc_limits or unit.discharge_soc_limits
-    return unit.can_follow_grid and not restricted and stored_kwh >= unit.battery.minimum_kwh
+    """Require local regulation capability and enough stored energy to follow the grid."""
+    return unit.can_follow_grid and stored_kwh >= unit.battery.minimum_kwh
 
 
 def _grid_followers(units, stored, grid_exchange_w):
-    """Only unrestricted devices with enough stored energy can follow the grid."""
+    """Select permitted batteries with enough stored energy for a near-zero exchange."""
     if grid_exchange_w > ZERO_GRID_MAX_EXCHANGE_W + WHOLE_WATT_TOLERANCE:
         return set()
     return {

@@ -258,19 +258,20 @@ def test_zero_grid_execution_preserves_optimal_flows_and_costs(permission, futur
 
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize(
-    ("minutes", "grid_power_w", "follows"),
+    ("minutes", "grid_power_w", "permission", "follows"),
     [
-        (15, 4, True),
-        (15, 10, True),
-        (15, 11, False),
-        (5, 10, True),
-        (5, 11, False),
-        (15, -10, True),
-        (15, -11, False),
+        (15, 4, True, True),
+        (15, 20, True, True),
+        (15, 21, True, False),
+        (5, 20, True, True),
+        (5, 21, True, False),
+        (15, -20, True, True),
+        (15, -21, True, False),
+        (15, 20, False, False),
     ],
 )
-def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, follows):
-    """Use demand above battery output for import and surplus fixed solar for export."""
+def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, permission, follows):
+    """The demand above 1 kW output or surplus fixed solar determines exchange even with SoC bands."""
     duration_h = minutes / 60
     demand_w = 1000 + grid_power_w if grid_power_w > 0 else 0
     inputs = problem(
@@ -282,7 +283,18 @@ def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, fol
     inputs = replace(
         inputs,
         intervals=(replace(inputs.intervals[0], duration_h=duration_h),),
-        batteries=(replace(inputs.batteries[0], can_follow_grid=True),),
+        batteries=(
+            replace(
+                inputs.batteries[0],
+                can_follow_grid=permission,
+                charge_soc_limits=({"soc_percent": 98, "power_w": 200},),
+                discharge_soc_limits=(
+                    {"soc_percent": 10, "power_w": 600}
+                    if grid_power_w > 0
+                    else {"soc_percent": 100, "power_w": 0},
+                ),
+            ),
+        ),
     )
     result = solve(inputs)
     snapshot = InputSnapshot("test", "config", START, "measured", "forecast", "price", inputs)
@@ -298,7 +310,7 @@ def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, fol
 
 
 @pytest.mark.planner_scenario
-@pytest.mark.parametrize("second_load_w,following", [(1015, False), (1010, True)])
+@pytest.mark.parametrize("second_load_w,following", [(1021, False), (1020, True)])
 def test_zero_grid_selection_checks_every_segment_of_a_control_interval(second_load_w, following):
     """Apply one command across a tariff split only when every segment meets the margin."""
     inputs = problem(prices=(1, 2), loads=(1 / 12, second_load_w / 6000), pv=(0, 0), initial=1)

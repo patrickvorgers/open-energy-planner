@@ -14,6 +14,7 @@ consumer forecasts, cycle tasks, boilers and EVs, see the
 | Grid | Power target | Active zero-grid means `0 W`. Otherwise the sensor shows forecast net AC watts for the current interval, positive for import and negative for export. `applicable` is true only for the zero-grid command. |
 | Each battery | Control mode | `fixed_power` or `follow_grid_target`. Enum options appear in HA. |
 | Each battery | Power target | Signed whole DC watts in fixed mode: positive discharge, negative charge, zero real idle. Following means `unknown`, `applicable: false`. The entity stays enabled. |
+| Each configured battery | Effective charge power limit and Effective discharge power limit | Whole DC watts from the current measured SoC, configured ratings, operating window and directional limits. These values update independently of the plan. |
 | Controllable solar source | Enabled target | Read-only `on`/`off` enum, only when on/off permission is configured. Fixed production has no command entity. |
 
 Without a usable command, on expiry or explicit pause, command entities are `unavailable`. An inapplicable numeric value is never replaced by a stale previous target or a misleading zero. Measurements are separate from command entities. Changes to numeric targets do not recreate devices/entities. Capability removal withdraws its entity and creates an action-required notification about potentially affected automations. A configured battery exposes both its mode and power sensor under the same stable device.
@@ -24,11 +25,20 @@ The wizard asks **Can follow zero grid target** for each battery. Enable only wh
 
 For a validated plan, the app adds the magnitudes of expected grid import and
 export, then divides by the interval duration to calculate average AC grid
-exchange. Grid following is eligible at up to 10 W, equivalent to 2.5 Wh in a
+exchange. Grid following is eligible at up to 20 W, equivalent to 5 Wh in a
 15-minute interval. The same watt limit applies to a partial interval. Every
 segment of the same control group must meet the limit. The selected battery
 must permit following, start at or above its reserve and be outside calibration
-charging or hold.
+charging or hold. Configured SoC limits do not remove following eligibility.
+
+The device catalogue carries the optional battery-only `soc_power_limits` object.
+Its `charge` and `discharge` arrays contain increasing `soc_percent` thresholds
+and battery-terminal `power_w` limits. Existing catalogue fields supply the
+SoC entity, normal operating window and rated directional maxima. The integration
+validates this metadata and subscribes to the configured SoC entity. At an exact
+transition the tighter limit applies. A missing or invalid SoC makes the two
+limit sensors unavailable. The fixed-power command remains the separate output
+of the validated plan, including during reserve recovery and calibration.
 
 This selection changes the execution mode and keeps the validated forecast
 flows, losses, state of charge and costs in the plan. The Grid device publishes

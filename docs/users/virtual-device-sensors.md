@@ -143,7 +143,6 @@ flag. It skips the full `forecast` attribute.
 
 Whole DC watts at the battery terminals in `fixed_power` mode. Positive means discharge, negative means charge, and zero means idle. In `follow_grid_target`, the value is `unknown` and `applicable` is false. **Use:** Convert the signed DC target to the physical controller's supported units and convention. Do not feed it directly into an AC setpoint without accounting for the different boundary and losses.
 
-
 For example, `-1200 W` means a proposed charge of 1,200 DC watts, not discharge
 and not 1,200 watts of measured grid import. Both sensors become unavailable when
 there is no usable current command for that battery.
@@ -157,6 +156,17 @@ Both sensors carry these interpretation attributes:
 | `grid_device` | `grid` while following the grid goal, otherwise empty. Points to the authoritative goal, not a second battery setpoint. |
 | `measurement_side` | `battery_terminal_dc`. Identifies the battery-side DC power boundary. |
 
+### Effective charge power limit and Effective discharge power limit
+
+These sensors give the maximum charge and discharge power at the battery
+terminals in DC watts. Limits follow the latest measured SoC and the configured
+SoC bands and normal operating window. At an exact band boundary the tighter
+limit applies. Both sensors update when SoC changes, without waiting for a new
+plan. **Use:** Apply both limits while following the Grid device's target. If
+either sensor is unavailable, leave grid-following mode and use your local
+fallback. Keep reserve recovery and calibration under the plan's fixed-power
+commands.
+
 ### Zero-grid examples
 
 In OEP, go to **Installation → Batteries** and select the battery. For a saved
@@ -166,9 +176,9 @@ net meter reading, then save. With the option off, OEP still plans the battery
 and uses its fixed power commands.
 
 With the option enabled, OEP can select grid following when the current plan
-expects at most 10 W of average grid exchange and the battery meets the
+expects at most 20 W of average grid exchange and the battery meets the
 reserve and calibration conditions. Import and export both count toward the
-limit. In a 15-minute interval, 10 W equals 2.5 Wh. The plan keeps its
+limit. In a 15-minute interval, 20 W equals 5 Wh. The plan keeps its
 original expected grid exchange. The Grid mode becomes `zero_grid` with a
 0 W target when at least one battery is following. The battery's own mode
 identifies whether it participates in this interval.

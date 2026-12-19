@@ -56,6 +56,10 @@ def _battery_device(store, battery, measured):
         if battery.calibration_enabled
         else {"status": "disabled"},
         "reserve_status": _reserve_status(battery, measured),
+        "soc_power_limits": {
+            "charge": [asdict(point) for point in battery.charge_soc_limits],
+            "discharge": [asdict(point) for point in battery.discharge_soc_limits],
+        },
         "configuration": {
             **{
                 key: value

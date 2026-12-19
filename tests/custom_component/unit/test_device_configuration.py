@@ -92,3 +92,38 @@ def test_configuration_retains_the_first_reported_validation_error(device, messa
     with pytest.raises(ValueError) as error:
         validate_device_configuration(device)
     assert str(error.value) == message
+
+
+@pytest.mark.parametrize(
+    ("source", "charge"),
+    [
+        ("number.soc", []),
+        ("sensor.soc", [{"soc_percent": 100, "power_w": 300}]),
+        ("sensor.soc", [{"soc_percent": 90, "power_w": 1001}]),
+        ("sensor.soc", [{"soc_percent": 90, "power_w": float("nan")}]),
+        (
+            "sensor.soc",
+            [
+                {"soc_percent": 90, "power_w": 100},
+                {"soc_percent": 95, "power_w": 200},
+            ],
+        ),
+    ],
+)
+def test_soc_power_limits_reject_invalid_bindings_and_bands(source, charge):
+    """Reject malformed source bindings and limits before they reach the live battery sensors."""
+    with pytest.raises(ValueError):
+        service_devices(
+            [
+                {
+                    "id": "battery-a",
+                    "kind": "battery",
+                    "configuration": {
+                        "soc_entity": source,
+                        "charge_limit_w": 1000,
+                        "discharge_limit_w": 1000,
+                    },
+                    "soc_power_limits": {"charge": charge, "discharge": []},
+                }
+            ]
+        )

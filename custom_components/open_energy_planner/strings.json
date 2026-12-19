@@ -44,6 +44,12 @@
           "follow_grid_target": "Follow grid target"
         }
       },
+      "effective_charge_limit": {
+        "name": "Effective charge power limit"
+      },
+      "effective_discharge_limit": {
+        "name": "Effective discharge power limit"
+      },
       "solar_enabled": {
         "state": {
           "on": "On",
