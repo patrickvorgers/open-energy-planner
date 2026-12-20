@@ -616,7 +616,7 @@ def test_history_transfer_warns_during_recorder_backoff(monkeypatch, caplog):
 
 
 def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_state():
-    """A missing Recorder result begins an episode even when the app accepts an error receipt."""
+    """Preserve unresolved forecast failures through error or unrelated successful receipts."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, Mock
 
@@ -654,7 +654,7 @@ def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_sta
         await PlanCoordinator._transfer_service_history(
             peer, forecast, endpoint, {}, "Forecast quality"
         )
-        assert endpoint not in peer.history_failures
+        assert endpoint in peer.history_failures
         peer.history_failures["/v1/settlement"] = (0, True, "TimeoutError")
         PlanCoordinator._observe_settlement_start(peer, "/v1/settlement", {"start": "later"})
         assert "/v1/settlement" not in peer.history_failures

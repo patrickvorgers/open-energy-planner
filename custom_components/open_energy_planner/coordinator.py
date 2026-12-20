@@ -53,6 +53,7 @@ PLAN_WATCH_RETRY_SECONDS = 5
 SERVICE_REQUEST_INTERVAL_SECONDS = 15
 STARTUP_MEASUREMENT_GRACE_SECONDS = 60
 HISTORY_FAILURE_WARNING_SECONDS = 300
+FORECAST_HISTORY_ENDPOINT = "/v1/forecast-quality/history"
 HISTORY_ERROR_REASONS = {
     ForecastHistoryStaleError: "request changed",
     SettlementCaptureError: "Recorder evidence unavailable",
@@ -929,7 +930,7 @@ class PlanCoordinator:
             (
                 "forecast_quality_request",
                 self.forecast_history_bridge,
-                "/v1/forecast-quality/history",
+                FORECAST_HISTORY_ENDPOINT,
                 "Forecast quality",
             ),
             ("settlement_request", self.settlement_bridge, "/v1/settlement", "Settlement"),
@@ -977,7 +978,7 @@ class PlanCoordinator:
                 self._record_history_failure(endpoint, label)
             elif "error" in historical:
                 self._record_history_failure(endpoint, label, "Recorder evidence unavailable")
-            else:
+            elif endpoint != FORECAST_HISTORY_ENDPOINT:
                 self.history_failures.pop(endpoint, None)
 
     def _record_history_failure(self, endpoint, label, reason=None):

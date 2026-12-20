@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from datetime import UTC, datetime
 
 import pytest
 from aiohttp import web
@@ -11,6 +12,15 @@ from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.runtime.diagnostics import http
 from open_energy_planner.savings.runtime import SavingsRuntime
+
+
+class FixedSettlementClock(datetime):
+    """Keep HTTP cache proofs away from a real rolling Recorder cutoff."""
+
+    @classmethod
+    def now(cls, tz=None):
+        """Return the same instant throughout settlement worker timing scenarios."""
+        return datetime(2026, 12, 19, 12, 27, tzinfo=UTC).astimezone(tz)
 
 
 def test_timing_reports_work_and_error_duration_without_request_values():
@@ -144,7 +154,6 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
 
     async def check():
         """Hold the real endpoint's worker, then check publication of the captured request."""
-        from datetime import UTC, datetime
         from threading import Event
 
         loop = asyncio.get_running_loop()
@@ -161,16 +170,8 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
             ready.set()
             return current_ticks[0]
 
-        class FixedWallClock(datetime):
-            """Keep the age test clear of rolling Recorder quarter boundaries."""
-
-            @classmethod
-            def now(cls, tz=None):
-                """Return the same instant throughout the test."""
-                return datetime(2026, 12, 19, 12, 27, tzinfo=UTC).astimezone(tz)
-
         monkeypatch.setattr(savings_api, "monotonic", settlement_clock)
-        monkeypatch.setattr(savings_api, "datetime", FixedWallClock)
+        monkeypatch.setattr(savings_api, "datetime", FixedSettlementClock)
         next_capture = {"start": capture["end"], "end": "2026-01-01T00:30:00+00:00"}
         committed = Event()
 
@@ -281,19 +282,25 @@ def test_slow_ha_request_logs_bounded_correlation_after_client_timeout(monkeypat
         asyncio.run(check())
 
 
-@pytest.mark.parametrize("advance", [False, True])
+@pytest.mark.parametrize("pause", [None, "missing_contract", "timezone"])
 def test_daily_finalization_invalidates_capture_only_when_it_can_advance(
-    tmp_path, monkeypatch, advance
+    tmp_path, monkeypatch, pause
 ):
-    """Discard a read after finalization and retain it across a known pre-write pause."""
+    """Discard a read after finalization and retain it across either known pre-write pause."""
+    advance = pause is None
 
     async def check():
         """Control the real financial worker and archive reader with independent barriers."""
         from threading import Event
 
         from open_energy_planner.savings import api as savings_api
-        from open_energy_planner.savings.daily import DailySavings, SavingsPrerequisiteMissing
+        from open_energy_planner.savings.daily import (
+            DailySavings,
+            SavingsPrerequisiteMissing,
+            SavingsTimezoneChanged,
+        )
 
+        monkeypatch.setattr(savings_api, "datetime", FixedSettlementClock)
         loop = asyncio.get_running_loop()
         reading, processed = asyncio.Event(), asyncio.Event()
         reads = []
@@ -313,7 +320,9 @@ def test_daily_finalization_invalidates_capture_only_when_it_can_advance(
         def finalize_day(*_arguments):
             """Model one durable finalized day on the financial worker."""
             assert allow_finalization.wait(5)
-            if not advance:
+            if pause == "timezone":
+                raise SavingsTimezoneChanged
+            if pause == "missing_contract":
                 raise SavingsPrerequisiteMissing(contract_missing=True)
             advanced.set()
             return {"finalized_at": "2026-01-02T00:00:00+00:00"}

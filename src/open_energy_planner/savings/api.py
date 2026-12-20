@@ -732,7 +732,7 @@ def register(
         daily_write_in_progress = True
         try:
             return await complete_write(process)
-        except SavingsPrerequisiteMissing:
+        except (SavingsPrerequisiteMissing, SavingsTimezoneChanged):
             raise
         except Exception:
             invalidate_capture()
