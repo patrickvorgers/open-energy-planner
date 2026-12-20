@@ -340,6 +340,7 @@ function localizedAzimuthLabel(value) {
 }
 
 function solarOwnershipMessage(state, capacity) {
+    if (state.state === "manual_fallback") return translate("Manual panel settings. Home Assistant could not provide complete panel geometry. Enter the panel groups here.");
     if (!state.managed) return translate("Manual panel settings. No forecast configuration is linked in Home Assistant.");
     if (state.state !== "unavailable") return translate("Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.");
     return capacity
@@ -366,15 +367,15 @@ function changedSolarProposal(state, followDraftGeometry, savedSource, source, g
 function bindSolarGeometryOwnership(geometry, editor) {
     const ownership = config.panel_settings?.[editor.old.entity_id] || {managed: true, state: "unavailable"};
     const {node, old} = editor;
-    let followDraftGeometry = ownership.managed;
-    renderSolarGeometry(geometry, node, ownership.managed && !old.capacity_w && !old.panels?.length
+    let followDraftGeometry = ownership.managed || ownership.state === "manual_fallback";
+    renderSolarGeometry(geometry, node, followDraftGeometry && !old.capacity_w && !old.panels?.length
         ? [{capacity_w: null, azimuth: null, tilt: null}]
         : editableSolarPanels(old));
     /** Populate unsaved HA-owned geometry on recovery without replacing manual or physical drafts. */
     editor.updateOwnership = (state, changed = false) => {
         const savedSource = config.solar?.sources.some(source => source.entity_id === editor.old.entity_id);
         if (!state.managed) {
-            followDraftGeometry = false;
+            if (state.state !== "manual_fallback" || editor.old.ha_imports?.length) followDraftGeometry = false;
             if (!savedSource && editor.old.ha_imports?.length) editor.old = {...editor.old, ha_imports: []};
         }
         const proposal = changedSolarProposal(state, followDraftGeometry, savedSource, editor.old, geometry);
@@ -389,6 +390,9 @@ function bindSolarGeometryOwnership(geometry, editor) {
             ? explanation + " " + translate("Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving.")
             : explanation;
     };
+    geometry.addEventListener("input", () => {
+        if (!geometry.disabled) followDraftGeometry = false;
+    });
     editor.updateOwnership(ownership);
 }
 

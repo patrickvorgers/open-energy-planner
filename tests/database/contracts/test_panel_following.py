@@ -397,8 +397,16 @@ def test_cancelled_acknowledged_unlink_still_announces_manual_ownership(tmp_path
     asyncio.run(scenario())
 
 
-def test_unavailable_first_link_does_not_invent_panel_geometry(tmp_path, panel_database):
-    """A new unreadable link has no accepted panel settings and cannot be bypassed with manual defaults."""
+@pytest.mark.parametrize(
+    "issue",
+    [
+        "solar_configuration_incomplete",
+        "solar_configuration_unsupported",
+        "solar_configuration_ambiguous",
+    ],
+)
+def test_unavailable_first_link_allows_manual_geometry(tmp_path, panel_database, issue):
+    """Allow explicit manual geometry only after fresh discovery confirms unavailable provider settings."""
 
     async def scenario():
         """Keep a missing installation explicit through real discovery and attempted solar writes."""
@@ -414,23 +422,19 @@ def test_unavailable_first_link_does_not_invent_panel_geometry(tmp_path, panel_d
             response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
             assert response.status == 400
             assert (await settings(client))["solar"] is None
-            current = await upload(client, discovery(issue="solar_configuration_incomplete"))
+            current = await upload(client, discovery(issue=issue))
             assert current["solar"] is None
             assert current["panel_settings"]["sensor.array"] == {
-                "state": "unavailable",
-                "managed": True,
+                "state": "manual_fallback",
+                "managed": False,
             }
-            response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
-            assert response.status == 400
-            assert "Wait for complete Home Assistant panel settings" in await response.text()
-            assert (await settings(client))["solar"] is None
             handler.catalogue.updated -= timedelta(minutes=16)
             confirmed = await settings(client)
             assert confirmed["catalogue"]["stale"] is False
             assert confirmed["solar"] is None
             assert confirmed["panel_settings"]["sensor.array"] == {
-                "state": "unavailable",
-                "managed": True,
+                "state": "manual_fallback",
+                "managed": False,
             }
             handler.catalogue.confirmed -= timedelta(minutes=16)
             stale = await settings(client)
@@ -442,6 +446,12 @@ def test_unavailable_first_link_does_not_invent_panel_geometry(tmp_path, panel_d
             response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
             assert response.status == 400
             assert (await settings(client))["solar"] is None
+            await upload(client, discovery(issue=issue))
+            response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
+            assert response.status == 200, await response.text()
+            saved = (await settings(client))["solar"]["sources"][0]
+            assert saved["capacity_w"] == 3000
+            assert saved["ha_imports"] == []
 
     asyncio.run(scenario())
 

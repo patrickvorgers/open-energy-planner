@@ -11,6 +11,7 @@ class PanelState(StrEnum):
     """Separate confirmed manual ownership from available or temporarily missing HA settings."""
 
     MANUAL = "manual"
+    MANUAL_FALLBACK = "manual_fallback"
     FOLLOWING = "following"
     UNAVAILABLE = "unavailable"
 
@@ -25,7 +26,7 @@ class PanelSettings:
     @property
     def managed(self):
         """Keep HA ownership during outages instead of silently enabling manual overrides."""
-        return self.state != PanelState.MANUAL
+        return self.state in (PanelState.FOLLOWING, PanelState.UNAVAILABLE)
 
     def document(self):
         """Expose ownership and availability without making provider data another editable draft."""
@@ -35,6 +36,7 @@ class PanelSettings:
 def panel_settings(catalogue, entity_id, previous=None):
     """Accept unlinking only from a fresh, complete, explicit HA discovery result.
 
+    A fresh explicit provider failure permits manual entry when no accepted imports exist.
     An absent group, unreadable provider or stale catalogue never proves removal.
     Persisted imports preserve ownership through restart until HA confirms otherwise.
     """
@@ -56,7 +58,7 @@ def panel_settings(catalogue, entity_id, previous=None):
     if proposal["issue"] == "solar_configuration_not_available":
         return PanelSettings(PanelState.MANUAL)
     if proposal["issue"] is not None:
-        return PanelSettings(PanelState.UNAVAILABLE, retained)
+        return unknown if retained else PanelSettings(PanelState.MANUAL_FALLBACK)
     return PanelSettings(
         PanelState.FOLLOWING, tuple(parse_import(provider) for provider in proposal["providers"])
     )
@@ -76,7 +78,7 @@ def follow_panels(source: SolarSource, settings: PanelSettings):
             capacity_w=sum(panel.capacity_w for panel in panels),
             ha_imports=settings.imports,
         )
-    if settings.state == PanelState.MANUAL:
+    if not settings.managed:
         return replace(source, ha_imports=())
     return source
 
