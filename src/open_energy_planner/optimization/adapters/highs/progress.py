@@ -76,7 +76,7 @@ class FinancialProgress:
                 )
                 self.checkpoint(data.mip_solution, sample, self.first_candidate_seconds)
                 self.checkpoint_objective = objective
-        except Exception:
+        except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
             _LOGGER.debug("Financial candidate checkpoint unavailable", exc_info=True)
 
     def subscribe(self, native):
