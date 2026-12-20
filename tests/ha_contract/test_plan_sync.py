@@ -218,7 +218,9 @@ def test_service_requests_skip_dashboard_and_command_assembly(tmp_path, monkeypa
                 "bonus_history",
                 "savings_status",
                 "forecast_quality_request",
+                "forecast_quality_history_pending",
                 "settlement_request",
+                "settlement_history_pending",
                 "market_price_request",
                 "demand",
                 "solar",
@@ -228,6 +230,8 @@ def test_service_requests_skip_dashboard_and_command_assembly(tmp_path, monkeypa
                 "thermal",
                 "installation",
             }
+            assert metadata["forecast_quality_history_pending"] is False
+            assert isinstance(metadata["settlement_history_pending"], bool)
             assert metadata["demand"].keys() == {
                 "configuration",
                 "history_issues",
