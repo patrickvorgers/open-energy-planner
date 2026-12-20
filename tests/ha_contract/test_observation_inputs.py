@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.open_energy_planner.observation_bridge import ObservationBridge
+from open_energy_planner.home_assistant.notifications import explain_live_problem
 from open_energy_planner.home_assistant.observation_wire import (
     configuration_document,
     parse_configuration,
@@ -714,6 +715,46 @@ def test_island_mode_transitions_freeze_grid_limits_and_reject_prior_plan():
     assert restored.problem.grid_export_limit_w == 3000
     assert planner.submit.call_count == 3
     assert not bridge.admits_grid_mode({"grid_mode_boundary": island.grid_mode_boundary})
+
+
+def test_measurement_notice_uses_the_last_confirmed_grid_mode():
+    """An islanded grid meter cannot hide the required battery sensor that blocks planning."""
+    from unittest.mock import Mock
+
+    bindings = configuration_document(configuration())["bindings"]
+    bindings.append(
+        {
+            "key": "grid.island_mode",
+            "entity_id": "binary_sensor.island",
+            "quantity": "binary",
+            "required": False,
+        }
+    )
+    config = parse_configuration({"bindings": bindings})
+    now = NOW
+    live = LiveInputs(Mock(published=None, busy=False), Mock(), Mock(), clock=lambda: now)
+    live.configure(config)
+
+    cases = ((0, "sensor.grid"), (1, "sensor.soc"), (None, "sensor.soc"), (0, "sensor.grid"))
+    for mode, expected in cases:
+        now += timedelta(seconds=1)
+        report = report_body(config, now=now)
+        battery, island = report["readings"][-2:]
+        report["readings"] = [battery]
+        report["issues"] = [
+            {"key": spec.key, "entity_id": spec.entity_id, "reason": "unavailable"}
+            for spec in config.bindings
+            if spec.key in {"grid.power", "battery.soc"}
+        ]
+        if mode is not None:
+            report["readings"].append(dict(island, value=mode, unit="binary"))
+        else:
+            report["issues"].append(
+                {"key": island["key"], "entity_id": island["entity_id"], "reason": "unavailable"}
+            )
+        live.receive(parse_report(report, config, now))
+        notice = explain_live_problem(live, "required_measurement_unavailable", None)
+        assert notice.message.startswith(f"{expected}:")
 
 
 @pytest.mark.parametrize(("pv_kwh", "feasible"), [(0.5, True), (0, False)])

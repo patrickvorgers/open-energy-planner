@@ -2,7 +2,7 @@
 
 from open_energy_planner.notifications.model import NoticeText
 
-from .observations import MAX_OBSERVATION_AGE_SECONDS, capture_deadline
+from .observations import MAX_OBSERVATION_AGE_SECONDS, capture_deadline, required_for_grid_mode
 
 MEASUREMENT_CAUSES = {
     "island_mode_unconfirmed",
@@ -26,7 +26,9 @@ _SOURCE_PROBLEMS = {
 }
 
 
-def explain_measurement_problem(reason, configuration, report, now, names=None):
+def explain_measurement_problem(
+    reason, configuration, report, now, names=None, *, island_mode=False
+):
     """Identify one affected required source from accepted current evidence, without changing admission.
 
     HA timestamps alone never establish communication failure. Sensor provenance
@@ -52,7 +54,7 @@ def explain_measurement_problem(reason, configuration, report, now, names=None):
         )
     if configuration is None or report.config_revision != configuration.revision:
         return None
-    affected = _first_required_problem(configuration, report, now)
+    affected = _first_required_problem(configuration, report, now, island_mode)
     if affected is None:
         return None
     spec, problem = affected
@@ -97,12 +99,12 @@ def _source_identity(entity_id, names):
     return f"{name} ({entity_id})" if name and name != entity_id else entity_id
 
 
-def _first_required_problem(configuration, report, now):
+def _first_required_problem(configuration, report, now, island_mode):
     """Return the first configured required source without current usable evidence."""
     issues = {issue.key: issue.reason for issue in report.issues}
     readings = {reading.key: reading for reading in report.readings}
     for spec in configuration.bindings:
-        if not spec.required:
+        if not required_for_grid_mode(spec, island_mode):
             continue
         reading = readings.get(spec.key)
         problem = None
@@ -125,6 +127,12 @@ def explain_live_problem(live, reason, catalogue):
 
     if live is None:
         return None
+    grid_mode = live.grid_mode_status() or {}
     return explain_measurement_problem(
-        reason, live.configuration, live.report, live.clock(), source_names(catalogue)
+        reason,
+        live.configuration,
+        live.report,
+        live.clock(),
+        source_names(catalogue),
+        island_mode=grid_mode.get("confirmed") is True,
     )

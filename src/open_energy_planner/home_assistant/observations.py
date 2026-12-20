@@ -186,7 +186,7 @@ def _require_forecast_basis(basis, revision, now):
     basis.require_fresh(now)
 
 
-def _required_for_grid_mode(spec, island_mode):
+def required_for_grid_mode(spec, island_mode):
     """An electrically disconnected grid can lack readings while all other requirements persist."""
     return spec.required and not (island_mode and spec.key.startswith("grid."))
 
@@ -206,7 +206,7 @@ class SnapshotAssembler:
         issues = {issue.key for issue in report.issues}
         deadlines = [report.captured_at + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)]
         for spec in configuration.bindings:
-            if not _required_for_grid_mode(spec, island_mode):
+            if not required_for_grid_mode(spec, island_mode):
                 continue
             reading = readings.get(spec.key)
             if spec.key in issues or reading is None:
