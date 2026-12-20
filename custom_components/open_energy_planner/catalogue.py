@@ -444,8 +444,10 @@ def _source_measurement_metadata(hass, state):
         unit = state.attributes.get("unit_of_measurement", "")
         device_class = state.attributes.get("device_class", "")
     return {
-        "unit": str(unit)[:MAX_CATALOGUE_TEXT_LENGTH],
-        "device_class": str(device_class)[:MAX_CATALOGUE_TEXT_LENGTH],
+        "unit": ("" if unit is None else str(unit))[:MAX_CATALOGUE_TEXT_LENGTH],
+        "device_class": ("" if device_class is None else str(device_class))[
+            :MAX_CATALOGUE_TEXT_LENGTH
+        ],
         "state_class": str(state.attributes.get("state_class", ""))[:MAX_CATALOGUE_TEXT_LENGTH],
     }
 

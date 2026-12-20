@@ -174,9 +174,23 @@ def test_setup_estimate_before_and_after_first_utc_hour(hour, endpoint_count, ex
     }
 
 
-@pytest.mark.parametrize("kind", ["missing", "power", "no_sum", "energy"])
-def test_setup_preview_validates_optional_export_sensor(tmp_path, kind):
-    """Unknown, power and non-cumulative export sensors are rejected before saving. A cumulative Wh meter is accepted."""
+@pytest.mark.parametrize(
+    "unit,device_class,state_class,attribute,found",
+    [
+        (None, "", "", None, ""),
+        ("W", "power", "measurement", "unit_of_measurement", "W"),
+        ("Wh", "power", "total_increasing", "device_class", "power"),
+        ("Wh", "", "measurement", "state_class", "measurement"),
+        ("Wh", "", "", "state_class", ""),
+        ("Wh", "synthetic-private-value", "total", "device_class", ""),
+        ("Wh", "", "total", None, ""),
+        ("Wh", "energy", "total_increasing", None, ""),
+    ],
+)
+def test_setup_preview_validates_optional_export_sensor(
+    tmp_path, unit, device_class, state_class, attribute, found
+):
+    """Require cumulative export metadata. Admit an omitted class only for the assigned meter."""
 
     async def scenario():
         """Call the authenticated preview directly so browser dropdown filtering cannot hide a missing server check."""
@@ -187,15 +201,15 @@ def test_setup_preview_validates_optional_export_sensor(tmp_path, kind):
             catalogue = setup_metadata()
             catalogue["suggestions"]["grid_export"] = "sensor.export"
             catalogue["suggestions"]["terms"].append({"entity_id": "sensor.export", "sign": -1})
-            if kind != "missing":
+            if unit is not None:
                 catalogue["entities"].append(
                     {
                         "entity_id": "sensor.export",
                         "name": "Export",
-                        "unit": "W" if kind == "power" else "Wh",
+                        "unit": unit,
                         "device_id": "meter",
-                        "device_class": "power" if kind == "power" else "energy",
-                        "state_class": "total_increasing" if kind == "energy" else "measurement",
+                        "device_class": device_class,
+                        "state_class": state_class,
                     }
                 )
             assert (
@@ -217,12 +231,31 @@ def test_setup_preview_validates_optional_export_sensor(tmp_path, kind):
                 },
             }
             response = await client.post("/v1/setup/preview", headers=headers, json=body)
-            assert response.status == (200 if kind == "energy" else 400)
-            if kind != "energy":
+            assert response.status == (400 if unit is None or attribute else 200)
+            if unit is None:
                 assert (await response.json())["blocker"] == {
                     "code": "sensor_energy",
                     "area": "connection",
                     "reference": "sensor.export",
+                }
+            if attribute:
+                body = await response.json()
+                assert "synthetic-private-value" not in str(body)
+                assert body["blocker"] == {
+                    "code": "sensor_metadata",
+                    "area": "connection",
+                    "reference": "sensor.export",
+                    "metadata": {
+                        "role": "grid_export",
+                        "attribute": attribute,
+                        "expected": {
+                            "device_class": ["energy"],
+                            "unit_of_measurement": ["Wh", "kWh", "MWh"],
+                            "state_class": ["total", "total_increasing"],
+                        }[attribute],
+                        "found": found,
+                        "unrecognized": device_class == "synthetic-private-value",
+                    },
                 }
             state = await (await client.get("/v1/setup", headers=headers)).json()
             assert state["installation"] is None
@@ -241,6 +274,7 @@ def test_setup_save_requires_each_initial_version_before_writing(tmp_path):
             TestServer(create_app(tmp_path, token, source="home_assistant"))
         ) as client:
             catalogue = setup_metadata()
+            catalogue["entities"][0]["device_class"] = ""
             response = await client.post("/v1/ha/catalogue", headers=headers, json=catalogue)
             assert response.status == 200
             body = {

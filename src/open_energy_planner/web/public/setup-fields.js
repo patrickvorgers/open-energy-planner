@@ -13,20 +13,24 @@ export function appendOptions(select, choices) {
     }
 }
 
-export function matchesSensor(entity, kind) {
+/** Match the requested measurement. Only the exact Energy assignment can omit a class. */
+export function matchesSensor(entity, kind, assigned) {
     if (!(entity.entity_id.length <= 127)) return false;
     if (kind === "curtailment") return /^(binary_sensor|sensor)\./.test(entity.entity_id);
-    if (kind === "power") return entity.device_class === "power" && ["W", "kW"].includes(entity.unit);
+    if (!entity.entity_id.startsWith("sensor.")) return false;
+    const expected = kind === "soc" ? "battery" : kind;
+    if (entity.device_class !== expected && !(entity.entity_id === assigned && entity.device_class === "")) return false;
+    if (kind === "power") return ["W", "kW"].includes(entity.unit);
     if (kind === "energy") {
-        return entity.device_class === "energy" && ["Wh", "kWh", "MWh"].includes(entity.unit)
+        return ["Wh", "kWh", "MWh"].includes(entity.unit)
             && ["total", "total_increasing"].includes(entity.state_class);
     }
-    return entity.device_class === "battery" && entity.unit === "%";
+    return entity.unit === "%";
 }
 
 /** Preserve a configured source even if its current metadata does not match. */
-export function setupSensorChoices(entities, kind, selected) {
-    const matches = entities.filter(entity => matchesSensor(entity, kind));
+export function setupSensorChoices(entities, kind, selected, assigned) {
+    const matches = entities.filter(entity => matchesSensor(entity, kind, assigned));
     const choices = [
         ["", message(kind === "curtailment" ? "No feedback sensor" : "Select a sensor…")],
         ...matches.map(entity => [entity.entity_id, `${sourceName(entity, message("Sensor"))} (${entity.entity_id})`]),

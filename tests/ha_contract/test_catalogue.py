@@ -220,10 +220,18 @@ def test_setup_catalogue_rejects_false_readiness_and_unbounded_history():
 
 
 @pytest.mark.parametrize(
-    "association,expected", [(None, 400), ("sensor.old_battery", 400), ("sensor.new_battery", 200)]
+    "association,explicit_role,expected",
+    [
+        (None, True, 400),
+        ("sensor.old_battery", True, 400),
+        ("sensor.new_battery", True, 200),
+        ("sensor.new_battery", False, 400),
+    ],
 )
-def test_identity_free_battery_requires_current_energy_association(tmp_path, association, expected):
-    """Replacing an Energy battery cannot reuse an old association. Only the current HA-owned links/capacity pass."""
+def test_identity_free_battery_requires_current_energy_association(
+    tmp_path, association, explicit_role, expected
+):
+    """Classless SoC requires the exact Energy assignment even for older battery hints."""
 
     async def scenario():
         """Exercise preview with explicit Energy links, independently of measurement history."""
@@ -243,6 +251,8 @@ def test_identity_free_battery_requires_current_energy_association(tmp_path, ass
             ]
             catalogue["suggestions"]["terms"].append({"entity_id": "sensor.new_battery", "sign": 1})
             catalogue["suggestions"]["terms"].append({"entity_id": "sensor.new_charge", "sign": -1})
+            if not explicit_role:
+                catalogue["suggestions"]["batteries"][0]["soc_entity"] = "sensor.other_soc"
             for entity, kind, unit in [
                 ("sensor.new_battery", "energy", "kWh"),
                 ("sensor.new_charge", "energy", "kWh"),
@@ -255,7 +265,7 @@ def test_identity_free_battery_requires_current_energy_association(tmp_path, ass
                         "name": entity,
                         "unit": unit,
                         "device_id": "battery",
-                        "device_class": kind,
+                        "device_class": "" if kind == "battery" else kind,
                         "state_class": "total_increasing" if kind == "energy" else "measurement",
                     }
                 )
@@ -299,6 +309,9 @@ def test_identity_free_battery_requires_current_energy_association(tmp_path, ass
             }
             response = await client.post("/v1/setup/preview", headers=headers, json=body)
             assert response.status == expected, await response.text()
+            if not explicit_role:
+                blocker = (await response.json())["blocker"]
+                assert blocker["code"] == "energy_membership"
 
     asyncio.run(scenario())
 

@@ -70,6 +70,10 @@ def test_explicit_sign_translation_and_no_battery_requirement_without_battery():
         ([state(True)], "invalid_number"),
         ([state("broken")], "invalid_number"),
         ([state(unit="kWh")], "unsupported_unit"),
+        (
+            [state(attributes={"unit_of_measurement": "kW", "device_class": "energy"})],
+            "incompatible_device_class",
+        ),
         ([state(attributes=None)], "invalid_attributes"),
         ([state(last_updated="bad")], "invalid_timestamp"),
         ([state(last_updated="2026-10-19T12:00:00")], "invalid_timestamp"),

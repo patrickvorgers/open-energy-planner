@@ -354,11 +354,11 @@ def test_startup_refresh_replaces_early_missing_energy_catalogue():
 @pytest.mark.parametrize("source_kind", ["grid", "battery"])
 @pytest.mark.parametrize("power_mode", ["none", "standard", "inverted", "two"])
 def test_energy_power_modes_use_ha_normalization(source_kind, power_mode):
-    """Both device types reuse HA normalization: 1.5 kW or 2000-500 W is +1500 W, with reversed flow -1500 W."""
+    """Both device types reuse HA normalization, including classless power explicitly assigned in Energy."""
     from homeassistant.auth import auth_manager_from_config
     from homeassistant.components.energy.data import async_get_manager
 
-    from custom_components.open_energy_planner.catalogue import energy_suggestions
+    from custom_components.open_energy_planner.catalogue import setup_catalogue
     from custom_components.open_energy_planner.measurement_sources import (
         HomeAssistantMeasurementSource,
     )
@@ -373,6 +373,8 @@ def test_energy_power_modes_use_ha_normalization(source_kind, power_mode):
                 "device_class": "power",
                 "state_class": "measurement",
             }
+            if power_mode == "standard":
+                attributes["device_class"] = None
             hass.states.async_set("sensor.raw_power", "1.5", attributes)
             hass.states.async_set("sensor.from_power", "2", attributes)
             hass.states.async_set(
@@ -394,7 +396,8 @@ def test_energy_power_modes_use_ha_normalization(source_kind, power_mode):
             await manager.async_update({"energy_sources": [source], "device_consumption": []})
             assert await setup_energy(hass)
             await hass.async_block_till_done()
-            hints = await energy_suggestions(hass)
+            catalogue = await setup_catalogue(hass, include_history=False)
+            hints = catalogue["suggestions"]
             entity_id = (
                 hints["grid_power"]
                 if source_kind == "grid"
@@ -404,6 +407,12 @@ def test_energy_power_modes_use_ha_normalization(source_kind, power_mode):
                 assert entity_id is None
                 return
             assert entity_id == manager.data["energy_sources"][0]["stat_rate"]
+            if power_mode == "standard":
+                metadata = next(
+                    row for row in catalogue["entities"] if row["entity_id"] == entity_id
+                )
+                assert metadata["device_class"] == ""
+                assert metadata["unit"] == "kW"
             reader = HomeAssistantMeasurementSource(hass.states)
             binding = SourceBinding(source_kind + ".power", entity_id, Quantity.POWER)
             # HA keeps state report times monotonic even when the test clock catches up.
