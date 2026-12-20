@@ -47,9 +47,9 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     expect(permission).to_be_visible()
     expect(permission).not_to_be_checked()
     permission.check()
-    page.locator("#island-mode-settings").screenshot(
-        path=f"results/ci/island-mode-{page.viewport_size['width']}.png"
-    )
+    settings = page.locator("#island-mode-settings")
+    settings.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
+    page.screenshot(path=f"results/ci/island-mode-{page.viewport_size['width']}.png")
     grid(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     finish(page)
