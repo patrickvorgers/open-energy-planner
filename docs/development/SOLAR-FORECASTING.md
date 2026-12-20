@@ -55,7 +55,7 @@ Assignments are counted before normalizing individual provider groups. An
 unsupported or malformed sibling cannot hide a forecast assigned to two meters.
 Solcast is not supported. Missing metadata never removes part of a proposed array.
 
-Linked panel groups are read-only in OEP. Fresh complete HA discovery updates saved
+Linked panel groups are read-only in OEP by default. An explicit per-source manual override copies the displayed geometry into an editable draft and stores manual ownership without accepted provider imports. The forecast selection in Energy is unchanged. Clearing the override resumes following the current complete provider geometry. Fresh complete HA discovery updates saved
 geometry automatically and refreshes forecast inputs. For a single plane, the imported
 name is the Forecast.Solar entry title when present. Entries with multiple planes
 use each plane's title. Empty titles use numbered group headings.
@@ -87,7 +87,7 @@ Adapters normalize to one shared contract in `solar_adapters.py`. A future provi
 adds its reader to that registry rather than adding provider branches to setup,
 catalogue validation or solar calculation. No credentials leave the adapter.
 
-With no linked forecast, enter a name, panel kWp, tilt and azimuth for each
+For manual geometry, enter a name, panel kWp, tilt and azimuth for each
 panel group in the same editor. Azimuth is clockwise from north, from 0 to 360
 degrees. Enter exact degrees or choose one of eight compass shortcuts. A shortcut
 sets the numeric angle. An arbitrary imported or typed angle remains exact and

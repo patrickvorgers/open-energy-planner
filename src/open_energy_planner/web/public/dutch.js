@@ -1000,6 +1000,8 @@ export const dutch = {
     "Lower mean absolute error (MAE) is better. A switch requires at least {0} and {1} ct/kWh improvement on {2} consecutive daily assessments, using the last {3} days with at least {4} settled days and {5} matched hours.": "Een lagere gemiddelde absolute fout (MAE) is beter. Wisselen vereist minstens {0} en {1} ct/kWh verbetering over {2} opeenvolgende dagelijkse beoordelingen, met de laatste {3} dagen met minstens {4} afgeronde dagen en {5} gematchte uren.",
     "Machine learning": "Machinaal leren",
     "Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.": "Beheerd door Home Assistant (Forecast.Solar). Paneelinstellingen worden automatisch gevolgd. Bewerk ze in Home Assistant.",
+    "Use manual panel settings": "Handmatige paneelinstellingen gebruiken",
+    "Manual panel settings are retained even if Home Assistant changes. Clear the override to follow Home Assistant again.": "Handmatige paneelinstellingen blijven behouden wanneer Home Assistant wijzigt. Zet deze optie uit om Home Assistant weer te volgen.",
     "Manual panel settings. Home Assistant could not provide complete panel geometry. Enter the panel groups here.": "Handmatige paneelinstellingen. Home Assistant kon geen volledige paneelgegevens leveren. Vul de paneelgroepen hier in.",
     "Manual panel settings. No forecast configuration is linked in Home Assistant.": "Handmatige paneelinstellingen. Er is geen voorspellingsconfiguratie gekoppeld in Home Assistant.",
     "Market area: {0}": "Marktgebied: {0}",

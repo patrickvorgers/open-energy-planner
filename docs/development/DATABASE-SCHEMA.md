@@ -882,8 +882,9 @@ Energy production `entity_id` with normalized `providers` and an availability
 `issue`. Complete unambiguous groups seed new drafts and reconcile saved geometry.
 Nonempty persisted `ha_imports` preserves HA ownership during missing or stale
 discovery and restart. Only an explicit absent-link result from fresh complete
-discovery clears it, retaining the last planes for manual editing. Incomplete links
-remain read-only and never invent geometry. Relinking replaces manual planes and
+discovery clears it, retaining the last planes for manual editing. Fresh discovery
+of an unavailable provider permits manual editing when no accepted imports exist.
+Missing provider geometry is never assumed. An optional boolean `manual_panel_settings` persists explicit manual ownership per solar source, defaults to false when absent and is excluded from automatic-mode configuration identities and physical forecast family identifiers. A true value requires empty `ha_imports`; the editable planes remain authoritative while provider settings change. Clearing the flag adopts complete current provider geometry. Relinking in automatic mode replaces manual planes and
 archives a new configuration. Physical converter settings remain independent. This discovery metadata belongs to the existing
 catalogue contract and does not add tables, columns or a second source registry.
 

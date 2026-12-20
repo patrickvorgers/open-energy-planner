@@ -530,6 +530,55 @@ def test_unreadable_link_can_finish_wizard_with_manual_panels(app_page, issue):
     assert saved["ha_imports"] == []
 
 
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_manual_panel_override_prefills_and_preserves_geometry(app_page):
+    """Switch off HA following with the imported values, retain edits through refresh, then follow again."""
+    page, url = app_page
+    page.clock.install()
+    providers, _, refresh = _publish_linked_roof(page, url)
+    _save_linked_and_manual_roofs(page, url, providers)
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    control = source.get_by_label("Use manual panel settings", exact=True)
+    angle = source.locator(".solar-panel").first.get_by_label(
+        "Azimuth (° clockwise from north)", exact=True
+    )
+    expect(control).not_to_be_checked()
+    expect(angle).to_be_disabled()
+    control.check()
+    expect(angle).to_be_enabled()
+    expect(angle).to_have_value("100")
+    angle.fill("123")
+    mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
+    page.evaluate("window.scrollTo(0, 0)")
+    page.screenshot(
+        path=f"results/ci/solar-override-{page.viewport_size['width']}-{mode}.png", full_page=True
+    )
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["solar"]["sources"][0]
+    assert saved["manual_panel_settings"] is True
+    assert saved["panels"][0]["azimuth"] == 123
+    assert saved["ha_imports"] == []
+    providers[0]["panels"][0]["azimuth"] = 85
+    refresh()
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    expect(control).to_be_checked()
+    expect(angle).to_have_value("123")
+    expect(angle).to_be_enabled()
+    control.uncheck()
+    expect(angle).to_have_value("85")
+    expect(angle).to_be_disabled()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    followed = read_settings(page, url)["solar"]["sources"][0]
+    assert not followed.get("manual_panel_settings", False)
+    assert followed["panels"][0]["azimuth"] == 85
+    assert followed["ha_imports"] == providers
+
+
 def _persist_legacy_roof_configuration(page, url, geometry):
     """Store the fixture's exact roof geometry through the versioned solar endpoint."""
     body = discover(page, url)

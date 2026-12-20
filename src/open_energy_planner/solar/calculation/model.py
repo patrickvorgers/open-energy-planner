@@ -131,6 +131,7 @@ class SolarSource:
     unrestricted_history_end: str | None = None
     learning_start: str | None = None
     curtailment_entity_id: str | None = None
+    manual_panel_settings: bool = False
 
     def __post_init__(self):
         """Validate minimum inputs and make default tilt and measurement boundary explicit."""
@@ -198,6 +199,10 @@ class SolarSource:
             > CAPACITY_TOLERANCE_W
         ):
             raise ValueError("Solar panel capacities must equal their metered group capacity")
+        if type(self.manual_panel_settings) is not bool or (
+            self.manual_panel_settings and self.ha_imports
+        ):
+            raise ValueError("Invalid manual solar panel settings")
         self._validate_import_provenance()
 
     def _validate_import_provenance(self):
@@ -361,6 +366,7 @@ def _omit_default_source_version_fields(source):
         "unrestricted_history_end",
         "learning_start",
         "curtailment_entity_id",
+        "manual_panel_settings",
     ):
         if not source[field]:
             source.pop(field)

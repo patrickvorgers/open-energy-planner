@@ -69,7 +69,7 @@ After startup, the integration listens for relevant Home Assistant configuration
 changes. It keeps the Energy sources and additional sensors you have configured,
 including EV and boiler measurements. Energy-selected Forecast.Solar installations
 and their panel settings belong to that same selection. Other forecast providers
-are currently unsupported for automatic panel import. Enter panel geometry manually when complete settings cannot be imported and no accepted Home Assistant geometry exists. Keep the forecast selected in Energy.
+are currently unsupported for automatic panel import. Enter panel geometry manually when complete settings cannot be imported and no accepted Home Assistant geometry exists. Keep the forecast selected in Energy. **Use manual panel settings** retains your chosen geometry even when the linked forecast provider updates.
 
 Ordinary measurement updates do not reload the source list. There is no periodic
 full scan of every entity. Add/Edit in the appliance settings fetches matching

@@ -456,6 +456,78 @@ def test_unavailable_first_link_allows_manual_geometry(tmp_path, panel_database,
     asyncio.run(scenario())
 
 
+def test_manual_override_survives_provider_updates_restart_and_reenables_following(
+    tmp_path, panel_database
+):
+    """Persist explicit manual geometry even when HA changes, then adopt the latest complete provider again."""
+    original = manual_configuration()
+    with closing(SqlPlanRepository(tmp_path, database_url=panel_database)) as owner:
+        SolarStore(SqlDocuments(owner.engine, "solar")).save(original)
+
+    async def scenario():
+        """Exercise both ownership transitions through authenticated configuration writes."""
+        async with TestClient(
+            TestServer(
+                create_app(tmp_path, TOKEN, source="home_assistant", database_url=panel_database)
+            )
+        ) as client:
+            followed = await upload(client, discovery())
+            candidate = deepcopy(followed["solar"])
+            candidate["expected_version"] = candidate.pop("version")
+            candidate["sources"][0]["manual_panel_settings"] = True
+            response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
+            assert response.status == 400
+            assert (await settings(client))["solar"] == followed["solar"]
+            candidate["sources"][0]["ha_imports"] = []
+            candidate["sources"][0]["panels"][0]["azimuth"] = 123
+            response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
+            assert response.status == 200, await response.text()
+            saved = (await settings(client))["solar"]
+            assert saved["sources"][0]["manual_panel_settings"] is True
+            assert saved["sources"][0]["panels"][0]["azimuth"] == 123
+            for body in (
+                discovery(angle=85),
+                discovery(issue="solar_configuration_incomplete"),
+                discovery(linked=False),
+            ):
+                refreshed = await upload(client, body)
+                assert refreshed["solar"] == saved
+                assert refreshed["panel_settings"]["sensor.array"]["state"] == "manual_override"
+        async with TestClient(
+            TestServer(
+                create_app(tmp_path, TOKEN, source="home_assistant", database_url=panel_database)
+            )
+        ) as client:
+            restarted = await settings(client)
+            assert restarted["solar"] == saved
+            assert restarted["panel_settings"]["sensor.array"]["managed"] is False
+            latest = await upload(client, discovery(angle=82))
+            assert latest["solar"] == saved
+            assert latest["panel_settings"]["sensor.array"]["automatic"] == {
+                "state": "following",
+                "managed": True,
+            }
+            candidate = deepcopy(latest["solar"])
+            candidate["expected_version"] = candidate.pop("version")
+            provider = discovery(angle=82)["suggestions"]["solar_configurations"][0]["providers"][0]
+            candidate["sources"][0].update(
+                manual_panel_settings=False, panels=provider["panels"], ha_imports=[provider]
+            )
+            response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
+            assert response.status == 200, await response.text()
+            followed = await upload(client, discovery(angle=90))
+            assert followed["solar"]["sources"][0]["panels"][0]["azimuth"] == 90
+            assert followed["solar"]["sources"][0]["ha_imports"]
+            assert not followed["solar"]["sources"][0].get("manual_panel_settings", False)
+            assert followed["panel_settings"]["sensor.array"] == {
+                "state": "following",
+                "managed": True,
+            }
+            assert followed["solar"]["inverters"] == document(original)["inverters"]
+
+    asyncio.run(scenario())
+
+
 def test_failed_unlink_and_malformed_discovery_do_not_release_ownership(
     tmp_path, panel_database, monkeypatch
 ):
