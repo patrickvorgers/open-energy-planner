@@ -368,13 +368,6 @@ def _capture_window_current(captured, current):
     )
 
 
-def _capture_max_age(result, offered):
-    """Allow first pickup across a skipped poll, then use the normal refresh period."""
-    if offered or result is None:
-        return SAVINGS_WORKER_SECONDS
-    return CAPTURE_PICKUP_SECONDS
-
-
 def register(
     app,
     plans,
@@ -452,6 +445,7 @@ def register(
     cached_request = None
     refresh_task = None
     capture_generation = 0
+    daily_write_in_progress = False
 
     async def refresh_capture(arguments, generation):
         """Publish only a bounded read of the current bindings and archive generation."""
@@ -462,21 +456,20 @@ def register(
                 generation == capture_generation
                 and arguments.identity() == capture_bindings().identity()
             ):
-                cached_request = arguments, result, monotonic(), False
+                cached_request = arguments, result, monotonic()
 
     def cached_capture():
         """Return recent settlement evidence and start at most one independent archive read."""
-        nonlocal cached_request, refresh_task
+        nonlocal refresh_task
         arguments = capture_bindings()
         if cached_request is not None:
-            captured, result, completed, offered = cached_request
+            captured, result, completed = cached_request
             if captured.identity() == arguments.identity() and _capture_window_current(
                 captured, arguments
             ):
-                max_age = _capture_max_age(result, offered)
+                max_age = SAVINGS_WORKER_SECONDS if result is None else CAPTURE_PICKUP_SECONDS
                 if monotonic() - completed < max_age:
-                    cached_request = captured, result, completed, True
-                    return result
+                    return None if daily_write_in_progress else result
         if refresh_task is None or refresh_task.done():
             refresh_task = asyncio.create_task(refresh_capture(arguments, capture_generation))
         return None
@@ -718,6 +711,7 @@ def register(
 
     async def process_daily_capture(contract, site):
         """Drain the day write and invalidate readers when the finalized boundary can move."""
+        nonlocal daily_write_in_progress
         finalized = False
 
         def process():
@@ -726,9 +720,14 @@ def register(
             report = daily.process(contract, datetime.now(UTC), site)
             finalized = bool(report and report["finalized_at"])
 
+        daily_write_in_progress = True
         try:
             return await complete_write(process)
+        except Exception:
+            invalidate_capture()
+            raise
         finally:
+            daily_write_in_progress = False
             if finalized:
                 invalidate_capture()
 

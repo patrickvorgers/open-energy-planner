@@ -144,6 +144,7 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
 
     async def check():
         """Hold the real endpoint's worker, then check publication of the captured request."""
+        from datetime import UTC, datetime
         from threading import Event
 
         loop = asyncio.get_running_loop()
@@ -160,7 +161,16 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
             ready.set()
             return current_ticks[0]
 
+        class FixedWallClock(datetime):
+            """Keep the age test clear of rolling Recorder quarter boundaries."""
+
+            @classmethod
+            def now(cls, tz=None):
+                """Return the same instant throughout the test."""
+                return datetime(2026, 12, 19, 12, 27, tzinfo=UTC).astimezone(tz)
+
         monkeypatch.setattr(savings_api, "monotonic", settlement_clock)
+        monkeypatch.setattr(savings_api, "datetime", FixedWallClock)
         next_capture = {"start": capture["end"], "end": "2026-01-01T00:30:00+00:00"}
         committed = Event()
 
@@ -204,6 +214,11 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
                 release.set()
             await asyncio.wait_for(ready.wait(), 2)
             current_ticks[0] = 45.0
+            async with asyncio.timeout(2):
+                while (request := await poll()) is None:
+                    await asyncio.sleep(0.01)
+            assert request == capture
+            current_ticks[0] = 60.0
             assert await poll() == capture
             assert reads == [True]
 

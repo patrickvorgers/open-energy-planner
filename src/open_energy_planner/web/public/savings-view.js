@@ -4,6 +4,7 @@ import {dateLabel, localDate, money, percentage, when} from "./display.js";
 import {calendarDayStart} from "./chart_days.js";
 import {createPeriodSelector, shiftDay} from "./period-selector.js";
 
+const MAX_PARTIAL_COVERAGE_PERCENT = 99.9;
 const VALUE_LABEL_FONT_PX = 13;
 const CHART_LABEL_GAP_PX = 8;
 const TOOLTIP_VIEWPORT_MARGIN_PX = 12;
@@ -29,7 +30,7 @@ function resultStatus(cash, known, issue) {
 function coverageStatus(data) {
     const cash = data.cash;
     if (!(cash?.expected_seconds > 0) || cash.coverage_seconds >= cash.expected_seconds) return "";
-    const coverage = percentage(Math.min(99.9, 100 * cash.coverage_seconds / cash.expected_seconds));
+    const coverage = percentage(Math.min(MAX_PARTIAL_COVERAGE_PERCENT, 100 * cash.coverage_seconds / cash.expected_seconds));
     const details = [`${translate("Comparable measurement coverage")}: ${coverage}.`];
     const missing = (data.days || []).flatMap(day =>
         ["actual", "without_battery"].flatMap(kind => day.scenarios?.[kind]?.missing || []));

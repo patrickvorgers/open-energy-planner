@@ -42,7 +42,7 @@ from .observation_push import ObservationPush
 from .plan_status_watch import watch_plan_status
 from .protocol import RevokedPlan, Schedule, identifier, timestamp
 from .service_projection import service_devices, service_grid_configuration
-from .settlement import SettlementBridge
+from .settlement import SettlementBridge, SettlementCaptureError
 from .snapshot_notifications import select_snapshot_notification
 from .solar_forecasts import SolarForecastBridge
 
@@ -136,6 +136,7 @@ class PlanCoordinator:
         self.startup_cancel = None
         self.measurement_grace_until = 0.0
         self.history_failures = {}
+        self.settlement_history_start = None
         self.shutdown_cancel = None
         self.lock = asyncio.Lock()
         self.services_lock = asyncio.Lock()
@@ -931,14 +932,23 @@ class PlanCoordinator:
         ):
             pending_history = data.get(request_key)
             if not pending_history:
-                if request_key == "forecast_quality_request" and request_key in data:
-                    self.history_failures.pop(endpoint, None)
+                if request_key == "forecast_quality_request":
+                    self._record_history_failure(endpoint, label)
                 continue
+            if request_key == "settlement_request":
+                self._observe_settlement_start(endpoint, pending_history)
             self.refresh()
             await self._transfer_service_history(bridge, endpoint, pending_history, label)
             if not self._same_service_intent(intent_at_request, ev_intent_at_request):
                 return False
         return True
+
+    def _observe_settlement_start(self, endpoint, pending):
+        """End a prior failure episode when the app advances the settlement window."""
+        start = pending.get("start") if isinstance(pending, dict) else None
+        if isinstance(start, str) and start != self.settlement_history_start:
+            self.history_failures.pop(endpoint, None)
+            self.settlement_history_start = start
 
     async def _transfer_service_history(self, bridge, endpoint, pending, label):
         """Transfer one optional history without allowing a failed read to withdraw controls."""
@@ -950,11 +960,15 @@ class PlanCoordinator:
             raise
         except ForecastHistoryStaleError:
             self._record_history_failure(endpoint, label, "request changed")
+        except SettlementCaptureError:
+            self._record_history_failure(endpoint, label, "Recorder evidence unavailable")
         except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
             self._record_history_failure(endpoint, label, type(error).__name__)
         else:
             if historical is None:
                 self._record_history_failure(endpoint, label)
+            elif "error" in historical:
+                self._record_history_failure(endpoint, label, "Recorder evidence unavailable")
             else:
                 self.history_failures.pop(endpoint, None)
 

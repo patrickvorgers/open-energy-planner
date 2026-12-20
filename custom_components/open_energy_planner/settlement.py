@@ -250,6 +250,10 @@ def _capture_range(request, now):
     return start, end
 
 
+class SettlementCaptureError(ValueError):
+    """Recorder or the configured settlement sources could not provide evidence."""
+
+
 class SettlementBridge:
     """Transfer requested AC energy meters, with explicit reconstruction quality and no SoC dependency."""
 
@@ -282,7 +286,7 @@ class SettlementBridge:
             imports, exports = bindings["imports"], bindings["exports"]
         entities = _settlement_entities(bindings, imports, exports, start)
         if entities is None or "recorder" not in self.hass.config.components:
-            return None
+            raise SettlementCaptureError("Settlement source or Recorder is unavailable")
 
         def read():
             """Read and build the bounded report inside Recorder's owned executor."""
@@ -299,9 +303,5 @@ class SettlementBridge:
             return await asyncio.wait_for(
                 get_instance(self.hass).async_add_executor_job(read), CAPTURE_TIMEOUT_SECONDS
             )
-        except Exception:
-            _LOGGER.warning(
-                "Settlement history unavailable. Comparison coverage remains incomplete",
-                exc_info=True,
-            )
-            return None
+        except Exception as error:
+            raise SettlementCaptureError("Settlement history could not be read") from error
