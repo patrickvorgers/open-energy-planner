@@ -266,6 +266,14 @@ async def running_chain(
             await _stop_chain(hass, gateway_runner, runner)
 
 
+async def wait_for_active_command(coordinator):
+    """Wait for the synthetic app to publish its initial plan and HA to accept it."""
+    async with asyncio.timeout(5):
+        while coordinator.projection.command is None:
+            await coordinator.sync_plan()
+            await asyncio.sleep(0.05)
+
+
 def states(hass):
     """Return actual HA sensor/switch states for entity/projection assertions."""
     return {

@@ -9,7 +9,12 @@ import pytest
 from aiohttp import ClientSession
 
 from custom_components.open_energy_planner.client import AuthenticationError
-from tests.custom_component.support.chain import TOKEN, configure_energy, running_chain
+from tests.custom_component.support.chain import (
+    TOKEN,
+    configure_energy,
+    running_chain,
+    wait_for_active_command,
+)
 
 
 @pytest.mark.parametrize(
@@ -698,6 +703,7 @@ def test_source_identity_failure_immediately_withdraws_commands(monkeypatch, fai
         async with running_chain() as (_hass, entry, url, *_):
             coordinator = entry.runtime_data
             coordinator.plan_watch_task.cancel()
+            await wait_for_active_command(coordinator)
             assert coordinator.schedule.plan is not None
             original_snapshot = coordinator.client.service_requests
             original_request = coordinator.client.request

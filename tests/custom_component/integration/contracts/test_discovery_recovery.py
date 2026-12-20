@@ -3,7 +3,7 @@
 import asyncio
 from datetime import timedelta
 
-from tests.custom_component.support.chain import running_chain
+from tests.custom_component.support.chain import running_chain, wait_for_active_command
 
 
 def test_rejected_bindings_do_not_block_ack_or_confirm_old_metadata(monkeypatch, caplog):
@@ -14,6 +14,7 @@ def test_rejected_bindings_do_not_block_ack_or_confirm_old_metadata(monkeypatch,
         async with running_chain() as (_hass, entry, *_):
             coordinator = entry.runtime_data
             coordinator.plan_watch_task.cancel()
+            await wait_for_active_command(coordinator)
             original = coordinator.client.request
             bindings, metadata, acknowledgements, forecasts = [], [], [], []
 
