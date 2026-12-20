@@ -10,7 +10,7 @@ import pytest
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
-from open_energy_planner.weather.history import OpenMeteoTemperatureSource
+from open_energy_planner.weather.history import OpenMeteoTemperatureSource, TemperatureHistoryPaused
 from tests.app.demand.test_demand import START
 
 
@@ -414,3 +414,18 @@ def test_corrected_temperature_receipts_feed_only_eligible_daily_models(weather_
             == updated
         )
         assert fit.call_count == 3
+
+
+def test_temperature_archive_pauses_between_years_and_reuses_saved_dates(weather_documents):
+    """Finish one durable year then defer the next one until planning has released capacity."""
+    site = SiteLocation(52, 5, "Europe/Amsterdam")
+    session = AnnualSession()
+    source = OpenMeteoTemperatureSource(
+        session, weather_documents, history_start=lambda: datetime(2024, 12, 30, tzinfo=UTC)
+    )
+    with pytest.raises(TemperatureHistoryPaused):
+        asyncio.run(source.read(site, START, stopping=lambda: bool(session.calls)))
+    assert len(session.calls) == 1
+    assert session.calls[0][1]["start_date"] == "2024-12-30"
+    assert asyncio.run(source.read(site, START))
+    assert sum(parameters.get("start_date") == "2024-12-30" for _, parameters in session.calls) == 1

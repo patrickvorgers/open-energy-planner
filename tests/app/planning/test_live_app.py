@@ -286,7 +286,7 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
             original = (await wait_ready(session, url, polls=1000))["plan"]
             original_record = read_plan(tmp_path, original["plan_id"])
             assert original_record["expected_flows"][1]["batteries"][0]["discharge_kwh"] > 0
-            assert native_calls == [((), DEFAULT_FINANCIAL_TOLERANCE, 120, 125)]
+            assert native_calls == [((), DEFAULT_FINANCIAL_TOLERANCE, 120, 150)]
             async with session.put(
                 url + "/v1/strategy",
                 json={
@@ -311,8 +311,8 @@ def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
                         break
                     await asyncio.sleep(0.01)
             assert native_calls == [
-                ((), DEFAULT_FINANCIAL_TOLERANCE, 120, 125),
-                (((0, "battery", 0),), DEFAULT_FINANCIAL_TOLERANCE, 180, 185),
+                ((), DEFAULT_FINANCIAL_TOLERANCE, 120, 150),
+                (((0, "battery", 0),), DEFAULT_FINANCIAL_TOLERANCE, 180, 210),
             ]
             assert read_plan(tmp_path, original["plan_id"]) == original_record
             record = read_plan(tmp_path, updated["plan_id"])
@@ -949,6 +949,7 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
             async def solve(self, problem, *, strategy=Strategy.COST, financial_tolerance=None):
                 self.attempts += 1
                 if self.attempts == 2:
+                    assert instances[0].prioritizing_first_plan
                     return await super().solve(
                         problem, strategy=strategy, financial_tolerance=financial_tolerance
                     )
@@ -993,6 +994,9 @@ def test_startup_readiness_follows_input_admission_timeout_and_exact_ha_ack(tmp_
                 assert calculating["title"] == "Calculating the first plan"
                 assert not calculating["active_plan"]
                 assert live.prioritizing_first_plan
+                for path in ("/v1/ha/requests", "/v1/appliances"):
+                    async with session.get(url + path) as response:
+                        assert (await response.json())["background_paused"] is True
             finally:
                 release_timeout.set()
 

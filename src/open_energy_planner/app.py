@@ -14,8 +14,11 @@ from uuid import uuid4
 
 from aiohttp import web
 
+from open_energy_planner.appliances.cycles.api import register as register_appliances
+from open_energy_planner.appliances.ev.api import register as register_ev
 from open_energy_planner.appliances.ev.ere import meter_evidence
 from open_energy_planner.appliances.thermal.api import ThermalApiRequest
+from open_energy_planner.appliances.thermal.api import register as register_thermal
 from open_energy_planner.contracts.api import ContractAPI
 from open_energy_planner.contracts.bonus_history import BonusBudgetPreview, BonusHistory
 from open_energy_planner.contracts.storage import ContractStore
@@ -67,17 +70,20 @@ from .live_inputs import LiveInputs
 from .mcp.access import MCP_PATH
 from .mcp.planning import PlanningTools
 from .mcp.protocol import register as register_mcp
+from .notifications.api import NOTIFICATIONS
 from .notifications.api import register as register_notifications
 from .notifications.collection import NotificationCenter
 from .optimization.storage import StrategyStore
 from .optimization.strategy_api import register as register_strategy
 from .prices.api import register as register_prices
 from .prices.daily import DailyPrices
+from .runtime.background_work import background_slot
 from .runtime.connection_check import register_connection_check
 from .runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
 )
+from .runtime.initial_preparation import register_initial_preparation
 from .runtime.input_activation import ContractInputBinding, InputActivation
 from .runtime.observation_ingress import ObservationIngress
 from .runtime.planning_lifecycle import PlanningLifecycle
@@ -200,15 +206,6 @@ class _DemandAppInputs:
         )
 
 
-def _forecast_first_plan_pending(inputs, demand, current):
-    """Keep an already usable forecast while the first plan is prioritized."""
-    if not inputs.live or not inputs.live.prioritizing_first_plan or demand.store.issue:
-        return False
-    from .demand.basis import forecast_usable
-
-    return forecast_usable(demand.configuration, demand.forecast, current)
-
-
 def _register_demand_worker(app, inputs, build):
     """Register background demand work with the app's model preferences and shared lock."""
     demand, lock, events = inputs.demand, inputs.lock, inputs.events
@@ -270,8 +267,6 @@ def _register_demand_worker(app, inputs, build):
                         raise cancellation
                 inputs.refresh_preferences()
                 current = datetime.now(UTC)
-                if _forecast_first_plan_pending(inputs, demand, current):
-                    return None
                 return demand.job(current)
 
         async def forecast_retry_seconds(job):
@@ -319,9 +314,14 @@ def _register_demand_worker(app, inputs, build):
             while True:
                 job = None
                 try:
-                    job = await capture_forecast_job()
-                    if job is not None:
-                        await install_forecast(job)
+                    required = not forecast_usable(
+                        demand.configuration, demand.forecast, datetime.now(UTC)
+                    ) or bool(demand.store.issue)
+                    with background_slot(inputs.live, required=required) as admitted:
+                        if admitted:
+                            job = await capture_forecast_job()
+                            if job is not None:
+                                await install_forecast(job)
                 except Exception:
                     retry_seconds = await forecast_retry_seconds(job)
                     forecast_logger.exception(
@@ -999,6 +999,9 @@ def _register_configuration_endpoints(
     oldest_demand_history,
 ):
     """Wire setup, device settings and the installation-owned input APIs."""
+    register_initial_preparation(
+        app, app[NOTIFICATIONS], repository, live, demand, solar, appliances, lock
+    )
     setup_catalogue = register_setup(
         SetupApiRequest(
             app,
@@ -1021,15 +1024,12 @@ def _register_configuration_endpoints(
 
     lock.bind_settings(appliances, demand, ev, thermal)
     register_consumers(app, demand, lock, ev, thermal, mark_command_free=mark_command_free)
-    from open_energy_planner.appliances.cycles.api import register as register_appliances
 
     register_appliances(
         app, appliances, repository, live, lock, ev, thermal, mark_command_free=mark_command_free
     )
-    from open_energy_planner.appliances.ev.api import register as register_ev
 
     register_ev(app, ev, setup_catalogue, repository, live, lock, thermal, demand)
-    from open_energy_planner.appliances.thermal.api import register as register_thermal
 
     register_thermal(ThermalApiRequest(app, thermal, setup_catalogue, repository, live, lock))
     _bind_live_strategy(live, strategy)

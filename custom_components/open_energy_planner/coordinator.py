@@ -926,6 +926,8 @@ class PlanCoordinator:
 
     async def _sync_quality_and_settlement(self, data, intent_at_request, ev_intent_at_request):
         """Publish received control decisions before capturing quality or settlement evidence."""
+        if data.get("background_paused"):
+            return True
         for request_key, pending_key, bridge, endpoint, label in (
             (
                 "forecast_quality_request",

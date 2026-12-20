@@ -150,3 +150,15 @@ checks. Production before the first valid observation retains the configured
 assumption that it was unrestricted. A genuine retained start anchor preserves
 continuous off coverage. A later observed state applies only from its actual
 timestamp. Neither proposed commands nor prices establish physical feedback.
+
+
+## Background admission during planning
+
+An authenticated HA request snapshot carries `background_paused: true` while the
+planner owns the foreground. In that case the app defers optional settlement
+and forecast quality transfers. Household and PV history can still be requested
+when required to produce a usable forecast. The appliance history read exposes
+the same optional flag and the integration checks it before starting a new
+source batch. A transfer already underway completes at its existing bounded
+checkpoint. Pausing an offer does not record a Recorder failure, withdraw
+current measurements or change command authority.

@@ -195,6 +195,25 @@ class ConsumerForecasts:
         self.retry_after = {}
         self.histories = {**self._restore_histories(), **retained}
 
+    def initial_history_progress(self, configuration, now):
+        """Count completed selected device history imports without repeating daily work."""
+        entities = tuple(item["entity_id"] for item in self.selected)
+        if configuration is None or not self.catalogue_known:
+            return 0, len(entities) if configuration is not None else None
+        configuration_version = digest([configuration.version, self.version])
+        day = now.astimezone(UTC).date()
+        completed = sum(
+            self.released_history.get(entity) == day
+            or self.history_import.initial_source_complete(
+                entity,
+                lambda entity=entity: self.history_import.request(
+                    entity, configuration_version, now
+                ),
+            )
+            for entity in entities
+        )
+        return completed, len(entities)
+
     def request(self, configuration, now):
         """Resume all selected meter years independently, backing off failed transfers."""
         if configuration is None or self.issue or not self.catalogue_known:

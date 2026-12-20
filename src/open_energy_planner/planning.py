@@ -38,6 +38,7 @@ from .optimization.domain import (
     Strategy,
 )
 from .optimization.performance import CalculationTiming
+from .runtime.background_work import BackgroundWork
 from .runtime.diagnostics.input_expiry import PlanningIntervalElapsed, expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import (
@@ -990,7 +991,8 @@ class PlanningCoordinator:
         self.active = None
         self.published = None
         self.task = None
-        self.first_round_finished = False
+        self.first_plan_published = False
+        self.background_work = BackgroundWork()
         self.timeout_phase = None
         self.closed = False
         self.status, self.reason = "not_ready", None
@@ -1128,6 +1130,7 @@ class PlanningCoordinator:
             raise RuntimeError("Planning coordinator is closed")
         self.latest = snapshot
         if not self.busy:
+            self.background_work.planning.set()
             self.task = asyncio.create_task(self._run())
 
     def invalidate(self, reason, *, block_text=None):
@@ -1174,9 +1177,12 @@ class PlanningCoordinator:
 
     async def _run(self):
         """Drain coalesced inputs until the active round settles or the coordinator closes."""
-        while not self.closed and self.latest is not None:
-            if await self._run_round(self.latest):
-                return
+        try:
+            while not self.closed and self.latest is not None:
+                if await self._run_round(self.latest):
+                    return
+        finally:
+            self.background_work.planning.clear()
 
     async def _run_round(self, snapshot):
         """Complete and audit one attempt. Return whether the coordinator should stop draining."""
@@ -1219,7 +1225,6 @@ class PlanningCoordinator:
             if not self.closed and snapshot is self.latest:
                 self._set_status("failed", "planning_error")
         finally:
-            self.first_round_finished = True
             self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
             result = _RoundActivityResult(outcome, calculation_reason, superseded, discard_detail)
             await self._finish_round_activity(activity, result)
@@ -1291,6 +1296,7 @@ class PlanningCoordinator:
             raise error
         await self.publish(outcome.document)
         self.published = (self.active, outcome.document)
+        self.first_plan_published = True
         _LOGGER.info(
             "Plan published in %.2f seconds. Strategy: %s. Validated forecast intervals: %d.",
             monotonic() - started,

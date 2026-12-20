@@ -10,6 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.demand import api as demand_api
 from open_energy_planner.runtime import maintenance
+from open_energy_planner.runtime.background_work import BackgroundWork
 from open_energy_planner.solar import api as solar_api
 from open_energy_planner.storage.adapters.lifecycle.maintenance import DestinationCheckError
 
@@ -24,6 +25,7 @@ def validation_route(kind, reject_validation, tmp_path, monkeypatch):
     app = web.Application()
     lock = asyncio.Lock()
     service = SimpleNamespace(
+        configuration=None,
         store=SimpleNamespace(current=None, issue=None),
         job=lambda _now: None,
         feedback_restore_job=lambda _now: None,
@@ -53,7 +55,7 @@ def validation_route(kind, reject_validation, tmp_path, monkeypatch):
         app[NOTIFICATIONS] = SimpleNamespace(register=lambda *_arguments, **_keywords: None)
         if kind == "solar-panels":
             catalogue.validate_membership = lambda *_arguments: None
-        live = SimpleNamespace(prioritizing_first_plan=False)
+        live = SimpleNamespace(background_work=BackgroundWork(), prioritizing_first_plan=False)
         solar_api.register(solar_api.SolarApi(app, service, live, lock, None, None, catalogue))
         return app, "PUT", "/v1/solar", {"sources": [], "inverters": []}, {}
     token = "synthetic-maintenance-token-0123456789"

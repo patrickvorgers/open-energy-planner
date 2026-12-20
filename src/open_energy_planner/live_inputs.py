@@ -221,7 +221,12 @@ class LiveInputs:
     @property
     def prioritizing_first_plan(self):
         """Report whether a submitted first calculation still owns the planner."""
-        return self.planner.busy and not self.planner.first_round_finished
+        return self.planner.busy and not self.planner.first_plan_published
+
+    @property
+    def background_work(self):
+        """Share the planning-owned admission gate with live domain workers."""
+        return self.planner.background_work
 
     def invalidate(self, reason, *, block_text=None):
         """Revoke the current planning generation and persisted publication with a readiness reason."""

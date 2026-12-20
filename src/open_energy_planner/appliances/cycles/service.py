@@ -1405,6 +1405,30 @@ class ApplianceService:
             now, enabled, plan, raw_entity=raw_entity, projection=state
         )
 
+    def initial_history_progress(self, excluded):
+        """Count the initial hourly and fine scans of eligible measured cycle devices."""
+        from .history import HistoryPhase
+
+        view = self.read_view()
+        entities = tuple(
+            row["entity_id"]
+            for row in view.selected
+            if row["entity_id"] not in excluded
+            and not row.get("weather_sensitive")
+            and appliance_source(view.options, row["entity_id"])
+        )
+        completed = 0
+        for entity in entities:
+            settings = view.state["devices"].get(entity, {})
+            hourly = settings.get("history_import", {}).get("phase")
+            fine = settings.get("fine_import", {}).get("phase")
+            completed += (
+                2
+                if hourly == HistoryPhase.UNAVAILABLE
+                else int(hourly == HistoryPhase.COMPLETE) + int(fine == HistoryPhase.COMPLETE)
+            )
+        return completed, len(entities) * 2
+
     def read_view(self):
         """Borrow committed copy-on-write state and the current consumer source binding."""
         return ApplianceView(

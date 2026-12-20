@@ -169,8 +169,15 @@ async def process(coordinator):
     now = dt_util.utcnow()
     consumers = await coordinator.client.request("GET", "/v1/consumers?view=settings")
     state = await coordinator.client.request("GET", "/v1/appliances")
+    if state.get("background_paused"):
+        return
     for key, device in _due_sources(coordinator, consumers, state, now):
         await _refresh_source(coordinator, key, device, now)
+        if coordinator.closed:
+            return
+        state = await coordinator.client.request("GET", "/v1/appliances")
+        if state.get("background_paused"):
+            return
 
 
 def _due_sources(coordinator, consumers, state, now):

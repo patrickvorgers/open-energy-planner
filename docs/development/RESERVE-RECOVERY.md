@@ -118,7 +118,7 @@ status and bound describe the financial problem subject to the proved recovery
 profile, not an unconstrained cost optimum. The separate worker timeout remains
 the final process bound.
 
-The shared native budget defaults to 120 seconds and can be set from 120 to 240 seconds. It starts before model construction and is shared by every priority stage and the financial solve. The parent-worker deadline adds five seconds for startup and result transport. EV work reserves another five seconds for HA handover, giving a dispatch lead from 130 to 250 seconds. An eligible conservative EV
+The shared native budget defaults to 120 seconds and can be set from 120 to 240 seconds. It starts before model construction and is shared by every priority stage and the financial solve. The parent-worker deadline adds 30 seconds for startup and result transport. EV work reserves another five seconds for HA handover, giving a dispatch lead from 155 to 275 seconds. An eligible conservative EV
 base is prepared before controlled dispatch and can run alongside it after
 sustained EV search. It has its own 30 solver seconds and five worker seconds
 and carries no EV

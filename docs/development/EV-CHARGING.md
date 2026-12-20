@@ -311,7 +311,7 @@ split. Every segment checks actual active power. A short high-power pulse is
 never averaged into a below-minimum setpoint or hidden grid peak. Optimality and
 shortfall refer to these modeled controls, not arbitrary continuous-time switching.
 
-Live work reserves the configured primary solver budget plus five seconds for process overhead and another five seconds for Home Assistant handover. This gives a 130-second lead by default and a 250-second lead at the maximum budget.
+Live work reserves the configured primary solver budget plus 30 seconds for process overhead and another five seconds for Home Assistant handover. This gives a 155-second lead by default and a 275-second lead at the maximum budget.
 When departure is sooner, readiness is clamped to one microsecond before departure.
 A late result cannot publish after its first usable segment. New ordinary valid
 SoC readings are used in the next eligible round. Settings, session, identity,
@@ -388,7 +388,7 @@ base problem before dispatching the controlled solve. The base worker starts
 when EV remains the last reported phase for five seconds, or when an eligible
 EV stop arrives first. Short EV phases and slow non-EV phases do not start a
 second worker. The controlled solve keeps its full configured budget. The base
-worker gets 30 solver seconds and five seconds for startup and transport. A usable
+worker gets 30 solver seconds and 30 seconds for startup and transport. A usable
 controlled result takes precedence and an unfinished base is cancelled. If
 HiGHS returns `ev_service_unproven` or `ev_service_time_limit`, or if the parent
 times out with EV as the last reported phase, OEP can publish the independently

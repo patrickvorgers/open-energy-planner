@@ -100,6 +100,10 @@ def _changed_temperature_days(first, last, rows, previous):
     return changed
 
 
+class TemperatureHistoryPaused(Exception):
+    """Stop between saved historical ranges while foreground planning runs."""
+
+
 class OpenMeteoTemperatureSource:
     """Fetch Celsius temperatures for HA's location with bounded requests and daily historical caching."""
 
@@ -110,7 +114,7 @@ class OpenMeteoTemperatureSource:
         self.history_start = history_start
         self.past_key, self.past = None, ()
 
-    async def read(self, location, now):
+    async def read(self, location, now, *, stopping=lambda: False):
         """Return completed historical hours, retaining receipt as the knowledge time.
 
         Newly downloaded past weather was not necessarily available at an old
@@ -134,6 +138,8 @@ class OpenMeteoTemperatureSource:
             end = now.date() - timedelta(days=ARCHIVE_WEATHER_LAG_DAYS)
             past = []
             for year in range(first.year, end.year + 1):
+                if stopping():
+                    raise TemperatureHistoryPaused
                 days = await self._archive_days(
                     params,
                     max(first, datetime(year, 1, 1).date()),

@@ -12,6 +12,7 @@ from aiohttp import web
 
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.notifications.collection import NotificationCenter
+from open_energy_planner.runtime.background_work import BackgroundWork
 from open_energy_planner.solar import api as solar_api
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.solar.storage import SolarStore
@@ -266,7 +267,11 @@ def test_notification_guard_retains_active_warning_until_coherent_recovery(tmp_p
         app = web.Application()
         center = NotificationCenter()
         app[NOTIFICATIONS] = center
-        live = SimpleNamespace(report=SimpleNamespace(location=SITE), prioritizing_first_plan=False)
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=SITE),
+            background_work=BackgroundWork(),
+            prioritizing_first_plan=False,
+        )
         solar_api.register(solar_api.SolarApi(app, runtime, live, lock, None, None, None))
         initial = center.document()
         assert len(initial["notifications"]) == 1
@@ -357,7 +362,11 @@ def test_empty_current_weather_never_reports_recovery_and_keeps_hourly_cadence(
     async def scenario():
         """Drive real due checks immediately before and at each independently chosen hourly boundary."""
         clock, sleeps, resume = controlled_poll(monkeypatch)
-        live = SimpleNamespace(report=SimpleNamespace(location=SITE), prioritizing_first_plan=False)
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=SITE),
+            background_work=BackgroundWork(),
+            prioritizing_first_plan=False,
+        )
         app = solar_app(runtime, live=live, weather_factory=factory)
         lifecycle = app.cleanup_ctx[1](app)
         await anext(lifecycle)
@@ -419,7 +428,11 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
     async def scenario():
         """Use the real app clock, scheduler and persisted activity/archive adapters."""
         clock, sleeps, resume = controlled_poll(monkeypatch)
-        live = SimpleNamespace(report=SimpleNamespace(location=SITE), prioritizing_first_plan=False)
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=SITE),
+            background_work=BackgroundWork(),
+            prioritizing_first_plan=False,
+        )
         app = solar_app(runtime, live=live, weather_factory=factory)
         events = Events(ActivityStore(runtime.store.documents.engine), lambda: clock[0])
         app[EVENTS] = events
@@ -510,7 +523,11 @@ def test_superseded_live_weather_does_not_publish_health_or_schedule(tmp_path, m
     runtime = SolarRuntime(make_store(tmp_path, SolarStore))
     runtime.configure(plant())
     current = replace(SITE, longitude=7)
-    live = SimpleNamespace(report=SimpleNamespace(location=SITE), prioritizing_first_plan=False)
+    live = SimpleNamespace(
+        report=SimpleNamespace(location=SITE),
+        background_work=BackgroundWork(),
+        prioritizing_first_plan=False,
+    )
     calls = []
     source = SimpleNamespace(service={})
 
@@ -675,7 +692,11 @@ def test_disabled_weather_producer_withdraws_health_and_schedule(tmp_path, monke
     async def scenario():
         """Drive the actual producer through active, disabled, restored and absent-location states."""
         clock, sleeps, resume = controlled_poll(monkeypatch)
-        live = SimpleNamespace(report=SimpleNamespace(location=SITE), prioritizing_first_plan=False)
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=SITE),
+            background_work=BackgroundWork(),
+            prioritizing_first_plan=False,
+        )
         app = solar_app(runtime, live=live, weather_factory=factory)
         events = Events(ActivityStore(runtime.store.documents.engine), lambda: START)
         app[EVENTS] = events
@@ -727,7 +748,11 @@ def test_changed_installation_discards_weather_without_recovery(tmp_path, monkey
 
     runtime = SolarRuntime(make_store(tmp_path, SolarStore))
     runtime.configure(plant())
-    live = SimpleNamespace(report=SimpleNamespace(location=SITE), prioritizing_first_plan=False)
+    live = SimpleNamespace(
+        report=SimpleNamespace(location=SITE),
+        background_work=BackgroundWork(),
+        prioritizing_first_plan=False,
+    )
 
     async def read(location, now):
         """Change authoritative inputs during the unlocked provider request."""

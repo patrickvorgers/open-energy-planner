@@ -6,6 +6,63 @@ prices, dated contract rules, demand forecast, PV forecast and measured storage
 states. Hardware control and physical safety remain in user-owned HA automations.
 For the setup sequence and visible controls, use the [user installation guide](../users/installation.md). This reference defines ownership and runtime contracts. It is not a declaration of a stable product release.
 
+## Initial data preparation and background priority
+
+The planning coordinator owns the foreground work and the first successfully
+published plan. A failed or superseded first attempt does not complete this
+milestone. A single shared background admission gate allows the domain workers
+to coordinate with planning and with each other. The planner never waits for the
+optional work gate. Required current measurements, prices and usable forecasts
+continue to be admitted when needed for a plan. Optional work starts only while
+planning has spare capacity. A running operation completes its current bounded
+unit and checks the planning gate again before scheduling another unit.
+
+```mermaid
+flowchart TD
+  HA[Home Assistant measurements and Recorder] --> INPUT[Live input admission]
+  INPUT --> PLAN[Planning coordinator and validated publication]
+  PLAN --> GATE[Background work admission]
+  GATE --> HIST[Meter history import]
+  GATE --> WEATHER[Original weather runs]
+  GATE --> MODELS[Model training and historical tests]
+  HIST --> ARCHIVE[(Existing domain archives and checkpoints)]
+  WEATHER --> ARCHIVE
+  MODELS --> ARCHIVE
+  HIST --> PROGRESS[Initial preparation status]
+  WEATHER --> PROGRESS
+  MODELS --> PROGRESS
+  PLAN --> PROGRESS
+  PROGRESS --> NOTICE[Informational notification]
+```
+
+Each domain owns its outstanding work, idempotency, accepted checkpoints and
+retry policy. A central scheduler does not duplicate payloads or store a second
+queue of measurements. Existing yearly meter requests, individual weather runs
+and historical comparison days are natural bounded units. Native model fits
+that have already started are allowed to finish, and their immutable inputs and
+acceptance checks remain unchanged. Current source and command expiry remain
+independent of background priority.
+
+Initial preparation is separate from ongoing daily maintenance. Progress should
+come from domain-owned counts of completed and known outstanding work. During
+source discovery a denominator may be unknown, and the notice must say so. Work
+is complete only after acceptance or an explicitly recorded terminal outcome.
+Retries and paused work remain outstanding. Known counts can be shown by domain,
+with the first validated publication as its own milestone. Do not average task
+counts across different units or infer elapsed-time percentages. A first plan can
+be published while initial background work continues. The informational notice
+explains temporary resource contention and clears only when the tracked initial
+work is resolved. Actual planning failures remain separate notices with their
+original stop reason. Initial completion should survive an ordinary restart
+without reclassifying the next scheduled daily refresh as installation setup.
+
+The native optimization budget and the parent-process watchdog have separate
+purposes. A bounded transport allowance covers cold process startup, native
+result delivery and scheduling delays without extending the native solver's
+configured budget or relaxing the publication deadline. Changes to this
+allowance must also consider EV dispatch lead, fallback, capture/replay bounds
+and Supervisor shutdown.
+
 ## EV solver start
 
 For a single EV with on/off charging, HiGHS can spend up to 10 seconds of the shared planning deadline looking for an early full-charge candidate. The auxiliary model proposes whole quarters and an exact final charging pulse, taking forecast load headroom and the import price into account. It first solves a continuous relaxation, then offers the already integral choices to HiGHS to complete the remaining discrete decisions. The original model keeps all of its choices. An early candidate must reach the requested useful energy and satisfy the original model and its current priority locks.

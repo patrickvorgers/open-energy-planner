@@ -1008,7 +1008,7 @@ def test_stale_round_rechecks_latest_after_audit_changes_the_pending_snapshot():
 
 
 def test_default_worker_passes_two_minute_budget_with_process_overhead(monkeypatch):
-    """Forward 120 solver seconds under a 125-second process bound without waiting for either limit."""
+    """Forward 120 solver seconds under a 150-second process bound without waiting for either limit."""
     from open_energy_planner.optimization.adapters.process import worker
 
     expected_result = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 120, None)
@@ -1016,7 +1016,7 @@ def test_default_worker_passes_two_minute_budget_with_process_overhead(monkeypat
     def bounded_child(target, problem, timeout_s, options, *, on_progress):
         """Inspect the actual child invocation at the production process boundary."""
         assert target is worker.solve_in_child
-        assert timeout_s == 125
+        assert timeout_s == 150
         assert options.time_limit_s == 120
         assert callable(on_progress)
         return expected_result

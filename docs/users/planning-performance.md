@@ -62,7 +62,7 @@ When the file is ready, the chart marks its matching visible calculation. **View
 
 The solver can find a candidate before it finishes improving it. That observation is not independent physical validation or publication. Read the outcome as well as the duration. A calculation can reach its time budget and still produce a checked usable plan, or finish without publishing one.
 
-The solver budget applies to solver work. Total elapsed time can also include worker startup, preparation and publication. A total above the solver budget therefore does not by itself prove a timeout defect.
+The solver budget applies to solver work. The isolated worker has up to 30 additional seconds for process startup and returning the result. A 240-second solver budget gives the worker a 270-second deadline. Total elapsed time can also include app preparation and publication. A worker timeout identifies a missed process deadline. Open the recorded calculation to see the last phase and whether an independently checked plan was published.
 
 If an EV charging schedule cannot be verified, OEP can retry with a plan that
 includes the expected charging load and issues no new charging commands. The

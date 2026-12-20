@@ -622,6 +622,12 @@ class HistoryImport:
                 self.issues[entity] = "history_cache_unreadable"
         return histories
 
+    def initial_source_complete(self, entity, request):
+        """Distinguish accepted discovery and drained imports from missing or failed evidence."""
+        return (
+            self.states.get(entity) is not None and entity not in self.issues and request() is None
+        )
+
     def status(self, entities, histories):
         """Explain discovered monthly coverage and accepted annual chunks without exposing row payloads."""
         result = {}

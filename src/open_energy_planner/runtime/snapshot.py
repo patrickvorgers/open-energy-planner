@@ -12,6 +12,7 @@ from open_energy_planner.appliances.cycles.service import ApplianceView
 from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from open_energy_planner.appliances.forecasting import ConsumerView
 from open_energy_planner.build_info import RELEASE
+from open_energy_planner.demand.basis import forecast_usable as demand_usable
 from open_energy_planner.home_assistant.market_prices import price_request
 from open_energy_planner.home_assistant.observation_wire import (
     configuration_document,
@@ -22,6 +23,7 @@ from open_energy_planner.installation.api import catalogue as installation_catal
 from open_energy_planner.installation.api import warnings as installation_warnings
 from open_energy_planner.installation.storage import document as installation_document
 from open_energy_planner.runtime.diagnostics.http import phase, timed_lock, timed_thread
+from open_energy_planner.solar.basis import forecast_usable as solar_usable
 from open_energy_planner.solar.runtime import learning_document
 from open_energy_planner.storage.writes import complete_write
 
@@ -32,6 +34,13 @@ HA_GRID_FIELDS = (
     "import_limit_w",
     "export_limit_w",
 )
+
+
+def _defer_history_request(document, live, usable):
+    """Do not offer a new optional Recorder batch while the optimizer owns the foreground."""
+    if live and usable and live.background_work.planning.is_set():
+        return {**document, "request": None}
+    return document
 
 
 def device_catalogue(installation, solar, setup, installation_basis, synthetic_batteries, live):
@@ -205,16 +214,27 @@ def create_snapshot_handler(
             )
         with phase(request, "snapshot_demand"):
             demand_document = (
-                partial(dict, demand.ha_history(now))
+                partial(
+                    dict,
+                    _defer_history_request(
+                        demand.ha_history(now),
+                        live,
+                        demand_usable(demand.configuration, demand.forecast, now),
+                    ),
+                )
                 if ha_requests
                 else demand.capture_document(now, include_consumer_request=True)
             )
+        background_paused = bool(ha_requests and live and live.background_work.planning.is_set())
+        if background_paused:
+            settlement_offer = quality_request = None
         with phase(request, "snapshot_projection_capture"):
             devices = device_catalogue(
                 installation, solar, setup_catalogue, installation_basis, synthetic_batteries, live
             )
             document = {
                 "release": RELEASE,
+                **({"background_paused": True} if background_paused else {}),
                 "settlement_request": settlement_offer,
                 "settlement_history_pending": settlement_pending,
                 "savings_status": {
@@ -234,7 +254,14 @@ def create_snapshot_handler(
                     setup_catalogue.value,
                     repository.state["plan"],
                 ),
-                "solar": solar.ha_history(now)
+                "solar": _defer_history_request(
+                    solar.ha_history(now),
+                    live,
+                    bool(
+                        solar.configuration
+                        and solar_usable(solar.configuration, solar.forecast, solar.location, now)
+                    ),
+                )
                 if ha_requests
                 else solar.document(now, include_learning=False),
                 "thermal": thermal.document(now, setup_catalogue.value, repository.state["plan"]),

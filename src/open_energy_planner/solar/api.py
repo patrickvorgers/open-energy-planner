@@ -16,6 +16,7 @@ from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.home_assistant.names import source_names
 from open_energy_planner.installation.forecast_policy import next_update
 from open_energy_planner.notifications.api import NOTIFICATIONS
+from open_energy_planner.runtime.background_work import background_slot
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog, request_error_message
 from open_energy_planner.solar.storage.history import parse_report
 from open_energy_planner.storage.writes import complete_write
@@ -120,11 +121,6 @@ async def _restore_solar_evidence(runtime, lock):
 
 
 SOLAR_RUNTIME = web.AppKey("solar_runtime", SolarRuntime)
-
-
-def _solar_update_deferred(runtime, live, current):
-    """Return True when first-plan priority defers the due Solar update."""
-    return bool(live and live.prioritizing_first_plan and _forecast_flags(runtime, current)[0])
 
 
 @dataclass(frozen=True)
@@ -415,8 +411,6 @@ def register(dependencies):
                 await _restore_solar_evidence(runtime, lock)
                 async with lock:
                     current = datetime.now(UTC)
-                    if _solar_update_deferred(runtime, live, current):
-                        return
                     job = runtime.job(current)
                     context = activity_context(job[1]) if job else None
                 if job:
@@ -441,7 +435,10 @@ def register(dependencies):
         async def update():
             """Poll availability and refresh due Solar work at the existing cadence."""
             while True:
-                await run_update()
+                required = not _forecast_flags(runtime, datetime.now(UTC))[0]
+                with background_slot(live, required=required) as admitted:
+                    if admitted:
+                        await run_update()
                 if events:
                     await publish_status()
                 await asyncio.sleep(SOLAR_WORKER_POLL_SECONDS)

@@ -68,3 +68,24 @@ def test_new_original_weather_is_admitted_ahead_of_out_of_range_pending_runs(tmp
         assert reopened_session.calls == []
 
     asyncio.run(scenario())
+
+
+def test_original_backfill_stops_at_the_run_boundary_and_reuses_the_saved_run(tmp_path):
+    """Keep the next run queued when planning takes priority during the current import."""
+
+    async def verify():
+        now = INITIALIZED + timedelta(hours=8)
+        oldest = INITIALIZED - timedelta(days=6)
+        session = FrozenRunSession()
+        source = OpenMeteoWeatherSource(
+            session, make_store(tmp_path, SolarStore), history_start=lambda: oldest
+        )
+        first = await source.import_runs(SITE, now, stopping=lambda: bool(session.calls))
+        assert len(first) == 1
+        assert source.initial_history_progress() == (1, 4)
+        result = await source.import_runs(SITE, now)
+        assert len(result) == 4
+        assert len(set(requested_runs(session))) == len(session.calls) == 4
+        assert source.initial_history_progress() == (4, 4)
+
+    asyncio.run(verify())

@@ -19,9 +19,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_app_manifest_allows_worker_and_http_cleanup_before_platform_kill():
-    """The independently specified 125-second worker and two 60-second HTTP phases fit HA's grace."""
+    """The independently specified 150-second worker and two 60-second HTTP phases fit HA's grace."""
     manifest = json.loads((ROOT / "ha_app/config.yaml").read_text(encoding="utf-8"))
-    assert ProcessSolver().timeout_s == 125
+    assert ProcessSolver().timeout_s == 150
     # Two additional seconds cover the existing 0.2-second join and one-second terminate join.
     # Discovery has its own default 60-second runner cleanup.
     assert (

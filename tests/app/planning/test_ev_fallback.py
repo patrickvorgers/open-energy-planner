@@ -179,7 +179,7 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
 
     def run_child(target, primary, timeout, *options, on_progress, cancel=None):
         """Run both sides of the worker contract without crossing a process boundary."""
-        assert timeout == (125 if primary.ev_work else 35)
+        assert timeout == (150 if primary.ev_work else 60)
         assert (cancel is None) is bool(primary.ev_work)
         received = []
 
@@ -283,11 +283,11 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
         """Inject each deadline independently and require the base to start first."""
         assert options.strategy == Strategy.COST
         if inputs is primary:
-            assert (timeout, options.time_limit_s) == ((budget or 120) + 5, budget or 120)
+            assert (timeout, options.time_limit_s) == ((budget or 120) + 30, budget or 120)
             on_progress(SolveProgress(SolvePhase.EV))
             assert cancel is None and base_ran.wait(5)
             return primary_result
-        assert inputs is fallback and (timeout, options.time_limit_s) == (35, 30)
+        assert inputs is fallback and (timeout, options.time_limit_s) == (60, 30)
         assert not cancel.is_set()
         on_progress(SolveProgress(SolvePhase.FINANCIAL, True))
         base_ran.set()
@@ -389,7 +389,7 @@ def test_late_ev_phase_still_gives_the_base_its_separate_budget(monkeypatch):
             options["observe"](SolveProgress(SolvePhase.EV))
             sequence.append("primary_stopped")
             return SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
-        assert options["timeout_s"] == 35
+        assert options["timeout_s"] == 60
         assert options["solver_time_limit_s"] == 30
         sequence.append("base_started")
         return HighsSolver().solve(inputs)
