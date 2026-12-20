@@ -196,3 +196,20 @@ def test_wire_rejects_an_invalid_charge_only_fallback(fallback):
     packet["steps"][0]["devices"]["battery"]["fallback_power_w"] = fallback
     with pytest.raises(ValueError, match="requires a fixed charging fallback"):
         Plan.parse(packet, "config")
+
+
+@pytest.mark.parametrize("additional_mode", ("follow_solar_surplus", "follow_grid_target"))
+def test_wire_rejects_an_additional_follower_in_a_solar_surplus_step(additional_mode):
+    """Require exclusive charge-only authority at the shared meter."""
+    snapshot = _surplus_snapshot(needs_stock=False, multiple=True)
+    result = solve(snapshot.problem)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = execution_document(document, solar_surplus_following=True)
+    second = packet["steps"][0]["devices"]["other"]
+    second.update(mode=additional_mode, power_w=None)
+    if additional_mode == "follow_solar_surplus":
+        second["fallback_power_w"] = -400
+    with pytest.raises(
+        ValueError, match="Grid command and battery follower modes disagree|exactly one"
+    ):
+        Plan.parse(packet, "config")

@@ -73,13 +73,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan(surp
                 .attributes["friendly_name"]
                 .endswith("Effective discharge power limit")
             )
-            zero_grid = registry.async_get_entity_id(
-                "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
-            )
-            assert hass.states.get(zero_grid).state == ("off" if surplus else "on")
-            assert hass.states.get(mode).attributes.get("fallback_power_w") == (
-                -400 if surplus else None
-            )
+            _assert_following_authority(hass, entry, registry, mode, surplus)
             plan = coordinator.schedule.plan
             assert plan is not None
             assert hass.states.get(charge).state == "unavailable"
@@ -130,3 +124,12 @@ def _following_plan(now, surplus):
     mode = "follow_solar_surplus"
     step["devices"]["battery"].update(mode=mode, fallback_power_w=-400)
     return command, mode
+
+
+def _assert_following_authority(hass, entry, registry, mode, surplus):
+    """Only bidirectional following asserts the ordinary zero-grid signal."""
+    zero_grid = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
+    )
+    assert hass.states.get(zero_grid).state == ("off" if surplus else "on")
+    assert hass.states.get(mode).attributes.get("fallback_power_w") == (-400 if surplus else None)
