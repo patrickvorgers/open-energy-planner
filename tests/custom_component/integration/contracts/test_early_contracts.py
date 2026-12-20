@@ -22,7 +22,6 @@ from tests.custom_component.support.chain import (
     configure_energy,
     find,
     running_chain,
-    wait_for_active_command,
 )
 
 
@@ -180,7 +179,6 @@ def test_optional_history_updates_only_its_admitted_diagnostic(
             monkeypatch.setattr(coordinator.client, "service_requests", pending)
             monkeypatch.setattr(coordinator.client, "request", reply)
             monkeypatch.setattr(getattr(coordinator, bridge_name), "capture", capture)
-            await wait_for_active_command(coordinator)
             command = coordinator.projection.command
             await coordinator.sync_services()
             assert sent == [("POST", {"observed": "synthetic"})]
@@ -694,7 +692,6 @@ def test_received_stop_is_projected_before_optional_history_wait(
             status = coordinator.client.plan_status
             requests = coordinator.client.service_requests
             started, finish = asyncio.Event(), asyncio.Event()
-            await wait_for_active_command(coordinator)
 
             async def stopped_status():
                 """Return a paused installation or a plan revocation."""

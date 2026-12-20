@@ -260,13 +260,15 @@ async def running_chain(
             if before_start:
                 await before_start(hass, entry, url)
             await hass.async_start()
+            if runner is not None and not live:
+                await _wait_for_active_command(entry.runtime_data)
             await hass.async_block_till_done()
             yield hass, entry, url, root
         finally:
             await _stop_chain(hass, gateway_runner, runner)
 
 
-async def wait_for_active_command(coordinator):
+async def _wait_for_active_command(coordinator):
     """Wait for the synthetic app to publish its initial plan and HA to accept it."""
     async with asyncio.timeout(5):
         while coordinator.projection.command is None:
