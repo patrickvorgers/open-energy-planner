@@ -287,6 +287,38 @@ async def _install_claim_automation(hass, device_id):
     await hass.async_block_till_done()
 
 
+def _claim_lease(now, reply_case):
+    """Create one otherwise valid app lease with the selected malformed field."""
+    reply = {
+        "authorized": True,
+        "task_id": "task",
+        "attempt_id": "attempt",
+        "expires_at": (now + timedelta(seconds=60)).isoformat(),
+    }
+    changes = {
+        "expired": {"expires_at": (now - timedelta(seconds=1)).isoformat()},
+        "boundary": {"expires_at": now.isoformat()},
+        "invalid_expiry": {"expires_at": "not-a-timestamp"},
+        "denied": {"authorized": False},
+        "string_authorization": {"authorized": "true"},
+        "wrong_task": {"task_id": "other-task"},
+        "wrong_attempt": {"attempt_id": "other-attempt"},
+    }
+    reply.update(changes.get(reply_case, {}))
+    if reply_case == "missing_expiry":
+        del reply["expires_at"]
+    return reply
+
+
+def _configure_island_sensor(hass, coordinator, now, sensor):
+    """Bind the real HA sensor and confirm the starting grid connection."""
+    coordinator.plan_watch_task.cancel()
+    hass.states.async_set(sensor, "off")
+    installation = Installation("sensor.grid", 5000, 3000, island_mode_entity=sensor)
+    coordinator._configure_measurements(configuration_document(sources(installation)))
+    assert coordinator.observation_bridge.observe_grid_mode(sensor, now)
+
+
 @pytest.mark.parametrize(
     "reply_case",
     [
@@ -335,28 +367,7 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
             hass.services.async_register("appliance_fixture", "start", physical_start)
             await _install_claim_automation(hass, device.id)
             clock = [dt_util.utcnow()]
-            response = {
-                "authorized": True,
-                "task_id": "task",
-                "attempt_id": "attempt",
-                "expires_at": (clock[0] + timedelta(seconds=60)).isoformat(),
-            }
-            if reply_case == "expired":
-                response["expires_at"] = (clock[0] - timedelta(seconds=1)).isoformat()
-            elif reply_case == "boundary":
-                response["expires_at"] = clock[0].isoformat()
-            elif reply_case == "missing_expiry":
-                response.pop("expires_at")
-            elif reply_case == "invalid_expiry":
-                response["expires_at"] = "not-a-timestamp"
-            elif reply_case == "denied":
-                response["authorized"] = False
-            elif reply_case == "string_authorization":
-                response["authorized"] = "true"
-            elif reply_case == "wrong_task":
-                response["task_id"] = "other-task"
-            elif reply_case == "wrong_attempt":
-                response["attempt_id"] = "other-attempt"
+            response = _claim_lease(clock[0], reply_case)
             original_request = coordinator.client.request
 
             async def claim_response(method, path, body=None):
@@ -400,13 +411,7 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
             monkeypatch.setattr(registry_type, "async_call", deliver)
             island_sensor = "binary_sensor.claim_test_island"
             if reply_case == "island_transition":
-                coordinator.plan_watch_task.cancel()
-                hass.states.async_set(island_sensor, "off")
-                installation = Installation(
-                    "sensor.grid", 5000, 3000, island_mode_entity=island_sensor
-                )
-                coordinator._configure_measurements(configuration_document(sources(installation)))
-                assert coordinator.observation_bridge.observe_grid_mode(island_sensor, clock[0])
+                _configure_island_sensor(hass, coordinator, clock[0], island_sensor)
             previous_authority = coordinator.observation_generation
 
             hass.bus.async_fire(

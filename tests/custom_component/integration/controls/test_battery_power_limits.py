@@ -134,13 +134,19 @@ def _assert_following_authority(hass, entry, mode, surplus):
     )
     grid_mode = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_grid_mode")
     power = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_unit_battery_power")
-    assert hass.states.get(zero_grid).state == ("off" if surplus else "on")
-    assert hass.states.get(grid_mode).state == ("inactive" if surplus else "zero_grid")
-    assert hass.states.get(mode).attributes.get("solar_surplus") is (True if surplus else None)
-    assert hass.states.get(grid_mode).attributes.get("solar_surplus") is (True if surplus else None)
-    assert hass.states.get(power).state == ("-400" if surplus else "unknown")
+    expected = (
+        ("off", "inactive", "-400", True, -400)
+        if surplus
+        else ("on", "zero_grid", "unknown", None, None)
+    )
+    zero_state, grid_state, power_state, proposal, event_power = expected
+    assert hass.states.get(zero_grid).state == zero_state
+    assert hass.states.get(grid_mode).state == grid_state
+    assert hass.states.get(mode).attributes.get("solar_surplus") is proposal
+    assert hass.states.get(grid_mode).attributes.get("solar_surplus") is proposal
+    assert hass.states.get(power).state == power_state
     assert hass.states.get(power).attributes["applicable"] is surplus
     event = command_event(entry.runtime_data)
-    assert event["grid_control_mode"] == ("inactive" if surplus else "zero_grid")
-    assert event["devices"]["battery"]["power_w"] == (-400 if surplus else None)
-    assert event["devices"]["battery"].get("solar_surplus") is (True if surplus else None)
+    assert event["grid_control_mode"] == grid_state
+    assert event["devices"]["battery"]["power_w"] == event_power
+    assert event["devices"]["battery"].get("solar_surplus") is proposal

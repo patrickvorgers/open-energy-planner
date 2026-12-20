@@ -250,8 +250,8 @@ def _validate_claim(result, body, coordinator, authority):
     if (
         not isinstance(claimed, dict)
         or claimed.get("authorized") is not True
-        or claimed.get("task_id") != body["task_id"]
-        or claimed.get("attempt_id") != body["attempt_id"]
+        or (claimed.get("task_id"), claimed.get("attempt_id"))
+        != (body["task_id"], body["attempt_id"])
         or timestamp(claimed.get("expires_at")) <= dt_util.utcnow()
     ):
         raise ValueError("Start claim is invalid or expired")
