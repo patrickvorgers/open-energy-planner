@@ -167,6 +167,22 @@ either sensor is unavailable, leave grid-following mode and use your local
 fallback. Keep reserve recovery and calibration under the plan's fixed-power
 commands.
 
+### Follow solar surplus
+
+A battery can report `follow_solar_surplus` while the Grid device reports
+`solar_surplus`. Use a separate automation branch that targets 0 W at the
+meter, disables battery discharge, and uses the lower of the current charge
+power limit and `abs(fallback_power_w)`. Any remaining surplus can flow to the
+grid. The original signed charge in `fallback_power_w` remains available for
+a controller that cannot apply this mode. The normal zero-grid requested signal remains off for this
+charge-only command.
+
+The planner uses this mode only when the expected surplus already exceeds
+available battery charging and skipping that charge would still leave enough
+stored energy for the remaining plan. A newer lower SoC can keep the original
+fixed charge in effect. Multiple batteries may be installed. Only one follows
+for this mode and the others keep their planned power.
+
 ### Zero-grid examples
 
 In OEP, go to **Installation → Batteries** and select the battery. For a saved

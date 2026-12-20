@@ -19,7 +19,8 @@ from tests.custom_component.support.chain import running_chain
 from tests.ha_contract.support.commands import command_plan
 
 
-def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
+@pytest.mark.parametrize("surplus", (False, True))
+def test_battery_power_limits_track_measured_soc_without_replacing_the_plan(surplus):
     """Publish tighter whole-watt limits at each real SoC transition under one following plan."""
 
     async def scenario():
@@ -51,7 +52,8 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
                 catalogue(store, SimpleNamespace(configuration=None))
             )
             now = utcnow()
-            coordinator.schedule.accept(command_plan(now, powers=(None,)), now)
+            command, expected_mode = _following_plan(now, surplus)
+            coordinator.schedule.accept(command, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             registry = er.async_get(hass)
@@ -71,6 +73,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
                 .attributes["friendly_name"]
                 .endswith("Effective discharge power limit")
             )
+            _assert_following_authority(hass, entry, mode, surplus)
             plan = coordinator.schedule.plan
             assert plan is not None
             assert hass.states.get(charge).state == "unavailable"
@@ -88,7 +91,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
                 await hass.async_block_till_done()
                 assert hass.states.get(charge).state == charge_w
                 assert hass.states.get(discharge).state == discharge_w
-                assert hass.states.get(mode).state == "follow_grid_target"
+                assert hass.states.get(mode).state == expected_mode
                 assert coordinator.schedule.plan is plan
             hass.states.async_set("sensor.live_battery_soc", 90, {"unit_of_measurement": "W"})
             await hass.async_block_till_done()
@@ -109,3 +112,24 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
             assert coordinator.schedule.plan is plan
 
     asyncio.run(scenario())
+
+
+def _following_plan(now, surplus):
+    """Supply normal following or the distinct charge-only wire contract."""
+    command = command_plan(now, powers=(None,))
+    if not surplus:
+        return command, "follow_grid_target"
+    step = command["steps"][0]
+    step["grid_control_mode"] = "solar_surplus"
+    mode = "follow_solar_surplus"
+    step["devices"]["battery"].update(mode=mode, fallback_power_w=-400)
+    return command, mode
+
+
+def _assert_following_authority(hass, entry, mode, surplus):
+    """Only bidirectional following asserts the ordinary zero-grid signal."""
+    zero_grid = er.async_get(hass).async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
+    )
+    assert hass.states.get(zero_grid).state == ("off" if surplus else "on")
+    assert hass.states.get(mode).attributes.get("fallback_power_w") == (-400 if surplus else None)

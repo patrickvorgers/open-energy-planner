@@ -85,7 +85,7 @@ class PlannerSensor(PlannerEntity, SensorEntity):
         elif key == "mode":
             self._attr_device_class = SensorDeviceClass.ENUM
             self._attr_translation_key = "grid_mode"
-            self._attr_options = ["zero_grid", "inactive"]
+            self._attr_options = ["zero_grid", "solar_surplus", "inactive"]
 
     @property
     def available(self):

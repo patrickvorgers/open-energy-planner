@@ -303,7 +303,8 @@ class LocalClient:
 
     async def plan(self, plan_id):
         """Fetch commands only for the still-current plan identity."""
-        return await self.request("GET", "/v1/ha/plan?" + urlencode({"plan_id": plan_id}))
+        options = {"plan_id": plan_id, "solar_surplus_following": "1"}
+        return await self.request("GET", "/v1/ha/plan?" + urlencode(options))
 
     async def measurement_config(self, revision):
         """Fetch measurement bindings only for the current app configuration revision."""

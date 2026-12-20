@@ -28,6 +28,7 @@ from open_energy_planner.optimization.calculation.consumption import (
 
 from .installation.model import InstallationProblem
 from .installation.soc_limits import soc_command_allowed
+from .installation.surplus_following import preserve_surplus_authority
 from .installation.validation import DEFAULT_VALIDATION_TOLERANCE, validate
 from .notifications.model import NoticeText
 from .optimization.domain import (
@@ -1185,6 +1186,7 @@ class PlanningCoordinator:
 
     def publication_error(self, document, now, current):
         """Identify the rejected snapshot using the same clock as publication admission."""
+        preserve_surplus_authority(document, self.active, current)
         reason = self.publication_rejection(document, now, current)
         if reason is None:
             return None
