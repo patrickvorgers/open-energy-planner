@@ -309,12 +309,7 @@ def _battery_target(identity, value):
     mode = value.get("mode", "fixed_power")
     if mode not in ("fixed_power", "follow_grid_target", "follow_solar_surplus"):
         raise ValueError("Invalid battery control mode")
-    if mode == "follow_solar_surplus":
-        fallback = value.get("fallback_power_w")
-        if type(fallback) is not int or not -MAX_COMMAND_POWER_W <= fallback < 0:
-            raise ValueError("Solar surplus following requires a fixed charging fallback")
-    elif "fallback_power_w" in value:
-        raise ValueError("Only solar surplus following has a charging fallback")
+    fallback = _battery_fallback(mode, value)
     if mode != "fixed_power" and power is not None:
         raise ValueError("Grid following has no fixed battery target")
     if mode == "fixed_power" and (type(power) is not int or abs(power) > MAX_COMMAND_POWER_W):
@@ -324,8 +319,19 @@ def _battery_target(identity, value):
         "battery",
         power_w=power,
         mode=mode,
-        fallback_power_w=value.get("fallback_power_w"),
+        fallback_power_w=fallback,
     )
+
+
+def _battery_fallback(mode, value):
+    """Require a bounded signed charging fallback only for charge-only following."""
+    fallback = value.get("fallback_power_w")
+    if mode == "follow_solar_surplus":
+        if type(fallback) is not int or not -MAX_COMMAND_POWER_W <= fallback < 0:
+            raise ValueError("Solar surplus following requires a fixed charging fallback")
+    elif "fallback_power_w" in value:
+        raise ValueError("Only solar surplus following has a charging fallback")
+    return fallback
 
 
 def _ev_target(identity, value):

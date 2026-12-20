@@ -52,13 +52,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan(surp
                 catalogue(store, SimpleNamespace(configuration=None))
             )
             now = utcnow()
-            command = command_plan(now, powers=(None,))
-            expected_mode = "follow_grid_target"
-            if surplus:
-                expected_mode = "follow_solar_surplus"
-                step = command["steps"][0]
-                step["grid_control_mode"] = "solar_surplus"
-                step["devices"]["battery"].update(mode=expected_mode, fallback_power_w=-400)
+            command, expected_mode = _following_plan(now, surplus)
             coordinator.schedule.accept(command, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
@@ -124,3 +118,15 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan(surp
             assert coordinator.schedule.plan is plan
 
     asyncio.run(scenario())
+
+
+def _following_plan(now, surplus):
+    """Supply normal following or the distinct charge-only wire contract."""
+    command = command_plan(now, powers=(None,))
+    if not surplus:
+        return command, "follow_grid_target"
+    step = command["steps"][0]
+    step["grid_control_mode"] = "solar_surplus"
+    mode = "follow_solar_surplus"
+    step["devices"]["battery"].update(mode=mode, fallback_power_w=-400)
+    return command, mode

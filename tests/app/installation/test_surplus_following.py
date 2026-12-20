@@ -1,13 +1,19 @@
 """Exercise charge-only following through solving, publication, wire projection and replay."""
 
+import asyncio
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 from custom_components.open_energy_planner.protocol import Plan
+from open_energy_planner.home_assistant import plan_api
 from open_energy_planner.installation.commands import execution_document, plan_document
 from open_energy_planner.installation.surplus_following import preserve_surplus_authority
+from open_energy_planner.installation.valuation import TerminalValuation
 from open_energy_planner.optimization.adapters.highs.replay import dispatch
 from open_energy_planner.planning import InputSnapshot
 from tests.app.installation.test_installation import START, problem, solve
@@ -119,3 +125,74 @@ def test_surplus_following_absorbs_only_realized_solar_during_a_cloud():
     assert following.grid_import == pytest.approx(0)
     assert following.batteries[0].charge_kwh == pytest.approx(0.075)
     assert fixed.grid_import == pytest.approx(0.025)
+
+
+def test_http_plan_negotiates_charge_only_independently_for_each_client(monkeypatch):
+    """Fetch one real HiGHS plan in both wire formats while preserving its identity."""
+
+    async def scenario(document):
+        """Read the real endpoint with and without the integration capability."""
+        state = {
+            "enabled": True,
+            "command_suspended": False,
+            "instance_id": "test-instance",
+            "plan": document,
+        }
+        repository = SimpleNamespace(committed_control_state=lambda: state)
+        live = SimpleNamespace(configuration=SimpleNamespace(revision="config"))
+        app = web.Application()
+        app.router.add_get(
+            "/v1/ha/plan", plan_api.plan_handler(repository, live, asyncio.Lock(), dict)
+        )
+        async with TestClient(TestServer(app)) as client:
+            for capability, expected in (("1", "follow_solar_surplus"), (None, "fixed_power")):
+                params = {"plan_id": document["plan_id"]}
+                if capability is not None:
+                    params["solar_surplus_following"] = capability
+                async with client.get("/v1/ha/plan", params=params) as response:
+                    assert response.status == 200
+                    body = await response.json()
+                plan = Plan.parse(body["plan"], "config")
+                assert plan.plan_id == document["plan_id"]
+                assert plan.steps[0].command.devices[0].mode == expected
+
+    snapshot = _surplus_snapshot(needs_stock=False)
+    result = solve(snapshot.problem)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    monkeypatch.setattr(
+        plan_api,
+        "datetime",
+        SimpleNamespace(now=lambda _: START, fromisoformat=datetime.fromisoformat),
+    )
+    asyncio.run(scenario(document))
+
+
+def test_solar_surplus_keeps_stock_with_a_proved_terminal_value():
+    """Do not sacrifice forecast value after the horizon, even with no later scheduled discharge."""
+    snapshot = _surplus_snapshot(needs_stock=False)
+    valuation = TerminalValuation(
+        "battery",
+        0.45,
+        0.13,
+        0.05,
+        START,
+        START + timedelta(minutes=30),
+        "trailing_window_proxy",
+    )
+    inputs = replace(snapshot.problem, terminal_valuations=(valuation,))
+    result = solve(inputs)
+    document = plan_document(replace(snapshot, problem=inputs), result, result.plan.costs, START)
+    assert result.plan.flows[0].grid_export == pytest.approx(0.05)
+    assert document["steps"][0]["grid_control_mode"] == "inactive"
+
+
+@pytest.mark.parametrize("fallback", (None, True, 0, 400, -1.5))
+def test_wire_rejects_an_invalid_charge_only_fallback(fallback):
+    """Reject missing, non-integer or nonnegative fallback commands during plan admission."""
+    snapshot = _surplus_snapshot(needs_stock=False)
+    result = solve(snapshot.problem)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = execution_document(document, solar_surplus_following=True)
+    packet["steps"][0]["devices"]["battery"]["fallback_power_w"] = fallback
+    with pytest.raises(ValueError, match="requires a fixed charging fallback"):
+        Plan.parse(packet, "config")

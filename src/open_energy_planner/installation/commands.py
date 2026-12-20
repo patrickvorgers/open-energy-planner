@@ -13,7 +13,7 @@ from ..planning_policy import command_deadline
 from .battery_soc_projection import battery_soc_projection
 from .calibration import calibration_hold_ends, calibration_restricts
 from .grid_power_projection import grid_power_projection
-from .surplus_following import fixed_solar_surplus_fallback, mark_solar_surplus_step
+from .surplus_following import mark_solar_surplus_step, project_solar_surplus
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -467,12 +467,7 @@ def execution_document(plan, *, solar_surplus_following=False):
         }
     )
     for step in document.get("steps", ()):
-        if not solar_surplus_following:
-            fixed_solar_surplus_fallback(step)
-        elif step.get("grid_control_mode") == "solar_surplus":
-            for target in step["devices"].values():
-                if "fallback_power_w" in target:
-                    target["mode"] = "follow_solar_surplus"
+        project_solar_surplus(step, solar_surplus_following)
     if forecast := battery_soc_projection(plan):
         document["battery_soc"] = forecast
     if forecast := grid_power_projection(plan):
