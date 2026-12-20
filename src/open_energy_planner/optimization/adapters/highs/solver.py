@@ -21,6 +21,7 @@ from open_energy_planner.optimization.adapters.highs.recovery import (
     set_time_budget,
 )
 from open_energy_planner.optimization.domain import (
+    FinancialCandidateProgress,
     FinancialTolerance,
     ReserveProofProgress,
     SolveOptions,
@@ -287,13 +288,25 @@ def _financial_result(summary):
     )
 
 
+@dataclass(frozen=True)
+class _FinancialRun:
+    """Carry the proved model, budget and timing evidence into the monetary search."""
+
+    priority: _PriorityRequest
+    started: float
+    started_at: datetime
+    build_seconds: float
+    consumption_optimum: float | None
+
+
 class HighsSolver:
     """Build and solve an isolated HiGHS model behind the domain solver port."""
 
-    def __init__(self, factory=None, observe_progress=None):
+    def __init__(self, factory=None, observe_progress=None, checkpoint_candidate=None):
         """Build current installation models, allowing explicit construction fault injection in tests."""
         self.factory = factory if factory is not None else InstallationModelFactory()
         self.observe_progress = observe_progress
+        self.checkpoint_candidate = checkpoint_candidate
 
     def solve(
         self,
@@ -311,7 +324,7 @@ class HighsSolver:
         options = options or SolveOptions()
         started_at = datetime.now(UTC)
         return replace(
-            self._solve(problem, options),
+            self._solve(problem, options, started_at),
             time_limit_seconds=options.time_limit_s,
             started_at=started_at,
         )
@@ -320,6 +333,7 @@ class HighsSolver:
         self,
         problem: InstallationProblem,
         options: SolveOptions,
+        started_at: datetime,
     ) -> SolveResult:
         """Return a candidate, termination reason, timings and bound without publishing commands.
 
@@ -339,53 +353,23 @@ class HighsSolver:
         Only the final financial stage uses the configured objective gap.
         Retain the native dual bound even when that tolerance reports optimal.
         """
-        started, build_seconds, solve_seconds = perf_counter(), 0.0, 0.0
+        started, build_seconds = perf_counter(), 0.0
         observer = self.observe_progress
         try:
             model = self._build_native_model(problem, options, observer)
-            native = model.context.native
             build_seconds = perf_counter() - started
             solving = perf_counter()
             deadline = started + options.time_limit_s
-            consumption_optimum, stopped = _prove_priorities(
-                _PriorityRequest(model, problem, options, deadline, observer)
-            )
+            priority = _PriorityRequest(model, problem, options, deadline, observer)
+            consumption_optimum, stopped = _prove_priorities(priority)
             if stopped is not None:
                 status, reason = stopped
                 return SolveResult(
                     status, None, reason, build_seconds, perf_counter() - solving, None
                 )
-            if not _prepare_financial_search(native, deadline, options.financial_tolerance):
-                return proved_plan_at_deadline(
-                    model, build_seconds, solving, consumption_optimum, observer
-                )
-            financial_started = perf_counter() - started
-            progress = FinancialProgress(
-                started,
-                first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True),
+            return self._run_financial(
+                _FinancialRun(priority, started, started_at, build_seconds, consumption_optimum)
             )
-            progress.subscribe(native)
-            _report_progress(observer, SolvePhase.FINANCIAL)
-            run_status = native.run()
-            solve_seconds = perf_counter() - solving
-            if run_status == highspy.HighsStatus.kError:
-                return SolveResult(
-                    Status.ERROR, None, "native_run_error", build_seconds, solve_seconds, None
-                )
-            result = _financial_result(
-                _SolveSummary(
-                    model,
-                    build_seconds,
-                    solve_seconds,
-                    consumption_optimum,
-                    progress,
-                    financial_started,
-                    observer,
-                )
-            )
-            if problem.ere_credits and result.plan is not None:
-                _report_progress(observer, SolvePhase.ERE_COMPARISON)
-            return compare_timing(model, result, deadline, solving)
         except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as exc:
             # No partial candidate escapes build, native or extraction failures.
             elapsed = perf_counter() - started
@@ -394,9 +378,84 @@ class HighsSolver:
                 None,
                 f"adapter_error:{type(exc).__name__}",
                 build_seconds or elapsed,
-                solve_seconds,
+                elapsed - build_seconds if build_seconds else 0.0,
                 None,
             )
+
+    def _run_financial(self, run):
+        """Use the remaining deadline to optimize money on the already locked model."""
+        model, problem, options, deadline, observer = (
+            run.priority.model,
+            run.priority.problem,
+            run.priority.options,
+            run.priority.deadline,
+            run.priority.observer,
+        )
+        native = model.context.native
+        solving = run.started + run.build_seconds
+        if not _prepare_financial_search(native, deadline, options.financial_tolerance):
+            return proved_plan_at_deadline(
+                model, run.build_seconds, solving, run.consumption_optimum, observer
+            )
+        financial_started = perf_counter() - run.started
+        progress = FinancialProgress(
+            run.started,
+            first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True),
+            checkpoint=self._checkpoint(run, financial_started),
+        )
+        progress.subscribe(native)
+        _report_progress(observer, SolvePhase.FINANCIAL)
+        run_status = native.run()
+        progress.checkpoint = None
+        solve_seconds = perf_counter() - solving
+        if run_status == highspy.HighsStatus.kError:
+            return SolveResult(
+                Status.ERROR, None, "native_run_error", run.build_seconds, solve_seconds, None
+            )
+        result = _financial_result(
+            _SolveSummary(
+                model,
+                run.build_seconds,
+                solve_seconds,
+                run.consumption_optimum,
+                progress,
+                financial_started,
+                observer,
+            )
+        )
+        if problem.ere_credits and result.plan is not None:
+            _report_progress(observer, SolvePhase.ERE_COMPARISON)
+        return compare_timing(model, result, deadline, solving)
+
+    def _checkpoint(self, run, financial_started):
+        """Create a callback for detaching solutions from the locked financial model."""
+        if self.checkpoint_candidate is None:
+            return None
+        column_count = run.priority.model.context.native.getNumCol()
+
+        def save(values, sample, first_candidate):
+            """Detach a complete callback candidate without querying the active native solution."""
+            if len(values) != column_count:
+                raise ValueError("Incomplete financial candidate")
+            result = SolveResult(
+                Status.FEASIBLE,
+                run.priority.model.extract(values),
+                "time_limit",
+                run.build_seconds,
+                sample.elapsed_seconds - run.build_seconds,
+                sample.best_bound,
+                consumption_optimum_kwh=run.consumption_optimum,
+                progress=(sample,),
+                financial_started_seconds=financial_started,
+                first_candidate_seconds=first_candidate,
+                time_limit_seconds=run.priority.options.time_limit_s,
+                started_at=run.started_at,
+            )
+            self.checkpoint_candidate(
+                FinancialCandidateProgress(SolvePhase.FINANCIAL, True, candidate=result)
+            )
+
+        return save
 
     def _build_native_model(self, problem, options, observer):
         """Build the installation and apply native options and optional directions."""

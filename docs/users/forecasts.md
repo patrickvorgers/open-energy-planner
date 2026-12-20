@@ -81,9 +81,14 @@ each entry for only one meter. Solcast's single entry covers its included roofto
 sites as one group. An Open-Meteo entry can cover several fixed arrays.
 
 With complete linked metadata, OEP follows the provider's panel Wp, azimuth and
-tilt. Enter your physical inverter's AC rating and confirm the wiring separately.
-Without a confirmed link you can enter your panel geometry in OEP. A temporary
-discovery failure retains previously accepted panel settings.
+tilt by default. Select **Use manual panel settings** to edit the imported values.
+Refresh Home Assistant sources before clearing a saved override to resume
+automatic following. You can also enter geometry when the link is absent or
+fresh discovery reports unavailable metadata and OEP has no previously accepted
+panel settings. If discovery is stale or unavailable, select **Use manual panel
+settings** before entering geometry. A temporary discovery failure retains
+previously accepted geometry. Enter your physical inverter's AC rating and
+confirm the wiring separately.
 
 Solcast needs DC capacity and orientation for each included rooftop. Enter or
 correct those values in Solcast, reload the integration if necessary and choose

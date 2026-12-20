@@ -101,7 +101,7 @@ dependency set. This includes selected forecast entries and their panel
 subentries where applicable. See the [supported solar adapters](SOLAR-FORECASTING.md#setup-and-source-identity).
 An unsupported or unreadable
 selected provider remains explicitly incomplete and does not replace retained
-panel settings with partial geometry. Core configuration events refresh HA-owned
+panel settings with partial geometry. A fresh explicit provider failure permits manual entry if no accepted provider geometry exists. Core configuration events refresh HA-owned
 timezone, country and temperature units. Recorder statistics events update compact
 history independently from entity metadata.
 

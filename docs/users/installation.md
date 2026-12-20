@@ -142,7 +142,7 @@ Choose **Use a separate inverter** when a PV source has its own inverter. OEP ma
 
 ## Solar production
 
-Review every detected solar source. Confirm its physical properties and inverter relationship rather than treating a production meter as a complete panel model. OEP needs the correct production boundary and the properties required by the selected forecast route.
+Review every detected solar source. Confirm its physical properties and inverter relationship rather than treating a production meter as a complete panel model. OEP needs the correct production boundary and the properties required by the selected forecast route. Complete supported Home Assistant panel settings are filled automatically. If fresh discovery reports incomplete panel settings and no previously accepted Home Assistant geometry exists, enter the capacity (kWp), azimuth and tilt of each panel group manually. Keep the existing forecast selection in the Home Assistant Energy dashboard. Automatic following resumes when complete provider geometry becomes available and then replaces the fallback geometry. Select **Use manual panel settings** to keep and edit the currently displayed geometry, including imported values, through later provider updates. This choice is saved per solar production meter. If discovery is stale or unavailable, select the option before entering manual geometry. To clear a saved override, refresh Home Assistant sources first so the current link and its geometry can be checked.
 
 Sources sharing an inverter also share its capacity. A standalone solar inverter and a hybrid inverter with a battery have different energy paths. Do not assign an independent full inverter capacity to every source on one shared converter.
 

@@ -32,10 +32,11 @@ class BuiltInstallationModel:
     financial: tuple
     bonus_ids: tuple
 
-    def extract(self):
+    def extract(self, values=None):
         """Detach finite candidate energies into plain per-device flow records."""
         model_context, installation_problem = self.context, self.problem
-        values = model_context.native.getSolution().col_value
+        if values is None:
+            values = model_context.native.getSolution().col_value
 
         def value(device, field, interval_index):
             """Resolve one native variable only within this model's owned binding."""
@@ -81,7 +82,7 @@ class BuiltInstallationModel:
             )
             for interval_index in range(len(installation_problem.intervals))
         )
-        costs = _candidate_costs(installation_problem, flows, model_context.native, self.financial)
+        costs = _candidate_costs(installation_problem, flows, values, self.financial)
         bonuses = tuple(
             ExportBonusResult(
                 identity.removeprefix("export_bonus:"),
@@ -103,20 +104,20 @@ class BuiltInstallationModel:
             flows,
             costs,
             bonuses,
-            extract(model_context, installation_problem),
+            extract(model_context, installation_problem, values),
             calibration_starts=extract_starts(
                 model_context, installation_problem.batteries, values
             ),
         )
 
 
-def _candidate_costs(problem, flows, native, financial):
+def _candidate_costs(problem, flows, values, financial):
     """Price detached physical flows and finish optional continuous valuation allocation."""
     costs = Costs(
         *(
             float(input_value)
             if isinstance(input_value, (float, int))
-            else float(native.val(input_value))
+            else float(input_value.evaluate(values))
             for input_value in financial
         )
     )

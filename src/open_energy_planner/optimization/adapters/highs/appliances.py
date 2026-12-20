@@ -38,7 +38,7 @@ def energy(context, problem, interval_index):
     )
 
 
-def extract(context, problem):
+def extract(context, problem, values):
     """Detach the one chosen start per task. Independent validation checks feasibility and accounting."""
     result = []
     for work in problem.appliances:
@@ -48,7 +48,7 @@ def extract(context, problem):
             for start, selected in zip(
                 binding.ports["starts"], binding.variables["start"], strict=True
             )
-            if context.native.val(selected) > 0.5
+            if values[int(selected)] > 0.5
         ]
         if len(chosen) > 1 or not chosen and work.fixed_start is not None:
             raise ValueError("Missing appliance start choice")
