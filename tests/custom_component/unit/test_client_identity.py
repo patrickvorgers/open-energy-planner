@@ -3,12 +3,14 @@
 import asyncio
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import ClientResponseError, ClientSession, web
 from aiohttp.test_utils import TestServer
 
 from custom_components.open_energy_planner.client import (
+    ForecastHistoryStaleError,
     InstallationMismatchError,
     LocalClient,
+    ReleaseMismatchError,
     SupersededInstallationExchangeError,
 )
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
@@ -151,5 +153,34 @@ def test_reply_started_before_a_mismatch_cannot_confirm_identity_or_success(late
             assert writes == 0
             await client.request("POST", "/v1/ha/source-choices", {})
             assert writes == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("response_header", "error"),
+    [
+        ({"X-OEP-Conflict": "forecast-history-stale"}, ForecastHistoryStaleError),
+        ({"X-OEP-Mismatch": "true"}, ReleaseMismatchError),
+        ({}, ClientResponseError),
+    ],
+)
+def test_forecast_revision_conflict_does_not_hide_other_http_rejections(response_header, error):
+    """Only the app-marked stale request is eligible for refresh without an error."""
+
+    async def scenario():
+        """Send a real HTTP POST through the paired client."""
+
+        async def handler(_request):
+            """Model the app's distinct conflict responses."""
+            return web.Response(status=409, headers=response_header)
+
+        application = web.Application()
+        endpoint = "/v1/forecast-quality/history"
+        application.router.add_post(endpoint, handler)
+        async with TestServer(application) as server, ClientSession() as session:
+            client = LocalClient(session, str(server.make_url("")), "synthetic-token")
+            with pytest.raises(error):
+                await client.request("POST", endpoint, {})
 
     asyncio.run(scenario())

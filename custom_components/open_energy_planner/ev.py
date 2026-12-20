@@ -539,7 +539,7 @@ def _sync_device_name(hass, entry, row):
     """Keep the virtual device name aligned with the canonical app configuration."""
     registry = dr.async_get(hass)
     identifier = (DOMAIN, projection_id(entry) + "_ev_" + row["id"])
-    device = registry.async_get_device(identifiers={identifier})
+    device = registry.async_get_device_by_identifier(identifier, entry.entry_id)
     if device and device.name != row["name"]:
         registry.async_update_device(device.id, name=row["name"])
 

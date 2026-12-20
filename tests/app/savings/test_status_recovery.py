@@ -49,7 +49,7 @@ def settlement_service(repository, location):
             )
         )
     app = web.Application()
-    capture, runtime = savings_api.register(
+    capture, _, runtime = savings_api.register(
         app,
         repository,
         SimpleNamespace(current=contract()),

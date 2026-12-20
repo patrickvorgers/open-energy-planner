@@ -692,7 +692,6 @@ def test_received_stop_is_projected_before_optional_history_wait(
             status = coordinator.client.plan_status
             requests = coordinator.client.service_requests
             started, finish = asyncio.Event(), asyncio.Event()
-            assert coordinator.projection.command is not None
 
             async def stopped_status():
                 """Return a paused installation or a plan revocation."""

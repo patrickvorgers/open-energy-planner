@@ -62,10 +62,10 @@ class EVEntity(PlannerEntity):
         """Group car intent separately from charger capabilities and currently permitted commands."""
         super().__init__(coordinator, "ev_" + row["id"], key, LABELS[key])
         self.kind, self.identity, self.key = kind, row["id"], key
-        self._attr_device_info["name"] = row["name"]
-        if self._attr_device_info["configuration_url"].endswith("/setup"):
-            self._attr_device_info["configuration_url"] = (
-                self._attr_device_info["configuration_url"][: -len("/setup")]
+        self._attr_device_info.name = row["name"]
+        if self._attr_device_info.configuration_url.endswith("/setup"):
+            self._attr_device_info.configuration_url = (
+                self._attr_device_info.configuration_url[: -len("/setup")]
                 + "/appliance-settings/ev"
             )
         self._attr_icon = "mdi:car-electric" if kind == "vehicles" else "mdi:ev-station"

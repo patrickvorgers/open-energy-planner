@@ -550,6 +550,11 @@ def test_failed_source_does_not_starve_other_sources_and_stale_requests_do_not_w
         pending, {"request_version": pending["version"], "error": "history_unavailable"}, now
     )
     assert archive.request(now, [SOURCE, other])["entity_id"] == "sensor.pv"
+    assert archive.service_request(now, [SOURCE]) == (None, True)
+    assert archive.service_request(now, []) == (None, False)
+    retry_at = now + timedelta(hours=1)
+    receipt(archive, [(-1, 10), (0, 11)], now=retry_at)
+    assert archive.service_request(retry_at, [SOURCE]) == (None, False)
 
 
 def test_replaced_ha_device_and_missing_channel_cannot_borrow_history(archive):

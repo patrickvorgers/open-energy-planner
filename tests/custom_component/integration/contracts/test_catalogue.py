@@ -654,6 +654,7 @@ def test_missing_source_alert_depends_on_its_required_flag(required):
                 return receipt
 
             with (
+                patch.object(coordinator, "measurement_grace_until", 0.0),
                 patch.object(
                     persistent_notification,
                     "async_create",

@@ -47,7 +47,7 @@ class BufferTarget(PlannerEntity, SensorEntity):
         }[key]
         super().__init__(coordinator, "thermal_" + row["id"], key, label)
         self.identity, self.key = row["id"], key
-        self._attr_device_info["name"] = row["name"]
+        self._attr_device_info.name = row["name"]
         if key == "buffer_target":
             self._attr_device_class = SensorDeviceClass.TEMPERATURE
             self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
@@ -92,7 +92,7 @@ class RoomPreheatTarget(PlannerEntity, SensorEntity):
         """Preserve one virtual device identity per configured heating area."""
         super().__init__(coordinator, "thermal_" + row["id"], key, "Requested preheating target")
         self.identity = row["id"]
-        self._attr_device_info["name"] = row["name"]
+        self._attr_device_info.name = row["name"]
 
     @property
     def native_value(self):
@@ -126,7 +126,7 @@ class RoomHeatRequested(PlannerEntity, BinarySensorEntity):
         """Create the authorization indicator on the same virtual room device."""
         super().__init__(coordinator, "thermal_" + row["id"], key, "Room heating requested")
         self.identity = row["id"]
-        self._attr_device_info["name"] = row["name"]
+        self._attr_device_info.name = row["name"]
 
     @property
     def available(self):
@@ -149,7 +149,7 @@ class ThermalOperatingMode(PlannerEntity, SelectEntity):
         """Use a stable app-owned identity without changing or commanding the physical device."""
         super().__init__(coordinator, "thermal_" + row["id"], key, "Reported operating mode")
         self.identity = row["id"]
-        self._attr_device_info["name"] = row["name"]
+        self._attr_device_info.name = row["name"]
         self._attr_icon = "mdi:heat-pump"
 
     def row(self):
@@ -233,11 +233,11 @@ class ThermalEntity(PlannerEntity):
         """Bind the configured identity while preserving HA user-assigned device names."""
         super().__init__(coordinator, "thermal_" + row["id"], key, LABELS[key])
         self.identity, self.key = row["id"], key
-        self._attr_device_info["name"] = row["name"]
+        self._attr_device_info.name = row["name"]
         self._attr_icon = "mdi:water-boiler"
-        url = self._attr_device_info["configuration_url"]
+        url = self._attr_device_info.configuration_url
         if url.endswith("/setup"):
-            self._attr_device_info["configuration_url"] = (
+            self._attr_device_info.configuration_url = (
                 url[: -len("/setup")] + "/appliance-settings/thermal"
             )
 
