@@ -42,7 +42,10 @@ const reasons = new Map([
 export async function readSetupBlocker(response) {
     if (![400, 409].includes(response.status)) return null;
     const body = await response.json().catch(() => null);
-    const blocker = body?.blocker;
+    return recognizedSetupBlocker(body?.blocker);
+}
+
+function recognizedSetupBlocker(blocker) {
     if (!reasons.has(blocker?.code) || !setupAreas.has(blocker.area)) return null;
     return {
         code: blocker.code,

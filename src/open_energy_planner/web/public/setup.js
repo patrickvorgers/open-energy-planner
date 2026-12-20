@@ -187,17 +187,19 @@ async function api(path, method = "GET", body, signal) {
         redirect: "error",
         signal,
     });
-    if (!response.ok && signal) throw new Error("Home Assistant source request failed.");
-    if (!response.ok) {
-        const isSetupWrite = path === "/v1/setup/preview" || (path === "/v1/setup" && method === "PUT");
-        const blocker = isSetupWrite ? await readSetupBlocker(response) : null;
-        const message = blocker?.message ?? installationRequestErrorMessage(path, response.status);
-        throw Object.assign(new Error(message), {status: response.status, blocker});
-    }
+    if (!response.ok) throw await installationRequestFailure(response, path, method, signal);
     const value = await response.json();
     signal?.throwIfAborted();
     return value;
 }
+async function installationRequestFailure(response, path, method, signal) {
+    if (signal) return new Error("Home Assistant source request failed.");
+    const isSetupWrite = path === "/v1/setup/preview" || (path === "/v1/setup" && method === "PUT");
+    const blocker = isSetupWrite ? await readSetupBlocker(response) : null;
+    const message = blocker?.message ?? installationRequestErrorMessage(path, response.status);
+    return Object.assign(new Error(message), {status: response.status, blocker});
+}
+
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
     if (options.list) options.choices = sensorChoices(options.list, value);
@@ -1165,7 +1167,7 @@ $("run-connection-check").addEventListener("click", loadConnectionCheck);
 
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
-    if (step !== value) setInstallationBlocker("");
+    setInstallationBlocker("");
     step = value;
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
@@ -1229,16 +1231,18 @@ function showInstallationFailure(error) {
     const message = translate(error instanceof TypeError
         ? "Could not reach Open Energy Planner. Check the Home Assistant app connection and retry without leaving this page."
         : error.message);
-    if (!blocker) {
-        setInstallationBlocker(message, true);
-        return;
-    }
+    const label = blocker ? revealBlockedArea(blocker) : null;
+    setInstallationBlocker(label ? translate("{0}. {1}", label, message) : message, true);
+}
+
+function revealBlockedArea(blocker) {
     const editor = blockedEditor(blocker);
     if (blocker.area !== 3) showStep(blocker.area);
     const name = editor && revealInvalidSource(blocker.area, editor.node);
     if (blocker.area === 0) layout.revealConnectionSettings();
-    const label = blocker.code.startsWith("inverter") ? inverterName(blocker.reference, name) : name || blocker.reference;
-    setInstallationBlocker(label ? translate("{0}. {1}", label, message) : message, true);
+    return blocker.code.startsWith("inverter")
+        ? inverterName(blocker.reference, name)
+        : name || blocker.reference;
 }
 
 const PRICE_STATUS_REFRESH_MS = 30000;
@@ -1692,8 +1696,8 @@ $("back").onclick = () => {
 };
 /** Check the current stage and the connection details before asking the app for review. */
 function canAdvanceWizard() {
-    if (busy || !validateVisible()) return false;
-    return step !== 2 || (validateVisible(0) && validateVisible(1));
+    const areas = step === 2 ? [2, 0, 1] : [step];
+    return !busy && areas.every(area => validateVisible(area));
 }
 
 $("next").onclick = async () => {
@@ -1855,7 +1859,7 @@ $("save").onclick = async () => {
     saveState.begin();
     layout.sync();
     status(translate("Saving installation…"));
-    let installationCommitted = false, wizardError = null;
+    let installationCommitted = false, failure = null;
     try {
         if (step === 5) {
             await savePricePreferences();
@@ -1869,19 +1873,23 @@ $("save").onclick = async () => {
         if (hasEditedStrategy()) await saveEditedStrategy();
         showSavedSettings(message);
     } catch (error) {
-        if (layout.wizard) wizardError = error;
-        const message = translate(error.message);
-        const detail = translate("Save could not be confirmed: {0}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.", message);
-        status(detail); saveState.update(detail);
+        failure = error;
     } finally {
         busy = false;
         saveState.end();
         if (installationCommitted) restoreSavedSolarEditors();
         setStrategyAvailability(requestedStrategy === null);
         showStep(step);
-        if (wizardError) showInstallationFailure(wizardError);
+        if (failure) reportInstallationSaveFailure(failure);
     }
 };
+
+function reportInstallationSaveFailure(error) {
+    const detail = translate("Save could not be confirmed: {0}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.", translate(error.message));
+    status(detail);
+    saveState.update(detail);
+    if (layout.wizard) showInstallationFailure(error);
+}
 
 async function initializeIngress() {
     try {

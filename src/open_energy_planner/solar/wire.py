@@ -27,15 +27,22 @@ def parse_configuration(body, *, record_context=None):
     sources, inverters = body["sources"], body["inverters"]
     if not isinstance(sources, list) or not isinstance(inverters, list):
         raise TypeError("Expected solar source and inverter lists")
-    parsed_sources = []
-    for source in sources:
-        with record_context("solar", source) if record_context else nullcontext():
-            parsed_sources.append(parse_source(source))
-    parsed_inverters = []
-    for inverter in inverters:
-        with record_context("solar_inverter", inverter) if record_context else nullcontext():
-            parsed_inverters.append(SolarInverter(**inverter))
-    return SolarConfiguration(tuple(parsed_sources), tuple(parsed_inverters))
+    return SolarConfiguration(
+        _parse_settings_records(sources, "solar", parse_source, record_context),
+        _parse_settings_records(inverters, "solar_inverter", _parse_inverter, record_context),
+    )
+
+
+def _parse_inverter(inverter):
+    return SolarInverter(**inverter)
+
+
+def _parse_settings_records(records, kind, parse, record_context):
+    result = []
+    for record in records:
+        with record_context(kind, record) if record_context else nullcontext():
+            result.append(parse(record))
+    return tuple(result)
 
 
 def validate_configuration_dates(configuration, now):
