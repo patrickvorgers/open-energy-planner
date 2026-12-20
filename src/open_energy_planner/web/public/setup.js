@@ -331,7 +331,6 @@ function renderSolarGeometry(geometry, source, panels) {
     geometry.append(add);
 }
 
-/** Explain the accepted source of geometry, including an unavailable linked provider. */
 /** Translate compass direction names returned by the shared geometry helper. */
 function localizedAzimuthLabel(value) {
     const label = azimuthLabel(value);
@@ -367,14 +366,17 @@ function solarOwnershipMessage(state, capacity, recovery) {
     }
     if (!state.managed) return translate("Manual panel settings. No forecast configuration is linked in Home Assistant.");
     if (state.state !== "unavailable") return translate("Managed by Home Assistant. Panel settings are followed automatically. Edit them in Home Assistant.");
-    if (recovery) {
-        return capacity
+    return unavailableSolarPanelMessage(capacity, recovery);
+}
+
+/** Explain what to do when automatic following cannot obtain panel settings. */
+function unavailableSolarPanelMessage(capacity, recovery) {
+    if (capacity) {
+        return recovery
             ? recovery + " " + translate("Last accepted settings are retained. Select Use manual panel settings to edit them.")
-            : recovery;
+            : translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.");
     }
-    return capacity
-        ? translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.")
-        : translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
+    return recovery || translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
 }
 
 /** Admit provider updates only while the unsaved draft still follows Home Assistant. */
