@@ -41,16 +41,29 @@ def _catalogue_with_two_cars(page, url):
         )
     headers = {"Authorization": "Bearer " + TOKEN}
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body).ok
+    return body
 
 
 def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_page):
     """The shared chooser drills down, highlights the current sensor and cancels without change."""
     page, url = app_page
-    _catalogue_with_two_cars(page, url)
+    catalogue = _catalogue_with_two_cars(page, url)
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith("/v1/ha/source-choices/ev")
+        )
+    ) as pending:
+        add_ev_appliance(page, "vehicle")
+    response = page.request.post(
+        url + "/v1/ha/source-choices",
+        headers={"Authorization": "Bearer " + TOKEN},
+        data={"scope": "ev", "id": pending.value.json()["id"], "page": catalogue},
+    )
+    assert response.ok and response.json()["accepted"]
+    expect(page.locator("#status")).to_contain_text("sources refreshed")
     expect_sensor(page, "Vehicle state of charge", "")
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
     use = dialog.get_by_role("button", name="Use sensor", exact=True)
@@ -80,10 +93,9 @@ def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_
     expect(selected).to_have_attribute("aria-pressed", "true")
     expect(selected).to_contain_text("Other car: Current choice")
     dialog.locator("#sensor-picker-search").fill("no matching name")
-    expect(dialog.locator("#sensor-picker-refresh-status")).to_have_text(
-        "Loading sensors from Home Assistant…"
-    )
-    expect(dialog.locator("#sensor-picker-no-matches")).to_be_hidden()
+    expect(
+        dialog.get_by_text("No matching sensors. Adjust your search.", exact=True)
+    ).to_be_visible()
     dialog.locator("#sensor-picker-cancel").click()
     expect(dialog).to_be_hidden()
     expect_sensor(page, "Vehicle state of charge", OTHER)
