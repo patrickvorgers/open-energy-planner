@@ -150,7 +150,7 @@ class LocalClient:
         self.instance_confirmed = False
         self.instance_mismatch = False
         self.instance_generation = 0
-        self._request_failures: dict[tuple[str, str], str] = {}
+        self._request_failures: dict[tuple[str, str], tuple[str, bool]] = {}
         self._request_failure_warnings: dict[tuple[tuple[str, str], str], float] = {}
 
     async def _require_installation(self):
@@ -198,11 +198,21 @@ class LocalClient:
                 ) from None
             self._log_request_failure(operation, timing, error)
             raise
-        if self._request_failures.pop(operation, None) is not None:
-            _LOGGER.debug(
-                "App request %s %s recovered in %.3f s.", *operation, monotonic() - timing.started
-            )
+        self._log_request_recovery(operation, timing)
         return result
+
+    def _log_request_recovery(self, operation, timing):
+        """Close the episode once at INFO if Home Assistant warned about its failure."""
+        failure = self._request_failures.pop(operation, None)
+        if failure is None:
+            return
+        _, warned = failure
+        _LOGGER.log(
+            logging.INFO if warned else logging.DEBUG,
+            "App request %s %s recovered in %.3f s.",
+            *operation,
+            monotonic() - timing.started,
+        )
 
     def _confirm_exchange_identity(self, result, generation, identity_status):
         """Accept only current exchanges and re-confirm a revoked installation from status."""
@@ -229,7 +239,8 @@ class LocalClient:
             failure = f"{failure} (HTTP {error.status})"
         now = monotonic()
         level = self._request_failure_level(operation, error, failure, now)
-        self._request_failures[operation] = failure
+        _, warned = self._request_failures.get(operation, ("", False))
+        self._request_failures[operation] = failure, warned or level == logging.WARNING
         _LOGGER.log(
             level,
             "App request %s %s failed after %.3f s (%s, %s, request ID %s).",
@@ -247,7 +258,8 @@ class LocalClient:
         )
         if not actionable and operation in OPTIONAL_HISTORY_OPERATIONS:
             return logging.DEBUG
-        new_actionable = actionable and self._request_failures.get(operation) != failure
+        previous, _warned = self._request_failures.get(operation, ("", False))
+        new_actionable = actionable and previous != failure
         last_warning = self._request_failure_warnings.get((operation, failure), -float("inf"))
         if new_actionable or now - last_warning >= FAILURE_LOG_INTERVAL_SECONDS:
             self._request_failure_warnings[operation, failure] = now

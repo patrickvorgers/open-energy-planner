@@ -25,7 +25,7 @@ def test_request_logs_failures_and_recovery_without_private_values(caplog, monke
 
     async def scenario():
         """Exercise HTTP status failures and recovery through the same app route."""
-        statuses = iter([503, 503, 409, 200, 503])
+        statuses = iter([503, 503, 409, 200, 200, 503, 200])
 
         async def respond(request):
             """Return controlled responses carrying synthetic values that must stay private."""
@@ -47,8 +47,10 @@ def test_request_logs_failures_and_recovery_without_private_values(caplog, monke
                     await client.request("GET", route)
                 assert failure.value.status == status
             assert await client.request("GET", route) == {"ok": True}
+            assert await client.request("GET", route) == {"ok": True}
             with pytest.raises(ClientResponseError):
                 await client.request("GET", route)
+            assert await client.request("GET", route) == {"ok": True}
 
     asyncio.run(scenario())
     records = [record for record in caplog.records if record.name == client_module.__name__]
@@ -65,11 +67,12 @@ def test_request_logs_failures_and_recovery_without_private_values(caplog, monke
             logging.WARNING,
             "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 409), after response headers at 1.000 s, request ID unavailable).",
         ),
-        (logging.DEBUG, "App request GET /v1/ha/plan-status recovered in 2.000 s."),
+        (logging.INFO, "App request GET /v1/ha/plan-status recovered in 2.000 s."),
         (
             logging.DEBUG,
             "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 503), after response headers at 1.000 s, request ID unavailable).",
         ),
+        (logging.DEBUG, "App request GET /v1/ha/plan-status recovered in 2.000 s."),
     ]
     assert "synthetic-private" not in caplog.text
 
