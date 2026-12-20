@@ -4,29 +4,43 @@ from .setup_errors import SensorMetadataIssue, SetupBlocker
 
 _UNITS = {"power": ("W", "kW"), "energy": ("Wh", "kWh", "MWh"), "battery": ("%",)}
 _TOTALS = ("total", "total_increasing")
+_ROLES = {
+    "grid_power": ("power", "connection", "sensor_power"),
+    "grid_import": ("energy", "connection", "sensor_energy"),
+    "grid_export": ("energy", "connection", "sensor_energy"),
+    "solar_energy": ("energy", "solar", "sensor_energy"),
+    "battery_discharge": ("energy", "battery", "sensor_energy"),
+    "battery_charge": ("energy", "battery", "sensor_energy"),
+    "battery_soc": ("battery", "battery", "sensor_battery"),
+    "battery_power": ("power", "battery", "battery_power_sensor"),
+}
+_GRID_BALANCE_ROLES = {1: "grid_import", -1: "grid_export"}
 _BATTERY_SENSORS = (
-    ("soc_entity", "battery", "battery_soc"),
-    ("power_entity", "power", "battery_power"),
+    ("soc_entity", "battery_soc"),
+    ("power_entity", "battery_power"),
 )
 
 
-def _require_sensor(entities, entity, kind, area, role, *, assigned):
+def _metadata_checks(item, kind, assigned):
+    """Yield the required comparisons in the order that the wizard reports failures."""
+    yield "unit_of_measurement", _UNITS[kind], item["unit"]
+    device_class = item["device_class"]
+    if device_class or not assigned:
+        yield "device_class", (kind,), device_class
+    if kind == "energy":
+        yield "state_class", _TOTALS, item["state_class"]
+
+
+def _require_sensor(entities, entity, role, *, assigned):
     """Allow an empty class only when Energy assigned this entity to this exact role."""
+    kind, area, missing_code = _ROLES[role]
     item = entities.get(entity)
     if item is None:
-        code = "battery_power_sensor" if role == "battery_power" else f"sensor_{kind}"
-        raise SetupBlocker(code, area, entity)
-    checks = [
-        ("unit_of_measurement", _UNITS[kind], item["unit"]),
-        ("device_class", (kind,), item["device_class"]),
-    ]
-    if kind == "energy":
-        checks.append(("state_class", _TOTALS, item["state_class"]))
-    for attribute, expected, found in checks:
-        if found in expected or (attribute == "device_class" and assigned and found == ""):
-            continue
-        issue = SensorMetadataIssue(role, attribute, expected, found)
-        raise SetupBlocker("sensor_metadata", area, entity, metadata=issue)
+        raise SetupBlocker(missing_code, area, entity)
+    for attribute, expected, found in _metadata_checks(item, kind, assigned):
+        if found not in expected:
+            issue = SensorMetadataIssue(role, attribute, expected, found)
+            raise SetupBlocker("sensor_metadata", area, entity, metadata=issue)
 
 
 def _validate_connection(entities, physical, hints):
@@ -35,17 +49,13 @@ def _validate_connection(entities, physical, hints):
         _require_sensor(
             entities,
             entity,
-            "power",
-            "connection",
             "grid_power",
             assigned=entity in hints.get("grid_power_entities", ()),
         )
     exports = (physical.grid_export_entity, *physical.additional_grid_export_entities)
     assigned = (*hints.get("settlement", {}).get("exports", ()), hints["grid_export"])
     for entity in filter(None, exports):
-        _require_sensor(
-            entities, entity, "energy", "connection", "grid_export", assigned=entity in assigned
-        )
+        _require_sensor(entities, entity, "grid_export", assigned=entity in assigned)
 
 
 def _validate_battery_sensors(entities, physical, hints):
@@ -53,11 +63,9 @@ def _validate_battery_sensors(entities, physical, hints):
     batteries = {hint["energy_entity"]: hint for hint in hints["batteries"]}
     for battery in physical.batteries:
         hint = batteries.get(battery.energy_entity, {})
-        for field, kind, role in _BATTERY_SENSORS:
+        for field, role in _BATTERY_SENSORS:
             entity = getattr(battery, field)
-            _require_sensor(
-                entities, entity, kind, "battery", role, assigned=entity == hint.get(field)
-            )
+            _require_sensor(entities, entity, role, assigned=entity == hint.get(field))
 
 
 def _battery_meter_roles(hints):
@@ -75,17 +83,13 @@ def _battery_meter_roles(hints):
 
 def _validate_balance(entities, terms, hints):
     """Validate cumulative meters with role names from the accepted Energy balance."""
-    battery_meters = _battery_meter_roles(hints)
+    roles = dict.fromkeys(hints["solar_sources"], "solar_energy")
+    roles.update(_battery_meter_roles(hints))
     assigned = {term["entity_id"] for term in hints["terms"]}
     for term in terms:
         entity = term.entity_id
-        if entity in battery_meters:
-            area, role = "battery", battery_meters[entity]
-        elif entity in hints["solar_sources"]:
-            area, role = "solar", "solar_energy"
-        else:
-            area, role = "connection", "grid_import" if term.sign == 1 else "grid_export"
-        _require_sensor(entities, entity, "energy", area, role, assigned=entity in assigned)
+        role = roles.get(entity, _GRID_BALANCE_ROLES[term.sign])
+        _require_sensor(entities, entity, role, assigned=entity in assigned)
 
 
 def validate_setup_sensors(physical, load, catalogue):

@@ -3,6 +3,8 @@ import {percentageInput, sourceName} from "./display.js";
 import {message} from "./app-language.js";
 import {createSensorTrigger} from "./sensor-picker.js";
 
+const measurementUnits = {power: ["W", "kW"], energy: ["Wh", "kWh", "MWh"], soc: ["%"]};
+
 /** Append labelled choices with stable values and the provided order. */
 export function appendOptions(select, choices) {
     for (const [value, text] of choices) {
@@ -13,19 +15,20 @@ export function appendOptions(select, choices) {
     }
 }
 
-/** Match the requested measurement. Only the exact Energy assignment can omit a class. */
+/** Match the class for the role, or accept an omitted class on its exact Energy assignment. */
+function matchesMeasurementClass(entity, kind, assigned) {
+    if (!entity.entity_id.startsWith("sensor.")) return false;
+    const expected = kind === "soc" ? "battery" : kind;
+    return entity.device_class === expected || (entity.entity_id === assigned && entity.device_class === "");
+}
+
+/** Match the metadata for the chosen role, including cumulative statistics for energy. */
 export function matchesSensor(entity, kind, assigned) {
     if (!(entity.entity_id.length <= 127)) return false;
     if (kind === "curtailment") return /^(binary_sensor|sensor)\./.test(entity.entity_id);
-    if (!entity.entity_id.startsWith("sensor.")) return false;
-    const expected = kind === "soc" ? "battery" : kind;
-    if (entity.device_class !== expected && !(entity.entity_id === assigned && entity.device_class === "")) return false;
-    if (kind === "power") return ["W", "kW"].includes(entity.unit);
-    if (kind === "energy") {
-        return ["Wh", "kWh", "MWh"].includes(entity.unit)
-            && ["total", "total_increasing"].includes(entity.state_class);
-    }
-    return entity.unit === "%";
+    if (!measurementUnits[kind].includes(entity.unit)) return false;
+    if (!matchesMeasurementClass(entity, kind, assigned)) return false;
+    return kind !== "energy" || ["total", "total_increasing"].includes(entity.state_class);
 }
 
 /** Preserve a configured source even if its current metadata does not match. */

@@ -1454,8 +1454,16 @@ def _set_wizard_sensor_metadata(body, case):
     elif case == "wrong_battery_unit":
         entities["sensor.battery_01_power_entity"]["unit"] = "kWh"
     else:
-        for field in ("soc_entity", "power_entity"):
-            entities[f"sensor.battery_01_{field}"]["device_class"] = ""
+        _omit_device_classes(
+            body, {"sensor.battery_01_soc_entity", "sensor.battery_01_power_entity"}
+        )
+
+
+def _omit_device_classes(catalogue, identities):
+    """Keep the supplied Energy bindings and remove only the chosen class labels."""
+    for entity in catalogue["entities"]:
+        if entity["entity_id"] in identities:
+            entity["device_class"] = ""
 
 
 def _fill_sensor_metadata_wizard(page):
@@ -1678,9 +1686,7 @@ def test_workspace_selects_legacy_overview_fragment_before_loading(app_page):
 def _finish_hybrid_wizard(page, url, wear_rate):
     """Save the detected roof, shed and two batteries through the first-run wizard."""
     body = discover(page, url, devices=True, publish=False)
-    for entity in body["entities"]:
-        if entity["entity_id"] in {"sensor.soc0", "sensor.soc1", "sensor.battery1", "sensor.roof"}:
-            entity["device_class"] = ""
+    _omit_device_classes(body, {"sensor.soc0", "sensor.soc1", "sensor.battery1", "sensor.roof"})
     _publish_installation_catalogue(page, url, body)
     connect(page)
     grid(page)

@@ -51,12 +51,17 @@ const measurementRoles = new Map([
 const metadataAttributes = new Set(["device_class", "unit_of_measurement", "state_class"]);
 const metadataValue = /^[A-Za-z0-9_%°³/]{1,32}$/u;
 
+/** Accept a short list of expected labels and at most one recognized value from the app. */
+function hasSafeMetadataLabels({expected, found}) {
+    if (!Array.isArray(expected) || expected.length < 1 || expected.length > 3) return false;
+    return [...expected, found || "empty"].every(value => typeof value === "string" && metadataValue.test(value));
+}
+
 /** Describe only recognized roles and safe, bounded metadata labels from the app. */
 function sensorMetadataMessage(metadata, reference) {
     const role = measurementRoles.get(metadata?.role);
     if (!reference || !role || !metadataAttributes.has(metadata.attribute)) return null;
-    if (!Array.isArray(metadata.expected) || metadata.expected.length < 1 || metadata.expected.length > 3) return null;
-    if (![...metadata.expected, metadata.found || "empty"].every(value => typeof value === "string" && metadataValue.test(value))) return null;
+    if (!hasSafeMetadataLabels(metadata)) return null;
     const found = metadata.found || (metadata.unrecognized ? message("unrecognized value") : message("not set"));
     const expected = new Intl.ListFormat(document.documentElement.lang || undefined, {type: "disjunction"}).format(metadata.expected);
     return message("{0} uses {1}. Expected {2} to be {3}. Found {4}. In Home Assistant, inspect the sensor in Developer tools > States. For a template sensor, correct {2} in its template settings or YAML. For an integration sensor, correct it in the source integration or select a suitable sensor for this role in Settings > Dashboards > Energy. Then refresh Home Assistant data.", role(), reference, metadata.attribute, expected, found);
