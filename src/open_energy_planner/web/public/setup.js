@@ -611,6 +611,12 @@ function addSolarPanelSettings(node, editor, old) {
     bindSolarGeometryOwnership(geometry, editor, manualControl);
 }
 
+/** Match the read-only production meter to its accepted Energy balance assignment. */
+function solarEnergySensorChoices(entity) {
+    const assigned = config.catalogue.data.suggestions.terms.find(term => term.entity_id === entity)?.entity_id;
+    return sensorChoices("energy", entity, assigned).filter(([id]) => id === entity);
+}
+
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
 function addSolar(old = {}) {
     old = { ...old, source_id: old.source_id || config.devices.find((d) => d.kind === "solar" && d.energy_entity === old.entity_id).id };
@@ -620,7 +626,7 @@ function addSolar(old = {}) {
         ) || {};
     const node = row("solar-rows", solarRows, "Solar source", old);
     field(node, "Production energy sensor", "entity_id", old.entity_id, {
-        choices: sensorChoices("energy", old.entity_id).filter(([id]) => id === old.entity_id),
+        choices: solarEnergySensorChoices(old.entity_id),
         required: true,
     }).disabled = true;
     const editor = solarRows.at(-1);

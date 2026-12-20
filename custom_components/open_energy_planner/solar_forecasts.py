@@ -158,9 +158,30 @@ def _forecast_start(value):
     return dt_util.as_utc(value)
 
 
-def _native_window(start, now):
-    """Select the bounded portion of a cache that may also retain historical values."""
-    return now - FORECAST_HISTORY_ALLOWANCE <= start <= now + timedelta(hours=MAX_FORECAST_HOURS)
+def _native_window(start, now, duration=timedelta()):
+    """Bound cache history and require the complete interval to fit when projecting it."""
+    earliest = now - FORECAST_HISTORY_ALLOWANCE
+    latest = now + timedelta(hours=MAX_FORECAST_HOURS)
+    return earliest <= start and start + duration <= latest
+
+
+def _bounded_capture(groups):
+    """Use the same observation time for the shared payload and each meter's coverage check."""
+    observed = dt_util.utcnow()
+    bounded = [
+        group
+        for group in groups
+        if all(
+            _native_window(
+                datetime.fromisoformat(step["start"]),
+                observed,
+                timedelta(hours=step["duration_h"]),
+            )
+            for provider in group["providers"]
+            for step in provider["steps"]
+        )
+    ]
+    return {"observed_at": observed.isoformat(), "groups": bounded}
 
 
 def _fixed_interval_steps(energy, interval):
@@ -394,7 +415,7 @@ class SolarForecastBridge:
             watch = self.watches.pop(identity)
             if watch.cancel:
                 watch.cancel()
-        return {"observed_at": dt_util.utcnow().isoformat(), "groups": groups}
+        return _bounded_capture(groups)
 
     async def _capture_provider(self, provider, now):
         """Return one bounded forecast with the accepted provider identity and observed refresh."""
@@ -406,8 +427,6 @@ class SolarForecastBridge:
         if read is None:
             return None
         watch, steps = read
-        if any(not _native_window(dt_util.parse_datetime(row["start"]), now) for row in steps):
-            return None
         refreshed = watch.refreshed_at
         if (
             adapter.refresh_marker

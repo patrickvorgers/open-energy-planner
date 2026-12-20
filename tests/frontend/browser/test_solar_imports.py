@@ -117,6 +117,9 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     finish(page)
     original = read_settings(page, url)
     assert original["solar"]["sources"] == []
+    next(entity for entity in body["entities"] if entity["entity_id"] == "sensor.roof")[
+        "device_class"
+    ] = ""
     _discover_prefilled_roof(page, url, body)
     page.reload()
     connect_solar_setup(page, url)
@@ -126,14 +129,29 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     installation_area(page, 1, edit=True)
     expect(state).to_contain_text("Unsaved changes")
     source = page.locator("#solar-rows > fieldset").first
+    meter = source.get_by_label("Production energy sensor", exact=True)
+    expect(meter).to_be_disabled()
+    expect(meter.locator("option:checked")).to_have_text("roof (sensor.roof)")
     expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_have_value("")
     source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
     expect(source.get_by_label("Panel capacity (kWp)", exact=True)).to_have_value("1")
     save = page.get_by_role("button", name="Save installation", exact=True)
     expect(save).to_be_enabled()
     _assert_unconfirmed_solar_save(page, url, failure)
+    pattern = "**/v1/setup"
+
+    def pause_background_refresh(route):
+        """Observe the rebuilt form before periodic metadata reads can relabel its fields."""
+        if route.request.method == "GET":
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route(pattern, pause_background_refresh)
     save.click()
     expect(state).to_contain_text("All changes saved")
+    expect(meter.locator("option:checked")).to_have_text("roof (sensor.roof)")
+    page.unroute(pattern, pause_background_refresh)
     saved = read_settings(page, url)
     assert saved["installation"]["grid_export_entity"] == "sensor.outgoing"
     assert len(saved["solar"]["sources"]) == 1

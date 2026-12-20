@@ -140,6 +140,8 @@ def test_forty_solar_planes_preserve_geometry_and_physical_capacity():
     entry = SimpleNamespace(
         entry_id="synthetic-provider",
         title="Roof",
+        version=3,
+        minor_version=1,
         options={},
         get_subentries_of_type=lambda _kind: planes,
     )

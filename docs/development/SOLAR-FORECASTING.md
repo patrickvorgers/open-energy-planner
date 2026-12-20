@@ -625,6 +625,10 @@ half-hour only where all included rooftops provide that start.
 The raw cache carries explicit night zeros and can include past rows. OEP bounds
 the retained history and future horizon before transfer.
 
+The bridge checks each meter's complete intervals against the observation time
+published in the shared payload. A meter with an interval ending beyond the
+accepted horizon is omitted from that transfer. Independent meters stay eligible.
+
 Open-Meteo reads the native `wh_period_15m` cache from
 [library 0.1.32](https://github.com/rany2/open-meteo-solar-forecast/tree/48908d7d16a700ad145a290b1dec7b691a58fc48).
 The library has already converted preceding-quarter irradiance to start-labelled

@@ -478,8 +478,9 @@ def test_mixed_forecasts_preserve_native_energy_and_observe_real_refresh(
 @pytest.mark.parametrize(
     "defect", ["unlimited", "partial_ac", "naive_time", "missing_cache", "failed"]
 )
-def test_unusable_open_meteo_forecast_keeps_other_meter_available(defect):
+def test_unusable_open_meteo_forecast_keeps_other_meter_available(monkeypatch, defect):
     """Incomplete forecast evidence blocks the mixed meter without hiding an independent meter."""
+    monkeypatch.setattr(dt_util, "utcnow", lambda: NOW)
     solcast, meteo = solcast_entry(), open_meteo_entry()
     cache = open_meteo_cache()
     if defect == "unlimited":
@@ -504,3 +505,42 @@ def test_unusable_open_meteo_forecast_keeps_other_meter_available(defect):
     result = asyncio.run(bridge.capture([mixed, independent], NOW))
     assert [group["entity_id"] for group in result["groups"]] == ["sensor.independent"]
     bridge.close()
+
+
+@pytest.mark.parametrize("provider,minutes", [("solcast", 30), ("open-meteo", 15)])
+@pytest.mark.parametrize("overrun", [0, 1])
+def test_native_forecast_entire_interval_must_fit_the_receiver_window(
+    monkeypatch, provider, minutes, overrun
+):
+    """The eight-day end boundary is inclusive, and an overrun cannot spoil another meter."""
+    monkeypatch.setattr(dt_util, "utcnow", lambda: NOW)
+    start = NOW + timedelta(days=8, minutes=overrun - minutes)
+    solcast, meteo = solcast_entry(), open_meteo_entry()
+    meteo_data = open_meteo_cache()
+    if provider == "solcast":
+        api = solcast.runtime_data.coordinator.solcast
+        rows = [{"period_start": start, "pv_estimate": 2}]
+        api.data_forecasts = rows
+        api.site_data_forecasts = {"site-east": rows, "site-west": rows}
+    else:
+        meteo_data.data.wh_period_15m = {start: 250}
+    hass = fixture_hass(solcast, meteo, meteo_cache=meteo_data)
+    suggestions = [
+        selection(hass, solcast.entry_id, meter="sensor.solcast"),
+        selection(hass, meteo.entry_id, meter="sensor.meteo"),
+    ]
+    bridge = SolarForecastBridge(hass)
+    try:
+        body = asyncio.run(bridge.capture(suggestions, NOW))
+        accepted = parse_ha_predictions(body, suggestions, NOW)
+    finally:
+        bridge.close()
+    affected = "sensor.solcast" if provider == "solcast" else "sensor.meteo"
+    expected = {"sensor.solcast", "sensor.meteo"}
+    if overrun:
+        expected.remove(affected)
+    else:
+        interval = accepted[affected][0].steps[0]
+        assert interval.start == start
+        assert interval.duration_h == minutes / 60
+    assert set(accepted) == expected
