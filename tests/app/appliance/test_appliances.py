@@ -561,6 +561,14 @@ def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(
     assert sum(step.load_kwh for step in original.intervals) == pytest.approx(2.4)
     assert prepared.appliance_evidence == (residual,)
     assert all(step.duration_h <= 0.25 for step in prepared.problem.intervals)
+    island = replace(snapshot, island_mode=True)
+    blocked = tasks.prepare(island, SimpleNamespace(), now)
+    assert not blocked.problem.appliances
+    assert sum(step.load_kwh for step in blocked.problem.intervals) == pytest.approx(2.4)
+    allowed = tasks.prepare(
+        replace(island, island_start_entities=(ENTITY,)), SimpleNamespace(), now
+    )
+    assert allowed.problem == prepared.problem
     if with_bonus:
         _assert_refined_export_bonus(prepared.problem)
     result = HighsSolver().solve(prepared.problem)

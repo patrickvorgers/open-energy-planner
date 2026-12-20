@@ -30,15 +30,51 @@ class ObservationBridge:
         if not self.bindings:
             raise ValueError("Invalid source count")
         self.source = HomeAssistantMeasurementSource(states)
+        self.states = states
+        self.island_entity = next(
+            (binding.entity_id for binding in self.bindings if binding.quantity == Quantity.BINARY),
+            None,
+        )
+        self.island_reading = None
+
+    def observe_grid_mode(self, entity_id, now):
+        """Record each confirmed transition before debounced observation transport."""
+        if entity_id is None or entity_id != self.island_entity:
+            return False
+        state = self.states.get(entity_id)
+        value = state.state if state is not None else None
+        return self.record_grid_mode(value, now)
+
+    def record_grid_mode(self, value, now):
+        """Keep the last confirmed state through unavailable or repeated readings."""
+        if value not in ("on", "off"):
+            return False
+        if self.island_reading and self.island_reading[0] == value:
+            return False
+        self.island_reading = value, now.isoformat()
+        return True
+
+    def admits_grid_mode(self, document):
+        """Accept only plans frozen at the currently confirmed local grid boundary."""
+        if self.island_entity is None:
+            return True
+        return bool(
+            self.island_reading and document.get("grid_mode_boundary") == self.island_reading[1]
+        )
 
     def required_entity_ready(self, entity_id, now):
         """Check only the changed entity against its current required bindings."""
         required = tuple(
             binding
             for binding in self.bindings
-            if binding.required and binding.entity_id == entity_id
+            if self._requires(binding.key, binding.required) and binding.entity_id == entity_id
         )
         return not required or self.source.read(required, now).ready
+
+    def _requires(self, key, required):
+        """Keep battery measurements required while the disconnected grid may be unavailable."""
+        island_mode = self.island_reading is not None and self.island_reading[0] == "on"
+        return required and not (island_mode and key.startswith("grid."))
 
     def capture(self, now, *, location=None):
         """Return required-input readiness and a report retaining timestamp provenance.
@@ -49,11 +85,16 @@ class ObservationBridge:
                 timezone keys. The app validates it for daylight bonus windows.
                 None omits the location field.
         """
+        self.observe_grid_mode(self.island_entity, now)
         batch = self.source.read(self.bindings, now)
         readings = []
         for reading in batch.readings:
             raw = asdict(reading)
-            raw["observed_at"] = reading.observed_at.isoformat()
+            raw["observed_at"] = (
+                self.island_reading[1]
+                if reading.key == "grid.island_mode"
+                else reading.observed_at.isoformat()
+            )
             raw["reported_at"] = reading.reported_at.isoformat()
             readings.append(raw)
         document = {
@@ -64,4 +105,5 @@ class ObservationBridge:
         }
         if location is not None:
             document["location"] = location
-        return batch.ready, document
+        ready = not any(self._requires(issue.key, issue.required) for issue in batch.issues)
+        return ready, document

@@ -538,7 +538,16 @@ class EVService:
             timezone,
             dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s,
         )
-        entities = {point["energy_entity"] for point in self.state["points"]}
+        points = self.state["points"]
+        if snapshot.island_mode:
+            points = [
+                point
+                for point in points
+                if point["energy_entity"] in snapshot.island_start_entities
+            ]
+            point_ids = {point["id"] for point in points}
+            works = tuple(work for work in works if work.point_id in point_ids)
+        entities = {point["energy_entity"] for point in points}
         entities.update(excluded_entities)
         prepared = self.appliances.prepare(
             snapshot,
@@ -555,9 +564,7 @@ class EVService:
             prepared,
             problem=refine(prepared.problem, works) if works else prepared.problem,
             ev_revision=self.hard_revision(now, timezone),
-            ev_power_bounds=tuple(
-                (point["energy_entity"], point["maximum_w"]) for point in self.state["points"]
-            )
+            ev_power_bounds=tuple((point["energy_entity"], point["maximum_w"]) for point in points)
             if works
             else (),
             ev_evidence=self._work_evidence(works, now) if works else (),

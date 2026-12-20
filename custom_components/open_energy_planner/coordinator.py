@@ -594,6 +594,8 @@ class PlanCoordinator:
         if not self._same_observation_authority(generation, observation_generation):
             return False
         candidate, plan = self._validated_plan_candidate(reply, plan_id)
+        if self.observation_bridge and not self.observation_bridge.admits_grid_mode(plan):
+            return False
         if self.schedule.resume_after and candidate.generated_at <= self.schedule.resume_after:
             return False
         if not await self._confirm_received_plan(
@@ -720,8 +722,13 @@ class PlanCoordinator:
 
     def _capture_required_sources(self):
         """Check required local inputs without depending on the app connection."""
-        ready, _report = self.observation_bridge.capture(dt_util.utcnow())
-        return ready
+        bridge = self.observation_bridge
+        now = dt_util.utcnow()
+        if bridge.observe_grid_mode(bridge.island_entity, now):
+            self.revoke_observation_authority()
+            return False
+        ready, _report = bridge.capture(now)
+        return ready and (bridge.island_entity is None or bridge.island_reading is not None)
 
     def _validate_command_plan(self, plan, devices, ev_points):
         """Reject commands that exceed independently reported installation capabilities."""
@@ -765,9 +772,13 @@ class PlanCoordinator:
             """Apply local source validity before queueing the independent network report."""
             if self.closed or self.observation_bridge is None:
                 return
-            if not self.observation_bridge.required_entity_ready(
-                event.data["entity_id"], dt_util.utcnow()
-            ):
+            entity_id, now = event.data["entity_id"], dt_util.utcnow()
+            bridge = self.observation_bridge
+            state = event.data.get("new_state")
+            transitioned = entity_id == bridge.island_entity and bridge.record_grid_mode(
+                state.state if state is not None else None, now
+            )
+            if transitioned or not bridge.required_entity_ready(entity_id, now):
                 self.revoke_observation_authority()
             notify()
 

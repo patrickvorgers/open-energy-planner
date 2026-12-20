@@ -1070,6 +1070,8 @@ function definitions() {
             additional_grid_power_entities: (config.catalogue.data.suggestions.grid_power_entities || []).slice(1),
             grid_power_inverted: $("grid-invert").checked,
             grid_export_entity: $("export-energy").value.trim() || null,
+            island_mode_entity: $("island-mode-sensor").value || null,
+            island_start_entities: islandApplianceChoices(),
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,
@@ -1326,9 +1328,60 @@ function loadGridSensorFields(hints) {
     $("grid-invert").disabled = true;
 }
 
+/** Collect per-appliance permission only while island detection is configured. */
+function islandApplianceChoices() {
+    if (!$("island-mode-sensor").value) return [];
+    return Array.from($("island-appliance-options").querySelectorAll(":checked"), input => input.value).sort();
+}
+
+/** Show only permissions applicable to the currently selected sensor. */
+function updateIslandModeFields() {
+    const sensor = $("island-mode-sensor").value;
+    $("island-appliances").hidden = !sensor || !$("island-appliance-options").childElementCount;
+    const evidence = sensor === config.installation?.island_mode_entity ? config.island_mode_status : null;
+    const status = $("island-mode-status");
+    status.hidden = !evidence;
+    if (!evidence) return;
+    if (evidence.available) {
+        status.textContent = translate(evidence.confirmed ? "Island mode active" : "Grid connected");
+    } else if (evidence.confirmed === null) {
+        status.textContent = translate("Waiting for the island mode sensor");
+    } else {
+        status.textContent = translate(evidence.confirmed
+            ? "Island mode sensor unavailable. Still using island mode."
+            : "Island mode sensor unavailable. Still using grid operation.");
+    }
+}
+
+/** Rebuild the Grid editor from confirmed installation and Energy sources. */
+function loadIslandModeFields(hints) {
+    const savedSensor = config.installation?.island_mode_entity;
+    const sensor = $("island-mode-sensor");
+    sensor.replaceChildren();
+    appendOptions(sensor, sensorChoices("island", savedSensor));
+    sensor.value = savedSensor || "";
+    sensor.onchange = updateIslandModeFields;
+    const selected = new Set(config.installation?.island_start_entities || []);
+    const entities = new Map((config.catalogue.data.entities || []).map(entity => [entity.entity_id, entity]));
+    $("island-appliance-options").replaceChildren(...Array.from(
+        new Set([...(hints.consumers || []).map(consumer => consumer.entity_id), ...selected]),
+        entityId => {
+            const label = document.createElement("label");
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.value = entityId;
+            input.checked = selected.has(entityId);
+            label.append(input, document.createTextNode(sourceName(entities.get(entityId), entityId)));
+            return label;
+        },
+    ));
+    updateIslandModeFields();
+}
+
 /** Apply confirmed connection and household values to the editor. */
 function loadConnectionFields(catalogue, hints) {
     loadGridSensorFields(hints);
+    loadIslandModeFields(hints);
     $("import").value = config.installation
         ? config.installation.import_limit_w / 1000
         : "";

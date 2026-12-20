@@ -176,6 +176,26 @@ sequenceDiagram
     end
 ```
 
+## Confirmed island mode transitions
+
+The integration watches the optional binary sensor through the existing observation subscription. Its last confirmed transition timestamp fences the command plan. A read of an unavailable sensor does not replace the last confirmed state. The app preserves original configured limits and uses zero limits for both transfer directions in the frozen island snapshot. Permission for a new appliance start is keyed by its Home Assistant Energy consumer identity. Existing cycle observations and baseline demand remain part of the balance.
+
+```mermaid
+sequenceDiagram
+    participant HA as Home Assistant
+    participant Integration as OEP integration
+    participant App as OEP app
+    participant Solver as Planner
+    HA->>Integration: Confirmed island mode change
+    Integration->>Integration: Revoke prior command authority
+    Integration->>App: Capture state and transition timestamp
+    App->>App: Invalidate prior publication
+    App->>Solver: Solve with effective grid limits and current SoC
+    Solver-->>App: Candidate or infeasible result
+    App-->>Integration: Validated plan with grid transition timestamp
+    Integration->>Integration: Accept only for the current confirmed transition
+```
+
 ## Modules and responsibilities
 
 | Module | Responsibility |

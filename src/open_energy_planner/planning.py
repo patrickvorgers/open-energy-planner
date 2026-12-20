@@ -150,6 +150,11 @@ class _SnapshotRecordMixin:
             record.pop("solver_budget_s")
         if self.financial_tolerance is None:
             record.pop("financial_tolerance")
+        if self.grid_mode_boundary is None:
+            record.pop("grid_mode_boundary")
+            record.pop("island_mode")
+        if not self.island_start_entities:
+            record.pop("island_start_entities")
         return json.loads(json.dumps(record, default=encode, allow_nan=False))
 
     @property
@@ -204,6 +209,9 @@ class InputSnapshot(_SnapshotRecordMixin):
     financial_tolerance: FinancialTolerance | None = None
     future_expiry_source: str | None = None
     solver_budget_s: int | None = None
+    grid_mode_boundary: str | None = None
+    island_mode: bool = False
+    island_start_entities: tuple[str, ...] = ()
 
     def __post_init__(self):
         """Require explicit versions, aware time, a domain problem and a positive age bound."""
@@ -1151,6 +1159,8 @@ class PlanningCoordinator:
             or original.strategy != current.strategy
         ):
             return "configuration_changed"
+        if original.grid_mode_boundary != current.grid_mode_boundary:
+            return "island_mode_changed"
         original_ev = getattr(original.problem, "ev_work", ())
         if _planning_work_changed(original, current):
             return "planning_work_changed"
@@ -1238,10 +1248,11 @@ class PlanningCoordinator:
             if snapshot is not self.latest:
                 return outcome.reason, False
             self.timeout_phase = outcome.timeout_phase
-            self._set_status(
-                "failed", outcome.reason or "no_usable_plan", block_text=outcome.block_text
-            )
-            return outcome.reason, None
+            reason = outcome.reason or "no_usable_plan"
+            if snapshot.island_mode and reason == "infeasible":
+                reason = "island_plan_infeasible"
+            self._set_status("failed", reason, block_text=outcome.block_text)
+            return reason, None
         await self._publish_round(snapshot, outcome, started)
         if self.closed or self.latest is None:
             return "published", False

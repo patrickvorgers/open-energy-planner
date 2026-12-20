@@ -1,5 +1,14 @@
 /** Dutch translations for app-owned messages. English is the source and fallback. */
 export const dutch = {
+    "Island mode sensor": "Eilandmodussensor",
+    "No island mode sensor": "Geen eilandmodussensor",
+    "Optional Home Assistant binary sensor. On means island mode. Off means grid connected.": "Optionele binaire sensor uit Home Assistant. Aan betekent eilandmodus. Uit betekent netbedrijf.",
+    "Allow starts in island mode": "Starten in eilandmodus toestaan",
+    "Island mode active": "Eilandmodus actief",
+    "Grid connected": "Verbonden met het net",
+    "Waiting for the island mode sensor": "Wachten op de eilandmodussensor",
+    "Island mode sensor unavailable. Still using island mode.": "Eilandmodussensor onbeschikbaar. Eilandmodus blijft actief.",
+    "Island mode sensor unavailable. Still using grid operation.": "Eilandmodussensor onbeschikbaar. Netbedrijf blijft actief.",
     "Simulate period": "Simuleer periode",
     "Battery simulation": "Batterijsimulatie",
     "Action": "Actie",

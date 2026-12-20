@@ -608,6 +608,10 @@ class ThermalService:
         rows = self.eligible(now)
         ready = dispatch_ready(now, snapshot.additional_solver_time_s)
         rooms, weather = self.room_candidates(snapshot.problem, demand, now, ready)
+        if snapshot.island_mode:
+            allowed = set(snapshot.island_start_entities)
+            rows = [row for row in rows if row["energy_entity"] in allowed]
+            rooms = tuple(room for room in rooms if room[3] in allowed)
         entities = {row["energy_entity"] for row in rows} | {row[3] for row in rooms}
         windows = self._replacement_windows(snapshot.problem, rooms, ready)
         prepared = self.ev.prepare(

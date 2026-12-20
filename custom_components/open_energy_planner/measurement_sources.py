@@ -33,6 +33,10 @@ def _finite_reading(raw, factor, multiplier):
 
 def _normalize_value(raw, attributes, binding):
     """Apply the selected quantity, unit and direction to a usable numeric reading."""
+    if binding.quantity == Quantity.BINARY:
+        if raw not in ("on", "off"):
+            raise SourceReadError("invalid_binary_state")
+        return int(raw == "on"), "binary"
     try:
         factor, unit = _UNITS[binding.quantity][attributes.get("unit_of_measurement")]
     except (KeyError, TypeError):

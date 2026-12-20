@@ -1116,6 +1116,9 @@ def _restore_app_live_inputs(
     live = LiveInputs(planner, repository, basis_source, ev=ev)
     live.estimate_round_duration = planner.estimate_round_duration
     live.command_authority_changed = publish_plan_status
+    live.island_start_entities = lambda: (
+        installation.current.island_start_entities if installation.current else ()
+    )
     live.prepare_snapshot = lambda snapshot, now: _prepare_live_appliances(
         _LiveAppliancePreparation(
             snapshot=snapshot,

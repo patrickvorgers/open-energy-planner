@@ -613,6 +613,109 @@ def test_invalidating_during_solve_discards_candidate_and_allows_recovery(tmp_pa
     asyncio.run(scenario())
 
 
+def test_island_mode_transitions_freeze_grid_limits_and_reject_prior_plan():
+    """Bridge real HA states into replans, keep the last mode through sensor failure, and fence prior commands."""
+    from unittest.mock import Mock
+
+    settings = Installation(
+        "sensor.grid", 5000, 3000, (), (), island_mode_entity="binary_sensor.island"
+    )
+    from open_energy_planner.installation.storage import sources
+
+    config = sources(settings)
+    clock = [NOW]
+    planner = Mock(published=None, busy=False)
+    repository = Mock()
+    future = Mock()
+    future.current.side_effect = lambda *_args, **_kwargs: replace(
+        basis(config),
+        problem=replace(basis(config).problem, grid_import_limit_w=5000, grid_export_limit_w=3000),
+    )
+    live = LiveInputs(planner, repository, future, clock=lambda: clock[0])
+    live.configure(config)
+
+    class State:
+        def __init__(self, entity_id, value, attributes):
+            self.entity_id, self.state, self.attributes = entity_id, value, attributes
+
+        def as_dict(self):
+            return {
+                "entity_id": self.entity_id,
+                "state": self.state,
+                "attributes": self.attributes,
+                "last_updated": clock[0].isoformat(),
+            }
+
+    sensor = State("binary_sensor.island", "unknown", {})
+    meter = State("sensor.grid", "0", {"unit_of_measurement": "W"})
+    bridge = ObservationBridge(
+        {sensor.entity_id: sensor, meter.entity_id: meter}, configuration_document(config)
+    )
+
+    def capture_mode(seconds, value):
+        clock[0] = NOW + timedelta(seconds=seconds)
+        sensor.state = value
+        ready, wire = bridge.capture(clock[0])
+        assert ready
+        live.receive(parse_report(wire, config, clock[0]))
+        return live.current_snapshot
+
+    assert capture_mode(0, "unknown") is None
+    planner.submit.assert_not_called()
+    original = capture_mode(1, "off")
+    assert original.problem.grid_import_limit_w == 5000
+    assert original.problem.grid_export_limit_w == 3000
+    assert bridge.admits_grid_mode({"grid_mode_boundary": original.grid_mode_boundary})
+    repository.invalidate_plan.reset_mock()
+
+    meter.state = "unavailable"
+    island = capture_mode(2, "on")
+    repository.invalidate_plan.assert_called_once()
+    assert island.island_mode
+    assert island.problem.grid_import_limit_w == island.problem.grid_export_limit_w == 0
+    assert not bridge.admits_grid_mode({"grid_mode_boundary": original.grid_mode_boundary})
+    assert bridge.admits_grid_mode({"grid_mode_boundary": island.grid_mode_boundary})
+    assert capture_mode(3, "unavailable").grid_mode_boundary == island.grid_mode_boundary
+    assert live.grid_mode_status() == {"confirmed": True, "available": False}
+    assert capture_mode(4, "on").grid_mode_boundary == island.grid_mode_boundary
+    assert planner.submit.call_count == 2
+
+    meter.state = "0"
+    restored = capture_mode(5, "off")
+    assert not restored.island_mode
+    assert restored.problem.grid_import_limit_w == 5000
+    assert restored.problem.grid_export_limit_w == 3000
+    assert planner.submit.call_count == 3
+    assert not bridge.admits_grid_mode({"grid_mode_boundary": island.grid_mode_boundary})
+
+
+@pytest.mark.parametrize(("pv_kwh", "feasible"), [(0.5, True), (0, False)])
+def test_island_mode_preserves_household_balance_in_highs(pv_kwh, feasible):
+    """Match 0.5 kWh household demand with local PV or prove infeasibility without grid power."""
+    from unittest.mock import Mock
+
+    from open_energy_planner.installation.storage import sources
+    from open_energy_planner.optimization.domain import Interval
+
+    config = sources(
+        Installation("sensor.grid", 5000, 3000, island_mode_entity="binary_sensor.island")
+    )
+    problem = installation_problem((Interval(NOW, 0.25, 0.20, 0.10, 0.5, pv_kwh),))
+    report = report_body(config)
+    report["readings"][-1].update(value=1, unit="binary")
+    live = LiveInputs(Mock(published=None, busy=False), Mock(), Mock(), clock=lambda: NOW)
+    live.basis_source.current.return_value = replace(basis(config), problem=problem)
+    live.configure(config)
+    live.receive(parse_report(report, config, NOW))
+    result = HighsSolver().solve(live.current_snapshot.problem)
+    if feasible:
+        assert result.status.value == "optimal"
+        assert result.plan.flows[0].grid_import == result.plan.flows[0].grid_export == 0
+    else:
+        assert result.status.value == "infeasible"
+        assert result.plan is None
+
+
 def test_forwarding_reports_does_not_replan_on_every_poll():
     """Forward fresh captures throughout a quarter. Freshness deadlines must not cause extra solves."""
 

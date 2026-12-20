@@ -15,6 +15,7 @@ export function appendOptions(select, choices) {
 
 export function matchesSensor(entity, kind) {
     if (!(entity.entity_id.length <= 127)) return false;
+    if (kind === "island") return /^binary_sensor\./.test(entity.entity_id);
     if (kind === "curtailment") return /^(binary_sensor|sensor)\./.test(entity.entity_id);
     if (kind === "power") return entity.device_class === "power" && ["W", "kW"].includes(entity.unit);
     if (kind === "energy") {
@@ -24,11 +25,18 @@ export function matchesSensor(entity, kind) {
     return entity.device_class === "battery" && entity.unit === "%";
 }
 
+/** Describe the effect of leaving a sensor field empty. */
+function emptySensorLabel(kind) {
+    if (kind === "curtailment") return "No feedback sensor";
+    if (kind === "island") return "No island mode sensor";
+    return "Select a sensor…";
+}
+
 /** Preserve a configured source even if its current metadata does not match. */
 export function setupSensorChoices(entities, kind, selected) {
     const matches = entities.filter(entity => matchesSensor(entity, kind));
     const choices = [
-        ["", message(kind === "curtailment" ? "No feedback sensor" : "Select a sensor…")],
+        ["", message(emptySensorLabel(kind))],
         ...matches.map(entity => [entity.entity_id, `${sourceName(entity, message("Sensor"))} (${entity.entity_id})`]),
     ];
     if (selected && !matches.some(entity => entity.entity_id === selected)) {

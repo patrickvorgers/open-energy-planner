@@ -5,14 +5,57 @@ from playwright.sync_api import expect
 
 from tests.frontend.browser.helpers import (
     TOKEN,
+    connect,
     discover,
     edit_strategy,
     finish,
     grid,
+    read_settings,
     wait_for_product_reads,
 )
 
 MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
+
+
+def test_island_mode_settings_save_per_appliance_permission(app_page):
+    """Offer only binary sensors and persist individual permission through the real setup wizard."""
+    page, url = app_page
+    catalogue = discover(page, url, publish=False)
+    catalogue["entities"].append(
+        {
+            "entity_id": "binary_sensor.island",
+            "name": "Inverter island mode",
+            "unit": "",
+            "device_class": "",
+            "state_class": "",
+            "device_id": "",
+        }
+    )
+    catalogue["suggestions"]["consumers"] = [{"entity_id": "sensor.shed", "upstream": None}]
+    next(entity for entity in catalogue["entities"] if entity["entity_id"] == "sensor.shed")[
+        "name"
+    ] = "Dishwasher"
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
+    connect(page)
+    choice = page.get_by_label("Island mode sensor", exact=True)
+    permission = page.get_by_role("checkbox", name="Dishwasher", exact=True)
+    expect(choice).to_have_value("")
+    expect(permission).to_be_hidden()
+    expect(choice.locator("option")).to_have_count(2)
+    choice.select_option("binary_sensor.island")
+    expect(permission).to_be_visible()
+    expect(permission).not_to_be_checked()
+    permission.check()
+    page.locator("#island-mode-settings").screenshot(
+        path=f"results/ci/island-mode-{page.viewport_size['width']}.png"
+    )
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    installation = read_settings(page, url)["installation"]
+    assert installation["island_mode_entity"] == "binary_sensor.island"
+    assert installation["island_start_entities"] == ["sensor.shed"]
 
 
 def _publish_incomplete_energy(page, url):

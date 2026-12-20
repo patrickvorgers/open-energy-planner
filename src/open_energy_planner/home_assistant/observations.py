@@ -188,7 +188,7 @@ def _require_forecast_basis(basis, revision, now):
 class SnapshotAssembler:
     """Combine validated current observations with independent future forecasts and prices."""
 
-    def expiry(self, configuration, report, now):
+    def expiry(self, configuration, report, now, *, island_mode=False):
         """Return the earliest required-source/report deadline or raise InputsUnavailable."""
         if report.config_revision != configuration.revision:
             raise InputsUnavailable("report_configuration_mismatch")
@@ -200,7 +200,7 @@ class SnapshotAssembler:
         issues = {issue.key for issue in report.issues}
         deadlines = [report.captured_at + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)]
         for spec in configuration.bindings:
-            if not spec.required:
+            if not spec.required or (island_mode and spec.key.startswith("grid.")):
                 continue
             reading = readings.get(spec.key)
             if spec.key in issues or reading is None:
@@ -214,14 +214,14 @@ class SnapshotAssembler:
             deadlines.append(deadline)
         return min(deadlines)
 
-    def build(self, configuration, report, basis, now):
+    def build(self, configuration, report, basis, now, *, island_mode=False):
         """Create immutable planning input with measured SoC and independently versioned forecasts.
 
         Clip a partially elapsed forecast interval using its average energy rate. Do
         not extrapolate present power into future load/PV. Bound validity by both source
         ages and future-input validity, retaining the original observation evidence.
         """
-        until = self.expiry(configuration, report, now)
+        until = self.expiry(configuration, report, now, island_mode=island_mode)
         intervals = _current_forecast_intervals(basis, configuration.revision, now)
         until = min(until, basis.valid_until)
         return InputSnapshot(

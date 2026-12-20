@@ -21,7 +21,7 @@ MAX_READING_AGE_SECONDS = 300
 MAX_SOURCE_AGE_SECONDS = 3600
 MAX_REPORT_TRANSPORT_AGE_SECONDS = 30
 
-UNITS = {"power": "W", "energy": "kWh", "soc": "%"}
+UNITS = {"power": "W", "energy": "kWh", "soc": "%", "binary": "binary"}
 
 
 class RepeatedGridMeter(ValueError):
@@ -85,7 +85,12 @@ def _parse_source_binding(raw):
         raise TypeError("Invalid source binding")
     key, entity = identifier(raw.get("key")), identifier(raw.get("entity_id"))
     quantity = raw.get("quantity")
-    if not re.fullmatch(r"sensor\.[a-z0-9_]+", entity) or quantity not in UNITS:
+    domain = "binary_sensor" if quantity == "binary" else "sensor"
+    if (
+        not isinstance(quantity, str)
+        or quantity not in UNITS
+        or not re.fullmatch(rf"{domain}\.[a-z0-9_]+", entity)
+    ):
         raise ValueError("Select a supported sensor quantity")
     age = number(
         raw.get("maximum_age_s", MAX_READING_AGE_SECONDS),
@@ -94,6 +99,10 @@ def _parse_source_binding(raw):
     )
     attribute = raw.get("timestamp_attribute")
     required, multiplier = _source_direction(raw, quantity)
+    if (key == "grid.island_mode") != (quantity == "binary") or (
+        quantity == "binary" and (required or attribute is not None)
+    ):
+        raise ValueError("Invalid island mode source binding")
     if attribute is not None:
         identifier(attribute)
     return SourceSpec(key, entity, quantity, required, multiplier, age, attribute)
@@ -233,6 +242,8 @@ def _parse_reading(raw, spec, captured):
         raise ValueError("Invalid battery SoC")
     if spec.quantity == "energy" and value < 0:
         raise ValueError("Invalid cumulative energy")
+    if spec.quantity == "binary" and value not in (0, 1):
+        raise ValueError("Invalid island mode state")
     kind = raw.get("timestamp_kind")
     if kind not in (("device_sample",) if spec.timestamp_attribute else ("ha_report", "ha_state")):
         raise ValueError("Observation timestamp provenance mismatch")

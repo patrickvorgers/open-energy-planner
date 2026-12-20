@@ -399,6 +399,11 @@ def plan_document(snapshot, result, costs, now):
         "input_snapshot_id": snapshot.snapshot_id,
         "input_sha256": snapshot.digest,
         "input_snapshot": snapshot.record(),
+        **(
+            {"grid_mode_boundary": snapshot.grid_mode_boundary}
+            if snapshot.grid_mode_boundary
+            else {}
+        ),
         "command_resolution_w": 1,
         "battery_power_side": "battery_terminal_dc",
         "device_commands": True,
@@ -458,6 +463,7 @@ def execution_document(plan):
                 "command_resolution_w",
                 "battery_power_side",
                 "device_commands",
+                "grid_mode_boundary",
                 "steps",
                 "ev_context",
                 "thermal_context",

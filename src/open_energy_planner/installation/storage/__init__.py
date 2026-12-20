@@ -32,7 +32,11 @@ def parse(body, *, existing_batteries=None):
         _parse_battery(battery_item, existing_batteries)
         for battery_item in data.get("batteries", [])
     )
-    for field in ("additional_grid_power_entities", "additional_grid_export_entities"):
+    for field in (
+        "additional_grid_power_entities",
+        "additional_grid_export_entities",
+        "island_start_entities",
+    ):
         if field in data:
             if not isinstance(data[field], list):
                 raise ValueError("Grid sensors must be a list")
@@ -103,6 +107,15 @@ def sources(settings):
         {"key": f"grid.export_energy.{index}", "entity_id": entity, "quantity": "energy"}
         for index, entity in enumerate(settings.additional_grid_export_entities, start=1)
     )
+    if settings.island_mode_entity is not None:
+        bindings.append(
+            {
+                "key": "grid.island_mode",
+                "entity_id": settings.island_mode_entity,
+                "quantity": "binary",
+                "required": False,
+            }
+        )
     for battery in settings.batteries:
         bindings.extend(
             [

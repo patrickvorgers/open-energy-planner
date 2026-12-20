@@ -1016,10 +1016,16 @@ class ApplianceService:
                 continue
             yield self._task_work(entity, task, now)
 
-    def _collect_planning_work(self, intervals, now, excluded_entities):
+    def _collect_planning_work(self, intervals, now, excluded_entities, island_start_entities=None):
         """Collect open tasks then otherwise unrepresented observed cycles in planning order."""
         windows, entities = [], set(excluded_entities)
         for work in self._pending_work(now):
+            if (
+                island_start_entities is not None
+                and work.entity_id not in island_start_entities
+                and not self._confirmed_cycle_start(work.entity_id)
+            ):
+                continue
             starts = candidates(work, intervals)
             if starts:
                 last = max(starts) + timedelta(seconds=work.profile.duration_seconds)
@@ -1032,6 +1038,12 @@ class ApplianceService:
             )
             entities.add(observed.entity_id)
         return windows, entities
+
+    def _confirmed_cycle_start(self, entity):
+        """Keep measured or explicitly confirmed runs, never a claim for a future start."""
+        observed = self.observed(entity)
+        attempt = self.state["tasks"].get(entity, {}).get("attempt") or {}
+        return bool(attempt.get("started_at") or (observed and observed["status"] == "observed"))
 
     def _task_work(self, entity, task, now):
         """Freeze eligible task work and prefer the confirmed start and program evidence."""
@@ -1102,7 +1114,10 @@ class ApplianceService:
         self.issue = None
         self._phase_limited_entities = set()
         task_windows, entities = self._collect_planning_work(
-            problem.intervals, now, excluded_entities
+            problem.intervals,
+            now,
+            excluded_entities,
+            snapshot.island_start_entities if snapshot.island_mode else None,
         )
         if not task_windows and not entities and not self.consumers.selected:
             return replace(snapshot, appliance_revision=self.planning_revision)
