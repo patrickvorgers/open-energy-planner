@@ -353,33 +353,12 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
                 "exclusions": [],
             },
         }
-        invalid = deepcopy(definitions["installation"])
-        if fault == "identity":
-            invalid["batteries"][0]["device_id"] = "roof"
-        elif fault == "missing":
-            invalid["batteries"][0]["inverter_id"] = "missing"
-        elif fault in {"disagreement", "nonhybrid", "shared_rating"}:
-            invalid["batteries"][0]["inverter_id"] = solar_converter["inverter_id"]
-            invalid["inverters"] = [solar_converter.copy()]
-            if fault == "disagreement":
-                invalid["inverters"][0]["ac_limit_w"] += 100
-            elif fault == "shared_rating":
-                invalid["inverters"][0]["ac_limit_w"] = -1
-
         async with TestClient(
             TestServer(create_app(tmp_path, token, source="home_assistant"))
         ) as client:
             response = await client.post("/v1/ha/catalogue", json=metadata, headers=headers)
             assert response.status == 200, await response.text()
-            proposal = {**deepcopy(definitions), "installation": invalid}
-            if fault in {"learning_start", "unrestricted_history_end"}:
-                proposal["solar"]["sources"][0][fault] = (
-                    datetime.now(UTC) + timedelta(days=1)
-                ).isoformat()
-                if fault == "unrestricted_history_end":
-                    proposal["solar"]["sources"][0]["unrestricted_history_start"] = (
-                        datetime.now(UTC) - timedelta(days=7)
-                    ).isoformat()
+            proposal = _invalid_setup_proposal(definitions, solar_converter, fault)
             for method, endpoint in (("POST", "/v1/setup/preview"), ("PUT", "/v1/setup")):
                 response = await client.request(method, endpoint, json=proposal, headers=headers)
                 assert response.status == 400
@@ -405,6 +384,7 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
             saved = await client.put("/v1/setup", json=definitions, headers=headers)
             assert saved.status == 200, await saved.text()
             original = (await saved.json())["installation"]
+            invalid = proposal["installation"]
             invalid["expected_version"] = original["version"]
             for method, endpoint, message in (
                 (
@@ -425,6 +405,34 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
             assert state["installation"] == original
 
     asyncio.run(scenario())
+
+
+def _invalid_setup_proposal(definitions, solar_converter, fault):
+    """Construct one invalid draft without modifying the valid baseline."""
+    proposal = deepcopy(definitions)
+    invalid = proposal["installation"]
+    if fault == "identity":
+        invalid["batteries"][0]["device_id"] = "roof"
+    elif fault == "missing":
+        invalid["batteries"][0]["inverter_id"] = "missing"
+    elif fault in {"disagreement", "nonhybrid", "shared_rating"}:
+        invalid["batteries"][0]["inverter_id"] = solar_converter["inverter_id"]
+        rating = solar_converter["ac_limit_w"]
+        invalid["inverters"] = [
+            {
+                **solar_converter,
+                "ac_limit_w": {"disagreement": rating + 100, "shared_rating": -1}.get(
+                    fault, rating
+                ),
+            }
+        ]
+    if fault in {"learning_start", "unrestricted_history_end"}:
+        proposal["solar"]["sources"][0][fault] = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+        if fault == "unrestricted_history_end":
+            proposal["solar"]["sources"][0]["unrestricted_history_start"] = (
+                datetime.now(UTC) - timedelta(days=7)
+            ).isoformat()
+    return proposal
 
 
 def _two_meter_statistics_seed(seed, now):

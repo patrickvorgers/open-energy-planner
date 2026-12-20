@@ -1890,14 +1890,18 @@ $("save").onclick = async () => {
     } catch (error) {
         failure = error;
     } finally {
-        busy = false;
-        saveState.end();
-        if (installationCommitted) restoreSavedSolarEditors();
-        setStrategyAvailability(requestedStrategy === null);
-        showStep(step);
-        if (failure) reportInstallationSaveFailure(failure);
+        finishInstallationSave(installationCommitted, failure);
     }
 };
+
+function finishInstallationSave(installationCommitted, failure) {
+    busy = false;
+    saveState.end();
+    if (installationCommitted) restoreSavedSolarEditors();
+    setStrategyAvailability(requestedStrategy === null);
+    showStep(step);
+    if (failure) reportInstallationSaveFailure(failure);
+}
 
 function reportInstallationSaveFailure(error) {
     const detail = [translate("Save could not be confirmed."), translate(error.message), translate("Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.")].join(" ");
