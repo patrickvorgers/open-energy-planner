@@ -52,6 +52,30 @@ def test_callback_faults_do_not_escape_and_final_fallback_is_not_a_first_candida
     assert progress.first_candidate_seconds is not None
 
 
+def test_only_strict_financial_improvements_checkpoint_complete_candidates():
+    """Keep the first and better plans while bound-only changes remain telemetry."""
+    retained = []
+    progress = FinancialProgress(
+        perf_counter(),
+        checkpoint=lambda values, sample, _first: retained.append((values, sample.objective)),
+    )
+
+    def event(objective, bound, values):
+        """Supply the same evidence shape as a native MIP callback."""
+        return SimpleNamespace(
+            data_out=SimpleNamespace(
+                mip_primal_bound=objective, mip_dual_bound=bound, mip_solution=values
+            )
+        )
+
+    progress.observe_improvement(event(9, 0, (1, 0)))
+    progress.observe(event(9, 2, (1, 0)))
+    progress.observe_improvement(event(9, 3, (0, 1)))
+    progress.observe_improvement(event(8, 3, (1, 1)))
+    assert retained == [((1, 0), 9), ((1, 1), 8)]
+    assert len(progress.samples) == 4
+
+
 @pytest.mark.parametrize("broken", [False, True])
 def test_native_progress_leaves_independent_negative_cost_and_budget_unchanged(monkeypatch, broken):
     """Buying at 0.12 and selling at 0.40 retains the independent -0.28 result with broken telemetry."""

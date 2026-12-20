@@ -21,6 +21,7 @@ from open_energy_planner.optimization.adapters.highs.recovery import (
     set_time_budget,
 )
 from open_energy_planner.optimization.domain import (
+    FinancialCandidateProgress,
     FinancialTolerance,
     ReserveProofProgress,
     SolveOptions,
@@ -290,10 +291,11 @@ def _financial_result(summary):
 class HighsSolver:
     """Build and solve an isolated HiGHS model behind the domain solver port."""
 
-    def __init__(self, factory=None, observe_progress=None):
+    def __init__(self, factory=None, observe_progress=None, checkpoint_candidate=None):
         """Build current installation models, allowing explicit construction fault injection in tests."""
         self.factory = factory if factory is not None else InstallationModelFactory()
         self.observe_progress = observe_progress
+        self.checkpoint_candidate = checkpoint_candidate
 
     def solve(
         self,
@@ -311,7 +313,7 @@ class HighsSolver:
         options = options or SolveOptions()
         started_at = datetime.now(UTC)
         return replace(
-            self._solve(problem, options),
+            self._solve(problem, options, started_at),
             time_limit_seconds=options.time_limit_s,
             started_at=started_at,
         )
@@ -320,6 +322,7 @@ class HighsSolver:
         self,
         problem: InstallationProblem,
         options: SolveOptions,
+        started_at: datetime,
     ) -> SolveResult:
         """Return a candidate, termination reason, timings and bound without publishing commands.
 
@@ -360,9 +363,13 @@ class HighsSolver:
                     model, build_seconds, solving, consumption_optimum, observer
                 )
             financial_started = perf_counter() - started
+            checkpoint = self._candidate_checkpoint(
+                model, options, build_seconds, financial_started, consumption_optimum, started_at
+            )
             progress = FinancialProgress(
                 started,
                 first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True),
+                checkpoint=checkpoint,
             )
             progress.subscribe(native)
             _report_progress(observer, SolvePhase.FINANCIAL)
@@ -397,6 +404,38 @@ class HighsSolver:
                 solve_seconds,
                 None,
             )
+
+    def _candidate_checkpoint(
+        self, model, options, build_seconds, financial_started, consumption_optimum, started_at
+    ):
+        """Detach complete callback values without reading the live native solution."""
+        if self.checkpoint_candidate is None:
+            return None
+        column_count = model.context.native.getNumCol()
+
+        def save(values, sample, first_candidate_seconds):
+            """Send only a complete feasible candidate from the locked financial model."""
+            if len(values) != column_count:
+                raise ValueError("Incomplete financial candidate")
+            result = SolveResult(
+                Status.FEASIBLE,
+                model.extract(values),
+                "time_limit",
+                build_seconds,
+                sample.elapsed_seconds - build_seconds,
+                sample.best_bound,
+                consumption_optimum_kwh=consumption_optimum,
+                progress=(sample,),
+                financial_started_seconds=financial_started,
+                first_candidate_seconds=first_candidate_seconds,
+                time_limit_seconds=options.time_limit_s,
+                started_at=started_at,
+            )
+            self.checkpoint_candidate(
+                FinancialCandidateProgress(SolvePhase.FINANCIAL, True, candidate=result)
+            )
+
+        return save
 
     def _build_native_model(self, problem, options, observer):
         """Build the installation and apply native options and optional directions."""

@@ -778,26 +778,29 @@ def pause_at_solver_phase(payload, sender, options):
     """Use a real native solve in a spawned child, paused just after its requested phase report."""
     from time import sleep
 
+    from open_energy_planner.optimization.adapters.process.candidate_mailbox import CandidateMailbox
+
     problem, pause_at = payload
 
-    def report(progress):
-        """Forward real evidence and let the parent deadline interrupt the selected phase."""
-        sender.send(progress)
-        if progress.phase == pause_at:
-            if pause_at == SolvePhase.RESULT_ASSEMBLY:
-                sender.send(SolveProgress(SolvePhase.RESULT_RETURN))
-            sleep(30)
+    with CandidateMailbox(sender) as mailbox:
 
-    solver = HighsSolver(observe_progress=report)
-    sender.send(solver.solve(problem, options))
-    sender.close()
+        def report(progress):
+            """Forward real evidence and let the parent deadline interrupt the selected phase."""
+            mailbox.send(progress)
+            if progress.phase == pause_at:
+                if pause_at == SolvePhase.RESULT_ASSEMBLY:
+                    mailbox.send(SolveProgress(SolvePhase.RESULT_RETURN))
+                sleep(30)
+
+        solver = HighsSolver(observe_progress=report, checkpoint_candidate=mailbox.offer)
+        mailbox.send(solver.solve(problem, options))
 
 
 @pytest.mark.parametrize(
     ("pause_at", "last_phase", "candidate_seen"),
     [(SolvePhase.RESERVE, "reserve", False), (SolvePhase.RESULT_ASSEMBLY, "result_return", True)],
 )
-def test_worker_deadline_retains_last_phase_without_returning_a_plan(
+def test_worker_deadline_retains_only_a_completed_financial_candidate(
     monkeypatch, pause_at, last_phase, candidate_seen
 ):
     """Differentiate a stall before financial search from a worker with an observed native candidate."""
@@ -806,8 +809,16 @@ def test_worker_deadline_retains_last_phase_without_returning_a_plan(
 
     monkeypatch.setattr(worker, "solve_in_child", pause_at_solver_phase)
     stopped = asyncio.run(ProcessSolver(timeout_s=6).solve((problem(), pause_at)))
-    assert stopped.stop_reason == "worker_timeout"
-    assert stopped.plan is None
+    if candidate_seen:
+        from open_energy_planner.installation.validation import validate
+
+        assert stopped.status == Status.FEASIBLE
+        assert stopped.stop_reason == "time_limit"
+        assert stopped.plan is not None
+        validate(problem(), stopped.plan)
+    else:
+        assert stopped.stop_reason == "worker_timeout"
+        assert stopped.plan is None
     assert stopped.timeout_progress.phase == last_phase
     assert stopped.timeout_progress.financial_candidate_seen is candidate_seen
     if pause_at == SolvePhase.RESERVE:

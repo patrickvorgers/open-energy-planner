@@ -15,6 +15,7 @@ from open_energy_planner.appliances.ev.fallback import (
 )
 from open_energy_planner.optimization.domain import (
     DEFAULT_SOLVER_TIME_LIMIT_SECONDS,
+    FinancialCandidateProgress,
     ReserveProofProgress,
     SolveOptions,
     SolvePhase,
@@ -23,6 +24,8 @@ from open_energy_planner.optimization.domain import (
     Status,
     Strategy,
 )
+
+from .candidate_mailbox import CandidateMailbox
 
 WORKER_OVERHEAD_SECONDS = 5
 DEFAULT_WORKER_TIMEOUT_SECONDS = DEFAULT_SOLVER_TIME_LIMIT_SECONDS + WORKER_OVERHEAD_SECONDS
@@ -46,23 +49,16 @@ def configure_worker_threads():
 def solve_in_child(problem, sender, options):
     """Run whole-watt HiGHS optimization in a spawned child with bounded numeric thread counts."""
 
-    def report(progress):
-        """Send bounded diagnostic evidence without changing the solver outcome."""
-        try:
-            sender.send(progress)
-        except OSError:
-            return
-
-    try:
-        report(SolveProgress(SolvePhase.WORKER_STARTUP))
+    with CandidateMailbox(sender) as mailbox:
+        mailbox.send(SolveProgress(SolvePhase.WORKER_STARTUP))
         configure_worker_threads()
         from open_energy_planner.optimization.adapters.highs import HighsSolver
 
-        result = HighsSolver(observe_progress=report).solve(problem, options)
-        report(SolveProgress(SolvePhase.RESULT_RETURN, result.plan is not None))
-        sender.send(result)
-    finally:
-        sender.close()
+        result = HighsSolver(
+            observe_progress=mailbox.send, checkpoint_candidate=mailbox.offer
+        ).solve(problem, options)
+        mailbox.send(SolveProgress(SolvePhase.RESULT_RETURN, result.plan is not None))
+        mailbox.send(result)
 
 
 class _BaseDispatch:
@@ -273,10 +269,14 @@ class ProcessSolver:
         """Use the shared bounded child lifecycle and retain the existing solver failure contract."""
         last_progress = None
         reserve_proof = None
+        latest_candidate = None
 
         def remember(progress):
             """Carry a native candidate observation forward even if the worker entered another phase."""
-            nonlocal last_progress, reserve_proof
+            nonlocal last_progress, reserve_proof, latest_candidate
+            if isinstance(progress, FinancialCandidateProgress):
+                latest_candidate = progress.candidate
+                return
             if isinstance(progress, ReserveProofProgress):
                 reserve_proof = progress.evidence
                 return
@@ -303,6 +303,10 @@ class ProcessSolver:
             )
             return _checked_child_result(result, reserve_proof)
         except TimeoutError:
+            if latest_candidate is not None:
+                return replace(
+                    latest_candidate, timeout_progress=last_progress, reserve_proof=reserve_proof
+                )
             return SolveResult(
                 Status.ERROR,
                 None,
