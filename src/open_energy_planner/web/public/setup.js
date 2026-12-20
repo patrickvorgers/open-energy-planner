@@ -340,6 +340,8 @@ function localizedAzimuthLabel(value) {
 }
 
 function solarOwnershipMessage(state, capacity) {
+    if (state.state === "manual_override") return translate("Manual panel settings are retained even if Home Assistant changes. Clear the override to follow Home Assistant again.");
+    if (state.state === "manual_fallback") return translate("Manual panel settings. Home Assistant could not provide complete panel geometry. Enter the panel groups here.");
     if (!state.managed) return translate("Manual panel settings. No forecast configuration is linked in Home Assistant.");
     if (state.state !== "unavailable") return translate("Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.");
     return capacity
@@ -362,21 +364,48 @@ function changedSolarProposal(state, followDraftGeometry, savedSource, source, g
     return JSON.stringify(currentImports) === JSON.stringify(proposal.ha_imports) ? null : proposal;
 }
 
+/** Release an unsaved provider association while retaining its visible planes and any manual edits. */
+function releaseDraftPanelOwnership(state, editor, savedSource, followDraftGeometry) {
+    const imported = editor.old.ha_imports?.length;
+    if (!savedSource && imported) editor.old = {...editor.old, ha_imports: []};
+    return state.state === "manual_fallback" && !imported && followDraftGeometry;
+}
+
+/** Preserve explicit stored or imported planes and leave unreadable new geometry blank. */
+function initialSolarGeometry(source, requiresExplicitGeometry) {
+    if (requiresExplicitGeometry && !source.capacity_w && !source.panels?.length) {
+        return [{capacity_w: null, azimuth: null, tilt: null}];
+    }
+    return editableSolarPanels(source);
+}
+
+/** Restore the complete current automatic proposal when a user explicitly clears the override. */
+function restoreAutomaticGeometry(geometry, editor, state) {
+    if (state.state !== "following") return;
+    const proposal = suggestedSolarSource(editor.old.entity_id);
+    if (!proposal.panels?.length) return;
+    editor.old = {...editor.old, ...proposal};
+    renderSolarGeometry(geometry, editor.node, proposal.panels);
+}
+
 /** Keep eligible, unsaved HA-owned drafts in sync without replacing manual or saved geometry. */
-function bindSolarGeometryOwnership(geometry, editor) {
+function bindSolarGeometryOwnership(geometry, editor, manualControl) {
     const ownership = config.panel_settings?.[editor.old.entity_id] || {managed: true, state: "unavailable"};
     const {node, old} = editor;
-    let followDraftGeometry = ownership.managed;
-    renderSolarGeometry(geometry, node, ownership.managed && !old.capacity_w && !old.panels?.length
-        ? [{capacity_w: null, azimuth: null, tilt: null}]
-        : editableSolarPanels(old));
+    let followDraftGeometry = ownership.managed || ownership.state === "manual_fallback";
+    let automaticOwnership = ownership.automatic || ownership;
+    renderSolarGeometry(geometry, node, initialSolarGeometry(old, followDraftGeometry || manualControl.checked));
     /** Populate unsaved HA-owned geometry on recovery without replacing manual or physical drafts. */
     editor.updateOwnership = (state, changed = false) => {
-        const savedSource = config.solar?.sources.some(source => source.entity_id === editor.old.entity_id);
-        if (!state.managed) {
-            followDraftGeometry = false;
-            if (!savedSource && editor.old.ha_imports?.length) editor.old = {...editor.old, ha_imports: []};
+        automaticOwnership = state.automatic || state;
+        if (manualControl.checked) {
+            geometry.disabled = false;
+            geometry.querySelector("[data-panel-ownership]").textContent = solarOwnershipMessage({state: "manual_override"}, editor.old.capacity_w);
+            return;
         }
+        state = automaticOwnership;
+        const savedSource = config.solar?.sources.some(source => source.entity_id === editor.old.entity_id);
+        if (!state.managed) followDraftGeometry = releaseDraftPanelOwnership(state, editor, savedSource, followDraftGeometry);
         const proposal = changedSolarProposal(state, followDraftGeometry, savedSource, editor.old, geometry);
         if (proposal) {
             editor.old = {...editor.old, ...proposal};
@@ -389,6 +418,16 @@ function bindSolarGeometryOwnership(geometry, editor) {
             ? explanation + " " + translate("Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving.")
             : explanation;
     };
+    geometry.addEventListener("input", () => {
+        if (!geometry.disabled) followDraftGeometry = false;
+    });
+    manualControl.addEventListener("change", () => {
+        if (!manualControl.checked) {
+            restoreAutomaticGeometry(geometry, editor, automaticOwnership);
+            followDraftGeometry = true;
+        }
+        editor.updateOwnership(automaticOwnership);
+    });
     editor.updateOwnership(ownership);
 }
 
@@ -526,6 +565,22 @@ function syncSolarInverterEditors() {
     refreshSolarInverterChoices();
 }
 
+/** Compose the independent forecast preference and editable panel ownership controls. */
+function addSolarPanelSettings(node, editor, old) {
+    field(node, "Forecast source", "forecast_source", old.forecast_source || "automatic", {
+        choices: [["automatic", translate("Automatic")], ["pvwatts", "PVWatts"], ["ha", "Home Assistant"], ["ml", translate("Machine learning")]],
+    });
+    const forecastHelp = document.createElement("p");
+    forecastHelp.textContent = translate("Automatic uses historical forecast assessment and matched recorded comparisons. Machine learning activates only after its forecast accuracy improves enough. PVWatts remains available when evidence is insufficient. Home Assistant forecasts require a supported provider and compatible production metering.");
+    node.append(forecastHelp);
+    const manualControl = field(node, "Use manual panel settings", "manual_panel_settings", Boolean(old.manual_panel_settings), {type: "checkbox"});
+    const geometry = document.createElement("fieldset");
+    geometry.className = "solar-geometry";
+    geometry.setAttribute("aria-label", translate("Panel geometry"));
+    node.append(geometry);
+    bindSolarGeometryOwnership(geometry, editor, manualControl);
+}
+
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
 function addSolar(old = {}) {
     old = { ...old, source_id: old.source_id || config.devices.find((d) => d.kind === "solar" && d.energy_entity === old.entity_id).id };
@@ -539,17 +594,7 @@ function addSolar(old = {}) {
         required: true,
     }).disabled = true;
     const editor = solarRows.at(-1);
-    field(node, "Forecast source", "forecast_source", old.forecast_source || "automatic", {
-        choices: [["automatic", translate("Automatic")], ["pvwatts", "PVWatts"], ["ha", "Home Assistant"], ["ml", translate("Machine learning")]],
-    });
-    const forecastHelp = document.createElement("p");
-    forecastHelp.textContent = translate("Automatic uses historical forecast assessment and matched recorded comparisons. Machine learning activates only after its forecast accuracy improves enough. PVWatts remains available when evidence is insufficient. Home Assistant forecasts require a supported provider and compatible production metering.");
-    node.append(forecastHelp);
-    const geometry = document.createElement("fieldset");
-    geometry.className = "solar-geometry";
-    geometry.setAttribute("aria-label", translate("Panel geometry"));
-    node.append(geometry);
-    bindSolarGeometryOwnership(geometry, editor);
+    addSolarPanelSettings(node, editor, old);
     const inverterSettings = addSolarInverterFields(node, old.inverter_id, inverter);
     field(
         inverterSettings,
@@ -1002,6 +1047,8 @@ function solarDefinition({node, old}, inverters) {
         entity_id: draft.entity_id,
         inverter_id: draft.inverter_id,
         ...geometry,
+        manual_panel_settings: draft.manual_panel_settings,
+        ha_imports: draft.manual_panel_settings ? [] : old.ha_imports || [],
         can_curtail: draft.can_curtail,
         forecast_source: draft.forecast_source,
         learning_start: learningStart(draft.learning_start, old.learning_start),

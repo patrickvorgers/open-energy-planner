@@ -416,7 +416,7 @@ def _assert_recovered_roof_can_save(
     assert not saved["inverters"][0].get("discharge_stages")
 
 
-def _discover_unreadable_link(page, url):
+def _discover_unreadable_link(page, url, issue="solar_configuration_incomplete"):
     """Publish a linked source before Home Assistant can read any panel geometry."""
     body = discover(page, url)
     body["suggestions"].update(
@@ -426,9 +426,7 @@ def _discover_unreadable_link(page, url):
             {"entity_id": "sensor.incoming", "sign": 1},
             {"entity_id": "sensor.roof", "sign": 1},
         ],
-        solar_configurations=[
-            {"entity_id": "sensor.roof", "providers": [], "issue": "solar_configuration_incomplete"}
-        ],
+        solar_configurations=[{"entity_id": "sensor.roof", "providers": [], "issue": issue}],
     )
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
@@ -437,11 +435,11 @@ def _discover_unreadable_link(page, url):
 
 
 def _assert_unreadable_roof_has_no_assumed_geometry(page, url, source):
-    """Verify that unverified panel geometry stays blank while the inverter is editable."""
+    """Verify that unverified panel geometry stays blank and can be entered manually."""
     for label in ("Panel capacity (kWp)", "Azimuth (° clockwise from north)", "Tilt (°)"):
         expect(source.get_by_label(label, exact=True)).to_have_value("")
-        expect(source.get_by_label(label, exact=True)).to_be_disabled()
-    expect(source).to_contain_text("No panel geometry has been assumed")
+        expect(source.get_by_label(label, exact=True)).to_be_enabled()
+    expect(source).to_contain_text("Enter the panel groups here")
     expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_be_enabled()
     mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
     page.screenshot(
@@ -504,6 +502,81 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     _assert_recovered_roof_can_save(
         page, url, recovered_link, body, proposal, angle, ownership, rating
     )
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "issue", ["solar_configuration_unsupported", "solar_configuration_incomplete"]
+)
+def test_unreadable_link_can_finish_wizard_with_manual_panels(app_page, issue):
+    """Complete the wizard using explicit geometry while the forecast association remains selected."""
+    page, url = app_page
+    _discover_unreadable_link(page, url, issue)
+    page.reload()
+    connect_solar_setup(page, url)
+    grid(page)
+    source = page.locator("#solar-rows > fieldset").first
+    _assert_unreadable_roof_has_no_assumed_geometry(page, url, source)
+    source.get_by_label("Panel capacity (kWp)", exact=True).fill("2.8")
+    source.get_by_label("Azimuth (° clockwise from north)", exact=True).fill("123")
+    source.get_by_label("Tilt (°)", exact=True).fill("22")
+    source.get_by_label("Inverter AC rating (kW)", exact=True).fill("2.4")
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    saved = read_settings(page, url)["solar"]["sources"][0]
+    assert saved["capacity_w"] == 2800
+    assert saved["panels"][0]["azimuth"] == 123
+    assert saved["panels"][0]["tilt"] == 22
+    assert saved["ha_imports"] == []
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_manual_panel_override_prefills_and_preserves_geometry(app_page):
+    """Switch off HA following with the imported values, retain edits through refresh, then follow again."""
+    page, url = app_page
+    page.clock.install()
+    providers, _, refresh = _publish_linked_roof(page, url)
+    _save_linked_and_manual_roofs(page, url, providers)
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    control = source.get_by_label("Use manual panel settings", exact=True)
+    angle = source.locator(".solar-panel").first.get_by_label(
+        "Azimuth (° clockwise from north)", exact=True
+    )
+    expect(control).not_to_be_checked()
+    expect(angle).to_be_disabled()
+    control.check()
+    expect(angle).to_be_enabled()
+    expect(angle).to_have_value("100")
+    angle.fill("123")
+    mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
+    page.evaluate("window.scrollTo(0, 0)")
+    page.screenshot(
+        path=f"results/ci/solar-override-{page.viewport_size['width']}-{mode}.png", full_page=True
+    )
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["solar"]["sources"][0]
+    assert saved["manual_panel_settings"] is True
+    assert saved["panels"][0]["azimuth"] == 123
+    assert saved["ha_imports"] == []
+    providers[0]["panels"][0]["azimuth"] = 85
+    refresh()
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    expect(control).to_be_checked()
+    expect(angle).to_have_value("123")
+    expect(angle).to_be_enabled()
+    control.uncheck()
+    expect(angle).to_have_value("85")
+    expect(angle).to_be_disabled()
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    followed = read_settings(page, url)["solar"]["sources"][0]
+    assert not followed.get("manual_panel_settings", False)
+    assert followed["panels"][0]["azimuth"] == 85
+    assert followed["ha_imports"] == providers
 
 
 def _persist_legacy_roof_configuration(page, url, geometry):

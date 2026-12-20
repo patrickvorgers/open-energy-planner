@@ -50,21 +50,21 @@ For each source, OEP follows panel settings from Forecast.Solar entries explicit
 linked to that production meter in HA Energy. The configuration adapter reads Core
 plane subentries, preserving Wp, azimuth clockwise from north and tilt in degrees.
 Multiple selected entries and planes remain one measured production source.
-Unsupported, incomplete or multiply assigned forecast entries require correction in HA.
+Unsupported, incomplete or multiply assigned forecast entries cannot supply complete panel geometry.
 Assignments are counted before normalizing individual provider groups. An
 unsupported or malformed sibling cannot hide a forecast assigned to two meters.
 Solcast is not supported. Missing metadata never removes part of a proposed array.
 
-Linked panel groups are read-only in OEP. Fresh complete HA discovery updates saved
+Linked panel groups are read-only in OEP by default. An explicit per-source manual override copies the displayed geometry into an editable draft and stores manual ownership without accepted provider imports. The forecast selection in Energy is unchanged. Clearing the override resumes following the current complete provider geometry. Fresh complete HA discovery updates saved
 geometry automatically and refreshes forecast inputs. For a single plane, the imported
 name is the Forecast.Solar entry title when present. Entries with multiple planes
 use each plane's title. Empty titles use numbered group headings.
 Each saved group keeps its name, capacity, azimuth and tilt together. Names do not
 determine geometry. Temporary outages, stale discovery and missing or incomplete
 provider metadata retain accepted geometry and HA ownership, including after restart.
-OEP warns that settings cannot be refreshed. A first unreadable link has no assumed
+OEP warns that previously accepted settings cannot be refreshed. When fresh discovery reports an unreadable, unsupported or ambiguous provider and no accepted provider geometry exists, OEP allows manual entry without removing the Home Assistant forecast association. A first unreadable link has no assumed
 capacity, azimuth or tilt. Unknown ownership also remains read-only before any
-provider snapshot has been accepted. Only fresh complete discovery explicitly confirming that
+provider snapshot has been accepted, except for an explicit provider failure. For previously accepted provider geometry, only fresh complete discovery explicitly confirming that
 the forecast link is absent enables manual editing. OEP preserves the last geometry
 and shows an informational notice. Relinking automatically adopts HA geometry,
 locks panel fields and explains replacement of previous manual values.
@@ -87,7 +87,7 @@ Adapters normalize to one shared contract in `solar_adapters.py`. A future provi
 adds its reader to that registry rather than adding provider branches to setup,
 catalogue validation or solar calculation. No credentials leave the adapter.
 
-With no linked forecast, enter a name, panel kWp, tilt and azimuth for each
+For manual geometry, enter a name, panel kWp, tilt and azimuth for each
 panel group in the same editor. Azimuth is clockwise from north, from 0 to 360
 degrees. Enter exact degrees or choose one of eight compass shortcuts. A shortcut
 sets the numeric angle. An arbitrary imported or typed angle remains exact and
