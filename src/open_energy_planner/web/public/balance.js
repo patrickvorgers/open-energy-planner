@@ -8,7 +8,7 @@ import {
 import {converterLimit, converterOutput} from "./inverter-conversion.js";
 
 export {householdForecastEnergy} from "./balance-demand.js";
-export const FLOW_COLORS = Object.freeze({solar: "#23965e", solarAC: "#165c3c", import: "#2586c4", export: "#56bac7", discharge: "#d45464", charge: "#8560b5", load: "#d29323", losses: "#88949f"});
+export const FLOW_COLORS = Object.freeze({solar: "#81c650", solarAC: "#165c3c", import: "#2586c4", export: "#56bac7", discharge: "#d45464", charge: "#8560b5", load: "#d29323", losses: "#88949f"});
 const OTHER_BATTERY_FLOW = ["other", translate("Other"), "#667785"];
 export const BATTERY_FLOW_GROUPS = [
     {key: "charge", title: translate("Charging sources"), sign: -1, routes: [
