@@ -15,6 +15,7 @@ export function onSourceRefreshChange(listener) {
     refreshProgress.addEventListener("change", listener);
 }
 
+/** Balance each refresh start with one finish and notify only when aggregate pending state changes. */
 function changeActiveRefreshes(delta) {
     const wasPending = sourceRefreshPending();
     activeRefreshes += delta;
