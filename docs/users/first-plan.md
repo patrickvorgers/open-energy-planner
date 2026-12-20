@@ -46,7 +46,7 @@ Do not copy the screenshot's limits. With zero export, fixed solar surplus can m
 
 For each detected production source, confirm its inverter relationship, capacity and panel geometry. **Tilt (°)** is panel inclination. **Azimuth (° clockwise from north)** describes direction. Use the actual array rather than assuming every roof faces south.
 
-When Energy links supported Forecast.Solar panel metadata, the panel groups are read-only in OEP. Confirm them at their Home Assistant owner. Without that link, enter the required geometry in the app. Sources sharing a hybrid or standalone inverter share its physical capacity. Do not assign that capacity independently to every array.
+When Energy links supported [solar panel metadata](forecasts.md#home-assistant-solar-forecasts), the panel groups are read-only in OEP. Confirm them at their Home Assistant owner. Without that link, enter the required geometry in the app. Sources sharing a hybrid or standalone inverter share its physical capacity. Assign that capacity to the shared inverter.
 
 Allow curtailment only when your own automation can switch that source. Price conditions alone do not create a physical control capability. Skip solar when none is installed.
 

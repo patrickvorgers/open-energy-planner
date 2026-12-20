@@ -6,10 +6,20 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from itertools import pairwise
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
-from .solar_adapters import CONFIGURATION_ADAPTERS, _quantity
+from .solar_adapters import (
+    CONFIGURATION_ADAPTERS,
+    OPEN_METEO_DOMAIN,
+    SOLCAST_DOMAIN,
+    _array_values,
+    _open_meteo_limits,
+    _quantity,
+    _solcast_sites,
+    solcast_coordinator,
+)
 
 MAX_FORECAST_DAYS = 8
 MAX_FORECAST_HOURS = MAX_FORECAST_DAYS * 24
@@ -18,6 +28,9 @@ MAX_FORECAST_ENERGY_WH = 10000000
 SECONDS_PER_HOUR = 3600
 WATT_HOURS_PER_KWH = 1000
 MAX_NATIVE_INTERVAL = timedelta(hours=1)
+SOLCAST_INTERVAL = timedelta(minutes=30)
+OPEN_METEO_INTERVAL = timedelta(minutes=15)
+FORECAST_HISTORY_ALLOWANCE = timedelta(days=1)
 
 
 def _night_steps(start, end):
@@ -38,7 +51,7 @@ def _night_steps(start, end):
     return steps
 
 
-async def forecast_solar_prediction(hass, entry):
+async def forecast_solar_prediction(hass, entry, _now=None):
     """Normalize cached native end-labelled Wh without the Core service's time-label ambiguity.
 
     The library retains raw period energy at its end timestamp. Its official
@@ -138,7 +151,136 @@ def _night_coverage(days, daily_totals, zone):
     return steps
 
 
-FORECAST_ADAPTERS = {"forecast_solar": forecast_solar_prediction}
+def _forecast_start(value):
+    """Normalize an aware provider timestamp without interpreting a naive local time."""
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        raise ValueError("Invalid solar forecast time")
+    return dt_util.as_utc(value)
+
+
+def _native_window(start, now):
+    """Select the bounded portion of a cache that may also retain historical values."""
+    return now - FORECAST_HISTORY_ALLOWANCE <= start <= now + timedelta(hours=MAX_FORECAST_HOURS)
+
+
+def _fixed_interval_steps(energy, interval):
+    """Project start-labelled kWh, preserving explicit zeros and discontinuities."""
+    if not 1 <= len(energy) <= MAX_FORECAST_STEPS:
+        raise ValueError("Invalid solar forecast size")
+    starts = sorted(energy)
+    if any(after - before < interval for before, after in pairwise(starts)):
+        raise ValueError("Overlapping solar forecast periods")
+    duration_h = interval.total_seconds() / SECONDS_PER_HOUR
+    return [
+        {"start": start.isoformat(), "duration_h": duration_h, "kwh": energy[start]}
+        for start in starts
+    ]
+
+
+def _solcast_energy(rows, confidence, now):
+    """Integrate combined half-hour AC kW estimates once, with exact start labels."""
+    energy = {}
+    duration_h = SOLCAST_INTERVAL.total_seconds() / SECONDS_PER_HOUR
+    for row in rows:
+        start = _forecast_start(row["period_start"])
+        if not _native_window(start, now):
+            continue
+        if start in energy:
+            raise ValueError("Duplicate Solcast forecast period")
+        energy[start] = duration_h * _quantity(
+            row[confidence], 0, MAX_FORECAST_ENERGY_WH / WATT_HOURS_PER_KWH / duration_h
+        )
+    return energy
+
+
+async def solcast_prediction(hass, entry, now):
+    """Read capped, dampened rooftop forecasts only where every included site is present."""
+    api = solcast_coordinator(entry).solcast
+    confidence = api.use_forecast_confidence
+    if confidence not in ("pv_estimate", "pv_estimate10", "pv_estimate90"):
+        raise ValueError("Unsupported Solcast forecast confidence")
+    energy = _solcast_energy(api.data_forecasts, confidence, now)
+    complete_starts = set(energy)
+    for site_id in _solcast_sites(api):
+        complete_starts.intersection_update(
+            _forecast_start(row["period_start"]) for row in api.site_data_forecasts[site_id]
+        )
+    return _fixed_interval_steps(
+        {start: energy[start] for start in complete_starts}, SOLCAST_INTERVAL
+    )
+
+
+def _open_meteo_coordinator(hass, entry):
+    """Resolve the loaded entry cache via the same HA store as upstream's Energy hook."""
+    if entry.state is not ConfigEntryState.LOADED:
+        raise ValueError("Open-Meteo coordinator unavailable")
+    return hass.data[OPEN_METEO_DOMAIN][entry.entry_id]
+
+
+async def open_meteo_prediction(hass, entry, now):
+    """Read library 0.1.32's exact start-labelled quarter-hour AC model energy."""
+    options = entry.options
+    shared, individual = _open_meteo_limits(options, len(_array_values(options["modules_power"])))
+    if not (all(individual) if any(individual) else shared):
+        raise ValueError("Open-Meteo forecast has no complete AC model limit")
+    estimate = _open_meteo_coordinator(hass, entry).data
+    energy = {}
+    for timestamp, value in estimate.wh_period_15m.items():
+        start = _forecast_start(timestamp)
+        if _native_window(start, now):
+            if start in energy:
+                raise ValueError("Duplicate Open-Meteo forecast period")
+            energy[start] = _quantity(value, 0, MAX_FORECAST_ENERGY_WH) / WATT_HOURS_PER_KWH
+    return _fixed_interval_steps(energy, OPEN_METEO_INTERVAL)
+
+
+def _runtime_coordinator(hass, entry):
+    """Resolve a coordinator stored directly on the config entry, as in Forecast.Solar."""
+    return getattr(entry, "runtime_data", None)
+
+
+def _solcast_coordinator(hass, entry):
+    """Resolve a loaded Solcast coordinator from its runtime wrapper."""
+    return solcast_coordinator(entry)
+
+
+def _solcast_refresh(coordinator):
+    """Distinguish an upstream forecast update from periodic sensor notifications."""
+    return coordinator.solcast.last_updated
+
+
+def _open_meteo_refresh(coordinator):
+    """Distinguish a successful fetch from notifications that reuse a retained estimate."""
+    return coordinator._last_successful_update
+
+
+@dataclass(frozen=True)
+class ForecastAdapter:
+    """Bind the native cache reader and its coordinator refresh contract."""
+
+    read: Callable
+    coordinator: Callable = _runtime_coordinator
+    refresh_marker: Callable | None = None
+
+
+FORECAST_ADAPTERS = {
+    "forecast_solar": ForecastAdapter(forecast_solar_prediction),
+    SOLCAST_DOMAIN: ForecastAdapter(solcast_prediction, _solcast_coordinator, _solcast_refresh),
+    OPEN_METEO_DOMAIN: ForecastAdapter(
+        open_meteo_prediction, _open_meteo_coordinator, _open_meteo_refresh
+    ),
+}
+
+
+def _refresh_marker(adapter, coordinator):
+    """Read only valid past provider-success timestamps from optional custom markers."""
+    if adapter.refresh_marker is None:
+        return None
+    try:
+        marker = _forecast_start(adapter.refresh_marker(coordinator))
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return None
+    return marker if marker <= dt_util.utcnow() else None
 
 
 def _configuration_revision(entry):
@@ -154,6 +296,7 @@ class _ProviderWatch:
     configuration_revision: str
     cancel: Callable[[], None] | None = None
     refreshed_at: datetime | None = None
+    last_marker: datetime | None = None
 
 
 class SolarForecastBridge:
@@ -190,7 +333,8 @@ class SolarForecastBridge:
 
     def watch(self, entry):
         """Only an observed successful provider refresh establishes provider freshness."""
-        coordinator = getattr(entry, "runtime_data", None)
+        adapter = FORECAST_ADAPTERS[entry.domain]
+        coordinator = adapter.coordinator(self.hass, entry)
         if coordinator is None or not hasattr(coordinator, "async_add_listener"):
             raise ValueError("Solar provider unavailable")
         identity = entry.entry_id
@@ -198,17 +342,33 @@ class SolarForecastBridge:
         previous = self._reuse_watch(identity, coordinator, revision)
         if previous is not None:
             return previous
-        watch = _ProviderWatch(coordinator, revision)
+        watch = _ProviderWatch(
+            coordinator, revision, last_marker=_refresh_marker(adapter, coordinator)
+        )
         self.watches[identity] = watch
 
         def updated():
             """Retain a successful HA refresh time, never relabel it as provider issuance."""
-            self.generation += 1
-            if coordinator.last_update_success and _configuration_revision(entry) == revision:
-                watch.refreshed_at = dt_util.utcnow()
+            self._observed_update(entry, adapter, watch)
 
         watch.cancel = coordinator.async_add_listener(updated)
         return watch
+
+    def _observed_update(self, entry, adapter, watch):
+        """Credit custom cache notifications only when the successful fetch timestamp advances."""
+        self.generation += 1
+        if (
+            not watch.coordinator.last_update_success
+            or _configuration_revision(entry) != watch.configuration_revision
+        ):
+            return
+        if adapter.refresh_marker is None:
+            watch.refreshed_at = dt_util.utcnow()
+            return
+        marker = _refresh_marker(adapter, watch.coordinator)
+        if marker is not None and (watch.last_marker is None or marker > watch.last_marker):
+            watch.last_marker = marker
+            watch.refreshed_at = marker
 
     async def capture(self, suggestions, now):
         """Return complete selected groups with original adapter identities and missing-data gaps."""
@@ -242,18 +402,18 @@ class SolarForecastBridge:
         adapter = FORECAST_ADAPTERS.get(entry.domain) if entry else None
         if adapter is None:
             return None
-        read = await self._read_provider(entry, adapter, provider)
+        read = await self._read_provider(entry, adapter, provider, now)
         if read is None:
             return None
         watch, steps = read
-        if any(
-            not now - timedelta(days=1)
-            <= dt_util.parse_datetime(row["start"])
-            <= now + timedelta(hours=MAX_FORECAST_HOURS)
-            for row in steps
-        ):
+        if any(not _native_window(dt_util.parse_datetime(row["start"]), now) for row in steps):
             return None
         refreshed = watch.refreshed_at
+        if (
+            adapter.refresh_marker
+            and _refresh_marker(adapter, watch.coordinator) != watch.last_marker
+        ):
+            refreshed = None
         return {
             "adapter": provider["adapter"],
             "entry_id": entry.entry_id,
@@ -264,24 +424,27 @@ class SolarForecastBridge:
             "provider_refreshed_at": refreshed.isoformat() if refreshed else None,
         }
 
-    async def _read_provider(self, entry, adapter, provider):
+    async def _read_provider(self, entry, adapter, provider, now):
         """Accept cached forecast steps only if the watched provider stays the same across capture."""
         try:
             watch = self.watch(entry)
-            if not entry.runtime_data.last_update_success:
+            coordinator = watch.coordinator
+            if not coordinator.last_update_success:
                 return None
             configuration_adapter = CONFIGURATION_ADAPTERS.get(entry.domain)
             if configuration_adapter is None or configuration_adapter(entry) != provider:
                 return None
-            original = entry.runtime_data.data
-            steps = await adapter(self.hass, entry)
+            original = coordinator.data
+            steps = await adapter.read(self.hass, entry, now)
             if (
-                entry.runtime_data.data is not original
+                adapter.coordinator(self.hass, entry) is not coordinator
+                or coordinator.data is not original
+                or not coordinator.last_update_success
                 or configuration_adapter(entry) != provider
                 or _configuration_revision(entry) != watch.configuration_revision
             ):
                 return None
-        except (HomeAssistantError, ValueError, TypeError, KeyError, AttributeError):
+        except (HomeAssistantError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             # One unavailable provider must not prevent independent meters from transferring.
             return None
         return watch, steps

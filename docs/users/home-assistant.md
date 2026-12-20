@@ -67,9 +67,9 @@ Choose **Save installation** only after inspecting the review. Wait for confirma
 
 After startup, the integration listens for relevant Home Assistant configuration
 changes. It keeps the Energy sources and additional sensors you have configured,
-including EV and boiler measurements. Energy-selected Forecast.Solar installations
-and their panel settings belong to that same selection. Other forecast providers
-are currently unsupported.
+including EV and boiler measurements. Energy-selected solar forecasts and their
+panel settings belong to that same selection. See the
+[supported solar forecast providers](forecasts.md#home-assistant-solar-forecasts).
 
 Ordinary measurement updates do not reload the source list. There is no periodic
 full scan of every entity. Add/Edit in the appliance settings fetches matching

@@ -46,14 +46,22 @@ Select disjoint meters: never select a total together with its component meters.
 The app rejects repeated IDs/meters, but HA Energy does not establish arbitrary
 meter-containment relationships. OEP retains those dashboard-defined identities.
 
-For each source, OEP follows panel settings from Forecast.Solar entries explicitly
-linked to that production meter in HA Energy. The configuration adapter reads Core
-plane subentries, preserving Wp, azimuth clockwise from north and tilt in degrees.
+For each source, OEP follows panel settings from supported forecast entries explicitly
+linked to that production meter in HA Energy. Core Forecast.Solar reads plane subentries.
+Every adapter returns DC Wp, azimuth clockwise from north and tilt in degrees.
 Multiple selected entries and planes remain one measured production source.
 Unsupported, incomplete or multiply assigned forecast entries require correction in HA.
 Assignments are counted before normalizing individual provider groups. An
 unsupported or malformed sibling cannot hide a forecast assigned to two meters.
-Solcast is not supported. Missing metadata never removes part of a proposed array.
+Missing metadata never removes part of a proposed array.
+
+| HA provider | Configuration evidence | Forecast-model AC limit |
+|---|---|---|
+| [Solcast Solar 4.7.0](https://github.com/BJReplay/ha-solcast-solar/tree/v4.7.0) | Schema 20. The loaded coordinator's rooftop cache supplies each included site's `capacity_dc` in kWp, tilt and north-based, west-positive azimuth. Sites excluded from the combined forecast are excluded from the panel suggestion. OEP uses an opaque panel ID derived from the site identity. | Site AC capacity and per-key hard limits do not describe one aggregate limit. |
+| [Open-Meteo Solar Forecast 0.1.33](https://github.com/rany2/ha-open-meteo-solar-forecast/tree/0.1.33) | Schema 1. Config entry options supply ordered fixed arrays with individually declared module Wp, compass azimuth and declination. A tracking array or an incomplete array leaves the group unreadable. | A single shared model limit, or one array's dedicated limit for a single array. Per-array limits supersede the shared setting. Independent limits for a multi-array entry are not projected as a single number. |
+
+The custom adapters use numbered panel headings. They do not forward private
+site names, raw rooftop IDs, coordinates, keys, URLs or horizon file paths.
 
 Linked panel groups are read-only in OEP. Fresh complete HA discovery updates saved
 geometry automatically and refreshes forecast inputs. For a single plane, the imported
@@ -102,8 +110,8 @@ approximate orientation in PVWatts. A suggested inverter identity represents a s
 Sources may share an identity and must agree on its rating/properties. The app collects the AC rating, hybrid flag and curtailment permission. Existing
 advanced measurement-side settings are retained when editing.
 Confirm the AC converter rating separately from panel kWp. The wizard does not
-claim to discover physical nameplate ratings. Forecast.Solar inverter limits describe
-its forecast model only. They never prefill or overwrite the physical inverter's
+claim to discover physical nameplate ratings. Provider inverter limits describe
+the forecast model only. They never prefill or overwrite the physical inverter's
 identity, AC rating, efficiency or hybrid settings.
 HA Energy is never modified. All OEP settings persist in the app. No solar sources in HA Energy means no solar installations in OEP. Historical archives remain.
 
@@ -585,7 +593,7 @@ validation. ML choices require their own historical forecast or real forward
 accuracy evidence. Unavailable choices explicitly fall back to
 PVWatts. Forecast quality shows the requested and actual source, comparison coverage and MAE in kWh per hour.
 
-Core Forecast.Solar is the first forecast adapter. The integration reads the Core
+For Forecast.Solar, the integration reads the Core
 coordinator's cached native library estimate within this provider adapter. The library returns
 period Wh at the interval end. Core's service description says start, but forwards
 the raw values without that transformation. The official library's
@@ -596,9 +604,24 @@ It preserves native quarter intervals and partial sunrise/sunset periods rather
 than using Core's shifted hourly bucket. Reading the original cache also avoids
 silently changing semantics if Core fixes its service in a later version. Wh
 converts to kWh once. No provider request or manual HA refresh is triggered. The registry in
-`solar_forecasts.py` is the provider-specific boundary. Solcast is unsupported.
+`solar_forecasts.py` is the provider-specific boundary.
 
-Missing daytime rows remain missing. Night is padded only outside explicit
+Solcast reads the loaded coordinator's capped, dampened combined estimates for
+the configured confidence level. Its Energy projection treats the start-labelled
+kW values as half-hour averages. OEP integrates the combined estimate over the
+half-hour only where all included rooftops provide that start.
+The raw cache carries explicit night zeros and can include past rows. OEP bounds
+the retained history and future horizon before transfer.
+
+Open-Meteo reads the native `wh_period_15m` cache from
+[library 0.1.32](https://github.com/rany2/open-meteo-solar-forecast/tree/48908d7d16a700ad145a290b1dec7b691a58fc48).
+The library has already converted preceding-quarter irradiance to start-labelled
+quarter-hour Wh and combined and clipped the arrays. OEP forwards this series
+when the provider models one shared AC limit or models a limit for every array.
+An hourly estimate or a missing AC model boundary cannot substitute for this
+series. Fixed panel metadata is still available without a model limit.
+
+Missing rows remain missing. Forecast.Solar night is padded only outside explicit
 zero-power sunrise/sunset endpoints from a complete provider day. Local dates and
 DST use the provider timezone for that normalization. OEP never extends the last
 provider day or one provider's horizon using another provider's values. All selected
@@ -608,9 +631,12 @@ assuming constant estimated energy density within that interval. It does not
 claim finer cloud forecasts or measured quarter production. The archived native
 start, duration and energy remain unchanged.
 
-Provider issuance is unknown for this adapter and stays null. Initial observation
+Provider issuance is unknown for these adapters and stays null. Initial observation
 of HA's cache is retained separately. Only an observed successful HA coordinator
-refresh establishes freshness for planning. Refreshes of unchanged values do not
+refresh establishes freshness for planning. Solcast's sensor ticks and Open-Meteo's
+retained-cache notifications can also fire without a fetch. OEP credits only an
+advancing forecast update timestamp observed from these custom coordinators.
+Refreshes of unchanged values do not
 rewrite the first observation. A reload or OEP restart waits for a newly observed
 refresh rather than pretending the cache was just issued. Two-hour provider
 freshness and the existing thirty-minute OEP forecast expiry are both enforced

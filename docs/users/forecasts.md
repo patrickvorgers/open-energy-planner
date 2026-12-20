@@ -71,7 +71,26 @@ stored data is missing. Missing or expired weather and failed forecast updates
 have separate explanations. Planning still requires a valid, current forecast,
 and the notification clears only when one is available.
 
-When Home Assistant Energy links supported Forecast.Solar panel metadata to the production meter, those panel groups are read-only in OEP. The link supplies geometry, not automatic permission to change the physical inverter's rating. With a confirmed absent link, manual geometry can be edited. A temporary discovery failure must not be mistaken for removal of that ownership.
+### Home Assistant solar forecasts
+
+In **Home Assistant Settings > Dashboards > Energy**, associate the forecast
+integration with the solar production meter that measures those panels.
+Supported providers are Home Assistant's **Forecast.Solar**, **Solcast Solar**
+and **Open-Meteo Solar Forecast**. Select every entry behind that meter and use
+each entry for only one meter. One Solcast entry covers its included rooftop sites.
+One Open-Meteo entry can cover several fixed arrays.
+
+With complete linked metadata, OEP follows the provider's panel Wp, azimuth and
+tilt. Enter your physical inverter's AC rating and confirm the wiring separately.
+Without a confirmed link you can enter your panel geometry in OEP. A temporary
+discovery failure retains previously accepted panel settings.
+
+Solcast needs DC capacity and orientation for each included rooftop. Enter or
+correct those values in Solcast, reload the integration if necessary and choose
+**Refresh Home Assistant sources** in OEP. Open-Meteo needs fixed arrays with
+their declared module Wp and orientation. For its forecast to be usable, it also
+needs a shared model inverter limit or a model limit for every array. A usable
+Home Assistant forecast also needs fresh data from all selected entries.
 
 Solar production meters imported from Home Assistant Energy measure only solar production, including groups on hybrid or shared inverters. They can support learning and accuracy comparisons at their declared AC or DC boundary. Available solar DC energy and measured AC production remain different quantities. Conversion losses, actual curtailment and clipping still affect comparability. If groups share an inverter, their combined AC production determines whether the inverter limit was reached. Missing group readings leave the affected comparison unavailable. Other usable hours and the planning forecast remain available. Do not infer forecast failure from values at different measurement boundaries.
 

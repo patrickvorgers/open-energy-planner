@@ -97,8 +97,9 @@ does not keep a permanent copy of every HA entity.
 
 Entity and device registry events refresh affected active records. Value-only
 state updates do not trigger metadata work. Energy preference updates rebuild its
-dependency set. This includes the selected Forecast.Solar entries and all their
-panel subentries. Only Forecast.Solar is supported. An unsupported or unreadable
+dependency set. This includes selected forecast entries and their panel
+subentries where applicable. See the [supported solar adapters](SOLAR-FORECASTING.md#setup-and-source-identity).
+An unsupported or unreadable
 selected provider remains explicitly incomplete and does not replace retained
 panel settings with partial geometry. Core configuration events refresh HA-owned
 timezone, country and temperature units. Recorder statistics events update compact

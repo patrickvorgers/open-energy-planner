@@ -39,7 +39,7 @@ can remain fresh if the integration can still confirm its healthy Home Assistant
 metadata watches. The synchronization failure remains visible. Existing commands
 keep their normal expiry and safety checks.
 
-If panel information remains unavailable, check the selected Forecast.Solar link
+If panel information remains unavailable, check the selected solar forecast link
 in the Home Assistant Energy dashboard and the app/integration connection. After
 repairing the source, use **Refresh Home Assistant sources**. Changed or missing
 sources require a complete metadata refresh. Retained panel settings do not prove
