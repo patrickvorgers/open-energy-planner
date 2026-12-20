@@ -270,6 +270,7 @@ def test_mixed_forecasts_preserve_native_energy_and_observe_real_refresh(monkeyp
 
         solcast_cache.solcast.last_updated = NOW - timedelta(minutes=6)
         meteo_cache._last_successful_update = NOW - timedelta(minutes=3)
+        assert await bridge.capture(selected, NOW) == first
         solcast_cache.notify()
         meteo_cache.notify()
         refreshed = (await bridge.capture(selected, NOW))["groups"][0]["providers"]
@@ -279,6 +280,11 @@ def test_mixed_forecasts_preserve_native_energy_and_observe_real_refresh(monkeyp
         ]
         assert all(forecast["provider_issued_at"] is None for forecast in refreshed)
         assert PRIVATE not in json.dumps(refreshed)
+
+        meteo_cache._last_successful_update = NOW + timedelta(minutes=3)
+        meteo_cache.notify()
+        observed = (await bridge.capture(selected, NOW))["groups"][0]["providers"]
+        assert observed[1]["provider_refreshed_at"] is None
         bridge.close()
         assert not solcast_cache.listeners and not meteo_cache.listeners
 

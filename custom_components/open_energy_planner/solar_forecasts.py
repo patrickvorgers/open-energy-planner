@@ -428,23 +428,24 @@ class SolarForecastBridge:
         """Accept cached forecast steps only if the watched provider stays the same across capture."""
         try:
             watch = self.watch(entry)
-            coordinator = watch.coordinator
-            if not coordinator.last_update_success:
-                return None
-            configuration_adapter = CONFIGURATION_ADAPTERS.get(entry.domain)
-            if configuration_adapter is None or configuration_adapter(entry) != provider:
-                return None
-            original = coordinator.data
+            original = self._verified_provider_cache(entry, adapter, watch, provider)
             steps = await adapter.read(self.hass, entry, now)
-            if (
-                adapter.coordinator(self.hass, entry) is not coordinator
-                or coordinator.data is not original
-                or not coordinator.last_update_success
-                or configuration_adapter(entry) != provider
-                or _configuration_revision(entry) != watch.configuration_revision
-            ):
+            if self._verified_provider_cache(entry, adapter, watch, provider) is not original:
                 return None
         except (HomeAssistantError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             # One unavailable provider must not prevent independent meters from transferring.
             return None
         return watch, steps
+
+    def _verified_provider_cache(self, entry, adapter, watch, provider):
+        """Check that the watched cache is healthy and still matches the accepted Energy link."""
+        coordinator = adapter.coordinator(self.hass, entry)
+        if coordinator is not watch.coordinator or not coordinator.last_update_success:
+            raise ValueError("Solar forecast coordinator unavailable")
+        if (
+            self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
+            or _configuration_revision(entry) != watch.configuration_revision
+            or CONFIGURATION_ADAPTERS[entry.domain](entry) != provider
+        ):
+            raise ValueError("Solar forecast configuration changed")
+        return coordinator.data

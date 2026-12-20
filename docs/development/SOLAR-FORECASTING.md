@@ -62,6 +62,8 @@ Missing metadata never removes part of a proposed array.
 
 The custom adapters use numbered panel headings. They do not forward private
 site names, raw rooftop IDs, coordinates, keys, URLs or horizon file paths.
+PVWatts continues to use the OEP installation location. The native HA forecasts
+already reflect the locations configured in their respective providers.
 
 Linked panel groups are read-only in OEP. Fresh complete HA discovery updates saved
 geometry automatically and refreshes forecast inputs. For a single plane, the imported

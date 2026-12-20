@@ -136,6 +136,7 @@ def test_unload_drains_solar_work_without_reopening_listeners(monkeypatch, pause
                 hass, logging.getLogger(__name__), name="Fixture provider", config_entry=entry
             )
             provider_entry = SimpleNamespace(
+                domain="forecast_solar",
                 entry_id="fixture-provider",
                 modified_at=dt_util.utcnow(),
                 runtime_data=provider_coordinator,
