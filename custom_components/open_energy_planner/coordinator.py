@@ -926,21 +926,25 @@ class PlanCoordinator:
 
     async def _sync_quality_and_settlement(self, data, intent_at_request, ev_intent_at_request):
         """Publish received control decisions before capturing quality or settlement evidence."""
-        for request_key, bridge, endpoint, label in (
+        for request_key, pending_key, bridge, endpoint, label in (
             (
                 "forecast_quality_request",
+                "forecast_quality_history_pending",
                 self.forecast_history_bridge,
                 FORECAST_HISTORY_ENDPOINT,
                 "Forecast quality",
             ),
-            ("settlement_request", self.settlement_bridge, "/v1/settlement", "Settlement"),
+            (
+                "settlement_request",
+                "settlement_history_pending",
+                self.settlement_bridge,
+                "/v1/settlement",
+                "Settlement",
+            ),
         ):
             pending_history = data.get(request_key)
             if not pending_history:
-                if (
-                    request_key == "forecast_quality_request"
-                    and data.get("forecast_quality_history_pending") is False
-                ):
+                if data.get(pending_key) is False:
                     self.history_failures.pop(endpoint, None)
                 else:
                     self._record_history_failure(endpoint, label)

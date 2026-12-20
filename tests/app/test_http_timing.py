@@ -242,6 +242,52 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("valid_empty", [False, True])
+def test_ha_poll_distinguishes_settlement_idle_from_an_unconfirmed_read(
+    tmp_path, monkeypatch, valid_empty
+):
+    """Only a successful empty archive read confirms there is no settlement work."""
+    from open_energy_planner.savings import api as savings_api
+
+    async def scenario():
+        """Exercise the real HA service route before and after the cache receives its result."""
+        published = asyncio.Event()
+
+        def request(*_arguments):
+            """Model an unavailable archive or an authoritative empty result."""
+            if not valid_empty:
+                raise RuntimeError("unavailable test archive")
+
+        def cache_timestamp():
+            """Signal the moment the sole result is published to the async app."""
+            published.set()
+            return 0.0
+
+        monkeypatch.setattr(savings_api, "monotonic", cache_timestamp)
+        monkeypatch.setattr(savings_api, "datetime", FixedSettlementClock)
+        monkeypatch.setattr(SavingsRuntime, "request", request)
+        token = "synthetic-settlement-idle-test-token"
+        headers = {
+            "Authorization": "Bearer " + token,
+            "X-OEP-Release": BUILD_INFO["version"],
+            "X-OEP-Build": BUILD_INFO["build"] or "",
+        }
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+            response = await client.get("/v1/ha/requests", headers=headers)
+            assert response.status == 200
+            assert (await response.json())["settlement_history_pending"] is True
+            await asyncio.wait_for(published.wait(), 2)
+            response = await client.get("/v1/ha/requests", headers=headers)
+            assert response.status == 200
+            data = await response.json()
+            assert data["settlement_request"] is None
+            assert data["settlement_history_pending"] is not valid_empty
+
+    asyncio.run(scenario())
+
+
 def test_slow_ha_request_logs_bounded_correlation_after_client_timeout(monkeypatch, caplog):
     """The slow server timing record is independent of whether the client receives headers."""
 

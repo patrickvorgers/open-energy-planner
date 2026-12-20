@@ -153,12 +153,12 @@ def create_snapshot_handler(
 
     async def snapshot(request, *, ha_requests=False):
         """Read cached settlement for HA, or await fresh settlement for the full snapshot."""
-        settlement = None
+        settlement = None, None
         if not ha_requests:
             async with timed_lock(request, "snapshot_capture_wait", lock):
                 pending_settlement = settlement_request()
             with phase(request, "snapshot_settlement"):
-                settlement = await pending_settlement
+                settlement = await pending_settlement, None
         async with timed_lock(request, "snapshot_state_wait", lock):
             if ha_requests:
                 settlement = cached_settlement_request()
@@ -196,6 +196,7 @@ def create_snapshot_handler(
 
     def capture_projection(request, settlement, now, *, ha_requests):
         """Capture bounded state on its owner and borrow only immutable/replaced values."""
+        settlement_offer, settlement_pending = settlement
         with phase(request, "snapshot_bonus_history"):
             pending_history = contract_api.history_request()
         with phase(request, "snapshot_forecast_history"):
@@ -214,7 +215,8 @@ def create_snapshot_handler(
             )
             document = {
                 "release": RELEASE,
-                "settlement_request": settlement,
+                "settlement_request": settlement_offer,
+                "settlement_history_pending": settlement_pending,
                 "savings_status": {
                     "issue": savings_runtime.issue,
                     "action_required": savings_runtime.attention,

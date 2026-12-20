@@ -370,7 +370,7 @@ def _capture_window_current(captured, current):
 
 def _cached_capture_current(cache, arguments):
     """Check a cached result against its bindings, Recorder cutoff and age."""
-    captured, result, completed = cache
+    captured, (result, _confirmed), completed = cache
     if captured.identity() != arguments.identity() or not _capture_window_current(
         captured, arguments
     ):
@@ -441,17 +441,23 @@ def register(
             runtime.issue = CAPTURE_REQUEST_FAILURE
             runtime.attention = True
             _LOGGER.exception("Settlement request failed. Planning remains independent")
-            result = None
+            result, confirmed = None, False
         else:
+            confirmed = True
             if runtime.issue == CAPTURE_REQUEST_FAILURE:
                 runtime.issue, runtime.attention = None, False
         if cancellation is not None:
             raise cancellation
-        return result
+        return result, confirmed
+
+    async def read_snapshot_request(arguments):
+        """Return the offer for a full app snapshot without changing its public shape."""
+        request, _confirmed = await read_request(arguments)
+        return request
 
     def capture_request():
         """Capture source ownership synchronously, then return an independently awaited archive read."""
-        return read_request(capture_bindings())
+        return read_snapshot_request(capture_bindings())
 
     cached_request = None
     refresh_task = None
@@ -470,15 +476,17 @@ def register(
                 cached_request = arguments, result, monotonic()
 
     def cached_capture():
-        """Return recent settlement evidence and start at most one independent archive read."""
+        """Return the current offer and whether any settlement work may remain."""
         nonlocal refresh_task
         arguments = capture_bindings()
         if cached_request is not None and _cached_capture_current(cached_request, arguments):
-            _, result, _ = cached_request
-            return None if daily_write_in_progress else result
+            if daily_write_in_progress:
+                return None, True
+            _, (result, confirmed), _ = cached_request
+            return result, result is not None or not confirmed
         if refresh_task is None or refresh_task.done():
             refresh_task = asyncio.create_task(refresh_capture(arguments, capture_generation))
-        return None
+        return None, True
 
     def invalidate_capture():
         """Discard completed and in-flight reads after settlement storage advances."""
@@ -495,7 +503,7 @@ def register(
         async with mutation_lock:
             async with lock:
                 arguments = capture_bindings()
-            expected = await read_request(arguments)
+            expected, _confirmed = await read_request(arguments)
             async with lock:
                 if arguments.identity() != capture_bindings().identity():
                     raise web.HTTPConflict(text="Settlement request changed")

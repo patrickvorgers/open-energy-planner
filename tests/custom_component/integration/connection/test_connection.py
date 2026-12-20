@@ -579,6 +579,17 @@ def test_missing_history_requests_preserve_failure_episodes():
     )
     assert set(peer.history_failures) == {settlement}
     peer._record_history_failure.assert_called_once_with(settlement, "Settlement")
+    peer._record_history_failure.reset_mock()
+    assert asyncio.run(
+        PlanCoordinator._sync_quality_and_settlement(
+            peer,
+            {"forecast_quality_history_pending": False, "settlement_history_pending": False},
+            None,
+            0,
+        )
+    )
+    assert peer.history_failures == {}
+    peer._record_history_failure.assert_not_called()
     peer._transfer_service_history.assert_not_awaited()
 
 
