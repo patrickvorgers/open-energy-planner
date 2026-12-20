@@ -919,11 +919,11 @@ def _changed_planning_tasks(original, current):
     )
 
 
-def _planning_failure_reason(snapshot, reason):
+def _planning_failure_reason(snapshot, outcome):
     """Distinguish a proven island constraint failure from other calculation failures."""
-    if snapshot.island_mode and reason == "infeasible":
+    if snapshot.island_mode and outcome.result and outcome.result.status == Status.INFEASIBLE:
         return "island_plan_infeasible"
-    return reason or "no_usable_plan"
+    return outcome.reason or "no_usable_plan"
 
 
 def _authority_boundary_changed(original, current):
@@ -1262,7 +1262,7 @@ class PlanningCoordinator:
             if snapshot is not self.latest:
                 return outcome.reason, False
             self.timeout_phase = outcome.timeout_phase
-            reason = _planning_failure_reason(snapshot, outcome.reason)
+            reason = _planning_failure_reason(snapshot, outcome)
             self._set_status("failed", reason, block_text=outcome.block_text)
             return reason, None
         await self._publish_round(snapshot, outcome, started)

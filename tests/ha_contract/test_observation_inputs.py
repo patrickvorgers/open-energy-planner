@@ -739,8 +739,12 @@ def test_island_mode_preserves_household_balance_in_highs(pv_kwh, feasible):
         assert result.status.value == "optimal"
         assert result.plan.flows[0].grid_import == result.plan.flows[0].grid_export == 0
     else:
+        from open_energy_planner.planning import _planning_failure_reason
+
         assert result.status.value == "infeasible"
         assert result.plan is None
+        outcome = PlanningOutcome(None, result.stop_reason, result)
+        assert _planning_failure_reason(live.current_snapshot, outcome) == "island_plan_infeasible"
 
 
 def test_forwarding_reports_does_not_replan_on_every_poll():
