@@ -39,6 +39,8 @@ validates this metadata and subscribes to the configured SoC entity. At an exact
 transition the tighter limit applies. A missing or invalid SoC makes the two
 limit sensors unavailable. The fixed-power command remains the separate output
 of the validated plan, including during reserve recovery and calibration.
+Publication still checks measured energy and fixed-power SoC caps.
+A grid-following battery must have current permission and no fixed setpoint.
 
 This selection changes the execution mode and keeps the validated forecast
 flows, losses, state of charge and costs in the plan. The Grid device publishes

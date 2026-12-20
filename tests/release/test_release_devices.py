@@ -14,7 +14,7 @@ from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.installation.commands import plan_document
 from open_energy_planner.installation.model import InstalledBattery
 from open_energy_planner.installation.storage import InstallationStore, document, parse
-from open_energy_planner.planning import InputSnapshot
+from open_energy_planner.planning import InputSnapshot, battery_dispatch_available
 from script.release import package_ha_app, package_release
 from tests.app.installation.test_installation import problem, solve
 from tests.app.solar.support import START
@@ -300,6 +300,7 @@ def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, per
     snapshot = InputSnapshot("test", "config", START, "measured", "forecast", "price", inputs)
     envelope = plan_document(snapshot, result, result.plan.costs, START)
 
+    assert battery_dispatch_available(envelope, snapshot, snapshot)
     flow = result.plan.flows[0]
     assert flow.grid_import == pytest.approx(max(grid_power_w, 0) * duration_h / 1000)
     assert flow.grid_export == pytest.approx(max(-grid_power_w, 0) * duration_h / 1000)

@@ -630,7 +630,7 @@ class _DispatchTracker:
         return True
 
     def _command_allowed(self, fraction, start, end):
-        """Require the covering fixed command to fit the measured projection when limits apply."""
+        """Require a covering command that respects the current SoC control policy."""
         if not self.limited or fraction <= 0:
             return True
         self.command = _covering_command(self.command, self.steps, start, end)
@@ -742,12 +742,17 @@ def _covering_command(command, steps, start, end):
 
 
 def _limited_commands_allowed(units, devices, energy):
-    """Require the executable fixed command to fit each battery's measured projection."""
+    """Check fixed power against the projection and leave permitted following to local control."""
     for unit in units:
         command = devices.get(unit.device_id, {})
         power = command.get("power_w")
+        mode = command.get("mode")
+        if mode == "follow_grid_target":
+            if not unit.can_follow_grid or power is not None:
+                return False
+            continue
         if (
-            command.get("mode") != "fixed_power"
+            mode != "fixed_power"
             or type(power) is not int
             or not soc_command_allowed(
                 unit, power, energy[unit.device_id], DEFAULT_VALIDATION_TOLERANCE

@@ -61,6 +61,16 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
                 )
                 for key in ("effective_charge_limit", "effective_discharge_limit", "mode")
             )
+            assert (
+                hass.states.get(charge)
+                .attributes["friendly_name"]
+                .endswith("Effective charge power limit")
+            )
+            assert (
+                hass.states.get(discharge)
+                .attributes["friendly_name"]
+                .endswith("Effective discharge power limit")
+            )
             plan = coordinator.schedule.plan
             assert plan is not None
             assert hass.states.get(charge).state == "unavailable"

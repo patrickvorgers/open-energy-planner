@@ -251,6 +251,8 @@ class BatteryPowerLimit(PlannerEntity, SensorEntity):
         """Keep entity identity stable when settings or the physical SoC source change."""
         self.direction = _BATTERY_LIMIT_SENSORS[key]
         super().__init__(coordinator, "unit_" + device["id"], key, None)
+        # Home Assistant resolves the translated entity name only when no explicit name is set.
+        del self._attr_name
         self._attr_translation_key = key
         self.device_id = device["id"]
         self._attr_device_info.name = device.get("name", self.device_id)
