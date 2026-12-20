@@ -2,9 +2,11 @@
 
 import asyncio
 from contextlib import closing
+from datetime import UTC, datetime
 from threading import Event
 from types import SimpleNamespace
 
+from open_energy_planner.appliances.forecasting import ConsumerForecasts
 from open_energy_planner.runtime import initial_preparation
 from open_energy_planner.runtime.background_work import BackgroundWork, CheckpointStop
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
@@ -91,3 +93,10 @@ def test_running_optional_unit_yields_at_its_next_checkpoint():
     with work.slot() as resumed:
         assert resumed
         assert not CheckpointStop(shutdown, work.planning).is_set()
+
+
+def test_device_history_discovery_does_not_report_empty_backlog():
+    """The known installation does not yet know how many devices need historical imports."""
+    consumers = SimpleNamespace(selected=(), catalogue_known=False)
+    now = datetime.now(UTC)
+    assert ConsumerForecasts.initial_history_progress(consumers, object(), now) == (0, None)

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from open_energy_planner.appliances.cycles import evidence, history
 from open_energy_planner.appliances.cycles.api import register
 from open_energy_planner.appliances.cycles.model import instant
+from open_energy_planner.runtime.background_work import BackgroundWork
 from open_energy_planner.runtime.settings_reads import ApplicationStateLock, mark_command_free
 
 NOW = datetime(2026, 10, 29, 12, tzinfo=UTC)
@@ -17,6 +18,8 @@ def register_appliance_routes(app, service, *, live=None, repository=None):
     """Register real read and write routes around the same committed view as the composed app."""
     if live is not None and not hasattr(live, "island_mode_configured"):
         live.island_mode_configured = False
+    if live is not None and not hasattr(live, "background_work"):
+        live.background_work = BackgroundWork()
     if repository is None:
         repository = SimpleNamespace(
             state={"enabled": False, "plan": None}, pending_invalidation=False

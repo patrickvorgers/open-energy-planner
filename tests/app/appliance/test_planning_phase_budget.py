@@ -391,7 +391,7 @@ def _report_joint_loads(ev, thermal, vehicles, heat):
     )
 
 
-@pytest.mark.parametrize(("budget", "ev_lead", "thermal_lead"), [(None, 130, 180), (240, 250, 300)])
+@pytest.mark.parametrize(("budget", "ev_lead", "thermal_lead"), [(None, 155, 180), (240, 275, 300)])
 def test_fresh_household_basis_prepares_all_three_loads_before_publication(
     service, budget, ev_lead, thermal_lead
 ):

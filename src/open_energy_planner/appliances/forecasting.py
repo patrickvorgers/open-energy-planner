@@ -199,7 +199,7 @@ class ConsumerForecasts:
         """Count completed selected device history imports without repeating daily work."""
         entities = tuple(item["entity_id"] for item in self.selected)
         if configuration is None or not self.catalogue_known:
-            return 0, len(entities) if configuration is not None else None
+            return 0, None
         configuration_version = digest([configuration.version, self.version])
         day = now.astimezone(UTC).date()
         completed = sum(
