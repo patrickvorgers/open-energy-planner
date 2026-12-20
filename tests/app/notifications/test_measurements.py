@@ -5,6 +5,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from open_energy_planner.home_assistant.notifications import explain_measurement_problem
+from open_energy_planner.installation.model import Installation
+from open_energy_planner.installation.storage import sources
 from open_energy_planner.runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
@@ -12,6 +14,18 @@ from open_energy_planner.runtime.diagnostics.planning_notifications import (
 from tests.app.notifications.support import measurement_evidence
 
 NOW = datetime(2026, 11, 1, 9, tzinfo=UTC)
+
+
+def test_unconfirmed_island_notice_names_the_configured_sensor_without_a_report():
+    """The first confirmation may still be missing, even with a known sensor name."""
+    island = "binary_sensor.inverter_island"
+    configuration = sources(Installation("sensor.grid", 5000, 3000, island_mode_entity=island))
+    notice = explain_measurement_problem(
+        "island_mode_unconfirmed", configuration, None, NOW, {island: "Inverter grid mode"}
+    )
+    assert notice.title == "Waiting for the island mode sensor"
+    assert f"Inverter grid mode ({island})" in notice.message
+    assert explain_measurement_problem("island_mode_unconfirmed", None, None, NOW) is None
 
 
 def test_real_authenticated_endpoint_prioritizes_one_sensor_and_recovers_from_restart(tmp_path):

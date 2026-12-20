@@ -352,8 +352,13 @@ means its timing effect is unconfirmed. This evidence is optional in retained
 plans.
 
 Schema-3 `steps[].devices` contains authoritative typed per-device commands.
-`steps[].grid_control_mode` is `zero_grid` or `inactive` and is stored in
-both the full plan record and the detached historical context. Original billing flows
+`steps[].grid_control_mode` is `zero_grid`, `inactive` or `solar_surplus` and is
+stored in both the full plan record and the detached historical context.
+A `solar_surplus` step identifies its one charge-only follower by the signed
+`fallback_power_w` on its `follow_grid_target` command. This is the original
+fixed charge and caps the follower's charging magnitude. The HA projection
+sends either a distinct charge-only command or the fixed charge, depending on
+client capability. Original billing flows
 remain separate from merged control steps. Appliance schedules, EV session
 context and thermal context retain their execution safeguards.
 
@@ -576,6 +581,8 @@ Logical resolution coalesces the full-plan ID and this preserved context ID.
 | `plan_id` | Signed BigInteger, FK → oep_plan_contexts.plan_id | Permanent logical context identity. Does not reactivate disabled or expired advice. |
 
 ## Durable documents
+
+The versioned installation document optionally stores `island_mode_entity` as a Home Assistant binary sensor identity. Cycle appliance, EV charge-point and thermal configuration documents optionally store the boolean `allow_island_start` on the specific device record. An absent value means off. Absent settings are omitted from the canonical installation document, preserving existing identities. The frozen plan input records `grid_mode_boundary` as an ISO timestamp and `island_mode` when the sensor is configured, and includes a nonempty `island_start_entities` list of Energy consumer identities when permissions apply. Effective grid limits remain in the physical problem. These optional document fields use the existing schema.
 
 Owned by [`SqlDocuments`](../../src/open_energy_planner/storage/adapters/documents.py)
 and each typed store. Document names ending in `.json` are database keys, not files.

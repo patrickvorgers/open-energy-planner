@@ -29,10 +29,12 @@ CONFIGURATION_FIELDS = {
 
 def _validate_boiler_header(row):
     """Require the saved boiler fields, canonical identity and explicit enablement."""
-    if not isinstance(row, dict) or set(row) != CONFIGURATION_FIELDS:
+    if not isinstance(row, dict) or set(row) - {"allow_island_start"} != CONFIGURATION_FIELDS:
         raise ValueError("Invalid thermal settings")
     if not isinstance(row["id"], str) or str(UUID(row["id"])) != row["id"]:
         raise ValueError("Invalid thermal identity")
+    if type(row.get("allow_island_start", False)) is not bool:
+        raise ValueError("Invalid thermal settings")
     if type(row["enabled"]) is not bool:
         raise ValueError("Thermal enabled must be boolean")
 

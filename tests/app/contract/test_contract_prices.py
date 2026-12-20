@@ -116,6 +116,29 @@ def input_source(tmp_path, *, rules=None, series=None, future=None):
     return ContractBasisSource(future or Future(), lambda: prices, lambda: rules or contract())
 
 
+def test_island_mode_does_not_require_export_counter_baseline(tmp_path):
+    """Zero grid export cannot earn a bonus, so an unavailable annual counter must not block planning."""
+    body = settings()
+    body["bonuses"] = [
+        {
+            "rule_id": "solar",
+            "effective_from": "2026-01-01T00:00:00+00:00",
+            "rate_formula": "0.04",
+            "cap_kwh": 100,
+            "timezone": "UTC",
+        }
+    ]
+    source = input_source(tmp_path, rules=parse_contract(body, NOW - timedelta(hours=1)))
+    config = configuration()
+    with pytest.raises(InputsUnavailable, match="bonus_counter_baseline_required"):
+        source.current(config, NOW)
+    island = source.current(config, NOW, island_mode=True)
+    assert island.problem.grid_import_limit_w == island.problem.grid_export_limit_w == 0
+    assert not island.problem.export_bonuses
+    assert not island.bonus_evidence
+    assert island.problem.intervals[0].buy_price == pytest.approx(0.242)
+
+
 @pytest.mark.parametrize("same_revision", [True, False])
 def test_contract_basis_reports_only_matching_expired_forecast(tmp_path, same_revision):
     """Keep the upstream deadline through contract admission without revealing another revision."""

@@ -10,14 +10,19 @@ import pytest
 
 pytest.importorskip("homeassistant", reason="Run in the pinned real-HA test image")
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.appliances import consumer_identity
 from custom_components.open_energy_planner.const import DOMAIN
+from open_energy_planner.home_assistant.observation_wire import configuration_document
+from open_energy_planner.installation.model import Installation
+from open_energy_planner.installation.storage import sources
 from script.provisioning.automations import simulator_automation
 from tests.custom_component.support.chain import running_chain
+from tests.ha_contract.support.commands import command_plan
 
 
 @pytest.mark.parametrize("device_state", ["removed", "present", "late"])
@@ -284,6 +289,170 @@ async def _install_claim_automation(hass, device_id):
     await hass.async_block_till_done()
 
 
+def _claim_lease(now, reply_case):
+    """Create one otherwise valid app lease with the selected malformed field."""
+    reply = {
+        "authorized": True,
+        "task_id": "task",
+        "attempt_id": "attempt",
+        "expires_at": (now + timedelta(seconds=60)).isoformat(),
+    }
+    changes = {
+        "expired": {"expires_at": (now - timedelta(seconds=1)).isoformat()},
+        "boundary": {"expires_at": now.isoformat()},
+        "invalid_expiry": {"expires_at": "not-a-timestamp"},
+        "denied": {"authorized": False},
+        "string_authorization": {"authorized": "true"},
+        "wrong_task": {"task_id": "other-task"},
+        "wrong_attempt": {"attempt_id": "other-attempt"},
+    }
+    reply.update(changes.get(reply_case, {}))
+    if reply_case == "missing_expiry":
+        del reply["expires_at"]
+    return reply
+
+
+def _configure_island_sensor(hass, coordinator, now, sensor):
+    """Bind the real HA sensor and confirm the starting grid connection."""
+    coordinator.plan_watch_task.cancel()
+    hass.states.async_set(sensor, "off")
+    hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W"})
+    installation = Installation("sensor.grid", 5000, 3000, island_mode_entity=sensor)
+    coordinator._configure_measurements(configuration_document(sources(installation)))
+    assert coordinator.observation_bridge.observe_grid_mode(sensor, now)
+    plan = command_plan(now, powers=(0,), seconds=120)
+    plan["grid_mode_boundary"] = now.isoformat()
+    plan["config_revision"] = coordinator.schedule.config_revision
+    assert coordinator.schedule.accept(plan, now)
+    return plan["plan_id"]
+
+
+@pytest.mark.parametrize(
+    "transition",
+    (
+        "before",
+        "during",
+        "current",
+        "during_feedback_failure",
+        "during_legacy",
+        "during_expired",
+        "during_cancelled",
+        "during_cancelled_feedback_failure",
+    ),
+)
+def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lease(
+    monkeypatch, transition, caplog
+):
+    """The actual HA service fences stale starts and returns exact negative feedback."""
+
+    async def scenario():
+        """Use the registered HA service with an independently controlled app lease."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            entity = "sensor.claim_test_island_dishwasher"
+            sensor = "binary_sensor.claim_test_island"
+            coordinator.consumer_forecasts = {
+                "options": [{"entity_id": entity, "name": "Claim test dishwasher"}]
+            }
+            device = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={(DOMAIN, entry.entry_id + "_" + consumer_identity(entity))},
+                name="Claim test dishwasher",
+            )
+            now = dt_util.utcnow()
+            plan = (
+                None
+                if transition == "during_legacy"
+                else _configure_island_sensor(hass, coordinator, now, sensor)
+            )
+            lease = _claim_lease(now, "fresh")
+            requests = []
+            original_request = coordinator.client.request
+
+            def island():
+                """Revoke local authority from an actual HA binary sensor transition."""
+                hass.states.async_set(sensor, "on")
+                coordinator._capture_required_sources()
+
+            async def request(method, path, body=None):
+                """Record exact claim and feedback RPCs without affecting other requests."""
+                if path not in ("/v1/appliances/claim", "/v1/appliances/feedback"):
+                    return await original_request(method, path, body)
+                requests.append((path, body))
+                if path == "/v1/appliances/feedback" and transition.endswith("feedback_failure"):
+                    raise TimeoutError
+                return {"result": lease} if path == "/v1/appliances/claim" else {}
+
+            async def sync():
+                """Expose authority changes, expiry and cancellation after the app grants a lease."""
+                if transition == "during_legacy":
+                    coordinator.revoke_observation_authority()
+                elif transition == "during_expired":
+                    # The 60-second lease expires while the 120-second plan is still current.
+                    monkeypatch.setattr(dt_util, "utcnow", lambda: now + timedelta(seconds=61))
+                elif transition.startswith("during_cancelled"):
+                    raise asyncio.CancelledError
+                elif transition.startswith("during"):
+                    island()
+
+            async def claim():
+                """Invoke the real HA service and request its response as the automation does."""
+                return await hass.services.async_call(
+                    DOMAIN,
+                    "appliance_claim",
+                    {"device_id": device.id, "task_id": "task", "attempt_id": "attempt"},
+                    blocking=True,
+                    return_response=True,
+                )
+
+            monkeypatch.setattr(coordinator.client, "request", request)
+            monkeypatch.setattr(coordinator, "sync", sync)
+            if transition == "before":
+                island()
+                with pytest.raises(HomeAssistantError, match="No current grid plan"):
+                    await claim()
+                assert requests == []
+                return
+            error = {
+                "during": "Start authority changed",
+                "during_feedback_failure": "Confirm cancellation",
+                "during_legacy": "Start authority changed",
+                "during_expired": "invalid or expired",
+            }.get(transition)
+            if transition.startswith("during_cancelled"):
+                with pytest.raises(asyncio.CancelledError):
+                    await claim()
+                assert ("Confirm cancellation" in caplog.text) is transition.endswith(
+                    "feedback_failure"
+                )
+            elif error:
+                with pytest.raises(HomeAssistantError, match=error):
+                    await claim()
+            else:
+                assert await claim() == {"result": lease}
+            _assert_claim_requests(requests, entity, plan, transition)
+
+    asyncio.run(scenario())
+
+
+def _assert_claim_requests(requests, entity, plan, transition):
+    """Ensure only the correlated, confirmed undelivered lease is released."""
+    identity = {"entity_id": entity, "task_id": "task", "attempt_id": "attempt"}
+    claim = {**identity, "plan_id": plan} if plan is not None else identity
+    assert requests[0] == ("/v1/appliances/claim", claim)
+    if transition.startswith("during"):
+        assert len(requests) == 2
+        path, feedback = requests[1]
+        assert path == "/v1/appliances/feedback"
+        assert {key: value for key, value in feedback.items() if key != "at"} == {
+            **identity,
+            "event": "not_started",
+            "cancelled": True,
+        }
+    else:
+        assert len(requests) == 1
+
+
 @pytest.mark.parametrize(
     "reply_case",
     [
@@ -314,7 +483,9 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
         async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
             coordinator = entry.runtime_data
             entity = "sensor.claim_test_dishwasher"
-            coordinator.consumer_forecasts = {"options": [{"entity_id": entity}]}
+            coordinator.consumer_forecasts = {
+                "options": [{"entity_id": entity, "name": "Claim test dishwasher"}]
+            }
             device = dr.async_get(hass).async_get_or_create(
                 config_entry_id=entry.entry_id,
                 identifiers={(DOMAIN, entry.entry_id + "_" + consumer_identity(entity))},
@@ -329,28 +500,7 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
             hass.services.async_register("appliance_fixture", "start", physical_start)
             await _install_claim_automation(hass, device.id)
             clock = [dt_util.utcnow()]
-            response = {
-                "authorized": True,
-                "task_id": "task",
-                "attempt_id": "attempt",
-                "expires_at": (clock[0] + timedelta(seconds=60)).isoformat(),
-            }
-            if reply_case == "expired":
-                response["expires_at"] = (clock[0] - timedelta(seconds=1)).isoformat()
-            elif reply_case == "boundary":
-                response["expires_at"] = clock[0].isoformat()
-            elif reply_case == "missing_expiry":
-                response.pop("expires_at")
-            elif reply_case == "invalid_expiry":
-                response["expires_at"] = "not-a-timestamp"
-            elif reply_case == "denied":
-                response["authorized"] = False
-            elif reply_case == "string_authorization":
-                response["authorized"] = "true"
-            elif reply_case == "wrong_task":
-                response["task_id"] = "other-task"
-            elif reply_case == "wrong_attempt":
-                response["attempt_id"] = "other-attempt"
+            response = _claim_lease(clock[0], reply_case)
             original_request = coordinator.client.request
 
             async def claim_response(method, path, body=None):

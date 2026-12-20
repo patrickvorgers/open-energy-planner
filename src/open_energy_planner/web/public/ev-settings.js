@@ -1,7 +1,7 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
 import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
-import {settingsSummary} from "./appliance-settings-detail.js";
+import {appendIslandStartToggle, settingsSummary} from "./appliance-settings-detail.js";
 import {identity} from "./identity.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
@@ -20,7 +20,7 @@ const VEHICLE_SECTIONS = [
     ["profile", "Charging profile"],
     ["preferences", "Charging preferences"],
 ];
-const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere"];
+const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start"];
 const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
 let token = "", current, energySources, draft, editing = false, selectedId = null, editOriginId = null;
@@ -390,6 +390,7 @@ function renderChargePointEditor(row) {
     card.append(node("h3", message("Home Assistant sources")));
     appendChargePointSources(card, row);
     appendChargePointLimits(card, row);
+    if (current.island_mode_configured && row.control !== "read_only") appendIslandStartToggle(card, row, changed);
     appendAllowedVehicles(card, row);
     if (current.ere_available) renderEreEditor(card, row);
     find("points").append(card);

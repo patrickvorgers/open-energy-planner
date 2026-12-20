@@ -25,7 +25,16 @@ def test_all_original_requirement_identifiers_remain_declared():
         + added_quality
         + added_thermal
         + [f"ACT-{index:02}" for index in range(1, 10)]
-        + ["BAT-13", "CONFIG-12", "DEV-02a", "FAILURE-13", "FAILURE-14", "FORE-17", "STORAGE-21"]
+        + [
+            "BAT-13",
+            "CONFIG-12",
+            "DEV-02a",
+            "FAILURE-13",
+            "FAILURE-14",
+            "FORE-17",
+            "GRID-14",
+            "STORAGE-21",
+        ]
     )
 
 

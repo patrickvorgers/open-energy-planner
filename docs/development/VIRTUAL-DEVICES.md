@@ -10,9 +10,9 @@ consumer forecasts, cycle tasks, boilers and EVs, see the
 | --- | --- | --- |
 | Open Energy Planner | Enabled switch | Desired EMS enablement. Pause remains explicit until switched on. |
 | Open Energy Planner | Status sensor | Actual operational state. Separate from enable intent. |
-| Grid | Control mode | `inactive` or `zero_grid`, selected by the app. |
+| Grid | Control mode | `inactive` or `zero_grid`. The optional `solar_surplus: true` attribute signals a charge-only proposal. |
 | Grid | Power target | Active zero-grid means `0 W`. Otherwise the sensor shows forecast net AC watts for the current interval, positive for import and negative for export. `applicable` is true only for the zero-grid command. |
-| Each battery | Control mode | `fixed_power` or `follow_grid_target`. Enum options appear in HA. |
+| Each battery | Control mode | `fixed_power` or `follow_grid_target`. Only the battery selected for the charge-only proposal has the `solar_surplus: true` attribute. |
 | Each battery | Power target | Signed whole DC watts in fixed mode: positive discharge, negative charge, zero real idle. Following means `unknown`, `applicable: false`. The entity stays enabled. |
 | Each configured battery | Effective charge power limit and Effective discharge power limit | Whole DC watts from the current measured SoC, configured ratings, operating window and directional limits. These values update independently of the plan. |
 | Controllable solar source | Enabled target | Read-only `on`/`off` enum, only when on/off permission is configured. Fixed production has no command entity. |
@@ -50,6 +50,29 @@ equipment protection stay in Home Assistant or local equipment. Subsequent
 measured state of charge informs replanning.
 
 This bounded policy does not claim a general robust-control optimization or guarantee physically exact zero. Broader following decisions at binding physical limits remain product work. Both independent numerical and actual-HA transition tests protect the supported behavior.
+
+## Charge-only solar surplus
+
+A separate solar-surplus command can regulate towards 0 W without discharging.
+The first implementation examines only the first unsplit control interval.
+It requires surplus PV, no planned battery discharge, a positive import rate,
+and a selected battery whose terminal charge or storage ceiling already binds.
+One permitted battery follows. Other device commands and the original export
+forecast, tariffs, and costs are preserved.
+
+The admission proof removes the entire selected interval's stored charge and
+checks the remaining scheduled stock against reserve, directional discharge
+limits and the terminal valuation. It uses no extra solver run or hypothetical
+cheap recharge. Newer lower stored energy restores the original fixed command
+before publication. Normal 20 W following remains separate.
+
+The HA plan request advertises `solar_surplus_following=1`. The app projects
+`solar_surplus` and `follow_solar_surplus` on the wire to those clients. The
+integration projects the optional proposal as an attribute and preserves the
+inactive grid mode, fixed-power battery mode and original signed charge for
+existing automations. An automation that opts into the attribute applies 0 W
+grid regulation with discharge disabled and a charge ceiling equal to the lower
+of the measured SoC cap and the absolute value of the fixed target.
 
 ## Settings and links
 

@@ -813,6 +813,8 @@ export class InstallationLayout {
     /** Record the provenance of grid inputs and read-only battery capacity. */
     #appendCapacitySourceFacts(list, root) {
         if (this.area === 0) {
+            const gridMode = find("island-mode-status");
+            if (!gridMode.hidden) summaryFact(list, "Grid operating mode", gridMode.textContent);
             for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
         } else if (this.area === 2 && root) {
             summaryFact(list, "Usable capacity source", message("Home Assistant Energy: Read-only"));

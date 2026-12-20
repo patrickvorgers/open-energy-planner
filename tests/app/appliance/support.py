@@ -15,6 +15,8 @@ POWER = "sensor.washer_power"
 
 def register_appliance_routes(app, service, *, live=None, repository=None):
     """Register real read and write routes around the same committed view as the composed app."""
+    if live is not None and not hasattr(live, "island_mode_configured"):
+        live.island_mode_configured = False
     if repository is None:
         repository = SimpleNamespace(
             state={"enabled": False, "plan": None}, pending_invalidation=False

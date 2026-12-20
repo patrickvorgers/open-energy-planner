@@ -10,6 +10,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork, refine
+from open_energy_planner.appliances.thermal.service import ThermalService
 from open_energy_planner.home_assistant.observation_wire import parse_configuration, parse_report
 from open_energy_planner.home_assistant.observations import PlanningBasis
 from open_energy_planner.installation.model import BatteryState, PVUnit
@@ -27,6 +28,38 @@ from tests.app.thermal.test_thermal_solver import START, problem, solve, work
 def snapshot(inputs):
     """Freeze one original installation without making later forecasts part of its evidence."""
     return InputSnapshot("original", "sources", START, "measurement", "forecast", "prices", inputs)
+
+
+@pytest.mark.parametrize(("boiler_allowed", "room_allowed"), [(False, True), (True, False)])
+def test_island_thermal_permission_stays_with_its_owner_on_a_shared_meter(
+    monkeypatch, boiler_allowed, room_allowed
+):
+    """A permitted owner does not authorize another owner that uses the same Energy meter."""
+    meter = "sensor.shared_heat"
+    inputs = replace(problem(work()), thermal_work=())
+    original = replace(
+        snapshot(inputs),
+        island_mode=True,
+        island_start_entities=(meter,),
+        appliance_evidence=({"energy_entity": meter},),
+    )
+    boiler = {"id": "boiler", "energy_entity": meter, "allow_island_start": boiler_allowed}
+    room = ({"id": "room", "allow_island_start": room_allowed}, object(), object(), meter)
+    ev = SimpleNamespace(prepare=lambda candidate, *_args, **_kwargs: candidate)
+    service = ThermalService(SimpleNamespace(exists=lambda _key: False), None, None, ev)
+    monkeypatch.setattr(service, "eligible", lambda _now: [boiler])
+    monkeypatch.setattr(service, "room_candidates", lambda *_args: ((room,), {}))
+    admitted = []
+
+    def assemble(rows, rooms, _weather, _window):
+        admitted.append((rows, rooms))
+        return (), ()
+
+    monkeypatch.setattr(service, "_assemble_thermal_work", assemble)
+    service.prepare(original, None, START, "UTC")
+    assert admitted == [([boiler] if boiler_allowed else [], (room,) if room_allowed else ())]
+    assert service.active_ids == (("boiler",) if boiler_allowed else ())
+    assert service.active_rooms == (("room",) if room_allowed else ())
 
 
 def original_trajectory():

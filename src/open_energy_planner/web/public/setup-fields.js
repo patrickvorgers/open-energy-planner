@@ -15,6 +15,7 @@ export function appendOptions(select, choices) {
 
 export function matchesSensor(entity, kind) {
     if (!(entity.entity_id.length <= 127)) return false;
+    if (kind === "island") return /^binary_sensor\./.test(entity.entity_id);
     if (kind === "curtailment") return /^(binary_sensor|sensor)\./.test(entity.entity_id);
     if (kind === "power") return entity.device_class === "power" && ["W", "kW"].includes(entity.unit);
     if (kind === "energy") {
@@ -92,7 +93,7 @@ function showDetectedSource(parent, label, input, title, value, managed) {
 }
 
 /** Bind the editable sensor picker while keeping its value in the shared installation form. */
-export function installationSensorField(parent, {title, key, value, help, helpId, entities, matches, detected, allowNone, noneLabel}) {
+export function installationSensorField(parent, {title, key, value, help, helpId, entities, matches, detected, allowNone, noneLabel, kind = "curtailment"}) {
     const hidden = document.createElement("select");
     hidden.hidden = true;
     hidden.dataset.key = key;
@@ -126,7 +127,7 @@ export function installationSensorField(parent, {title, key, value, help, helpId
             hidden.dispatchEvent(new Event("change", {bubbles: true}));
         },
     });
-    trigger.button.dataset.sensorKind = "curtailment";
+    trigger.button.dataset.sensorKind = kind;
     trigger.wrapper.querySelector("small").id = helpId;
     trigger.button.setAttribute("aria-describedby", helpId);
     let detectedNode = null;

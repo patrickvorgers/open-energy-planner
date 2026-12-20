@@ -1,18 +1,164 @@
 """Verify Energy setup recovery through the real wizard and catalogue API."""
 
+from datetime import UTC, datetime
+
 import pytest
 from playwright.sync_api import expect
 
 from tests.frontend.browser.helpers import (
     TOKEN,
+    connect,
     discover,
     edit_strategy,
     finish,
     grid,
+    installation_area,
+    read_settings,
     wait_for_product_reads,
+)
+from tests.frontend.browser.sensor_picker import (
+    choose_sensor_in_dialog,
+    clear_sensor,
+    expect_sensor,
+    open_sensor_picker,
+    pick_sensor,
 )
 
 MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
+
+
+def test_island_mode_settings_save_per_appliance_permission(app_page):
+    """Offer only binary sensors and persist individual permission through the real setup wizard."""
+    page, url = app_page
+    page.clock.install()
+    catalogue = discover(page, url, publish=False)
+    catalogue["entities"].append(
+        {
+            "entity_id": "binary_sensor.island",
+            "name": "Inverter island mode",
+            "unit": "",
+            "device_class": "",
+            "state_class": "",
+            "device_id": "",
+        }
+    )
+    catalogue["suggestions"]["consumers"] = [
+        {"entity_id": "sensor.shed", "upstream": None},
+        {"entity_id": "sensor.roof", "upstream": None},
+    ]
+    next(entity for entity in catalogue["entities"] if entity["entity_id"] == "sensor.shed")[
+        "name"
+    ] = "Dishwasher"
+    next(entity for entity in catalogue["entities"] if entity["entity_id"] == "sensor.roof")[
+        "name"
+    ] = "Dryer"
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
+    connect(page)
+    expect_sensor(page, "Island mode sensor", "")
+    _, dialog = open_sensor_picker(page, "Island mode sensor")
+    search = dialog.get_by_role("searchbox")
+    search.fill("sensor.grid")
+    expect(dialog.get_by_text("No matching sensors. Adjust your search.")).to_be_visible()
+    search.fill("Inverter island mode")
+    page.screenshot(path=f"results/ci/island-picker-{page.viewport_size['width']}.png")
+    choose_sensor_in_dialog(dialog, "binary_sensor.island")
+    clear_sensor(page, "Island mode sensor", "No island mode sensor")
+    pick_sensor(page, "Island mode sensor", "binary_sensor.island", search="Inverter island mode")
+    expect(page.get_by_role("checkbox", name="Allow starts in island mode")).to_have_count(0)
+    settings = page.locator("#island-mode-settings")
+    settings.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
+    page.screenshot(path=f"results/ci/island-mode-{page.viewport_size['width']}.png")
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    installation = read_settings(page, url)["installation"]
+    assert installation["island_mode_entity"] == "binary_sensor.island"
+    page.reload()
+    connect(page)
+    installation_area(page, 0)
+    page.get_by_role("tab", name="Connection and household settings", exact=True).click()
+    saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
+    expect(saved).to_contain_text("binary_sensor.island")
+    expect(saved.get_by_text("Waiting for the island mode sensor", exact=True)).to_be_visible()
+    _assert_island_sensor_status(page, url, headers, installation["version"])
+    _save_island_appliance_permission(page, url, headers)
+
+
+def _assert_island_sensor_status(page, url, headers, revision):
+    """Refresh confirmed and unavailable evidence without reloading Installation."""
+    saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
+    for value, label in (
+        (1, "Island mode active"),
+        (None, "Island mode sensor unavailable. Still using island mode."),
+        (0, "Grid connected"),
+    ):
+        now = datetime.now(UTC).isoformat()
+        sample = {"observed_at": now, "reported_at": now, "timestamp_kind": "ha_report"}
+        island = {"key": "grid.island_mode", "entity_id": "binary_sensor.island"}
+        readings = [
+            {**sample, "key": "grid.power", "entity_id": "sensor.grid", "value": 0, "unit": "W"}
+        ]
+        issues = []
+        if value is None:
+            issues.append({**island, "reason": "unavailable"})
+        else:
+            readings.append({**island, **sample, "value": value, "unit": "binary"})
+        response = page.request.post(
+            url + "/v1/observations",
+            headers=headers,
+            data={
+                "config_revision": revision,
+                "captured_at": now,
+                "readings": readings,
+                "issues": issues,
+            },
+        )
+        assert response.ok
+        wait_for_product_reads(page)
+        with page.expect_response(lambda response: response.url.endswith("/v1/setup")):
+            page.clock.fast_forward(31000)
+        expect(saved.get_by_text(label, exact=True)).to_be_visible()
+
+
+def _save_island_appliance_permission(page, url, headers):
+    """Select an Energy appliance and save its opt-in through its own versioned settings."""
+    consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
+    response = page.request.put(
+        url + "/v1/consumers",
+        headers=headers,
+        data={
+            "expected_version": consumers["version"],
+            "selected": [
+                {"entity_id": "sensor.shed", "weather_sensitive": False},
+                {"entity_id": "sensor.roof", "weather_sensitive": False},
+            ],
+        },
+    )
+    assert response.ok
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    selector = page.locator("#appliance-select")
+    selector.select_option("sensor.shed")
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    permission = page.get_by_role("checkbox", name="Allow starts in island mode", exact=True)
+    expect(permission).to_have_attribute("data-field", "allow_island_start")
+    expect(permission).not_to_be_checked()
+    page.get_by_role("checkbox", name="Allow shifting complete cycles", exact=True).check()
+    permission.check()
+    permission.evaluate(
+        "(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})"
+    )
+    page.screenshot(path=f"results/ci/island-device-{page.viewport_size['width']}.png")
+    page.get_by_role("button", name="Save appliance settings", exact=True).click()
+    expect(page.locator("#save-state")).to_contain_text("All changes saved")
+    devices = page.request.get(url + "/v1/appliances", headers=headers).json()["devices"]
+    confirmed = {row["entity_id"]: row for row in devices}
+    assert confirmed["sensor.shed"]["allow_island_start"] is True
+    assert not confirmed.get("sensor.roof", {}).get("allow_island_start")
+    selector.select_option("sensor.roof")
+    expect(permission).not_to_be_checked()
 
 
 def _publish_incomplete_energy(page, url):

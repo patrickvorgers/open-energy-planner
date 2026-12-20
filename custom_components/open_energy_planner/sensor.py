@@ -104,7 +104,7 @@ class PlannerSensor(PlannerEntity, SensorEntity):
         if self.key == "plan_generated_at":
             return self.coordinator.schedule.plan.generated_at
         if self.key == "mode":
-            return command.grid_control_mode
+            return command.automation_grid_mode
         if self.key == "target":
             return 0 if command.grid_control_mode == "zero_grid" else projection.grid_power_w
         return None
@@ -121,10 +121,10 @@ class PlannerSensor(PlannerEntity, SensorEntity):
         if not command:
             return {"applicable": False}
         if self.key == "mode":
-            return None
+            return {"solar_surplus": True} if command.solar_surplus else None
         return {
             "applicable": command.grid_control_mode == "zero_grid",
-            "mode": command.mode,
+            "mode": command.automation_mode,
             "measurement_side": "grid_ac",
         }
 

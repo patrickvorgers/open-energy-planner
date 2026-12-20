@@ -36,6 +36,16 @@ Under **Overview**, select **Connection and household settings**. Confirm **Maxi
 
 At a nominal 230 V per phase, three-phase 25 A gives `3 × 230 × 25 ÷ 1000 = 17.25 kW`. Single-phase 35 A gives `230 × 35 ÷ 1000 = 8.05 kW`. These are approximate connection examples at power factor 1, not permission to import or export those amounts. Your permitted export limit can differ from your import limit. Confirm the actual limits with your installer or network operator.
 
+### Island mode
+
+In **Settings > Installation > Overview > Connection and household settings**, open the **Island mode sensor** picker under the grid limits. Select a Home Assistant binary sensor that represents the inverter or transfer switch's real operating state. **On** means the installation is electrically islanded. **Off** means the grid is connected. A zero reading from the grid power meter does not indicate island mode.
+
+On a confirmed change, OEP withdraws its earlier commands and recalculates. In island mode, both planned grid import and export are zero. An unavailable export-bonus counter does not block the island plan. When the grid returns, OEP uses the configured connection limits and current battery state of charge to calculate the next plan. If the sensor becomes unavailable, OEP shows the fault and retains the last confirmed mode. With no confirmed reading yet, OEP waits before publishing commands.
+
+With the sensor configured, open the relevant device under **Settings > Appliances** and enable **Allow starts in island mode** in its editor. The option is off by default. For EV charging, edit the charge point. For heating, edit the boiler or schedulable thermal application. Permission only allows the planner to consider scheduling that appliance when feasible. Existing uncontrolled loads still count as household demand. An unavailable or infeasible plan does not send new start commands. The equipment and your Home Assistant automations retain physical control and protection, including any safe stop behaviour.
+
+If the available PV and battery power cannot cover demand, or fixed PV output cannot be used or curtailed, the plan can be infeasible. OEP keeps the zero grid limits and reports the failure.
+
 ### Allow grid feed-in
 
 **Allow grid feed-in** is on by default. Turn it off and save to forbid planned export for the whole installation. This stores **Maximum grid export** as **0 kW**. Existing installations already configured with a zero export limit show the option off. The same limit applies to both the cost and consumption optimization goals.
