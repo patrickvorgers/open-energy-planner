@@ -173,7 +173,10 @@ async def assert_bonus_retry_keeps_source_fault_visible(hass, coordinator):
         reports.put_nowait(receipt["observations"])
         return receipt
 
-    with patch.object(coordinator.client, "observations", observe_upload):
+    with (
+        patch.object(coordinator.client, "observations", observe_upload),
+        patch.object(coordinator, "measurement_grace_until", 0.0),
+    ):
         for fault in ("missing_entity", "unsupported_unit"):
             with patch.object(
                 persistent_notification,

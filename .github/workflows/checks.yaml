@@ -278,6 +278,8 @@ jobs:
             results/ci/**/*.png
             results/ci/supervisor-*.json
             results/ci/supervisor-failure.log
+            results/ci/container-*.json
+            results/ci/container-failure.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -345,6 +347,8 @@ jobs:
           fi
           python -m script.ci.parallel_checks load --profile "$OEP_CI_PROFILE" --lane "${{ matrix.lane }}" "${arguments[@]}"
       - name: Execute this machine's assigned suites
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           arguments=()
           if [[ "${{ matrix.lane }}" == "browser" ]]; then
@@ -368,6 +372,8 @@ jobs:
             results/ci/**/*.png
             results/ci/supervisor-*.json
             results/ci/supervisor-failure.log
+            results/ci/container-*.json
+            results/ci/container-failure.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -588,6 +594,8 @@ jobs:
             results/ci/**/*.png
             results/ci/supervisor-*.json
             results/ci/supervisor-failure.log
+            results/ci/container-*.json
+            results/ci/container-failure.log
           if-no-files-found: warn
           retention-days: 14
 

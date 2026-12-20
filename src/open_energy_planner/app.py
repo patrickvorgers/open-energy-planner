@@ -1218,7 +1218,7 @@ def _register_financial_and_forecast_apis(
         app, repository, setup_catalogue, mark_command_free=mark_command_free
     )
 
-    settlement_request, savings_runtime = register_savings(
+    settlement_request, cached_settlement_request, savings_runtime = register_savings(
         app,
         repository,
         contracts,
@@ -1263,7 +1263,12 @@ def _register_financial_and_forecast_apis(
         satellite_factory,
         weather_documents=weather_documents,
     )
-    return settlement_request, savings_runtime, refresh_preferences, forecast_history_request
+    return (
+        (settlement_request, cached_settlement_request),
+        savings_runtime,
+        refresh_preferences,
+        forecast_history_request,
+    )
 
 
 def _planning_notices(planning_status, ha_lifecycle, notification_center):
@@ -1685,7 +1690,7 @@ def create_app(
     )
 
     (
-        settlement_request,
+        settlement_requests,
         savings_runtime,
         refresh_preferences,
         forecast_history_request,
@@ -1711,7 +1716,7 @@ def create_app(
         now=lambda: datetime.now(UTC),
         source=source,
         repository=repository,
-        settlement_request=settlement_request,
+        settlement_requests=settlement_requests,
         savings_runtime=savings_runtime,
         live=live,
         current_prices=current_prices,

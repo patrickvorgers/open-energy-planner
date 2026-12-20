@@ -29,7 +29,7 @@ class DeviceCommand(PlannerEntity):
         super().__init__(coordinator, "unit_" + device["id"], key, name)
         self.device_id, self.kind, self.key = device["id"], device["kind"], key
         self.planning_group = self.kind
-        self._attr_device_info["name"] = device.get("name", device["id"])
+        self._attr_device_info.name = device.get("name", device["id"])
 
     def command(self):
         """Read only the currently active complete plan. Disconnection does not invent a fallback target."""
@@ -197,7 +197,7 @@ class DeviceConfiguration(PlannerEntity, SensorEntity):
         )
         self.device_id, self.kind = device["id"], device["kind"]
         self.planning_group = self.kind
-        self._attr_device_info["name"] = device.get("name", device["id"])
+        self._attr_device_info.name = device.get("name", device["id"])
 
     def definition(self):
         """Read the latest configuration rather than retaining properties from entity creation."""

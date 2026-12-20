@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from datetime import datetime, timedelta
 
 import pytest
@@ -566,6 +567,8 @@ def test_settlement_bridge_counter_roundoff_never_admits_resets(
     """Sub-micro-Wh noise becomes zero. Real decreases and nonfinite sums remain uncovered."""
     from custom_components.open_energy_planner import settlement as bridge_module
 
+    caplog.set_level(logging.DEBUG, logger=bridge_module.__name__)
+
     async def scenario():
         """Read large cumulative kWh endpoints through the real Recorder executor, with independent supplied deltas."""
         async with running_chain(live=True, recorder=True) as (hass, _entry, _url, _root):
@@ -623,11 +626,15 @@ def test_settlement_bridge_counter_roundoff_never_admits_resets(
             else:
                 assert report["frames"] == []
                 assert report["scanned_until"] == (start + timedelta(minutes=15)).isoformat()
-                assert (
+                expected = (
                     "Settlement statistics have a gap: sensor.settlement_import"
                     if period == "hour" and delta != 4_000_001
                     else "Invalid settlement sum: sensor.settlement_import"
-                ) in caplog.text
+                )
+                assert any(
+                    record.levelno == logging.DEBUG and expected in record.getMessage()
+                    for record in caplog.records
+                )
 
     asyncio.run(scenario())
 

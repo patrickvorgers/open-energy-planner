@@ -544,12 +544,15 @@ def _record_orchestrator_calls(monkeypatch, *, focused, fail_build, prebuilt, pe
 
 
 def _assert_orchestrator_entry(calls, *, focused, fail_build, prebuilt):
-    """Check that the supervisor and image inspection use the required identities."""
+    """Check that host Docker acceptance and image inspection use the required identities."""
     supervisor = ([sys.executable, "-m", "script.supervisor.check_supervisor"], True)
+    container = ([sys.executable, "-m", "script.ha_container.check_ha_container"], True)
     if not focused and not fail_build:
+        assert calls.pop() == container
         assert calls.pop() == supervisor
     else:
         assert supervisor not in calls
+        assert container not in calls
     if prebuilt:
         assert calls[0][0][:3] == ["docker", "image", "inspect"]
         assert calls[0][1] is True
@@ -704,6 +707,24 @@ def test_orchestrator_preserves_scope_failure_and_cleanup(
         _assert_documentation_operations(operations, prebuilt)
     else:
         _assert_full_operations(operations, prebuilt=prebuilt, performance=performance)
+
+
+def test_failed_container_acceptance_fails_full_ci(monkeypatch):
+    """A failed Home Assistant Container Docker acceptance cannot pass full CI."""
+    calls = []
+
+    def run_command(command, **kwargs):
+        """Let other checks pass and fail the container acceptance process."""
+        calls.append((command, kwargs))
+        if command[-1] == "script.ha_container.check_ha_container":
+            assert kwargs["check"] is True
+            raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(subprocess, "run", run_command)
+    monkeypatch.setattr(sys, "argv", ["ci.py"])
+    with pytest.raises(subprocess.CalledProcessError):
+        runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
+    assert any(command[-1] == "script.supervisor.check_supervisor" for command, _ in calls)
 
 
 def test_failed_supervisor_acceptance_fails_full_ci_after_fast_service_cleanup(monkeypatch):

@@ -256,11 +256,11 @@ def register(
     app.cleanup_ctx.append(capture_lifecycle)
 
     def pending(now):
-        """Capture current authorized metering identities while the caller holds the app state lock."""
+        """Capture the request and retry state while the caller holds the app state lock."""
         sources = bindings(
             demand.configuration, solar.configuration, demand.consumers.selected, catalogue.value
         )
-        return archive.request(now, sources)
+        return archive.service_request(now, sources)
 
     async def receive(request):
         """Complete one validated durable receipt before acknowledging or propagating cancellation."""
@@ -270,9 +270,12 @@ def register(
                 raise TypeError("Expected forecast-history object")
             async with lock:
                 now = datetime.now(UTC)
-                expected = pending(now)
+                expected, _history_pending = pending(now)
                 if expected is None or body.get("request_version") != expected["version"]:
-                    raise web.HTTPConflict(text="Forecast history request changed")
+                    raise web.HTTPConflict(
+                        text="Forecast history request changed",
+                        headers={"X-OEP-Conflict": "forecast-history-stale"},
+                    )
                 cancellation = await complete_write(archive.receive, expected, body, now)
                 if cancellation:
                     raise cancellation

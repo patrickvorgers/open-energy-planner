@@ -428,7 +428,7 @@ def test_missing_daily_prerequisite_is_visible_and_blocks_maintenance_until_reco
     async def observe():
         """Run the actual worker and existing financial HTTP projection."""
         app = web.Application()
-        _, worker = savings_api.register(
+        _, _, worker = savings_api.register(
             app,
             plans,
             selected,
@@ -541,7 +541,7 @@ def test_timezone_pause_is_owned_visible_and_recovers_without_rewriting_days(
     async def observe():
         """Read the real worker and HTTP projection, then restore the original timezone."""
         app = web.Application()
-        _, worker = savings_api.register(
+        _, _, worker = savings_api.register(
             app,
             plans,
             SimpleNamespace(current=contract()),

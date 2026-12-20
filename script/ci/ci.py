@@ -376,33 +376,35 @@ finally:
                 check=False,
             )
 
-if "supervisor" in suites and arguments.stage != "preflight":
-    started = monotonic()
-    try:
-        subprocess.run(
-            [sys.executable, "-m", "script.supervisor.check_supervisor"], cwd=root, check=True
-        )
-        completed_suites.add("supervisor")
-    finally:
-        phase_times.append(
-            {
-                "suite": "supervisor",
-                "start_seconds": started - pipeline_started,
-                "duration_seconds": monotonic() - started,
-                "success": "supervisor" in completed_suites,
-            }
-        )
-        timing_report.write_text(
-            json.dumps(
+for acceptance_suite, acceptance_module in (
+    ("supervisor", "script.supervisor.check_supervisor"),
+    ("container", "script.ha_container.check_ha_container"),
+):
+    if acceptance_suite in suites and arguments.stage != "preflight":
+        started = monotonic()
+        try:
+            subprocess.run([sys.executable, "-m", acceptance_module], cwd=root, check=True)
+            completed_suites.add(acceptance_suite)
+        finally:
+            phase_times.append(
                 {
-                    "profile": profile,
-                    "phases": phase_times,
-                    "elapsed_seconds": monotonic() - pipeline_started,
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+                    "suite": acceptance_suite,
+                    "start_seconds": started - pipeline_started,
+                    "duration_seconds": monotonic() - started,
+                    "success": acceptance_suite in completed_suites,
+                }
+            )
+            timing_report.write_text(
+                json.dumps(
+                    {
+                        "profile": profile,
+                        "phases": phase_times,
+                        "elapsed_seconds": monotonic() - pipeline_started,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
 
 if arguments.stage != "preflight":
     if arguments.lane:

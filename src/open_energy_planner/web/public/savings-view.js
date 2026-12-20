@@ -1,9 +1,10 @@
 /** A measured battery cash comparison, independent of Planning's economic forecasts. */
 import {message as translate} from "./app-language.js";
-import {dateLabel, localDate, money, when} from "./display.js";
+import {dateLabel, localDate, money, percentage, when} from "./display.js";
 import {calendarDayStart} from "./chart_days.js";
 import {createPeriodSelector, shiftDay} from "./period-selector.js";
 
+const MAX_PARTIAL_COVERAGE_PERCENT = 99.9;
 const VALUE_LABEL_FONT_PX = 13;
 const CHART_LABEL_GAP_PX = 8;
 const TOOLTIP_VIEWPORT_MARGIN_PX = 12;
@@ -23,6 +24,30 @@ function resultStatus(cash, known, issue) {
         if (cash.estimated_seconds > 0) message += " " + translate("Includes reconstructed measurements.");
     }
     return issue ? `${message} ${translate(issue)}` : message;
+}
+
+/** Locate the earliest known gap across displayed daily settlement details. */
+function firstRecordedGap(days) {
+    const missing = days.flatMap(day =>
+        ["actual", "without_battery"].flatMap(kind => day.scenarios?.[kind]?.missing || []));
+    const first = missing.reduce((earliest, gap) =>
+        !earliest || Date.parse(gap.start) < Date.parse(earliest.start) ? gap : earliest, null);
+    if (!first) return "";
+    const options = {year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset"};
+    return `${translate("First recorded gap")}: ${when(first.start, options)} – ${when(first.end, options)}.`;
+}
+
+/** Summarize known missing coverage without inventing timestamps for unretained days. */
+function coverageStatus(data) {
+    const cash = data.cash;
+    if (!(cash?.expected_seconds > 0) || cash.coverage_seconds >= cash.expected_seconds) return "";
+    const percent = Math.min(MAX_PARTIAL_COVERAGE_PERCENT, 100 * cash.coverage_seconds / cash.expected_seconds);
+    const coverage = percent > 0 && percent < 0.05 ? `<${percentage(0.1)}` : percentage(percent);
+    const details = [`${translate("Comparable measurement coverage")}: ${coverage}.`];
+    const gap = firstRecordedGap(data.days ?? []);
+    if (gap) details.push(gap);
+    if (data.details_truncated) details.push(translate("Gap details cover only the displayed days."));
+    return details.join(" ");
 }
 
 /** Keep selection, loading and failed reads coherent across all amounts and the daily chart. */
@@ -124,7 +149,7 @@ export function createSavingsView(host, api) {
         const known = cash?.savings != null && cash.coverage_seconds > 0;
         renderCosts(cash, currency, known);
         renderBreakdown(cash, currency);
-        find("savings-status").textContent = resultStatus(cash, known, data.issue);
+        find("savings-status").textContent = [resultStatus(cash, known, data.issue), coverageStatus(data)].filter(Boolean).join(" ");
         draw(cash?.chart || [], currency, start, end, cash?.aggregation);
     }
     /** Read only stored results. Date changes never start a simulation or reset a bonus counter. */

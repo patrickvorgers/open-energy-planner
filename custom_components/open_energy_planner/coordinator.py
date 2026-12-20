@@ -5,6 +5,7 @@ import logging
 from dataclasses import replace
 from datetime import timedelta
 from http import HTTPStatus
+from time import monotonic
 from uuid import uuid4
 
 from aiohttp import ClientError, ClientResponseError, ServerFingerprintMismatch
@@ -27,6 +28,7 @@ from homeassistant.util import dt as dt_util
 from .catalogue_discovery import CatalogueDiscovery
 from .client import (
     AuthenticationError,
+    ForecastHistoryStaleError,
     InstallationMismatchError,
     ReleaseMismatchError,
     SupersededInstallationExchangeError,
@@ -40,7 +42,7 @@ from .observation_push import ObservationPush
 from .plan_status_watch import watch_plan_status
 from .protocol import RevokedPlan, Schedule, identifier, timestamp
 from .service_projection import service_devices, service_grid_configuration
-from .settlement import SettlementBridge
+from .settlement import SettlementBridge, SettlementCaptureError
 from .snapshot_notifications import select_snapshot_notification
 from .solar_forecasts import SolarForecastBridge
 
@@ -49,6 +51,13 @@ CATALOGUE_CONFIRM_SECONDS = 60
 SOLAR_FORECAST_REFRESH_MINUTES = 5
 PLAN_WATCH_RETRY_SECONDS = 5
 SERVICE_REQUEST_INTERVAL_SECONDS = 15
+STARTUP_MEASUREMENT_GRACE_SECONDS = 60
+HISTORY_FAILURE_WARNING_SECONDS = 300
+FORECAST_HISTORY_ENDPOINT = "/v1/forecast-quality/history"
+HISTORY_ERROR_REASONS = {
+    ForecastHistoryStaleError: "request changed",
+    SettlementCaptureError: "Recorder evidence unavailable",
+}
 PLAN_CONNECTION_ISSUES = {
     "installation_identity_changed",
     "release_mismatch",
@@ -60,6 +69,13 @@ PLAN_CONNECTION_ISSUES = {
 
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _measurement_notice_issues(observations, running, grace_until):
+    """Offer measurement recovery advice only after the Core startup grace."""
+    if not running or monotonic() < grace_until:
+        return []
+    return (observations or {}).get("issues", [])
 
 
 def _plan_status_fields(status):
@@ -123,6 +139,9 @@ class PlanCoordinator:
         self.boundary_cancel = None
         self.plan_watch_task = None
         self.startup_cancel = None
+        self.measurement_grace_until = 0.0
+        self.history_failures = {}
+        self.settlement_history_start = None
         self.shutdown_cancel = None
         self.lock = asyncio.Lock()
         self.services_lock = asyncio.Lock()
@@ -907,23 +926,43 @@ class PlanCoordinator:
 
     async def _sync_quality_and_settlement(self, data, intent_at_request, ev_intent_at_request):
         """Publish received control decisions before capturing quality or settlement evidence."""
-        for request_key, bridge, endpoint, label in (
+        for request_key, pending_key, bridge, endpoint, label in (
             (
                 "forecast_quality_request",
+                "forecast_quality_history_pending",
                 self.forecast_history_bridge,
-                "/v1/forecast-quality/history",
+                FORECAST_HISTORY_ENDPOINT,
                 "Forecast quality",
             ),
-            ("settlement_request", self.settlement_bridge, "/v1/settlement", "Settlement"),
+            (
+                "settlement_request",
+                "settlement_history_pending",
+                self.settlement_bridge,
+                "/v1/settlement",
+                "Settlement",
+            ),
         ):
             pending_history = data.get(request_key)
             if not pending_history:
+                if data.get(pending_key) is False:
+                    self.history_failures.pop(endpoint, None)
+                else:
+                    self._record_history_failure(endpoint, label)
                 continue
+            if request_key == "settlement_request":
+                self._observe_settlement_start(endpoint, pending_history)
             self.refresh()
             await self._transfer_service_history(bridge, endpoint, pending_history, label)
             if not self._same_service_intent(intent_at_request, ev_intent_at_request):
                 return False
         return True
+
+    def _observe_settlement_start(self, endpoint, pending):
+        """End a prior failure episode when the app advances the settlement window."""
+        start = pending.get("start") if isinstance(pending, dict) else None
+        if isinstance(start, str) and start != self.settlement_history_start:
+            self.history_failures.pop(endpoint, None)
+            self.settlement_history_start = start
 
     async def _transfer_service_history(self, bridge, endpoint, pending, label):
         """Transfer one optional history without allowing a failed read to withdraw controls."""
@@ -933,10 +972,36 @@ class PlanCoordinator:
                 await self.client.request("POST", endpoint, historical)
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
-        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-            _LOGGER.warning(
-                "%s transfer failed. Retained commands remain independent", label, exc_info=True
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
+            error_type = type(error)
+            self._record_history_failure(
+                endpoint, label, HISTORY_ERROR_REASONS.get(error_type, error_type.__name__)
             )
+        else:
+            if historical is None:
+                self._record_history_failure(endpoint, label)
+            elif "error" in historical:
+                self._record_history_failure(endpoint, label, "Recorder evidence unavailable")
+            elif endpoint != FORECAST_HISTORY_ENDPOINT:
+                self.history_failures.pop(endpoint, None)
+
+    def _record_history_failure(self, endpoint, label, reason=None):
+        """Report a sustained failure even while the bridge is waiting to retry."""
+        now = monotonic()
+        first, warned, previous = self.history_failures.get(endpoint, (now, False, None))
+        reason = reason or previous
+        if reason is None:
+            return
+        if not warned and now - first >= HISTORY_FAILURE_WARNING_SECONDS:
+            _LOGGER.warning(
+                "%s history is still unavailable (%s). Check app connectivity and Savings or forecast diagnostics.",
+                label,
+                reason,
+            )
+            warned = True
+        else:
+            _LOGGER.debug("%s history transfer will be refreshed (%s).", label, reason)
+        self.history_failures[endpoint] = first, warned, reason
 
     def _same_service_intent(self, resume_after, ev_generation):
         """Detect withdrawal or a local intent change while independent service work awaited."""
@@ -1200,7 +1265,9 @@ class PlanCoordinator:
         """Apply the selected recovery advice or clear it after recovery."""
         if self.issue in PLAN_CONNECTION_ISSUES:
             return
-        issues = self.observations.get("issues", []) if self.observations else []
+        issues = _measurement_notice_issues(
+            self.observations, self.hass.is_running, self.measurement_grace_until
+        )
         required_sources = (
             {
                 (binding.key, binding.entity_id)
@@ -1254,6 +1321,7 @@ class PlanCoordinator:
         async def started(_event):
             """Replace early placeholder metadata without waiting for the normal catalogue refresh period."""
             self.startup_cancel = None
+            self.measurement_grace_until = monotonic() + STARTUP_MEASUREMENT_GRACE_SECONDS
             self.catalogue_sent = None
             await asyncio.gather(self._report_lifecycle("started"), self.sync_services())
 

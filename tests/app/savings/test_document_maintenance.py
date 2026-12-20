@@ -37,7 +37,7 @@ def application(repository, *, activate=False):
                 )
             )
     app = web.Application()
-    _capture, runtime = savings_api.register(
+    _capture, _, runtime = savings_api.register(
         app,
         repository,
         SimpleNamespace(current=None),

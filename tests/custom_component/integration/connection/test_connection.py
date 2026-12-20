@@ -481,3 +481,193 @@ def test_dutch_translations_are_loaded_from_the_integration():
             )
 
     asyncio.run(scenario())
+
+
+def test_transient_measurement_issue_is_quiet_during_core_startup(monkeypatch):
+    """Suppress only the startup warning and restore it once the grace interval expires."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from custom_components.open_energy_planner import coordinator as integration
+
+    peer = Mock(spec=integration.PlanCoordinator)
+    peer.issue = None
+    peer.observations = {
+        "issues": [{"key": "grid.power", "entity_id": "sensor.grid", "reason": "missing_entity"}]
+    }
+    peer.observation_bridge = SimpleNamespace(
+        bindings=[SimpleNamespace(key="grid.power", entity_id="sensor.grid", required=True)]
+    )
+    peer.planning_status = None
+    peer.hass = Mock()
+    peer.measurement_grace_until = 60.0
+    now = [30.0]
+    monkeypatch.setattr(integration, "monotonic", lambda: now[0])
+
+    peer.hass.is_running = False
+    integration.PlanCoordinator._update_snapshot_notification(peer, {})
+    peer.hass.is_running = True
+    integration.PlanCoordinator._update_snapshot_notification(peer, {})
+    peer.action_required.assert_not_called()
+
+    savings = {"savings_status": {"action_required": True, "issue": "Check Recorder"}}
+    integration.PlanCoordinator._update_snapshot_notification(peer, savings)
+    assert peer.action_required.call_args.args[0] == "savings_unavailable"
+    peer.action_required.reset_mock()
+
+    now[0] = 60.0
+    integration.PlanCoordinator._update_snapshot_notification(peer, savings)
+    peer.action_required.assert_called_once_with(
+        "measurement_sources_unusable",
+        "Check the selected measurement sources, units and timestamps: sensor.grid",
+    )
+
+
+def test_persistent_history_failure_warns_once_without_a_traceback(monkeypatch, caplog):
+    """Repeated transient refreshes stay quiet and one sustained episode becomes actionable."""
+    from types import SimpleNamespace
+
+    from custom_components.open_energy_planner import coordinator as integration
+
+    peer = SimpleNamespace(history_failures={})
+    now = [0.0]
+    monkeypatch.setattr(integration, "monotonic", lambda: now[0])
+    with caplog.at_level("WARNING", logger=integration.__name__):
+        for elapsed in (0.0, 30.0, 299.0, 300.0, 600.0):
+            now[0] = elapsed
+            integration.PlanCoordinator._record_history_failure(
+                peer, "/v1/settlement", "Settlement", "TimeoutError"
+            )
+    assert [(record.levelname, record.exc_info) for record in caplog.records] == [("WARNING", None)]
+    assert "Settlement history is still unavailable" in caplog.text
+
+
+def test_missing_history_requests_preserve_failure_episodes():
+    """Forecast retry delays and settlement cache misses cannot confirm recovery."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.open_energy_planner.coordinator import PlanCoordinator
+
+    forecast = "/v1/forecast-quality/history"
+    settlement = "/v1/settlement"
+    peer = SimpleNamespace(
+        forecast_history_bridge=object(),
+        settlement_bridge=object(),
+        history_failures={
+            forecast: (0, True, "TimeoutError"),
+            settlement: (0, True, "TimeoutError"),
+        },
+        _transfer_service_history=AsyncMock(),
+        _record_history_failure=Mock(),
+    )
+    assert asyncio.run(
+        PlanCoordinator._sync_quality_and_settlement(
+            peer, {"forecast_quality_request": None, "settlement_request": None}, None, 0
+        )
+    )
+    assert set(peer.history_failures) == {forecast, settlement}
+    assert [call.args[0] for call in peer._record_history_failure.call_args_list] == [
+        forecast,
+        settlement,
+    ]
+    peer._record_history_failure.reset_mock()
+    assert asyncio.run(
+        PlanCoordinator._sync_quality_and_settlement(
+            peer, {"forecast_quality_history_pending": False}, None, 0
+        )
+    )
+    assert set(peer.history_failures) == {settlement}
+    peer._record_history_failure.assert_called_once_with(settlement, "Settlement")
+    peer._record_history_failure.reset_mock()
+    assert asyncio.run(
+        PlanCoordinator._sync_quality_and_settlement(
+            peer,
+            {"forecast_quality_history_pending": False, "settlement_history_pending": False},
+            None,
+            0,
+        )
+    )
+    assert peer.history_failures == {}
+    peer._record_history_failure.assert_not_called()
+    peer._transfer_service_history.assert_not_awaited()
+
+
+def test_history_transfer_warns_during_recorder_backoff(monkeypatch, caplog):
+    """Keep the original failed transfer actionable while the bridge defers another read."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from custom_components.open_energy_planner import coordinator as integration
+
+    async def scenario():
+        """Fail one upload and serve subsequent polls from the bridge's backoff."""
+        now = [0.0]
+        monkeypatch.setattr(integration, "monotonic", lambda: now[0])
+        peer = SimpleNamespace(
+            closed=False,
+            history_failures={},
+            client=SimpleNamespace(request=AsyncMock(side_effect=TimeoutError)),
+        )
+        peer._record_history_failure = integration.PlanCoordinator._record_history_failure.__get__(
+            peer
+        )
+        bridge = SimpleNamespace(capture=AsyncMock(side_effect=[{}, None, None, None]))
+        for instant in (0.0, 299.0, 300.0, 600.0):
+            now[0] = instant
+            await integration.PlanCoordinator._transfer_service_history(
+                peer, bridge, "/v1/settlement", {"version": "fixture"}, "Settlement"
+            )
+        peer.client.request.assert_awaited_once()
+
+    asyncio.run(scenario())
+    messages = [row.getMessage() for row in caplog.records if row.levelno == 30]
+    assert len(messages) == 1
+    assert "Settlement history is still unavailable (TimeoutError)" in messages[0]
+
+
+def test_settlement_capture_failure_and_accepted_forecast_error_keep_failure_state():
+    """Preserve unresolved forecast failures through error or unrelated successful receipts."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.open_energy_planner.coordinator import PlanCoordinator
+    from custom_components.open_energy_planner.settlement import SettlementCaptureError
+
+    async def scenario():
+        """Exercise a failed capture, reported forecast error, and later real evidence transfer."""
+        peer = SimpleNamespace(
+            closed=False,
+            history_failures={"/v1/forecast-quality/history": (0, True, "TimeoutError")},
+            client=SimpleNamespace(request=AsyncMock()),
+            _record_history_failure=Mock(),
+            settlement_history_start="earlier",
+        )
+        settlement = SimpleNamespace(capture=AsyncMock(side_effect=SettlementCaptureError))
+        await PlanCoordinator._transfer_service_history(
+            peer, settlement, "/v1/settlement", {}, "Settlement"
+        )
+        peer._record_history_failure.assert_called_once_with(
+            "/v1/settlement", "Settlement", "Recorder evidence unavailable"
+        )
+        peer.client.request.assert_not_awaited()
+        forecast = SimpleNamespace(
+            capture=AsyncMock(side_effect=[{"error": "history_unavailable"}, {"hours": []}])
+        )
+        endpoint = "/v1/forecast-quality/history"
+        await PlanCoordinator._transfer_service_history(
+            peer, forecast, endpoint, {}, "Forecast quality"
+        )
+        assert endpoint in peer.history_failures
+        peer._record_history_failure.assert_called_with(
+            endpoint, "Forecast quality", "Recorder evidence unavailable"
+        )
+        await PlanCoordinator._transfer_service_history(
+            peer, forecast, endpoint, {}, "Forecast quality"
+        )
+        assert endpoint in peer.history_failures
+        peer.history_failures["/v1/settlement"] = (0, True, "TimeoutError")
+        PlanCoordinator._observe_settlement_start(peer, "/v1/settlement", {"start": "later"})
+        assert "/v1/settlement" not in peer.history_failures
+
+    asyncio.run(scenario())

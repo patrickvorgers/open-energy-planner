@@ -48,7 +48,20 @@ def measured_response():
     return {
         "daily": True,
         "currency": "EUR",
-        "days": [],
+        "days": [
+            {
+                "scenarios": {
+                    "actual": {
+                        "missing": [
+                            {
+                                "start": "2026-10-25T00:15:00+00:00",
+                                "end": "2026-10-25T01:15:00+00:00",
+                            }
+                        ]
+                    },
+                },
+            }
+        ],
         "cash": {
             "savings": _cash_total(chart, "savings"),
             "actual_cost": _cash_total(chart, "actual_cost"),
@@ -265,36 +278,8 @@ def test_bar_tooltip_explains_its_own_backend_costs_and_clears_after_refresh(app
     expect(canvas).to_have_accessible_description("")
 
 
-@pytest.mark.parametrize("app_site", ["savings", "activity_ingress"], indirect=True)
-def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
-    """Desktop/mobile show the same signed results, custom dates and keyboard chart access without simulation controls."""
-    page, url = app_page
-    data = measured_response()
-    page.route("**/v1/savings?**", lambda route: route.fulfill(json=data))
-    page.goto(url + "/overview#savings")
-    if "hassio_ingress" not in url:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#savings-total")).to_contain_text(f"{data['cash']['savings']:.2f}")
-    expect(page.locator("#savings-status")).to_contain_text("Partial period")
-    expect(page.get_by_text("Evaluation version", exact=True)).to_have_count(0)
-    page.locator("#savings-period").get_by_role("button", name="Choose period").click()
-    dialog = page.get_by_role("dialog", name="Choose period")
-    expect(dialog).to_be_visible()
-    expect(dialog.get_by_role("button", name="This month", exact=True)).to_be_visible()
-    dialog.get_by_role("button", name="Custom period", exact=True).click()
-    dialog.get_by_label("From", exact=True).fill("2026-10-01")
-    dialog.get_by_label("To", exact=True).fill("2026-10-30")
-    with page.expect_request(
-        lambda request: "/v1/savings?" in request.url and "2026-10-01" in request.url
-    ):
-        dialog.get_by_role("button", name="Apply period", exact=True).click()
-    expect(dialog).not_to_be_visible()
-    expect(page.locator("#savings-chart")).to_have_attribute("tabindex", "0")
-    page.locator("#savings-chart").focus()
-    page.keyboard.press("ArrowRight")
-    expect(page.locator("#savings-selected")).not_to_be_empty()
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+def _capture_savings_and_calendar(page, url):
+    """Save desktop or mobile evidence for the authenticated overview and calendar."""
     page.get_by_role("heading", name="Savings", exact=True).click()
     page.evaluate("window.scrollTo(0, 0)")
     directory = Path("results/ci/measured-savings")
@@ -313,6 +298,63 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
             / f"calendar-{page.viewport_size['width']}-{'ingress' if 'hassio_ingress' in url else 'standalone'}.png"
         ),
         full_page=False,
+    )
+    page.keyboard.press("Escape")
+
+
+@pytest.mark.parametrize("app_site", ["savings", "activity_ingress"], indirect=True)
+def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
+    """Desktop/mobile show the same signed results, custom dates and keyboard chart access without simulation controls."""
+    page, url = app_page
+    data = measured_response()
+    page.route("**/v1/savings?**", lambda route: route.fulfill(json=data))
+    page.goto(url + "/overview#savings")
+    if "hassio_ingress" not in url:
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#savings-total")).to_contain_text(f"{data['cash']['savings']:.2f}")
+    expect(page.locator("#savings-status")).to_contain_text("Partial period")
+    expect(page.locator("#savings-status")).to_contain_text(
+        "Comparable measurement coverage: 95.0%"
+    )
+    expect(page.locator("#savings-status")).to_contain_text("First recorded gap")
+    expect(page.get_by_text("Evaluation version", exact=True)).to_have_count(0)
+    page.locator("#savings-period").get_by_role("button", name="Choose period").click()
+    dialog = page.get_by_role("dialog", name="Choose period")
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_role("button", name="This month", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Custom period", exact=True).click()
+    dialog.get_by_label("From", exact=True).fill("2026-10-01")
+    dialog.get_by_label("To", exact=True).fill("2026-10-30")
+    page.evaluate("""async () => {
+        const overview = document.querySelector('script[src$="/overview.js"]');
+        const {useHomeAssistantTimezone} = await import(new URL("./display.js", overview.src).href);
+        useHomeAssistantTimezone("Europe/Amsterdam");
+    }""")
+    with page.expect_request(
+        lambda request: "/v1/savings?" in request.url and "2026-09-30T22" in request.url
+    ):
+        dialog.get_by_role("button", name="Apply period", exact=True).click()
+    expect(dialog).not_to_be_visible()
+    expect(page.locator("#savings-status")).to_contain_text("GMT+2")
+    expect(page.locator("#savings-status")).to_contain_text("GMT+1")
+    expect(page.locator("#savings-status")).to_contain_text("2026")
+    expect(page.locator("#savings-chart")).to_have_attribute("tabindex", "0")
+    page.locator("#savings-chart").focus()
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("#savings-selected")).not_to_be_empty()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    _capture_savings_and_calendar(page, url)
+    data["cash"]["coverage_seconds"] = data["cash"]["expected_seconds"] - 900
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#savings-status")).to_contain_text("99.9%")
+
+    data["cash"]["coverage_seconds"] = 1
+    data["details_truncated"] = True
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#savings-status")).to_contain_text("<0.1%")
+    expect(page.locator("#savings-status")).to_contain_text(
+        "Gap details cover only the displayed days."
     )
 
 

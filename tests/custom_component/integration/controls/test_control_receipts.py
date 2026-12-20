@@ -10,46 +10,52 @@ from tests.custom_component.support.chain import find, running_chain
 
 
 def test_pause_confirmation_does_not_fetch_history_and_periodic_sync_still_does(monkeypatch):
-    """Pause succeeds while two HA data requests wait on history."""
+    """Pause and repeated HA data polls complete while one archive read is held."""
+    from itertools import count
+
+    from open_energy_planner.savings import api as savings_api
     from open_energy_planner.savings.runtime import SavingsRuntime
 
     async def scenario():
-        """Gate the real archive owner rather than returning a fabricated status snapshot."""
+        """Gate the real archive worker while observing service and command lanes."""
         async with running_chain() as (hass, entry, _url, _root):
             coordinator = entry.runtime_data
             coordinator.plan_watch_task.cancel()
-            entered, release = threading.Event(), threading.Event()
-            readers, readers_lock = [], threading.Lock()
+            loop = asyncio.get_running_loop()
+            entered, release = asyncio.Event(), threading.Event()
+            readers = []
             original = SavingsRuntime.request
 
             def read_history(runtime, *arguments):
-                """Retain every historical reader until the independently confirmed pause returns."""
-                with readers_lock:
-                    readers.append(True)
-                    if len(readers) == 2:
-                        entered.set()
-                assert release.wait(4)
+                """Retain the archive worker until the independently confirmed pause returns."""
+                readers.append(True)
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
                 return original(runtime, *arguments)
 
+            expiry_step = max(
+                savings_api.SAVINGS_WORKER_SECONDS, savings_api.CAPTURE_PICKUP_SECONDS
+            )
+            ticks = count(savings_api.monotonic() + expiry_step, expiry_step)
             with monkeypatch.context() as patch:
+                patch.setattr(savings_api, "monotonic", lambda: next(ticks))
                 patch.setattr(SavingsRuntime, "request", read_history)
-                readers_pending = [
-                    asyncio.create_task(coordinator.client.service_requests()) for _ in range(2)
-                ]
                 try:
-                    assert await asyncio.to_thread(entered.wait, 2)
-                    async with asyncio.timeout(1):
+                    async with asyncio.timeout(2):
+                        while not entered.is_set():
+                            await coordinator.client.service_requests()
+                            await asyncio.sleep(0.01)
+                        metadata = await coordinator.client.service_requests()
+                        assert "plan" not in metadata
+                        assert metadata["settlement_request"] is None
                         await coordinator.set_enabled(False)
                     assert coordinator.pending_enabled is None
                     assert not coordinator.schedule.enabled
                     assert find(hass, "battery_power_target").state == "unavailable"
-                    assert len(readers) == 2
-                    assert all(not task.done() for task in readers_pending)
+                    assert readers == [True]
+                    assert (await coordinator.client.plan_status())["enabled"] is False
                 finally:
                     release.set()
-                    metadata = await asyncio.gather(*readers_pending)
-                assert all("plan" not in result for result in metadata)
-                assert (await coordinator.client.plan_status())["enabled"] is False
             requests = []
             request = coordinator.client.request
 

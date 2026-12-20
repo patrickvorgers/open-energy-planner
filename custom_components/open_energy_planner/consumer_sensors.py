@@ -180,7 +180,7 @@ class ConsumerSensor(PlannerEntity, SensorEntity):
             }[key],
         )
         self.entity_id_source, self.key = entity_id, key
-        self._attr_device_info["name"] = name
+        self._attr_device_info.name = name
         if key == "power":
             self._attr_device_class = SensorDeviceClass.POWER
             self._attr_native_unit_of_measurement = UnitOfPower.WATT

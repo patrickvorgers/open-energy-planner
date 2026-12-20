@@ -253,7 +253,11 @@ def test_history_receipt_errors_never_disclose_driver_details(
         demand = SimpleNamespace(configuration=None, consumers=SimpleNamespace(selected=()))
         solar = SimpleNamespace(configuration=None)
         if kind == "forecast_history":
-            monkeypatch.setattr(HistoryArchive, "request", pending_request)
+            monkeypatch.setattr(
+                HistoryArchive,
+                "service_request",
+                lambda runtime, *arguments: (pending_request(runtime, *arguments), True),
+            )
             monkeypatch.setattr(HistoryArchive, "receive", reject_receipt)
             forecast_quality_api.register(
                 app,

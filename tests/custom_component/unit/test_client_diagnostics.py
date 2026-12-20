@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from itertools import count
 
 import pytest
 from aiohttp import ClientResponseError, ClientSession, web
@@ -18,13 +19,13 @@ from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 
 def test_request_logs_failures_and_recovery_without_private_values(caplog, monkeypatch):
     """Report failures, repeats, a changed HTTP status and recovery with safe timing."""
-    ticks = iter(range(10))
+    ticks = count()
     monkeypatch.setattr(client_module, "monotonic", lambda: next(ticks))
     caplog.set_level(logging.DEBUG, logger=client_module.__name__)
 
     async def scenario():
         """Exercise HTTP status failures and recovery through the same app route."""
-        statuses = iter([503, 503, 409, 200, 503])
+        statuses = iter([503, 503, 409, 200, 200, 503, 200])
 
         async def respond(request):
             """Return controlled responses carrying synthetic values that must stay private."""
@@ -46,59 +47,77 @@ def test_request_logs_failures_and_recovery_without_private_values(caplog, monke
                     await client.request("GET", route)
                 assert failure.value.status == status
             assert await client.request("GET", route) == {"ok": True}
+            assert await client.request("GET", route) == {"ok": True}
             with pytest.raises(ClientResponseError):
                 await client.request("GET", route)
+            assert await client.request("GET", route) == {"ok": True}
 
     asyncio.run(scenario())
     records = [record for record in caplog.records if record.name == client_module.__name__]
     assert [(record.levelno, record.getMessage()) for record in records] == [
         (
             logging.WARNING,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 503)).",
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 503), after response headers at 1.000 s, request ID unavailable).",
         ),
         (
             logging.DEBUG,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 503)).",
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 503), after response headers at 1.000 s, request ID unavailable).",
         ),
         (
             logging.WARNING,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 409)).",
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 409), after response headers at 1.000 s, request ID unavailable).",
         ),
-        (logging.INFO, "App request GET /v1/ha/plan-status recovered in 1.000 s."),
+        (logging.INFO, "App request GET /v1/ha/plan-status recovered in 2.000 s."),
         (
-            logging.WARNING,
-            "App request GET /v1/ha/plan-status failed after 1.000 s (ClientResponseError (HTTP 503)).",
+            logging.DEBUG,
+            "App request GET /v1/ha/plan-status failed after 2.000 s (ClientResponseError (HTTP 503), after response headers at 1.000 s, request ID unavailable).",
         ),
+        (logging.DEBUG, "App request GET /v1/ha/plan-status recovered in 2.000 s."),
     ]
     assert "synthetic-private" not in caplog.text
 
 
-def test_measurement_timeout_logs_the_actual_route(caplog, monkeypatch):
-    """Identify a stalled measurement upload as a timeout on its own route."""
+@pytest.mark.parametrize("service_poll", [False, True])
+def test_timeout_logs_the_actual_route_and_service_request_id(caplog, monkeypatch, service_poll):
+    """Identify the stalled route and match the service poll ID to the wire header."""
+    request_ids = []
+    method, route = ("GET", "/v1/ha/requests") if service_poll else ("POST", "/v1/observations")
     monkeypatch.setattr(client_module, "HTTP_TIMEOUT_SECONDS", 0.01)
 
     async def scenario():
         """Hold the app response until the integration's HTTP deadline expires."""
         release = asyncio.Event()
 
-        async def respond(_request):
+        async def respond(request):
             """Keep the connection open without sending response headers."""
+            request_ids.append(request.headers.get("X-OEP-Request-ID"))
             await release.wait()
             return web.json_response({})
 
         application = web.Application()
-        application.router.add_post("/v1/observations", respond)
+        application.router.add_route(method, route, respond)
         async with TestServer(application) as server, ClientSession() as session:
             client = LocalClient(session, str(server.make_url("")), "synthetic-private-token")
             try:
                 with pytest.raises(TimeoutError):
-                    await client.observations({"value": "synthetic-private-measurement"})
+                    if service_poll:
+                        await client.service_requests()
+                    else:
+                        await client.observations({"value": "synthetic-private-measurement"})
             finally:
                 release.set()
 
     asyncio.run(scenario())
-    assert "App request POST /v1/observations failed after " in caplog.text
-    assert "(TimeoutError)" in caplog.text
+    assert f"App request {method} {route} failed after " in caplog.text
+    (request_id,) = request_ids
+    if service_poll:
+        assert len(request_id) == 32
+    else:
+        assert request_id is None
+    assert (
+        f"(TimeoutError, waiting for response headers, request ID {request_id or 'unavailable'})"
+        in caplog.text
+    )
     assert "synthetic-private" not in caplog.text
 
 
@@ -128,4 +147,4 @@ def test_request_logs_status_for_app_rejections(caplog, status, headers, error_t
                 await client.plan_status()
 
     asyncio.run(scenario())
-    assert f"({error_type.__name__} (HTTP {status}))" in caplog.text
+    assert f"({error_type.__name__} (HTTP {status}), after response headers" in caplog.text

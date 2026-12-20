@@ -32,7 +32,9 @@ def test_matched_cash_availability_keeps_zero_and_negative_values(app_page, savi
     )
     status = page.locator("#savings-status")
     if saving is None:
-        expect(status).to_have_text("No savings estimate is available for this period.")
+        expect(status).to_contain_text("No savings estimate is available for this period.")
+        expect(status).to_contain_text("Comparable measurement coverage: 95.0%")
+        expect(status).to_contain_text("First recorded gap")
     else:
         expect(status).to_contain_text("All measured time" if saving == 0 else "Partial period")
         expect(status).to_contain_text("Includes reconstructed measurements.")

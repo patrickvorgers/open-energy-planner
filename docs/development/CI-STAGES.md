@@ -1045,8 +1045,8 @@ release and ordinary non-reused main runs remain full.
 
 The original `native`, `frontend`, `ha`, `storage`, `integration` and `full`
 profiles retain their functional matrix. None implicitly selects query-volume
-tests. `full` runs all functional native, browser, HA, database and Supervisor
-checks. There is no separate `functional` profile.
+tests. `full` runs all functional native, browser, HA, database, Supervisor and
+HA Container Docker checks. There is no separate `functional` profile.
 
 Query performance is an independent addition after matrix selection. For a named
 profile it is recorded as, for example, `full+performance-queries`. A focused
@@ -1079,6 +1079,7 @@ bases. Both layouts preserve failed exit statuses under isolated Python.
 | App `home_assistant/` | `unit-ha-contract`, `ha-contracts`, `ha-controls`, `ha-history` | App-side catalogue, observation and history contracts retain genuine HA. |
 | Ordinary files in established app domains | `unit-app`, `unit-ha-contract`, `browser`, plus the domain-specific groups in `DOMAIN_HA_SUITES` | Ordinary native files do not select every real HA group. App-side HA adapters, public wire, lifecycle and shared-composition changes retain their dedicated broader contracts. |
 | App `supervisor/` and `script/supervisor/` | `unit-supervisor`, `supervisor` | Actual install, pairing, ingress, restart, update and retention remain. No unrelated planner, browser, four-backend or full HA matrix is inferred. |
+| `script/ha_container/` | `container` | Builds the release bundle container and verifies its healthcheck, local token and planner readiness. Compose or Dockerfile changes still retain full CI. |
 | Integration `supervisor/` | `unit-component`, `unit-supervisor`, `ha-connection`, `supervisor` | HA's administrator WebSocket/bootstrap boundary and actual supervised installation both remain. |
 | App `runtime/diagnostics/` | `unit-app`, `unit-supervisor`, `browser` | Diagnostic providers supply notification payloads consumed by browser flows. Process diagnostics do not own platform startup. Transitive imports remain checked. |
 | App `runtime/` | `unit-app`, `unit-supervisor`, `ha-connection`, `provisioning`, `supervisor` | Process startup and installation contracts remain independent of unrelated browser/DB groups. |
@@ -1224,6 +1225,7 @@ limit or a generic automatic dependency engine.
 | `ha-test-environment` | `tests/test_environment/integration/` | Genuine simulator, thermal fixtures and balance/preference retention |
 | `provisioning` | `script/home_assistant/provision_smoke.py` | Core first, repeated, interrupted and rejected provisioning |
 | `supervisor` | `script/supervisor/check_supervisor.py` | Disposable real Supervisor cold/warm installation, ingress, outer restart, update and retained data |
+| `container` | `script/ha_container/check_ha_container.py` | Disposable build from the published release bundle and live healthcheck, token and readiness checks for the Home Assistant Container route |
 
 A test-only change selects its own group and any importing scenario groups.
 New tests inherit collection from directories without filename or test-name
@@ -1417,7 +1419,7 @@ Ubuntu machines. A machine is omitted when none of its suites is selected.
 | Database contracts | Four isolated backend jobs for SQLite, PostgreSQL, MariaDB and MySQL |
 | Database migrations | One job retaining all source and target backend combinations |
 | Query performance | Selected query-performance tests, using a separate disposable four-backend stack |
-| Supervisor | Actual isolated installation, retention, restart, update and chronological replay |
+| Supervisor | Actual isolated installation, retention, restart, update and chronological replay, plus the disposable HA Container Docker acceptance when selected |
 
 Preparation saves each built image once. Native, database and query-performance
 machines share the same exported native image. Each machine downloads only its required images and
@@ -1427,7 +1429,10 @@ same shared Docker containerd image-store setup. The strict image-ID comparison
 remains unchanged. Classic and containerd stores expose different identities for
 the same OCI archive, so their setup must agree before loading prepared images.
 The Supervisor machine prepares its separate
-actual lifecycle environment and does not download unrelated test images.
+actual lifecycle environment and does not download unrelated test images. It also
+runs the `container` suite when selected, which builds `Dockerfile.container` from
+the published release bundle and verifies the running healthcheck, local API token
+and planner readiness before removing its disposable project and image.
 
 The matrix uses fail-fast execution. When a machine fails, GitHub cancels the
 other queued or running test machines instead of waiting for them to finish.

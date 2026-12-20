@@ -201,7 +201,14 @@ def test_legacy_profiles_keep_their_original_meaning():
     assert selected_suites("native") == {"native"}
     assert selected_suites("ha") == {"native", "browser", "ha"}
     assert selected_suites("storage") == {"native", "browser", "ha", "databases"}
-    assert selected_suites("full") == {"native", "browser", "ha", "databases", "supervisor"}
+    assert selected_suites("full") == {
+        "native",
+        "browser",
+        "ha",
+        "databases",
+        "supervisor",
+        "container",
+    }
 
 
 @pytest.mark.parametrize(

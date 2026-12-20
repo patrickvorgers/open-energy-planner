@@ -229,7 +229,7 @@ def _scan_settlement_frames(records, window, report_bytes):
             report_bytes += added_bytes
         except (ValueError, TypeError) as error:
             if not unavailable:
-                _LOGGER.warning(
+                _LOGGER.debug(
                     "Settlement interval unavailable at %s: %s. Later intervals continue. "
                     "Missing measurements remain uncovered and are retried during daily recovery.",
                     cursor.isoformat(),
@@ -248,6 +248,10 @@ def _capture_range(request, now):
     if not timedelta(0) < end - start <= timedelta(days=MAX_CAPTURE_DAYS) or end > now:
         raise ValueError("Invalid settlement capture range")
     return start, end
+
+
+class SettlementCaptureError(ValueError):
+    """Recorder or the configured settlement sources could not provide evidence."""
 
 
 class SettlementBridge:
@@ -270,7 +274,11 @@ class SettlementBridge:
         return True
 
     async def capture(self, request):
-        """Read at most a day. Prefer five-minute sums and label hourly interpolation explicitly."""
+        """Read at most a day, labeling hourly interpolation when five-minute sums are absent.
+
+        Return None during retry backoff. Missing sources or failed Recorder reads
+        raise SettlementCaptureError and retain their existing retry reservation.
+        """
         now = dt_util.utcnow()
         if not self._claim_request(request, now):
             return None
@@ -282,7 +290,7 @@ class SettlementBridge:
             imports, exports = bindings["imports"], bindings["exports"]
         entities = _settlement_entities(bindings, imports, exports, start)
         if entities is None or "recorder" not in self.hass.config.components:
-            return None
+            raise SettlementCaptureError("Settlement source or Recorder is unavailable")
 
         def read():
             """Read and build the bounded report inside Recorder's owned executor."""
@@ -299,9 +307,5 @@ class SettlementBridge:
             return await asyncio.wait_for(
                 get_instance(self.hass).async_add_executor_job(read), CAPTURE_TIMEOUT_SECONDS
             )
-        except Exception:
-            _LOGGER.warning(
-                "Settlement history unavailable. Comparison coverage remains incomplete",
-                exc_info=True,
-            )
-            return None
+        except Exception as error:
+            raise SettlementCaptureError("Settlement history could not be read") from error

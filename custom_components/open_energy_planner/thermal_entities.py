@@ -108,9 +108,8 @@ def register_entities(coordinator, async_add_entities, platform):
     def refresh_name(row):
         """Keep the app-managed device name current without changing its registry identity."""
         registry = dr.async_get(hass)
-        device = registry.async_get_device(
-            identifiers={(DOMAIN, projection_id(entry) + "_thermal_" + row["id"])}
-        )
+        identifier = (DOMAIN, projection_id(entry) + "_thermal_" + row["id"])
+        device = registry.async_get_device_by_identifier(identifier, entry.entry_id)
         if device and device.name != row["name"]:
             registry.async_update_device(device.id, name=row["name"])
 
