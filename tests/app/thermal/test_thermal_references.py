@@ -10,6 +10,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork, refine
+from open_energy_planner.appliances.thermal.service import _permitted_island_thermal_work
 from open_energy_planner.home_assistant.observation_wire import parse_configuration, parse_report
 from open_energy_planner.home_assistant.observations import PlanningBasis
 from open_energy_planner.installation.model import BatteryState, PVUnit
@@ -27,6 +28,20 @@ from tests.app.thermal.test_thermal_solver import START, problem, solve, work
 def snapshot(inputs):
     """Freeze one original installation without making later forecasts part of its evidence."""
     return InputSnapshot("original", "sources", START, "measurement", "forecast", "prices", inputs)
+
+
+@pytest.mark.parametrize(("boiler_allowed", "room_allowed"), [(False, True), (True, False)])
+def test_island_thermal_permission_stays_with_its_owner_on_a_shared_meter(
+    boiler_allowed, room_allowed
+):
+    """A permitted owner does not authorize another owner that uses the same Energy meter."""
+    meter = "sensor.shared_heat"
+    original = replace(snapshot(problem(work())), island_mode=True, island_start_entities=(meter,))
+    boiler = {"energy_entity": meter, "allow_island_start": boiler_allowed}
+    room = ({"allow_island_start": room_allowed}, object(), object(), meter)
+    rows, rooms = _permitted_island_thermal_work(original, [boiler], (room,))
+    assert rows == ([boiler] if boiler_allowed else [])
+    assert rooms == ((room,) if room_allowed else ())
 
 
 def original_trajectory():

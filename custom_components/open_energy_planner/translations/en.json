@@ -35,15 +35,13 @@
       "grid_mode": {
         "state": {
           "zero_grid": "Zero grid",
-          "solar_surplus": "Solar surplus",
           "inactive": "Inactive"
         }
       },
       "battery_mode": {
         "state": {
           "fixed_power": "Fixed power",
-          "follow_grid_target": "Follow grid target",
-          "follow_solar_surplus": "Follow solar surplus - Charge only"
+          "follow_grid_target": "Follow grid target"
         }
       },
       "effective_charge_limit": {

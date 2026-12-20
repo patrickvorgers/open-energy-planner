@@ -80,6 +80,23 @@ ROOM_EXCLUSIONS_KEY = "space-heating-buffer-hour-exclusions.json"
 ROOM_TARGET_ECHO_TOLERANCE_C = 0.01
 
 
+def _permitted_island_thermal_work(snapshot, rows, rooms):
+    """Keep island permission scoped to its exact boiler or room owner."""
+    allowed = set(snapshot.island_start_entities)
+    return (
+        [
+            row
+            for row in rows
+            if row.get("allow_island_start") is True and row["energy_entity"] in allowed
+        ],
+        tuple(
+            room
+            for room in rooms
+            if room[0].get("allow_island_start") is True and room[3] in allowed
+        ),
+    )
+
+
 class ThermalService:
     """Own versioned heat-store configuration and unpersisted current observations."""
 
@@ -609,9 +626,7 @@ class ThermalService:
         ready = dispatch_ready(now, snapshot.additional_solver_time_s)
         rooms, weather = self.room_candidates(snapshot.problem, demand, now, ready)
         if snapshot.island_mode:
-            allowed = set(snapshot.island_start_entities)
-            rows = [row for row in rows if row["energy_entity"] in allowed]
-            rooms = tuple(room for room in rooms if room[3] in allowed)
+            rows, rooms = _permitted_island_thermal_work(snapshot, rows, rooms)
         entities = {row["energy_entity"] for row in rows} | {row[3] for row in rooms}
         windows = self._replacement_windows(snapshot.problem, rooms, ready)
         prepared = self.ev.prepare(

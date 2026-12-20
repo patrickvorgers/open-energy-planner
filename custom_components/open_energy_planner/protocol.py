@@ -264,6 +264,21 @@ class DeviceCommand:
     buffer_mode: str | None = None
     buffer_delivery_w: float | None = None
 
+    @property
+    def solar_surplus(self):
+        """Expose the optional charge-only proposal independently of fixed power."""
+        return self.mode == "follow_solar_surplus"
+
+    @property
+    def automation_mode(self):
+        """Keep existing battery automations on their signed fixed target."""
+        return "fixed_power" if self.solar_surplus else self.mode
+
+    @property
+    def automation_power_w(self):
+        """Publish the fixed charge until the automation elects to follow surplus."""
+        return self.fallback_power_w if self.solar_surplus else self.power_w
+
 
 def device_commands(body):
     """Validate the bounded per-device target mapping before a complete plan is accepted."""
@@ -401,6 +416,21 @@ class Command:
             "zero_grid": "follow_grid_target",
             "solar_surplus": "follow_solar_surplus",
         }.get(self.grid_control_mode, "fixed_power")
+
+    @property
+    def solar_surplus(self):
+        """Identify the optional proposal for the grid connection."""
+        return self.grid_control_mode == "solar_surplus"
+
+    @property
+    def automation_grid_mode(self):
+        """Preserve inactive/zero-grid states for existing grid automations."""
+        return "inactive" if self.solar_surplus else self.grid_control_mode
+
+    @property
+    def automation_mode(self):
+        """Keep the original grid target applicability contract."""
+        return "fixed_power" if self.solar_surplus else self.mode
 
 
 @dataclass(frozen=True)

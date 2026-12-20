@@ -50,18 +50,15 @@ def command_event(coordinator):
         "entry_id": coordinator.entry.entry_id,
         "available": command is not None,
         "status": coordinator.projection.status,
-        "mode": command.mode if command else None,
-        "grid_control_mode": command.grid_control_mode if command else None,
+        "mode": command.automation_mode if command else None,
+        "grid_control_mode": command.automation_grid_mode if command else None,
+        **({"solar_surplus": True} if command and command.solar_surplus else {}),
         "devices": {
             target.device_id: {
                 "kind": target.kind,
-                "power_w": target.power_w,
+                "power_w": target.automation_power_w,
                 "enabled": target.enabled,
-                **(
-                    {"mode": target.mode, "fallback_power_w": target.fallback_power_w}
-                    if target.mode == "follow_solar_surplus"
-                    else {}
-                ),
+                **({"solar_surplus": True} if target.solar_surplus else {}),
                 **({"buffer_mode": target.buffer_mode} if target.buffer_mode is not None else {}),
                 **(
                     {"buffer_delivery_w": target.buffer_delivery_w}

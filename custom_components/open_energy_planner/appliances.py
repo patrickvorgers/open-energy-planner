@@ -64,10 +64,11 @@ def register_services(hass):
                 body["points"], body["synthetic"] = await _completed_cycle_evidence(
                     hass, entity, body
                 )
+            authority = coordinator.observation_generation
             result = await coordinator.client.request("POST", "/v1/appliances/" + operation, body)
             await coordinator.sync()
             if operation == "claim":
-                _validate_claim(result, body)
+                _validate_claim(result, body, coordinator, authority)
             return result
         except (ValueError, KeyError, TypeError) as error:
             raise HomeAssistantError(str(error)) from None
@@ -241,8 +242,10 @@ async def _fine_cycle_points(hass, entity, start, end):
     ]
 
 
-def _validate_claim(result, body):
+def _validate_claim(result, body, coordinator, authority):
     """Require the returned lease to authorize this exact still-current request."""
+    if coordinator.closed or coordinator.observation_generation != authority:
+        raise ValueError("Start authority changed while confirming the claim")
     claimed = result.get("result") if isinstance(result, dict) else None
     if (
         not isinstance(claimed, dict)

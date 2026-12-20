@@ -30,6 +30,7 @@ MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
 def test_island_mode_settings_save_per_appliance_permission(app_page):
     """Offer only binary sensors and persist individual permission through the real setup wizard."""
     page, url = app_page
+    page.clock.install()
     catalogue = discover(page, url, publish=False)
     catalogue["entities"].append(
         {
@@ -85,7 +86,8 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
 
 
 def _assert_island_sensor_status(page, url, headers, revision):
-    """Report confirmed and unavailable measurements through the actual observation route."""
+    """Refresh confirmed and unavailable evidence without reloading Installation."""
+    saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
     for value, label in (
         (1, "Island mode active"),
         (None, "Island mode sensor unavailable. Still using island mode."),
@@ -113,11 +115,9 @@ def _assert_island_sensor_status(page, url, headers, revision):
             },
         )
         assert response.ok
-        page.reload()
-        connect(page)
-        installation_area(page, 0)
-        page.get_by_role("tab", name="Connection and household settings", exact=True).click()
-        saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
+        wait_for_product_reads(page)
+        with page.expect_response(lambda response: response.url.endswith("/v1/setup")):
+            page.clock.fast_forward(31000)
         expect(saved.get_by_text(label, exact=True)).to_be_visible()
 
 
@@ -143,6 +143,7 @@ def _save_island_appliance_permission(page, url, headers):
     selector.select_option("sensor.shed")
     page.get_by_role("button", name="Edit appliance settings", exact=True).click()
     permission = page.get_by_role("checkbox", name="Allow starts in island mode", exact=True)
+    expect(permission).to_have_attribute("data-field", "allow_island_start")
     expect(permission).not_to_be_checked()
     page.get_by_role("checkbox", name="Allow shifting complete cycles", exact=True).check()
     permission.check()

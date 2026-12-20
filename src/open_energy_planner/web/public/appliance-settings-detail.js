@@ -7,6 +7,7 @@ export function islandStartToggle(checked, onChange) {
     const text = document.createElement("span");
     label.className = "settings-switch";
     input.type = "checkbox";
+    input.dataset.field = "allow_island_start";
     input.checked = checked;
     text.textContent = message("Allow starts in island mode");
     input.onchange = () => onChange(input.checked);

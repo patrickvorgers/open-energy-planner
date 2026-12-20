@@ -85,9 +85,7 @@ class DeviceTarget(DeviceCommand, SensorEntity):
             self._attr_device_class = SensorDeviceClass.ENUM
             self._attr_translation_key = "battery_mode" if key == "mode" else "solar_enabled"
             self._attr_options = (
-                ["fixed_power", "follow_grid_target", "follow_solar_surplus"]
-                if key == "mode"
-                else ["on", "off"]
+                ["fixed_power", "follow_grid_target"] if key == "mode" else ["on", "off"]
             )
 
     @property
@@ -97,8 +95,14 @@ class DeviceTarget(DeviceCommand, SensorEntity):
         if command is None:
             return None
         if self.key == "mode":
-            return command.mode
-        return command.power_w if self.kind == "battery" else "on" if command.enabled else "off"
+            return command.automation_mode
+        return (
+            command.automation_power_w
+            if self.kind == "battery"
+            else "on"
+            if command.enabled
+            else "off"
+        )
 
     @property
     def extra_state_attributes(self):
@@ -112,18 +116,12 @@ class DeviceTarget(DeviceCommand, SensorEntity):
                 "measurement_side": "solar_production",
             }
 
-        mode = command.mode if command else None
+        mode = command.automation_mode if command else None
         return {
             "mode": mode,
             "applicable": command is not None and (self.key != "power" or mode == "fixed_power"),
-            "grid_device": "grid"
-            if mode in ("follow_grid_target", "follow_solar_surplus")
-            else None,
-            **(
-                {"fallback_power_w": command.fallback_power_w}
-                if mode == "follow_solar_surplus"
-                else {}
-            ),
+            "grid_device": "grid" if mode == "follow_grid_target" else None,
+            **({"solar_surplus": True} if command and command.solar_surplus else {}),
             "measurement_side": "battery_terminal_dc",
         }
 

@@ -16,6 +16,9 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.appliances import consumer_identity
 from custom_components.open_energy_planner.const import DOMAIN
+from open_energy_planner.home_assistant.observation_wire import configuration_document
+from open_energy_planner.installation.model import Installation
+from open_energy_planner.installation.storage import sources
 from script.provisioning.automations import simulator_automation
 from tests.custom_component.support.chain import running_chain
 
@@ -298,6 +301,7 @@ async def _install_claim_automation(hass, device_id):
         "wrong_attempt",
         "sync_expired",
         "delivery_expired",
+        "island_transition",
     ],
 )
 def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, reply_case):
@@ -314,7 +318,9 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
         async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
             coordinator = entry.runtime_data
             entity = "sensor.claim_test_dishwasher"
-            coordinator.consumer_forecasts = {"options": [{"entity_id": entity}]}
+            coordinator.consumer_forecasts = {
+                "options": [{"entity_id": entity, "name": "Claim test dishwasher"}]
+            }
             device = dr.async_get(hass).async_get_or_create(
                 config_entry_id=entry.entry_id,
                 identifiers={(DOMAIN, entry.entry_id + "_" + consumer_identity(entity))},
@@ -364,6 +370,9 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
                 """Keep the controlled projection and optionally consume the lease while syncing."""
                 if reply_case == "sync_expired":
                     clock[0] += timedelta(seconds=120)
+                elif reply_case == "island_transition":
+                    hass.states.async_set(island_sensor, "on")
+                    coordinator._capture_required_sources()
 
             registry_type = type(hass.services)
             original_call = registry_type.async_call
@@ -389,11 +398,25 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
                 lambda time_zone=None: clock[0].astimezone(time_zone or dt_util.DEFAULT_TIME_ZONE),
             )
             monkeypatch.setattr(registry_type, "async_call", deliver)
+            island_sensor = "binary_sensor.claim_test_island"
+            if reply_case == "island_transition":
+                coordinator.plan_watch_task.cancel()
+                hass.states.async_set(island_sensor, "off")
+                installation = Installation(
+                    "sensor.grid", 5000, 3000, island_mode_entity=island_sensor
+                )
+                coordinator._configure_measurements(configuration_document(sources(installation)))
+                assert coordinator.observation_bridge.observe_grid_mode(island_sensor, clock[0])
+            previous_authority = coordinator.observation_generation
+
             hass.bus.async_fire(
                 DOMAIN + "_appliance_request",
                 {"device_id": device.id, "task_id": "task", "attempt_id": "attempt"},
             )
             await hass.async_block_till_done()
+            if reply_case == "island_transition":
+                assert coordinator.observation_bridge.island_reading[0] == "on"
+                assert coordinator.observation_generation > previous_authority
             assert requests == [{"entity_id": entity, "task_id": "task", "attempt_id": "attempt"}]
             assert starts == (["started"] if reply_case == "fresh" else [])
 

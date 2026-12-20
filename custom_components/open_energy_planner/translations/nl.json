@@ -35,15 +35,13 @@
       "grid_mode": {
         "state": {
           "zero_grid": "Nul op de meter",
-          "solar_surplus": "Zonneoverschot volgen",
           "inactive": "Inactief"
         }
       },
       "battery_mode": {
         "state": {
           "fixed_power": "Vast vermogen",
-          "follow_grid_target": "Volgt netvermogensdoel",
-          "follow_solar_surplus": "Volg zonneoverschot - Alleen laden"
+          "follow_grid_target": "Volgt netvermogensdoel"
         }
       },
       "effective_charge_limit": {

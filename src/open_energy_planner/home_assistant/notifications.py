@@ -5,6 +5,7 @@ from open_energy_planner.notifications.model import NoticeText
 from .observations import MAX_OBSERVATION_AGE_SECONDS, capture_deadline
 
 MEASUREMENT_CAUSES = {
+    "island_mode_unconfirmed",
     "required_measurement_unavailable",
     "required_measurement_expired",
     "report_expired",
@@ -36,6 +37,8 @@ def explain_measurement_problem(reason, configuration, report, now, names=None):
     """
     if reason not in MEASUREMENT_CAUSES:
         return None
+    if reason == "island_mode_unconfirmed":
+        return _unconfirmed_island_notice(configuration, names)
     if report is None or reason == "report_expired":
         return NoticeText(
             "Waiting for Home Assistant measurements",
@@ -58,8 +61,7 @@ def explain_measurement_problem(reason, configuration, report, now, names=None):
 
 def _required_measurement_notice(spec, problem, names):
     """Render the identified sensor using the accepted optional display label."""
-    name = (names or {}).get(spec.entity_id)
-    identity = f"{name} ({spec.entity_id})" if name and name != spec.entity_id else spec.entity_id
+    identity = _source_identity(spec.entity_id, names)
     return NoticeText(
         "Required measurement is unavailable",
         f"{identity}: {problem}\n\n"
@@ -68,6 +70,31 @@ def _required_measurement_notice(spec, problem, names):
         "Check installation",
         "/setup",
     )
+
+
+def _unconfirmed_island_notice(configuration, names):
+    """Identify the optional binary source even before Home Assistant sends a report."""
+    spec = (
+        next((bound for bound in configuration.bindings if bound.key == "grid.island_mode"), None)
+        if configuration
+        else None
+    )
+    if spec is None:
+        return None
+    identity = _source_identity(spec.entity_id, names)
+    return NoticeText(
+        "Waiting for the island mode sensor",
+        f"{identity} has not reported on or off. Commands remain paused until "
+        "Home Assistant confirms the grid mode.",
+        "Check installation",
+        "/setup",
+    )
+
+
+def _source_identity(entity_id, names):
+    """Combine the current catalogue label with its canonical sensor ID."""
+    name = (names or {}).get(entity_id)
+    return f"{name} ({entity_id})" if name and name != entity_id else entity_id
 
 
 def _first_required_problem(configuration, report, now):

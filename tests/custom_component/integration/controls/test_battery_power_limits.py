@@ -11,6 +11,7 @@ pytest.importorskip("homeassistant", reason="Run the real Home Assistant integra
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.dt import utcnow
 
+from custom_components.open_energy_planner.command_projection import command_event
 from custom_components.open_energy_planner.const import DOMAIN
 from custom_components.open_energy_planner.service_projection import service_devices
 from open_energy_planner.installation.api import catalogue
@@ -121,15 +122,25 @@ def _following_plan(now, surplus):
         return command, "follow_grid_target"
     step = command["steps"][0]
     step["grid_control_mode"] = "solar_surplus"
-    mode = "follow_solar_surplus"
-    step["devices"]["battery"].update(mode=mode, fallback_power_w=-400)
-    return command, mode
+    step["devices"]["battery"].update(mode="follow_solar_surplus", fallback_power_w=-400)
+    return command, "fixed_power"
 
 
 def _assert_following_authority(hass, entry, mode, surplus):
-    """Only bidirectional following asserts the ordinary zero-grid signal."""
-    zero_grid = er.async_get(hass).async_get_entity_id(
+    """Keep the original automation inputs intact and expose an optional proposal."""
+    registry = er.async_get(hass)
+    zero_grid = registry.async_get_entity_id(
         "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
     )
+    grid_mode = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_grid_mode")
+    power = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_unit_battery_power")
     assert hass.states.get(zero_grid).state == ("off" if surplus else "on")
-    assert hass.states.get(mode).attributes.get("fallback_power_w") == (-400 if surplus else None)
+    assert hass.states.get(grid_mode).state == ("inactive" if surplus else "zero_grid")
+    assert hass.states.get(mode).attributes.get("solar_surplus") is (True if surplus else None)
+    assert hass.states.get(grid_mode).attributes.get("solar_surplus") is (True if surplus else None)
+    assert hass.states.get(power).state == ("-400" if surplus else "unknown")
+    assert hass.states.get(power).attributes["applicable"] is surplus
+    event = command_event(entry.runtime_data)
+    assert event["grid_control_mode"] == ("inactive" if surplus else "zero_grid")
+    assert event["devices"]["battery"]["power_w"] == (-400 if surplus else None)
+    assert event["devices"]["battery"].get("solar_surplus") is (True if surplus else None)
