@@ -590,6 +590,16 @@ class InstallationProblem:
             raise ValueError(error_message)
 
 
+def island_problem(problem):
+    """Freeze zero grid transfer and fixed-power battery control for island operation."""
+    return replace(
+        problem,
+        grid_import_limit_w=0,
+        grid_export_limit_w=0,
+        batteries=tuple(replace(battery, can_follow_grid=False) for battery in problem.batteries),
+    )
+
+
 @dataclass(frozen=True)
 class BatteryFlow:
     """Charge/discharge at the DC battery terminals and final internal stored energy, all in kWh."""

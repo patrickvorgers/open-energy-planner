@@ -17,6 +17,7 @@ from open_energy_planner.home_assistant.observations import (
 )
 
 from .home_assistant.observed_trajectory import trajectory_deviates
+from .installation.model import island_problem
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
@@ -422,11 +423,7 @@ class LiveInputs:
             self.assembler.expiry(
                 self.configuration, self.report, now, island_mode=self._in_island_mode
             )
-            basis = (
-                self.basis_source.current(self.configuration, now, report=self.report)
-                if self.basis_source
-                else None
-            )
+            basis = self._current_basis(now)
             snapshot = self.assembler.build(
                 self.configuration, self.report, basis, now, island_mode=self._in_island_mode
             )
@@ -440,6 +437,13 @@ class LiveInputs:
         except InputsUnavailable as error:
             return error
         return now, basis, snapshot
+
+    def _current_basis(self, now):
+        """Pass the grid boundary to pricing before any export-bonus inputs are required."""
+        if self.basis_source is None:
+            return None
+        mode = {"island_mode": True} if self._in_island_mode else {}
+        return self.basis_source.current(self.configuration, now, report=self.report, **mode)
 
     @property
     def _in_island_mode(self):
@@ -469,17 +473,9 @@ class LiveInputs:
         previous = self.current_snapshot
         if previous is not None and previous.island_start_entities != permissions:
             self.invalidate("island_permissions_changed")
-        problem = replace(
-            snapshot.problem,
-            grid_import_limit_w=0,
-            grid_export_limit_w=0,
-            batteries=tuple(
-                replace(battery, can_follow_grid=False) for battery in snapshot.problem.batteries
-            ),
-        )
         return replace(
             snapshot,
-            problem=problem,
+            problem=island_problem(snapshot.problem),
             grid_mode_boundary=boundary,
             island_mode=True,
             island_start_entities=permissions,

@@ -135,6 +135,7 @@ class BasisSource(Protocol):
         now: datetime,
         *,
         report: ObservationReport | None = None,
+        island_mode: bool = False,
     ) -> PlanningBasis | None:
         """Return cached forecast/prices for the configuration or None when unavailable."""
         ...
