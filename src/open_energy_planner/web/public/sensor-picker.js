@@ -1,6 +1,7 @@
 /** Shared integration -> device -> sensor chooser for every editable sensor binding. */
 import {message} from "./app-language.js";
 import {sourceName} from "./display.js";
+import {onSourceRefreshChange, sourceRefreshPending} from "./source-refresh.js";
 
 const NO_DEVICE = "sources-without-device";
 const CURRENT = "__sensor_picker_current__";
@@ -18,7 +19,8 @@ function dialog() {
     element.setAttribute("aria-labelledby", "sensor-picker-title");
     element.innerHTML = `<div class="picker-shell">
         <header class="picker-header">
-            <div><h2 id="sensor-picker-title"></h2><p class="picker-subtitle" id="sensor-picker-subtitle"></p></div>
+            <div><h2 id="sensor-picker-title"></h2><p class="picker-subtitle" id="sensor-picker-subtitle"></p>
+                <p class="picker-subtitle picker-refresh-status" id="sensor-picker-refresh-status" role="status"></p></div>
             <button type="button" class="picker-close" id="sensor-picker-close" aria-label="${message("Close")}">×</button>
         </header>
         <div class="picker-searchrow">
@@ -41,6 +43,7 @@ function dialog() {
         </footer>
     </div>`;
     document.body.append(element);
+    onSourceRefreshChange(renderRefreshStatus);
     const find = id => element.querySelector(`#sensor-picker-${id}`);
     find("close").onclick = () => close(undefined);
     find("cancel").onclick = () => close(undefined);
@@ -338,6 +341,17 @@ function renderCrumbs(types, devices) {
     }
 }
 
+/** Update refresh feedback without replacing any focused choices. */
+function renderRefreshStatus() {
+    if (!picker) return;
+    const pending = sourceRefreshPending();
+    const status = document.getElementById("sensor-picker-refresh-status");
+    const text = pending ? message("Loading sensors from Home Assistant…") : "";
+    if (status.textContent !== text) status.textContent = text;
+    const noMatches = document.getElementById("sensor-picker-no-matches");
+    status.closest("dialog").toggleAttribute("data-awaiting-matches", pending && Boolean(noMatches));
+}
+
 /** Redraw every column, crumb and footer from the current picker state. */
 function render() {
     if (!picker) return;
@@ -362,6 +376,7 @@ function render() {
     } else {
         const empty = document.createElement("p");
         empty.className = "picker-empty";
+        empty.id = "sensor-picker-no-matches";
         empty.textContent = message("No matching sensors. Adjust your search.");
         integrationList.append(empty);
     }
@@ -405,6 +420,7 @@ function render() {
     columns.dataset.level = !picker.integrationKey ? "integration" : !picker.deviceKey ? "device" : "sensor";
     renderCrumbs(types, devices);
     renderSelection(matched);
+    renderRefreshStatus();
 }
 
 /** Show the active sensor, primary action availability and optional clear action. */

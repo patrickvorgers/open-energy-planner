@@ -266,6 +266,13 @@ class SolveResult:
     capture_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FinancialCandidateProgress(SolveProgress):
+    """Transfer a complete detached financial candidate to the parent watchdog."""
+
+    candidate: SolveResult
+
+
 def _validated_margin(value, maximum):
     """Reject booleans, nonnumbers and magnitudes that cannot reach the solver."""
     if type(value) not in (int, float) or not 0 <= value <= maximum:

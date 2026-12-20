@@ -55,6 +55,15 @@ def test_on_demand_vehicle_sources_retain_inputs_focus_and_cancel(app_page):
     ) as pending:
         add_ev_appliance(page, "vehicle")
     nonce = pending.value.json()["id"]
+    _, picker = open_sensor_picker(page, "Vehicle state of charge")
+    waiting = picker.locator("#sensor-picker-refresh-status")
+    expect(waiting).to_have_text("Loading sensors from Home Assistant…")
+    picker.locator("#sensor-picker-search").fill("synthetic_zeekr_soc")
+    expect(picker.locator("#sensor-picker-no-matches")).to_be_hidden()
+    expect(picker.get_by_role("button", name="Use sensor")).to_be_disabled()
+    Path("results/ci").mkdir(parents=True, exist_ok=True)
+    picker.screenshot(path=f"results/ci/sensor-picker-loading-{page.viewport_size['width']}.png")
+    picker.get_by_role("button", name="Cancel", exact=True).click()
     capacity = page.get_by_label("Usable battery capacity (kWh)", exact=True)
     capacity.fill("74.5")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
@@ -69,6 +78,11 @@ def test_on_demand_vehicle_sources_retain_inputs_focus_and_cancel(app_page):
     expect(page.locator("#status")).to_contain_text("sources refreshed")
     expect(capacity).to_have_value("74.5")
     expect(capacity).to_be_focused()
+    _, picker = open_sensor_picker(page, "Vehicle state of charge")
+    expect(waiting).to_be_empty()
+    picker.locator("#sensor-picker-search").fill("no-such-sensor")
+    expect(picker.locator("#sensor-picker-no-matches")).to_be_visible()
+    picker.get_by_role("button", name="Cancel", exact=True).click()
     pick_sensor(
         page,
         "Vehicle state of charge",
@@ -78,7 +92,6 @@ def test_on_demand_vehicle_sources_retain_inputs_focus_and_cancel(app_page):
     expect(page.locator("#dirty")).to_contain_text("Unsaved changes")
     active = page.request.get(url + "/v1/setup", headers=headers).json()["catalogue"]["data"]
     assert all(row["entity_id"] != "sensor.synthetic_zeekr_soc" for row in active["entities"])
-    Path("results/ci").mkdir(parents=True, exist_ok=True)
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(
         path=f"results/ci/source-choices-ev-{page.viewport_size['width']}.png", full_page=True
@@ -135,11 +148,20 @@ def test_failed_choice_refresh_retains_existing_draft_and_explicit_retry(app_pag
     first = pending.value.json()["id"]
     capacity = page.get_by_label("Usable battery capacity (kWh)", exact=True)
     capacity.fill("62")
+    _, picker = open_sensor_picker(page, "Vehicle state of charge")
+    search = picker.locator("#sensor-picker-search")
+    search.fill("no-such-sensor")
+    status = picker.locator("#sensor-picker-refresh-status")
+    expect(status).to_have_text("Loading sensors from Home Assistant…")
     assert page.request.post(
         url + "/v1/ha/source-choices",
         headers=headers,
         data={"scope": "ev", "id": first, "failed": True},
     ).ok
+    expect(status).to_be_empty()
+    expect(picker.locator("#sensor-picker-no-matches")).to_be_visible()
+    expect(search).to_be_focused()
+    picker.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#status")).to_contain_text("could not be refreshed")
     expect(capacity).to_have_value("62")
     with page.expect_response(

@@ -2811,6 +2811,7 @@ export const dutch = {
     "Current choice": "Huidige keuze",
     "{0} sensors": "{0} sensoren",
     "All integrations": "Alle integraties",
+    "Loading sensors from Home Assistant…": "Sensoren ophalen uit Home Assistant…",
     "No matching sensors. Adjust your search.": "Geen passende sensoren. Pas je zoekterm aan.",
     "No devices found.": "Geen apparaten gevonden.",
     "Select an integration first.": "Kies eerst een integratie.",

@@ -73,10 +73,12 @@ are currently unsupported for automatic panel import. Enter panel geometry manua
 
 Ordinary measurement updates do not reload the source list. There is no periodic
 full scan of every entity. Add/Edit in the appliance settings fetches matching
-choices on demand. Use **Refresh Home Assistant sources** when a new sensor is
-missing. Your unsaved inputs remain intact. If refreshing fails, check that the
-integration is connected and try that action again. A refresh does not save edits
-or change the configured Energy membership.
+choices on demand. If the sensor picker shows **Loading sensors from Home
+Assistant…**, wait for the refresh before checking for your sensor. Use
+**Refresh Home Assistant sources** when a new sensor is missing. Your unsaved
+inputs remain intact. If refreshing fails, check that the integration is connected
+and try that action again. A refresh does not save edits or change the configured
+Energy membership.
 
 ## Confirm prices and a plan
 

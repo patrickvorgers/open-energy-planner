@@ -5,7 +5,11 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, open_vehicle_section
+from tests.frontend.browser.ev_settings_fixture import (
+    add_ev_appliance,
+    complete_ev_source_refresh,
+    open_vehicle_section,
+)
 from tests.frontend.browser.helpers import TOKEN, discover
 from tests.frontend.browser.sensor_picker import (
     choice_labels,
@@ -269,7 +273,8 @@ def test_unowned_soc_source_does_not_adopt_unrelated_recognition_sources(app_pag
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, body):
+        add_ev_appliance(page, "vehicle")
     pick_sensor(
         page,
         "Vehicle state of charge",
@@ -375,9 +380,9 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
     if site == "standalone":
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
         page.get_by_role("button", name="Connect", exact=True).click()
-    saved_vehicle = _save_selected_vehicle_source(app_page)
-    _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicle)
-    _choose_energy_owned_charge_point(page)
+    saved_vehicle = _save_selected_vehicle_source(app_page, body)
+    _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicle, body)
+    _choose_energy_owned_charge_point(app_page, body)
     _capture_charge_point_source_alignment(page, site)
     _assert_charge_point_save_and_cancel(app_page)
     _change_charge_point_connection_source(app_page, body)
@@ -431,11 +436,12 @@ def _publish_vehicle_and_charger_choices(app_page):
     return body
 
 
-def _save_selected_vehicle_source(app_page):
+def _save_selected_vehicle_source(app_page, catalogue):
     """Keep the exact selected SoC source and use the owning integration's name."""
     page, url = app_page
     headers = {"Authorization": "Bearer " + TOKEN}
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, catalogue):
+        add_ev_appliance(page, "vehicle")
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
     integrations = choice_labels(dialog, "integration")
     assert "Family car" in integrations and "Second car" in integrations
@@ -479,11 +485,12 @@ def _save_selected_vehicle_source(app_page):
     return saved["vehicles"]
 
 
-def _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicles):
+def _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicles, catalogue):
     """Cancel a provider switch and save valid settings without a selection filter."""
     page, url = app_page
     headers = {"Authorization": "Bearer " + TOKEN}
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page, catalogue):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
     expect_sensor(page, "Vehicle state of charge", "sensor.car_charge")
     pick_sensor(
@@ -497,7 +504,8 @@ def _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicles):
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page, catalogue):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
     expect_sensor(page, "Vehicle state of charge", "sensor.car_charge")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("61")
@@ -508,9 +516,11 @@ def _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicles):
     assert saved_vehicle["capacity_kwh"] == 61
 
 
-def _choose_energy_owned_charge_point(page):
+def _choose_energy_owned_charge_point(app_page, catalogue):
     """Select physical connection independently of the fixed Energy meter and AC power."""
-    add_ev_appliance(page, "point")
+    page, _ = app_page
+    with complete_ev_source_refresh(app_page, catalogue):
+        add_ev_appliance(page, "point")
     point = page.locator("#points > section:visible")
     expect(point.get_by_label("Home Assistant integration", exact=True)).to_have_count(0)
     expect(point.get_by_label("Home Assistant device", exact=True)).to_have_count(0)
