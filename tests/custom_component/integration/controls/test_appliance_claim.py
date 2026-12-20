@@ -327,13 +327,26 @@ def _configure_island_sensor(hass, coordinator, now, sensor):
     return plan["plan_id"]
 
 
-@pytest.mark.parametrize("transition", ("before", "during", "current", "during_feedback_failure"))
+@pytest.mark.parametrize(
+    "transition",
+    (
+        "before",
+        "during",
+        "current",
+        "during_feedback_failure",
+        "during_legacy",
+        "during_expired",
+        "during_cancelled",
+        "during_cancelled_feedback_failure",
+    ),
+)
 def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lease(
-    monkeypatch, transition
+    monkeypatch, transition, caplog
 ):
     """The actual HA service fences stale starts and returns exact negative feedback."""
 
     async def scenario():
+        """Use the registered HA service with an independently controlled app lease."""
         async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
             coordinator = entry.runtime_data
             entity = "sensor.claim_test_island_dishwasher"
@@ -347,28 +360,43 @@ def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lea
                 name="Claim test dishwasher",
             )
             now = dt_util.utcnow()
-            plan = _configure_island_sensor(hass, coordinator, now, sensor)
+            plan = (
+                None
+                if transition == "during_legacy"
+                else _configure_island_sensor(hass, coordinator, now, sensor)
+            )
             lease = _claim_lease(now, "fresh")
             requests = []
             original_request = coordinator.client.request
 
             def island():
+                """Revoke local authority from an actual HA binary sensor transition."""
                 hass.states.async_set(sensor, "on")
                 coordinator._capture_required_sources()
 
             async def request(method, path, body=None):
+                """Record exact claim and feedback RPCs without affecting other requests."""
                 if path not in ("/v1/appliances/claim", "/v1/appliances/feedback"):
                     return await original_request(method, path, body)
                 requests.append((path, body))
-                if path == "/v1/appliances/feedback" and transition == "during_feedback_failure":
+                if path == "/v1/appliances/feedback" and transition.endswith("feedback_failure"):
                     raise TimeoutError
                 return {"result": lease} if path == "/v1/appliances/claim" else {}
 
             async def sync():
-                if transition.startswith("during"):
+                """Expose authority changes, expiry and cancellation after the app grants a lease."""
+                if transition == "during_legacy":
+                    coordinator.revoke_observation_authority()
+                elif transition == "during_expired":
+                    # The 60-second lease expires while the 120-second plan is still current.
+                    monkeypatch.setattr(dt_util, "utcnow", lambda: now + timedelta(seconds=61))
+                elif transition.startswith("during_cancelled"):
+                    raise asyncio.CancelledError
+                elif transition.startswith("during"):
                     island()
 
             async def claim():
+                """Invoke the real HA service and request its response as the automation does."""
                 return await hass.services.async_call(
                     DOMAIN,
                     "appliance_claim",
@@ -388,8 +416,16 @@ def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lea
             error = {
                 "during": "Start authority changed",
                 "during_feedback_failure": "Confirm cancellation",
+                "during_legacy": "Start authority changed",
+                "during_expired": "invalid or expired",
             }.get(transition)
-            if error:
+            if transition.startswith("during_cancelled"):
+                with pytest.raises(asyncio.CancelledError):
+                    await claim()
+                assert ("Confirm cancellation" in caplog.text) is transition.endswith(
+                    "feedback_failure"
+                )
+            elif error:
                 with pytest.raises(HomeAssistantError, match=error):
                     await claim()
             else:
@@ -402,7 +438,8 @@ def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lea
 def _assert_claim_requests(requests, entity, plan, transition):
     """Ensure only the correlated, confirmed undelivered lease is released."""
     identity = {"entity_id": entity, "task_id": "task", "attempt_id": "attempt"}
-    assert requests[0] == ("/v1/appliances/claim", {**identity, "plan_id": plan})
+    claim = {**identity, "plan_id": plan} if plan is not None else identity
+    assert requests[0] == ("/v1/appliances/claim", claim)
     if transition.startswith("during"):
         assert len(requests) == 2
         path, feedback = requests[1]

@@ -1,6 +1,8 @@
 """Thin device-targeted appliance actions and read-only task projection. The app owns all decisions."""
 
 import hashlib
+import logging
+from asyncio import CancelledError
 from datetime import timedelta
 from functools import partial
 from itertools import pairwise
@@ -30,6 +32,7 @@ from .subentries import add_grouped_entities, retire_empty_groups
 FINE_STATISTIC_MINUTES = 5
 MAX_CYCLE_READING_GAP_SECONDS = 900
 ENERGY_UNIT_FACTORS = {"Wh": 0.001, "kWh": 1, "MWh": 1000}
+_LOGGER = logging.getLogger(__name__)
 
 
 def consumer_identity(entity):
@@ -249,15 +252,19 @@ async def _claim(coordinator, body):
     requested = {**body, "plan_id": plan_id} if plan_id is not None else body
     result = await coordinator.client.request("POST", "/v1/appliances/claim", requested)
     expires = _claim_expiry(result, body)
-    await coordinator.sync()
     try:
+        await coordinator.sync()
         _require_claim_authority(coordinator, authority, plan_id)
-    except ValueError:
-        if plan_id is not None:
+        if expires <= dt_util.utcnow():
+            raise ValueError("Start claim is invalid or expired")
+    except (ValueError, CancelledError) as delivery_error:
+        try:
             await _release_undelivered_claim(coordinator, body)
+        except ValueError as release_error:
+            if not isinstance(delivery_error, CancelledError):
+                raise
+            _LOGGER.warning("%s", release_error)
         raise
-    if expires <= dt_util.utcnow():
-        raise ValueError("Start claim is invalid or expired")
     return result
 
 
