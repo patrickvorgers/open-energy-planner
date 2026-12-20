@@ -21,10 +21,12 @@ for the effect of a larger installation.
 
 Open **Settings > Dashboards > Energy** in Home Assistant and assign each sensor to its measurement role. Check the entity's `device_class`, `unit_of_measurement` and `state_class` under **Developer tools > States**. Standard integration sensors normally provide these attributes. Use the same values when configuring template sensors.
 
+For each configured solar source, OEP needs the cumulative production meter selected in Energy (`stat_energy_from`). A separate live solar power sensor is optional in Home Assistant and is not required by OEP. For each configured battery, OEP needs separate cumulative charge and discharge meters, live power at the battery terminals, and live state of charge.
+
 | Energy role | Recommended `device_class` | `unit_of_measurement` | `state_class` |
 | --- | --- | --- | --- |
 | Battery state of charge | `battery` | `%` | `measurement` recommended |
-| Grid or battery power | `power` | `W` or `kW` | `measurement` recommended |
+| Grid power or battery terminal power | `power` | `W` or `kW` | `measurement` recommended |
 | Grid import and export, solar production, and battery charge and discharge energy | `energy` | `Wh`, `kWh` or `MWh` | `total` or `total_increasing` required |
 
 OEP accepts an omitted `device_class` for a sensor explicitly assigned to that role in Energy when its unit and, for cumulative energy, its `state_class` match. A conflicting class still blocks setup. For example, a battery state-of-charge sensor with `%` and `device_class: humidity` must be corrected to `battery` or replaced with the correct sensor. A battery power sensor reporting kWh needs an actual power reading in W or kW. Changing its unit label alone does not convert an energy counter to power.
