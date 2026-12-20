@@ -57,6 +57,11 @@ def command_event(coordinator):
                 "kind": target.kind,
                 "power_w": target.power_w,
                 "enabled": target.enabled,
+                **(
+                    {"mode": target.mode, "fallback_power_w": target.fallback_power_w}
+                    if target.mode == "follow_solar_surplus"
+                    else {}
+                ),
                 **({"buffer_mode": target.buffer_mode} if target.buffer_mode is not None else {}),
                 **(
                     {"buffer_delivery_w": target.buffer_delivery_w}

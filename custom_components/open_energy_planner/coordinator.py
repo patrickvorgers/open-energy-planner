@@ -739,7 +739,8 @@ class PlanCoordinator:
         ):
             raise ValueError("Plan does not match configured device capabilities")
         if any(
-            value.get("mode") == "follow_grid_target" and key not in followers
+            value.get("mode") in ("follow_grid_target", "follow_solar_surplus")
+            and key not in followers
             for step in plan.get("steps", [])
             for key, value in step.get("devices", {}).items()
         ):

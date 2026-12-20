@@ -13,6 +13,7 @@ from ..planning_policy import command_deadline
 from .battery_soc_projection import battery_soc_projection
 from .calibration import calibration_hold_ends, calibration_restricts
 from .grid_power_projection import grid_power_projection
+from .surplus_following import fixed_solar_surplus_fallback, mark_solar_surplus_step
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -387,6 +388,7 @@ def plan_document(snapshot, result, costs, now):
     hold_ends = calibration_hold_ends(problem, plan)
     steps = _plan_steps(problem, plan.flows, hold_ends)
     calibration = _calibration_forecast(problem, hold_ends)
+    mark_solar_surplus_step(problem, plan.flows, steps, grid_margin_w=ZERO_GRID_MAX_EXCHANGE_W)
     return {
         "schema": PLAN_SCHEMA_VERSION,
         "release": RELEASE,
@@ -435,7 +437,7 @@ def simulation_document(original, problem, plan, costs, *, status):
     }
 
 
-def execution_document(plan):
+def execution_document(plan, *, solar_surplus_following=False):
     """Keep native execution transport bounded, leaving original physical/financial evidence in the archive API."""
     if plan is None:
         return None
@@ -464,6 +466,13 @@ def execution_document(plan):
             }
         }
     )
+    for step in document.get("steps", ()):
+        if not solar_surplus_following:
+            fixed_solar_surplus_fallback(step)
+        elif step.get("grid_control_mode") == "solar_surplus":
+            for target in step["devices"].values():
+                if "fallback_power_w" in target:
+                    target["mode"] = "follow_solar_surplus"
     if forecast := battery_soc_projection(plan):
         document["battery_soc"] = forecast
     if forecast := grid_power_projection(plan):

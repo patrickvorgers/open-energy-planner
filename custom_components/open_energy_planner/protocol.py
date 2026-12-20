@@ -258,6 +258,7 @@ class DeviceCommand:
     power_w: int | float | None = None
     enabled: bool | None = None
     mode: str = "fixed_power"
+    fallback_power_w: int | None = None
     vehicle_id: str | None = None
     session_id: str | None = None
     buffer_mode: str | None = None
@@ -276,6 +277,7 @@ def device_commands(body):
         if value.get("kind") == "battery" and set(value) in (
             {"kind", "power_w"},
             {"kind", "power_w", "mode"},
+            {"kind", "power_w", "mode", "fallback_power_w"},
         ):
             result.append(_battery_target(identity, value))
         elif (
@@ -305,13 +307,25 @@ def _battery_target(identity, value):
     """Validate fixed whole watts or an explicit grid-following target without watts."""
     power = value["power_w"]
     mode = value.get("mode", "fixed_power")
-    if mode not in ("fixed_power", "follow_grid_target"):
+    if mode not in ("fixed_power", "follow_grid_target", "follow_solar_surplus"):
         raise ValueError("Invalid battery control mode")
-    if mode == "follow_grid_target" and power is not None:
+    if mode == "follow_solar_surplus":
+        fallback = value.get("fallback_power_w")
+        if type(fallback) is not int or not -MAX_COMMAND_POWER_W <= fallback < 0:
+            raise ValueError("Solar surplus following requires a fixed charging fallback")
+    elif "fallback_power_w" in value:
+        raise ValueError("Only solar surplus following has a charging fallback")
+    if mode != "fixed_power" and power is not None:
         raise ValueError("Grid following has no fixed battery target")
     if mode == "fixed_power" and (type(power) is not int or abs(power) > MAX_COMMAND_POWER_W):
         raise ValueError("Battery target requires bounded whole watts")
-    return DeviceCommand(identity, "battery", power_w=power, mode=mode)
+    return DeviceCommand(
+        identity,
+        "battery",
+        power_w=power,
+        mode=mode,
+        fallback_power_w=value.get("fallback_power_w"),
+    )
 
 
 def _ev_target(identity, value):
@@ -377,7 +391,10 @@ class Command:
     @property
     def mode(self):
         """Expose fixed-power or grid-following mode without interpreting device-specific control."""
-        return "follow_grid_target" if self.grid_control_mode == "zero_grid" else "fixed_power"
+        return {
+            "zero_grid": "follow_grid_target",
+            "solar_surplus": "follow_solar_surplus",
+        }.get(self.grid_control_mode, "fixed_power")
 
 
 @dataclass(frozen=True)
@@ -744,7 +761,7 @@ def _parse_plan_step(raw, previous_end):
         raise ValueError("Invalid step")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
     start, end = timestamp(raw.get("start")), timestamp(raw.get("end"))
     grid_control_mode = raw.get("grid_control_mode")
-    if grid_control_mode not in ("zero_grid", "inactive") or start >= end:
+    if grid_control_mode not in ("zero_grid", "inactive", "solar_surplus") or start >= end:
         raise ValueError("Invalid interval or grid control mode")
     if previous_end not in (None, start):
         raise ValueError("Plan intervals must be contiguous")
@@ -753,8 +770,11 @@ def _parse_plan_step(raw, previous_end):
         device_item.kind == "battery" and device_item.mode == "follow_grid_target"
         for device_item in devices
     )
+    solar_followers = sum(item.mode == "follow_solar_surplus" for item in devices)
     if has_grid_follower != (grid_control_mode == "zero_grid"):
         raise ValueError("Grid command and battery follower modes disagree")
+    if solar_followers != int(grid_control_mode == "solar_surplus"):
+        raise ValueError("Solar surplus requires exactly one charge-only battery")
     return Step(start, end, Command(grid_control_mode, devices))
 
 

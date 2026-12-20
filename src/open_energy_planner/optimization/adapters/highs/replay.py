@@ -82,6 +82,11 @@ def _battery_deviations(context, batteries, commands, duration_h):
     for unit in batteries:
         command = commands[unit.device_id]
         if command["mode"] == "follow_grid_target" and unit.can_follow_grid:
+            if "fallback_power_w" in command:
+                variables = context.binding("bat:" + unit.device_id).variables
+                native.addConstr(variables["discharge"][0] == 0)
+                charge_cap = -command["fallback_power_w"] * duration_h / WATTS_PER_KW
+                native.addConstr(variables["charge"][0] <= charge_cap)
             following = True
             continue
         if command["mode"] != "fixed_power":
