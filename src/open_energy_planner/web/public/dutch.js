@@ -1514,6 +1514,7 @@ export const dutch = {
     "{0}. Changes remain unsaved.": "{0}. Wijzigingen blijven niet-opgeslagen.",
     "{0}. Your edits are retained.": "{0}. Je wijzigingen blijven behouden.",
     "{0}. {1}": "{0}. {1}",
+    "Check {0}. {1}": "Controleer {0}. {1}",
     "{0}: Daily average requires {1} hours between measurements.": "{0}: Voor een daggemiddelde zijn {1} uur tussen metingen nodig.",
     "{0}: {1} kWh at {2}{3}": "{0}: {1} kWh op {2}{3}",
     "{0}: {1} {2}": "{0}: {1} {2}",

@@ -1385,7 +1385,7 @@ def test_wizard_finds_invalid_battery_and_allows_recovery(app_page):
         forward.click()
     assert attempt.value.status == 400
     alert = page.locator("#installation-blocker")
-    expect(alert).to_contain_text("Battery 2.")
+    expect(alert).to_contain_text("Check Battery 2.")
     expect(alert).to_contain_text("Maximum state of charge is below the minimum.")
     expect(alert).to_contain_text("Set the maximum to at least the minimum, or lower the minimum.")
     expect(selection).to_have_value("1")

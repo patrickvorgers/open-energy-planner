@@ -60,5 +60,5 @@ function recognizedSetupBlocker(blocker) {
 /** Keep the local field and its browser validation reason visible beside the wizard actions. */
 export function fieldBlocker(input) {
     const title = input.getAttribute("aria-label") || input.closest("label")?.querySelector("span")?.textContent;
-    return title ? message("{0}. {1}", title, input.validationMessage) : input.validationMessage;
+    return title ? message("Check {0}. {1}", title, input.validationMessage) : input.validationMessage;
 }

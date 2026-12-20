@@ -1253,7 +1253,7 @@ function showInstallationFailure(error) {
         ? "Could not reach Open Energy Planner. Check the Home Assistant app connection and retry without leaving this page."
         : error.message);
     const label = blocker ? revealBlockedArea(blocker) : null;
-    setInstallationBlocker(label ? translate("{0}. {1}", label, message) : message, true);
+    setInstallationBlocker(label ? translate("Check {0}. {1}", label, message) : message, true);
 }
 
 /** Open the owning step and identify the affected source or inverter by its label. */
