@@ -32,18 +32,24 @@ def _finite_reading(raw, factor, multiplier):
     return value
 
 
+def _numeric_unit(attributes, quantity):
+    """Resolve the unit conversion and validate any declared numeric device class."""
+    try:
+        factor, unit = _UNITS[quantity][attributes.get("unit_of_measurement")]
+    except (KeyError, TypeError):
+        raise SourceReadError("unsupported_unit") from None
+    if attributes.get("device_class") not in (None, "", _DEVICE_CLASSES[quantity]):
+        raise SourceReadError("incompatible_device_class")
+    return factor, unit
+
+
 def _normalize_value(raw, attributes, binding):
     """Apply the selected quantity, unit and direction to a usable numeric reading."""
     if binding.quantity == Quantity.BINARY:
         if raw not in ("on", "off"):
             raise SourceReadError("invalid_binary_state")
         return int(raw == "on"), "binary"
-    try:
-        factor, unit = _UNITS[binding.quantity][attributes.get("unit_of_measurement")]
-    except (KeyError, TypeError):
-        raise SourceReadError("unsupported_unit") from None
-    if attributes.get("device_class") not in (None, "", _DEVICE_CLASSES[binding.quantity]):
-        raise SourceReadError("incompatible_device_class")
+    factor, unit = _numeric_unit(attributes, binding.quantity)
     value = _finite_reading(raw, factor, binding.multiplier)
     if binding.quantity == Quantity.SOC and not 0 <= value <= FULL_SOC_PERCENT:
         raise SourceReadError("invalid_soc")
