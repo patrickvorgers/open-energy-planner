@@ -414,6 +414,16 @@ enables exact input sharing. It is not part of the normal archive. Solver
 timings and timeout outcomes can vary with CPU load even when the input is
 identical.
 
+During the financial search, HiGHS reports its first feasible incumbent and
+subsequent objective improvements. The worker detaches those plans and passes
+the latest complete candidate to the parent process. Bound-only updates remain
+ordinary telemetry. The candidate slot is in memory and scoped to one solve.
+
+If the worker times out, the parent can return the latest complete candidate as
+a feasible, time-limited result. It still needs normal independent validation
+and a current publication interval. An earlier service phase, a cancellation,
+or a timeout before the first complete checkpoint cannot use this recovery.
+
 #### Download a private capture
 
 A Home Assistant administrator turns on **Share exact solver inputs via MCP**
