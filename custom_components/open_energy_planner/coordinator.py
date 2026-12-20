@@ -70,6 +70,13 @@ PLAN_CONNECTION_ISSUES = {
 _LOGGER = logging.getLogger(__name__)
 
 
+def _measurement_notice_issues(observations, running, grace_until):
+    """Offer measurement recovery advice only after the Core startup grace."""
+    if not running or monotonic() < grace_until:
+        return []
+    return (observations or {}).get("issues", [])
+
+
 def _plan_status_fields(status):
     """Validate the authoritative status fields before any local state changes."""
     if status.get("release") != RELEASE:
@@ -1253,9 +1260,8 @@ class PlanCoordinator:
         """Apply the selected recovery advice or clear it after recovery."""
         if self.issue in PLAN_CONNECTION_ISSUES:
             return
-        observations_ready = self.hass.is_running and monotonic() >= self.measurement_grace_until
-        issues = (
-            self.observations.get("issues", []) if observations_ready and self.observations else []
+        issues = _measurement_notice_issues(
+            self.observations, self.hass.is_running, self.measurement_grace_until
         )
         required_sources = (
             {

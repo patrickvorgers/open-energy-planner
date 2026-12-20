@@ -26,6 +26,17 @@ function resultStatus(cash, known, issue) {
     return issue ? `${message} ${translate(issue)}` : message;
 }
 
+/** Locate the earliest known gap across displayed daily settlement details. */
+function firstRecordedGap(days) {
+    const missing = days.flatMap(day =>
+        ["actual", "without_battery"].flatMap(kind => day.scenarios?.[kind]?.missing || []));
+    const first = missing.reduce((earliest, gap) =>
+        !earliest || Date.parse(gap.start) < Date.parse(earliest.start) ? gap : earliest, null);
+    if (!first) return "";
+    const options = {year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset"};
+    return `${translate("First recorded gap")}: ${when(first.start, options)} – ${when(first.end, options)}.`;
+}
+
 /** Summarize known missing coverage without inventing timestamps for unretained days. */
 function coverageStatus(data) {
     const cash = data.cash;
@@ -33,14 +44,8 @@ function coverageStatus(data) {
     const percent = Math.min(MAX_PARTIAL_COVERAGE_PERCENT, 100 * cash.coverage_seconds / cash.expected_seconds);
     const coverage = percent > 0 && percent < 0.05 ? `<${percentage(0.1)}` : percentage(percent);
     const details = [`${translate("Comparable measurement coverage")}: ${coverage}.`];
-    const missing = (data.days || []).flatMap(day =>
-        ["actual", "without_battery"].flatMap(kind => day.scenarios?.[kind]?.missing || []));
-    const first = missing.reduce((earliest, gap) =>
-        !earliest || Date.parse(gap.start) < Date.parse(earliest.start) ? gap : earliest, null);
-    if (first) {
-        const options = {year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset"};
-        details.push(`${translate("First recorded gap")}: ${when(first.start, options)} – ${when(first.end, options)}.`);
-    }
+    const gap = firstRecordedGap(data.days ?? []);
+    if (gap) details.push(gap);
     if (data.details_truncated) details.push(translate("Gap details cover only the displayed days."));
     return details.join(" ");
 }

@@ -278,6 +278,30 @@ def test_bar_tooltip_explains_its_own_backend_costs_and_clears_after_refresh(app
     expect(canvas).to_have_accessible_description("")
 
 
+def _capture_savings_and_calendar(page, url):
+    """Save desktop or mobile evidence for the authenticated overview and calendar."""
+    page.get_by_role("heading", name="Savings", exact=True).click()
+    page.evaluate("window.scrollTo(0, 0)")
+    directory = Path("results/ci/measured-savings")
+    directory.mkdir(parents=True, exist_ok=True)
+    page.screenshot(
+        path=str(
+            directory
+            / f"savings-{page.viewport_size['width']}-{'ingress' if 'hassio_ingress' in url else 'standalone'}.png"
+        ),
+        full_page=True,
+    )
+    page.locator("#savings-period").get_by_role("button", name="Choose period").click()
+    page.screenshot(
+        path=str(
+            directory
+            / f"calendar-{page.viewport_size['width']}-{'ingress' if 'hassio_ingress' in url else 'standalone'}.png"
+        ),
+        full_page=False,
+    )
+    page.keyboard.press("Escape")
+
+
 @pytest.mark.parametrize("app_site", ["savings", "activity_ingress"], indirect=True)
 def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
     """Desktop/mobile show the same signed results, custom dates and keyboard chart access without simulation controls."""
@@ -320,26 +344,7 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
     page.keyboard.press("ArrowRight")
     expect(page.locator("#savings-selected")).not_to_be_empty()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.get_by_role("heading", name="Savings", exact=True).click()
-    page.evaluate("window.scrollTo(0, 0)")
-    directory = Path("results/ci/measured-savings")
-    directory.mkdir(parents=True, exist_ok=True)
-    page.screenshot(
-        path=str(
-            directory
-            / f"savings-{page.viewport_size['width']}-{'ingress' if 'hassio_ingress' in url else 'standalone'}.png"
-        ),
-        full_page=True,
-    )
-    page.locator("#savings-period").get_by_role("button", name="Choose period").click()
-    page.screenshot(
-        path=str(
-            directory
-            / f"calendar-{page.viewport_size['width']}-{'ingress' if 'hassio_ingress' in url else 'standalone'}.png"
-        ),
-        full_page=False,
-    )
-    page.keyboard.press("Escape")
+    _capture_savings_and_calendar(page, url)
     data["cash"]["coverage_seconds"] = data["cash"]["expected_seconds"] - 900
     page.get_by_role("button", name="Refresh overview", exact=True).click()
     expect(page.locator("#savings-status")).to_contain_text("99.9%")
