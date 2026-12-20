@@ -1,5 +1,7 @@
 """Capability-driven virtual sensors. Every value remains a proposed command for user automations."""
 
+from math import floor
+
 from homeassistant.components import persistent_notification
 from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
@@ -8,10 +10,14 @@ from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util.dt import utcnow
 
 from .configuration_sensors import DeviceProperty, property_values
 from .const import projection_id
 from .entity import PlannerEntity, source_device_name
+from .measurement_sources import FULL_SOC_PERCENT, HomeAssistantMeasurementSource
+from .measurements import Quantity, SourceBinding
 from .subentries import add_grouped_entities, retire_empty_groups
 
 
@@ -225,6 +231,132 @@ class DeviceConfiguration(PlannerEntity, SensorEntity):
         return {"energy_entity": device.get("energy_entity")}
 
 
+_BATTERY_LIMIT_SENSORS = {
+    "effective_charge_limit": "charge",
+    "effective_discharge_limit": "discharge",
+}
+
+
+class BatteryPowerLimit(PlannerEntity, SensorEntity):
+    """Expose the current whole DC-watt limit independently of the active plan."""
+
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_suggested_display_precision = 0
+    _attr_available = False
+    planning_group = "battery"
+    kind = "battery"
+
+    def __init__(self, coordinator, device, key):
+        """Keep entity identity stable when settings or the physical SoC source change."""
+        self.direction = _BATTERY_LIMIT_SENSORS[key]
+        super().__init__(coordinator, "unit_" + device["id"], key, None)
+        # Home Assistant resolves the translated entity name only when no explicit name is set.
+        del self._attr_name
+        self._attr_translation_key = key
+        self.device_id = device["id"]
+        self._attr_device_info.name = device.get("name", self.device_id)
+        self._binding = None
+        self._cancel_source = None
+
+    def definition(self):
+        """Read the latest admitted catalogue entry for this battery."""
+        return next(
+            (
+                device
+                for device in self.coordinator.devices or ()
+                if device["id"] == self.device_id and "soc_power_limits" in device
+            ),
+            None,
+        )
+
+    async def async_added_to_hass(self):
+        """Follow both SoC events and catalogue changes without waiting for planning."""
+        self.async_on_remove(self.coordinator.subscribe(self._catalogue_changed))
+        self.async_on_remove(self._unsubscribe_source)
+        self._update_limit()
+
+    @callback
+    def _catalogue_changed(self):
+        """Refresh limits after settings, binding or availability changes."""
+        self._update_limit()
+        self.async_write_ha_state()
+
+    @callback
+    def _bind_source(self, entity_id):
+        """Subscribe once per configured physical SoC entity."""
+        if self._binding and self._binding.entity_id == entity_id:
+            return
+        self._unsubscribe_source()
+        if entity_id is not None:
+            self._binding = SourceBinding("battery.soc", entity_id, Quantity.SOC)
+            self._cancel_source = async_track_state_change_event(
+                self.hass, [entity_id], self._source_changed
+            )
+
+    @callback
+    def _unsubscribe_source(self):
+        """Remove the previous physical subscription during rebinding or removal."""
+        if self._cancel_source is not None:
+            self._cancel_source()
+            self._cancel_source = None
+        self._binding = None
+
+    @callback
+    def _source_changed(self, _event):
+        """Publish the new limit immediately after the physical SoC changes."""
+        self._catalogue_changed()
+
+    @callback
+    def _update_limit(self):
+        """Compute availability and the limit from one normalized SoC read."""
+        device = self.definition()
+        self._bind_source(device["configuration"]["soc_entity"] if device else None)
+        value = self._read_limit(device) if device else None
+        self._attr_native_value = value
+        self._attr_available = value is not None
+
+    def _read_limit(self, device):
+        """Read the selected entity without substituting a rating for invalid SoC."""
+        measurement = HomeAssistantMeasurementSource(self.hass.states).read(
+            (self._binding,), utcnow()
+        )
+        if not measurement.ready or not measurement.readings:
+            return None
+        return _effective_battery_limit(device, self.direction, measurement.readings[0].value)
+
+    @property
+    def extra_state_attributes(self):
+        """Identify the terminal measurement boundary for consumer automations."""
+        return {"measurement_side": "battery_terminal_dc"}
+
+
+def _effective_battery_limit(device, direction, soc):
+    """Apply the app's directional bands, rounding down to executable whole watts."""
+    configuration = device["configuration"]
+    charging = direction == "charge"
+    if _outside_battery_window(configuration, soc, charging=charging):
+        return 0
+    powers = (
+        point["power_w"]
+        for point in device["soc_power_limits"][direction]
+        if _soc_limit_applies(soc, point["soc_percent"], charging=charging)
+    )
+    return floor(min(powers, default=configuration[f"{direction}_limit_w"]))
+
+
+def _outside_battery_window(configuration, soc, *, charging):
+    """Block power further toward the battery's configured charge ceiling or reserve."""
+    if charging:
+        return soc >= configuration.get("maximum_soc", FULL_SOC_PERCENT)
+    return soc <= configuration.get("minimum_soc", 0)
+
+
+def _soc_limit_applies(soc, threshold, *, charging):
+    """Select the tighter band at a threshold in either direction."""
+    return soc >= threshold if charging else soc <= threshold
+
+
 def _solar_command_allowed(device: dict) -> bool:
     """Only configured solar sources with on/off curtailment can expose a command."""
     return device.get("configured", True) and device.get("can_curtail", True)
@@ -238,13 +370,20 @@ def _capability_keys(device: dict) -> list[str]:
         return keys
 
     keys.append("setup_status")
-    configured = device.get("configured", True)
     if kind == "battery":
-        keys.append("reserve_status")
-        if configured:
-            keys.extend(("power", "mode", "planned_soc"))
+        keys.extend(_battery_sensor_keys(device))
     elif _solar_command_allowed(device):
         keys.append("enabled")
+    return keys
+
+
+def _battery_sensor_keys(device):
+    """Keep setup diagnostics and add commands and limits only for configured batteries."""
+    if not device.get("configured", True):
+        return ["reserve_status"]
+    keys = ["reserve_status", "power", "mode", "planned_soc"]
+    if "soc_power_limits" in device:
+        keys.extend(_BATTERY_LIMIT_SENSORS)
     return keys
 
 
@@ -256,6 +395,8 @@ def _device_sensor(coordinator, device: dict, key: str) -> PlannerEntity:
         return DeviceProperty(coordinator, device, key.removeprefix("config_"))
     if key == "planned_soc":
         return PlannedBatterySoc(coordinator, device)
+    if key in _BATTERY_LIMIT_SENSORS:
+        return BatteryPowerLimit(coordinator, device, key)
     return DeviceTarget(coordinator, device, key)
 
 

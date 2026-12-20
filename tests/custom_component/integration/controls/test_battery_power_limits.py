@@ -1,0 +1,111 @@
+"""Verify the battery's live power caps on an isolated Home Assistant installation."""
+
+import asyncio
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("homeassistant", reason="Run the real Home Assistant integration suite")
+
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util.dt import utcnow
+
+from custom_components.open_energy_planner.const import DOMAIN
+from custom_components.open_energy_planner.service_projection import service_devices
+from open_energy_planner.installation.api import catalogue
+from open_energy_planner.installation.model import InstalledBattery
+from tests.custom_component.support.chain import running_chain
+from tests.ha_contract.support.commands import command_plan
+
+
+def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
+    """Publish tighter whole-watt limits at each real SoC transition under one following plan."""
+
+    async def scenario():
+        """Run the app catalogue through protocol admission and observe the resulting HA entities."""
+        async with running_chain() as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            battery = InstalledBattery(
+                "battery",
+                "inverter-1",
+                "sensor.live_battery_soc",
+                "sensor.power",
+                5,
+                1000,
+                1000,
+                minimum_soc=10,
+                maximum_soc=99,
+                can_follow_grid=True,
+                charge_soc_limits=({"soc_percent": 90, "power_w": 300.8},),
+                discharge_soc_limits=({"soc_percent": 20, "power_w": 150.8},),
+            )
+            inverter = SimpleNamespace(
+                inverter_id="inverter-1", ac_limit_w=1000, efficiency=0.96, hybrid=False
+            )
+            store = SimpleNamespace(
+                current=SimpleNamespace(batteries=(battery,), inverters=(inverter,))
+            )
+            coordinator.devices = service_devices(
+                catalogue(store, SimpleNamespace(configuration=None))
+            )
+            now = utcnow()
+            coordinator.schedule.accept(command_plan(now, powers=(None,)), now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+            registry = er.async_get(hass)
+            charge, discharge, mode = (
+                registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_{key}"
+                )
+                for key in ("effective_charge_limit", "effective_discharge_limit", "mode")
+            )
+            assert (
+                hass.states.get(charge)
+                .attributes["friendly_name"]
+                .endswith("Effective charge power limit")
+            )
+            assert (
+                hass.states.get(discharge)
+                .attributes["friendly_name"]
+                .endswith("Effective discharge power limit")
+            )
+            plan = coordinator.schedule.plan
+            assert plan is not None
+            assert hass.states.get(charge).state == "unavailable"
+            assert hass.states.get(discharge).state == "unavailable"
+            for soc, charge_w, discharge_w in (
+                (89, "1000", "1000"),
+                (90, "300", "1000"),
+                (99, "0", "1000"),
+                (20, "1000", "150"),
+                (10, "1000", "0"),
+                ("unavailable", "unavailable", "unavailable"),
+                (91, "300", "1000"),
+            ):
+                hass.states.async_set("sensor.live_battery_soc", soc, {"unit_of_measurement": "%"})
+                await hass.async_block_till_done()
+                assert hass.states.get(charge).state == charge_w
+                assert hass.states.get(discharge).state == discharge_w
+                assert hass.states.get(mode).state == "follow_grid_target"
+                assert coordinator.schedule.plan is plan
+            hass.states.async_set("sensor.live_battery_soc", 90, {"unit_of_measurement": "W"})
+            await hass.async_block_till_done()
+            assert hass.states.get(charge).state == "unavailable"
+            assert hass.states.get(discharge).state == "unavailable"
+
+            store.current.batteries = (replace(battery, soc_entity="sensor.rebound_battery_soc"),)
+            coordinator.devices = service_devices(
+                catalogue(store, SimpleNamespace(configuration=None))
+            )
+            coordinator.refresh(utcnow())
+            hass.states.async_set("sensor.rebound_battery_soc", 90, {"unit_of_measurement": "%"})
+            await hass.async_block_till_done()
+            assert hass.states.get(charge).state == "300"
+            hass.states.async_set("sensor.live_battery_soc", 40, {"unit_of_measurement": "%"})
+            await hass.async_block_till_done()
+            assert hass.states.get(charge).state == "300"
+            assert coordinator.schedule.plan is plan
+
+    asyncio.run(scenario())

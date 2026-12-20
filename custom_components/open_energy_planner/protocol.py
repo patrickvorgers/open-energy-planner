@@ -11,6 +11,8 @@ from re import fullmatch
 from uuid import UUID
 
 from .const import RELEASE
+from .measurement_sources import FULL_SOC_PERCENT
+from .measurements import Quantity, SourceBinding
 from .wire_limits import MAX_SNAPSHOT_RESPONSE_BYTES, validate_projection_size
 
 MAX_INSTALLATION_STEPS = 1024
@@ -36,6 +38,7 @@ MAX_TEXT_ATTRIBUTE_LENGTH = 160
 MAX_NUMERIC_ATTRIBUTE_MAGNITUDE = 10000000.0
 MAX_DOCUMENT_FIELDS = 32
 MAX_COMMAND_POWER_W = 10000000
+MAX_BATTERY_SOC_LIMITS = 12
 
 
 class RevokedPlan(ValueError):
@@ -173,12 +176,73 @@ def _validate_device_property(item):
     raise ValueError("Invalid device property")
 
 
+def _validate_soc_power_limits(device, configuration):
+    """Admit optional app-owned bands and check the measurement binding."""
+    if "soc_power_limits" not in device:
+        return
+    limits = device["soc_power_limits"]
+    if device.get("kind") != "battery":
+        raise ValueError("Invalid battery SoC power limits")
+    if not isinstance(limits, dict) or set(limits) != {"charge", "discharge"}:
+        raise ValueError("Invalid battery SoC power limits")
+    SourceBinding("battery.soc", identifier(configuration.get("soc_entity")), Quantity.SOC)
+    for direction, points in limits.items():
+        _validate_soc_direction(points, configuration, direction)
+
+
+def _validate_soc_direction(points, configuration, direction):
+    """Check directional ratings, the normal operating boundary and band count."""
+    charging = direction == "charge"
+    boundary_key, default_boundary = (
+        ("maximum_soc", FULL_SOC_PERCENT) if charging else ("minimum_soc", 0)
+    )
+    rating = configuration.get(f"{direction}_limit_w")
+    boundary = configuration.get(boundary_key, default_boundary)
+    if not _in_numeric_range(rating, MAX_COMMAND_POWER_W):
+        raise ValueError("Invalid battery SoC power limits")
+    if not _in_numeric_range(boundary, FULL_SOC_PERCENT):
+        raise ValueError("Invalid battery SoC power limits")
+    if not isinstance(points, list) or len(points) > MAX_BATTERY_SOC_LIMITS:
+        raise ValueError("Invalid battery SoC power limits")
+    _validate_soc_limit_points(points, rating, charging=charging)
+
+
+def _in_numeric_range(value, maximum):
+    """Accept real numeric values in a nonnegative range, excluding booleans and nonfinite values."""
+    return type(value) in (int, float) and 0 <= value <= maximum
+
+
+def _soc_limit_values(point, rating, *, charging):
+    """Validate one bounded threshold and its whole-direction power cap."""
+    if not isinstance(point, dict) or set(point) != {"soc_percent", "power_w"}:
+        raise ValueError("Invalid battery SoC power limit")
+    soc, power = point["soc_percent"], point["power_w"]
+    excluded_endpoint = FULL_SOC_PERCENT if charging else 0
+    if not _in_numeric_range(soc, FULL_SOC_PERCENT) or soc == excluded_endpoint:
+        raise ValueError("Invalid battery SoC power limit")
+    if not _in_numeric_range(power, rating):
+        raise ValueError("Invalid battery SoC power limit")
+    return soc, power
+
+
+def _validate_soc_limit_points(points, rating, *, charging):
+    """Require increasing thresholds and power that tightens towards the battery extreme."""
+    previous_soc, previous_power = -1, rating if charging else 0
+    for point in points:
+        soc, power = _soc_limit_values(point, rating, charging=charging)
+        loosens = power > previous_power if charging else power < previous_power
+        if soc <= previous_soc or loosens:
+            raise ValueError("Invalid battery SoC power limit")
+        previous_soc, previous_power = soc, power
+
+
 def validate_device_configuration(device):
     """Validate descriptive peer metadata before making it available to Home Assistant."""
     _validate_device_capabilities(device)
     configuration = device.get("configuration", {})
     if not isinstance(configuration, dict) or configuration.keys() - _DEVICE_CONFIGURATION_FIELDS:
         raise ValueError("Invalid device configuration")
+    _validate_soc_power_limits(device, configuration)
     for key, value in configuration.items():
         _validate_battery_setting(key, value)
         for item in _device_property_values(key, value):

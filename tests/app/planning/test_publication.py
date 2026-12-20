@@ -626,15 +626,27 @@ def test_battery_dispatch_respects_maximum_soc_with_fresh_measured_energy(fresh_
     assert battery_dispatch_available(document, original, current) is allowed
 
 
-@pytest.mark.parametrize(("fresh_kwh", "allowed"), [(8.7, True), (9.1, False)])
-def test_battery_dispatch_respects_fresh_soc_band_inside_grouped_command(fresh_kwh, allowed):
-    """The remaining 800 W charge stays below capacity but fails above the 90% cap."""
+@pytest.mark.parametrize(
+    ("fresh_kwh", "mode", "power_w", "can_follow", "allowed"),
+    [
+        (8.7, "fixed_power", -800, False, True),
+        (9.1, "fixed_power", -800, True, False),
+        (9.1, "follow_grid_target", None, True, True),
+        (9.1, "follow_grid_target", None, False, False),
+        (9.1, "follow_grid_target", -800, True, False),
+    ],
+)
+def test_battery_dispatch_respects_fresh_soc_band_inside_grouped_command(
+    fresh_kwh, mode, power_w, can_follow, allowed
+):
+    """Reject 800 W fixed above the 90% cap. Admit following only with permission and no fixed setpoint."""
     original = capture(NOW)
     interval = replace(original.problem.intervals[0], duration_h=0.125, control_group="quarter")
     unit = BatteryState(
         "battery",
         "battery",
         Battery(10, 8, charge_limit_w=1000),
+        can_follow_grid=can_follow,
         charge_soc_limits=({"soc_percent": 90, "power_w": 100},),
     )
     problem = replace(
@@ -651,7 +663,7 @@ def test_battery_dispatch_respects_fresh_soc_band_inside_grouped_command(fresh_k
             batteries=(replace(unit, battery=replace(unit.battery, initial_kwh=fresh_kwh)),),
         ),
     )
-    command = {"kind": "battery", "mode": "fixed_power", "power_w": -800}
+    command = {"kind": "battery", "mode": mode, "power_w": power_w}
     document = {
         "valid_until": (NOW + timedelta(minutes=10)).isoformat(),
         "steps": [

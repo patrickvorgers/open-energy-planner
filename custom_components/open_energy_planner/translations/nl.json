@@ -44,6 +44,12 @@
           "follow_grid_target": "Volgt netvermogensdoel"
         }
       },
+      "effective_charge_limit": {
+        "name": "Actuele laadvermogenslimiet"
+      },
+      "effective_discharge_limit": {
+        "name": "Actuele ontlaadvermogenslimiet"
+      },
       "solar_enabled": {
         "state": {
           "on": "Aan",
