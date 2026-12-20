@@ -1,9 +1,9 @@
 """Atomic versioned installation settings. No copies of HA history or provider objects."""
 
 import json
-from contextlib import nullcontext
 from datetime import UTC, datetime
 
+from open_energy_planner.core.wire import parse_setting_records
 from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.installation.calibration import BatteryCalibration
 from open_energy_planner.installation.calibration import definition as calibration_definition
@@ -28,14 +28,17 @@ def parse(body, *, existing_batteries=None, record_context=None):
     for key in ("inverters", "batteries"):
         if not isinstance(data.get(key, []), list):
             raise TypeError("Invalid installation collection")
-    data["inverters"] = _parse_records(
-        data.get("inverters", []), "battery_inverter", record_context, build=_parse_inverter
+    data["inverters"] = parse_setting_records(
+        data.get("inverters", []),
+        "battery_inverter",
+        _parse_inverter,
+        record_context=record_context,
     )
-    data["batteries"] = _parse_records(
+    data["batteries"] = parse_setting_records(
         data.get("batteries", []),
         "battery",
-        record_context,
-        build=lambda battery: _parse_battery(battery, existing_batteries),
+        lambda battery: _parse_battery(battery, existing_batteries),
+        record_context=record_context,
     )
     for field in ("additional_grid_power_entities", "additional_grid_export_entities"):
         if field in data:
@@ -50,19 +53,6 @@ def parse(body, *, existing_batteries=None, record_context=None):
 def _parse_inverter(inverter):
     """Construct an inverter and validate its rating and conversion stages."""
     return SolarInverter(**inverter)
-
-
-def _parse_records(records, kind, record_context, *, build):
-    """Parse records in order, with an optional context factory for each row.
-
-    The factory receives the record kind and raw row so setup can attach field
-    ownership to validation errors. Other callers retain the original exceptions.
-    """
-    result = []
-    for record in records:
-        with record_context(kind, record) if record_context else nullcontext():
-            result.append(build(record))
-    return tuple(result)
 
 
 def parse_edit(body, current, *, record_context=None):

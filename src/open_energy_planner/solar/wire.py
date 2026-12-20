@@ -1,10 +1,10 @@
 """Strict local solar API serialization. No provider or native modeling objects."""
 
 import json
-from contextlib import nullcontext
 from dataclasses import asdict, fields
 from datetime import datetime
 
+from open_energy_planner.core.wire import parse_setting_records
 from open_energy_planner.solar.calculation.model import (
     MAX_SOLAR_POWER_W,
     SolarConfiguration,
@@ -28,27 +28,16 @@ def parse_configuration(body, *, record_context=None):
     if not isinstance(sources, list) or not isinstance(inverters, list):
         raise TypeError("Expected solar source and inverter lists")
     return SolarConfiguration(
-        _parse_settings_records(sources, "solar", parse_source, record_context),
-        _parse_settings_records(inverters, "solar_inverter", _parse_inverter, record_context),
+        parse_setting_records(sources, "solar", parse_source, record_context=record_context),
+        parse_setting_records(
+            inverters, "solar_inverter", _parse_inverter, record_context=record_context
+        ),
     )
 
 
 def _parse_inverter(inverter):
     """Construct an inverter and validate its rating and conversion stages."""
     return SolarInverter(**inverter)
-
-
-def _parse_settings_records(records, kind, parse, record_context):
-    """Parse records in order, with an optional context factory for each row.
-
-    The factory receives the record kind and raw row so setup can attach field
-    ownership to validation errors. Other callers retain the original exceptions.
-    """
-    result = []
-    for record in records:
-        with record_context(kind, record) if record_context else nullcontext():
-            result.append(parse(record))
-    return tuple(result)
 
 
 def validate_configuration_dates(configuration, now):
