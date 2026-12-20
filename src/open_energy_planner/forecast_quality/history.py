@@ -33,12 +33,18 @@ class HistoryArchive:
 
     def request(self, now, sources):
         """Refresh recent completed hours once per hour and source. Missing meters cannot starve others."""
+        return self.service_request(now, sources)[0]
+
+    def service_request(self, now, sources):
+        """Distinguish a completed or inactive window from requests waiting for retry."""
+        retry_pending = False
         end = (now.astimezone(UTC) - timedelta(minutes=RECORDER_DELAY_MINUTES)).replace(
             minute=0, second=0, microsecond=0
         )
         for source in sources:
             previous = self.attempts.get(source["version"])
             if _already_requested(previous, end, now):
+                retry_pending |= previous[1] is not None
                 continue
             body = {
                 "entity_id": source["entity_id"],
@@ -46,8 +52,8 @@ class HistoryArchive:
                 "end": end.isoformat(),
                 "configuration_version": source["version"],
             }
-            return {**body, "version": digest(body)}
-        return None
+            return {**body, "version": digest(body)}, True
+        return None, retry_pending
 
     def receive(self, pending, body, now):
         """Archive an exact admitted range atomically. Corrections never overwrite retained block versions."""

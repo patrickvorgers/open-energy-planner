@@ -506,8 +506,6 @@ def register(
                 cancelled = await complete_write(
                     runtime.receive, expected, body, datetime.now(UTC), site
                 )
-                if cancelled:
-                    raise cancelled
             except (ValueError, TypeError, KeyError) as error:
                 raise web.HTTPBadRequest(
                     text=request_error_message(
@@ -518,8 +516,13 @@ def register(
                         fallback="Settlement history could not be accepted. Refresh the requested history and inspect application diagnostics.",
                     )
                 ) from None
-            finally:
+            except (Exception, asyncio.CancelledError):
                 invalidate_capture()
+                raise
+            else:
+                invalidate_capture()
+                if cancelled:
+                    raise cancelled
         return web.json_response({"accepted": True})
 
     async def daily_overview(start, end, now):
@@ -729,6 +732,8 @@ def register(
         daily_write_in_progress = True
         try:
             return await complete_write(process)
+        except SavingsPrerequisiteMissing:
+            raise
         except Exception:
             invalidate_capture()
             raise

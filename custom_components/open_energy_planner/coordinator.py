@@ -70,13 +70,6 @@ PLAN_CONNECTION_ISSUES = {
 _LOGGER = logging.getLogger(__name__)
 
 
-def _defer_startup_notice(reason, running, grace_until):
-    """Defer measurement recovery advice while Core is still settling."""
-    if reason != "measurement_sources_unusable":
-        return False
-    return not running or monotonic() < grace_until
-
-
 def _plan_status_fields(status):
     """Validate the authoritative status fields before any local state changes."""
     if status.get("release") != RELEASE:
@@ -936,7 +929,12 @@ class PlanCoordinator:
         ):
             pending_history = data.get(request_key)
             if not pending_history:
-                if request_key == "forecast_quality_request":
+                if (
+                    request_key == "forecast_quality_request"
+                    and data.get("forecast_quality_history_pending") is False
+                ):
+                    self.history_failures.pop(endpoint, None)
+                else:
                     self._record_history_failure(endpoint, label)
                 continue
             if request_key == "settlement_request":
@@ -1255,7 +1253,10 @@ class PlanCoordinator:
         """Apply the selected recovery advice or clear it after recovery."""
         if self.issue in PLAN_CONNECTION_ISSUES:
             return
-        issues = self.observations.get("issues", []) if self.observations else []
+        observations_ready = self.hass.is_running and monotonic() >= self.measurement_grace_until
+        issues = (
+            self.observations.get("issues", []) if observations_ready and self.observations else []
+        )
         required_sources = (
             {
                 (binding.key, binding.entity_id)
@@ -1269,10 +1270,7 @@ class PlanCoordinator:
             data, self.planning_status, issues, required_sources
         )
         if notification is not None:
-            if not _defer_startup_notice(
-                notification[0], self.hass.is_running, self.measurement_grace_until
-            ):
-                self.action_required(*notification)
+            self.action_required(*notification)
             return
         if self.issue:
             persistent_notification.async_dismiss(self.hass, f"{DOMAIN}.{self.entry.entry_id}")

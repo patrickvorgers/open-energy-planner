@@ -30,16 +30,18 @@ function resultStatus(cash, known, issue) {
 function coverageStatus(data) {
     const cash = data.cash;
     if (!(cash?.expected_seconds > 0) || cash.coverage_seconds >= cash.expected_seconds) return "";
-    const coverage = percentage(Math.min(MAX_PARTIAL_COVERAGE_PERCENT, 100 * cash.coverage_seconds / cash.expected_seconds));
+    const percent = Math.min(MAX_PARTIAL_COVERAGE_PERCENT, 100 * cash.coverage_seconds / cash.expected_seconds);
+    const coverage = percent > 0 && percent < 0.05 ? `<${percentage(0.1)}` : percentage(percent);
     const details = [`${translate("Comparable measurement coverage")}: ${coverage}.`];
     const missing = (data.days || []).flatMap(day =>
         ["actual", "without_battery"].flatMap(kind => day.scenarios?.[kind]?.missing || []));
     const first = missing.reduce((earliest, gap) =>
         !earliest || Date.parse(gap.start) < Date.parse(earliest.start) ? gap : earliest, null);
     if (first) {
-        const options = {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset"};
+        const options = {year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset"};
         details.push(`${translate("First recorded gap")}: ${when(first.start, options)} – ${when(first.end, options)}.`);
     }
+    if (data.details_truncated) details.push(translate("Gap details cover only the displayed days."));
     return details.join(" ");
 }
 

@@ -274,7 +274,11 @@ class SettlementBridge:
         return True
 
     async def capture(self, request):
-        """Read at most a day. Prefer five-minute sums and label hourly interpolation explicitly."""
+        """Read at most a day, labeling hourly interpolation when five-minute sums are absent.
+
+        Return None during retry backoff. Missing sources or failed Recorder reads
+        raise SettlementCaptureError and retain their existing retry reservation.
+        """
         now = dt_util.utcnow()
         if not self._claim_request(request, now):
             return None

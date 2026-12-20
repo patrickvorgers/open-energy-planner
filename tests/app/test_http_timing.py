@@ -181,9 +181,11 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
             assert release.wait(5)
             return next_capture if committed.is_set() else capture
 
-        def receive(_runtime, expected, _body, _now, _site):
-            """Model the archive receipt committing the requested interval."""
+        def receive(_runtime, expected, body, _now, _site):
+            """Model validation failure and an accepted receipt advancing the interval."""
             assert expected == capture
+            if body.get("reject"):
+                raise ValueError("Invalid settlement frame")
             committed.set()
 
         monkeypatch.setattr(SavingsRuntime, "request", settlement_request)
@@ -222,6 +224,11 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
             assert await poll() == capture
             assert reads == [True]
 
+            rejected = await client.post("/v1/settlement", headers=headers, json={"reject": True})
+            assert rejected.status == 400
+            assert await poll() == capture
+            assert reads == [True, True]
+
             receipt = await client.post("/v1/settlement", headers=headers, json={})
             assert receipt.status == 200 and (await receipt.json())["accepted"]
             assert await poll() is None
@@ -229,7 +236,7 @@ def test_ha_requests_do_not_wait_for_settlement_archive(tmp_path, monkeypatch):
                 while await poll() is None:
                     await asyncio.sleep(0.01)
             assert await poll() == next_capture
-            assert reads == [True, True, True]
+            assert reads == [True, True, True, True]
 
     asyncio.run(check())
 
@@ -274,24 +281,29 @@ def test_slow_ha_request_logs_bounded_correlation_after_client_timeout(monkeypat
         asyncio.run(check())
 
 
-def test_daily_finalization_discards_an_in_flight_settlement_request(tmp_path, monkeypatch):
-    """A read started before the day advances cannot publish the superseded capture."""
+@pytest.mark.parametrize("advance", [False, True])
+def test_daily_finalization_invalidates_capture_only_when_it_can_advance(
+    tmp_path, monkeypatch, advance
+):
+    """Discard a read after finalization and retain it across a known pre-write pause."""
 
     async def check():
         """Control the real financial worker and archive reader with independent barriers."""
         from threading import Event
 
         from open_energy_planner.savings import api as savings_api
-        from open_energy_planner.savings.daily import DailySavings
+        from open_energy_planner.savings.daily import DailySavings, SavingsPrerequisiteMissing
 
         loop = asyncio.get_running_loop()
-        reading, finalized = asyncio.Event(), asyncio.Event()
+        reading, processed = asyncio.Event(), asyncio.Event()
+        reads = []
         allow_read, allow_finalization, advanced = Event(), Event(), Event()
         old_capture = {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:15:00+00:00"}
         new_capture = {"start": old_capture["end"], "end": "2026-01-01T00:30:00+00:00"}
 
         def archive_request(*_arguments):
             """Read the old location before the daily archive advances."""
+            reads.append(advanced.is_set())
             if advanced.is_set():
                 return new_capture
             loop.call_soon_threadsafe(reading.set)
@@ -301,6 +313,8 @@ def test_daily_finalization_discards_an_in_flight_settlement_request(tmp_path, m
         def finalize_day(*_arguments):
             """Model one durable finalized day on the financial worker."""
             assert allow_finalization.wait(5)
+            if not advance:
+                raise SavingsPrerequisiteMissing(contract_missing=True)
             advanced.set()
             return {"finalized_at": "2026-01-02T00:00:00+00:00"}
 
@@ -308,10 +322,11 @@ def test_daily_finalization_discards_an_in_flight_settlement_request(tmp_path, m
 
         async def watch_finalization(operation, *arguments):
             """Signal after the app has drained the completed financial write."""
-            cancellation = await complete_write(operation, *arguments)
-            if operation.__name__ == "process" and advanced.is_set():
-                loop.call_soon(finalized.set)
-            return cancellation
+            try:
+                return await complete_write(operation, *arguments)
+            finally:
+                if operation.__name__ == "process":
+                    loop.call_soon(processed.set)
 
         monkeypatch.setattr(SavingsRuntime, "request", archive_request)
         monkeypatch.setattr(DailySavings, "process", finalize_day)
@@ -336,12 +351,13 @@ def test_daily_finalization_discards_an_in_flight_settlement_request(tmp_path, m
                 assert await poll() is None
                 await asyncio.wait_for(reading.wait(), 2)
                 allow_finalization.set()
-                await asyncio.wait_for(finalized.wait(), 2)
+                await asyncio.wait_for(processed.wait(), 2)
                 allow_read.set()
                 async with asyncio.timeout(2):
                     while (request := await poll()) is None:
                         await asyncio.sleep(0.01)
-                assert request == new_capture
+                assert request == (new_capture if advance else old_capture)
+                assert reads == ([False, True] if advance else [False])
             finally:
                 allow_finalization.set()
                 allow_read.set()

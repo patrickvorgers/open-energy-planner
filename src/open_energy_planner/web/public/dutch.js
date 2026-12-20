@@ -257,6 +257,7 @@ export const dutch = {
     "All measured time in this period is included.": "Alle gemeten tijd in deze periode telt mee.",
     "Comparable measurement coverage": "Dekking van vergelijkbare metingen",
     "First recorded gap": "Eerste vastgelegde meetgat",
+    "Gap details cover only the displayed days.": "Meetgaten zijn alleen uitgewerkt voor de getoonde dagen.",
     "Partial period: Both costs include only the same available measured time. Missing intervals are excluded.": "Gedeeltelijke periode: Beide kosten gaan alleen over dezelfde beschikbare meettijd. Ontbrekende intervallen tellen niet mee.",
     "Includes reconstructed measurements.": "Inclusief gereconstrueerde metingen.",
     "Daily battery savings unavailable": "Dagelijkse batterijbesparing niet beschikbaar",

@@ -485,21 +485,24 @@ def test_dutch_translations_are_loaded_from_the_integration():
 
 def test_transient_measurement_issue_is_quiet_during_core_startup(monkeypatch):
     """Suppress only the startup warning and restore it once the grace interval expires."""
+    from types import SimpleNamespace
     from unittest.mock import Mock
 
     from custom_components.open_energy_planner import coordinator as integration
 
     peer = Mock(spec=integration.PlanCoordinator)
     peer.issue = None
-    peer.observations = {}
-    peer.observation_bridge = None
+    peer.observations = {
+        "issues": [{"key": "grid.power", "entity_id": "sensor.grid", "reason": "missing_entity"}]
+    }
+    peer.observation_bridge = SimpleNamespace(
+        bindings=[SimpleNamespace(key="grid.power", entity_id="sensor.grid", required=True)]
+    )
     peer.planning_status = None
     peer.hass = Mock()
     peer.measurement_grace_until = 60.0
     now = [30.0]
     monkeypatch.setattr(integration, "monotonic", lambda: now[0])
-    notice = ["measurement_sources_unusable", "Check the selected measurements"]
-    monkeypatch.setattr(integration, "select_snapshot_notification", lambda *_args: tuple(notice))
 
     peer.hass.is_running = False
     integration.PlanCoordinator._update_snapshot_notification(peer, {})
@@ -507,15 +510,17 @@ def test_transient_measurement_issue_is_quiet_during_core_startup(monkeypatch):
     integration.PlanCoordinator._update_snapshot_notification(peer, {})
     peer.action_required.assert_not_called()
 
-    notice[:] = ["installation_configuration_unreadable", "Restore installation configuration"]
-    integration.PlanCoordinator._update_snapshot_notification(peer, {})
-    peer.action_required.assert_called_once_with(*notice)
+    savings = {"savings_status": {"action_required": True, "issue": "Check Recorder"}}
+    integration.PlanCoordinator._update_snapshot_notification(peer, savings)
+    assert peer.action_required.call_args.args[0] == "savings_unavailable"
     peer.action_required.reset_mock()
 
-    notice[:] = ["measurement_sources_unusable", "Check the selected measurements"]
     now[0] = 60.0
-    integration.PlanCoordinator._update_snapshot_notification(peer, {})
-    peer.action_required.assert_called_once_with(*notice)
+    integration.PlanCoordinator._update_snapshot_notification(peer, savings)
+    peer.action_required.assert_called_once_with(
+        "measurement_sources_unusable",
+        "Check the selected measurement sources, units and timestamps: sensor.grid",
+    )
 
 
 def test_persistent_history_failure_warns_once_without_a_traceback(monkeypatch, caplog):
@@ -562,7 +567,18 @@ def test_missing_history_requests_preserve_failure_episodes():
         )
     )
     assert set(peer.history_failures) == {forecast, settlement}
-    peer._record_history_failure.assert_called_once_with(forecast, "Forecast quality")
+    assert [call.args[0] for call in peer._record_history_failure.call_args_list] == [
+        forecast,
+        settlement,
+    ]
+    peer._record_history_failure.reset_mock()
+    assert asyncio.run(
+        PlanCoordinator._sync_quality_and_settlement(
+            peer, {"forecast_quality_history_pending": False}, None, 0
+        )
+    )
+    assert set(peer.history_failures) == {settlement}
+    peer._record_history_failure.assert_called_once_with(settlement, "Settlement")
     peer._transfer_service_history.assert_not_awaited()
 
 

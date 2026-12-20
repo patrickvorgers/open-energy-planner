@@ -199,7 +199,9 @@ def create_snapshot_handler(
         with phase(request, "snapshot_bonus_history"):
             pending_history = contract_api.history_request()
         with phase(request, "snapshot_forecast_history"):
-            quality_request = forecast_history_request(now) if source == "home_assistant" else None
+            quality_request, quality_pending = (
+                forecast_history_request(now) if source == "home_assistant" else (None, False)
+            )
         with phase(request, "snapshot_demand"):
             demand_document = (
                 partial(dict, demand.ha_history(now))
@@ -223,6 +225,7 @@ def create_snapshot_handler(
                 if source == "home_assistant"
                 else None,
                 "forecast_quality_request": quality_request,
+                "forecast_quality_history_pending": quality_pending,
                 "ev": ev.document(
                     now,
                     (setup_catalogue.value or {}).get("timezone", "UTC"),

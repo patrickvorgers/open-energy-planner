@@ -314,6 +314,7 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
     expect(dialog).not_to_be_visible()
     expect(page.locator("#savings-status")).to_contain_text("GMT+2")
     expect(page.locator("#savings-status")).to_contain_text("GMT+1")
+    expect(page.locator("#savings-status")).to_contain_text("2026")
     expect(page.locator("#savings-chart")).to_have_attribute("tabindex", "0")
     page.locator("#savings-chart").focus()
     page.keyboard.press("ArrowRight")
@@ -342,6 +343,14 @@ def test_savings_a_uses_matched_cash_totals_and_a_custom_calendar(app_page):
     data["cash"]["coverage_seconds"] = data["cash"]["expected_seconds"] - 900
     page.get_by_role("button", name="Refresh overview", exact=True).click()
     expect(page.locator("#savings-status")).to_contain_text("99.9%")
+
+    data["cash"]["coverage_seconds"] = 1
+    data["details_truncated"] = True
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#savings-status")).to_contain_text("<0.1%")
+    expect(page.locator("#savings-status")).to_contain_text(
+        "Gap details cover only the displayed days."
+    )
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

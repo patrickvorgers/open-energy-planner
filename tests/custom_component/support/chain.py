@@ -271,7 +271,8 @@ async def wait_for_active_command(coordinator):
     async with asyncio.timeout(5):
         while coordinator.projection.command is None:
             await coordinator.sync_plan()
-            await asyncio.sleep(0.05)
+            if coordinator.projection.command is None:
+                await asyncio.sleep(0.05)
 
 
 def states(hass):
