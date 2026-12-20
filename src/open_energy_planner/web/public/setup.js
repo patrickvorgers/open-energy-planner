@@ -186,16 +186,31 @@ async function api(path, method = "GET", body, signal) {
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: "error",
         signal,
-    });
+    }).catch(error => { throw installationTransportError(error, path, method); });
     if (!response.ok) throw await installationRequestFailure(response, path, method, signal);
-    const value = await response.json();
+    const value = await response.json().catch(error => { throw installationTransportError(error, path, method); });
     signal?.throwIfAborted();
     return value;
 }
+function isInstallationSave(path, method) {
+    return path === "/v1/setup" && method === "PUT";
+}
+
+function unconfirmedInstallationSave() {
+    return new Error("Open Energy Planner could not confirm what was saved. Open Installation in another tab to check the saved settings before retrying.");
+}
+
+function installationTransportError(error, path, method) {
+    return isInstallationSave(path, method)
+        ? unconfirmedInstallationSave()
+        : error;
+}
+
 async function installationRequestFailure(response, path, method, signal) {
     if (signal) return new Error("Home Assistant source request failed.");
-    const isSetupWrite = path === "/v1/setup/preview" || (path === "/v1/setup" && method === "PUT");
-    const blocker = isSetupWrite ? await readSetupBlocker(response) : null;
+    const isSave = isInstallationSave(path, method);
+    if (isSave && response.status >= 500) return unconfirmedInstallationSave();
+    const blocker = isSave || path === "/v1/setup/preview" ? await readSetupBlocker(response) : null;
     const message = blocker?.message ?? installationRequestErrorMessage(path, response.status);
     return Object.assign(new Error(message), {status: response.status, blocker});
 }
@@ -1885,7 +1900,7 @@ $("save").onclick = async () => {
 };
 
 function reportInstallationSaveFailure(error) {
-    const detail = translate("Save could not be confirmed: {0}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.", translate(error.message));
+    const detail = [translate("Save could not be confirmed."), translate(error.message), translate("Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.")].join(" ");
     status(detail);
     saveState.update(detail);
     if (layout.wizard) showInstallationFailure(error);

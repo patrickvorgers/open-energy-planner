@@ -29,7 +29,7 @@ from open_energy_planner.installation.storage import document, parse_edit, sourc
 from open_energy_planner.optimization.domain import Interval
 from open_energy_planner.solar.wire import document as solar_document
 from open_energy_planner.solar.wire import parse_configuration as parse_solar
-from open_energy_planner.solar.wire import validate_configuration_dates
+from open_energy_planner.solar.wire import validate_source_dates
 from open_energy_planner.storage.writes import complete_write
 
 
@@ -247,17 +247,21 @@ class SetupWorkflow:
 
     def _parse_definitions(self, body, now):
         """Keep validation attached to the editor that owns the input."""
+        with setup_validation("solar_settings", "solar"):
+            pv = parse_solar(body["solar"], record_context=setup_record)
+            for source in pv.sources:
+                with setup_validation("solar_settings", "solar", source.entity_id):
+                    validate_source_dates(source, now)
+            self.catalogue.validate_panel_settings(pv, self.solar.store.current, now)
+        solar_inverters = {inverter.inverter_id for inverter in pv.inverters}
         with setup_validation("connection_settings", "connection"):
             physical = parse_edit(
-                body["installation"], self.installation.current, record_context=setup_record
+                body["installation"],
+                self.installation.current,
+                record_context=partial(setup_record, solar_inverters=solar_inverters),
             )
         with setup_validation("energy_membership", "home_assistant"):
             self.catalogue.validate_membership("installation", physical)
-        with setup_validation("solar_settings", "solar"):
-            pv = parse_solar(body["solar"], record_context=setup_record)
-            validate_configuration_dates(pv, now)
-            self.catalogue.validate_panel_settings(pv, self.solar.store.current, now)
-        with setup_validation("energy_membership", "home_assistant"):
             self.catalogue.validate_membership("solar", pv)
         with setup_validation("household_settings", "connection"):
             load = parse_demand(body["demand"])

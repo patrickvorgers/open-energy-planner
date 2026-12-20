@@ -296,9 +296,20 @@ def test_energy_changes_reconcile_settings_and_reject_api_overrides(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("fault", ["identity", "disagreement", "nonhybrid"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "identity",
+        "disagreement",
+        "nonhybrid",
+        "missing",
+        "shared_rating",
+        "learning_start",
+        "unrestricted_history_end",
+    ],
+)
 def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault):
-    """Both authenticated settings paths reject the same topology and keep the saved version."""
+    """Reject invalid topology and keep setup diagnostics attached to the owning input."""
 
     async def scenario():
         """Exercise first-run preview and save, then edit against the saved photovoltaic configuration."""
@@ -345,18 +356,30 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
         invalid = deepcopy(definitions["installation"])
         if fault == "identity":
             invalid["batteries"][0]["device_id"] = "roof"
-        else:
+        elif fault == "missing":
+            invalid["batteries"][0]["inverter_id"] = "missing"
+        elif fault in {"disagreement", "nonhybrid", "shared_rating"}:
             invalid["batteries"][0]["inverter_id"] = solar_converter["inverter_id"]
             invalid["inverters"] = [solar_converter.copy()]
             if fault == "disagreement":
                 invalid["inverters"][0]["ac_limit_w"] += 100
+            elif fault == "shared_rating":
+                invalid["inverters"][0]["ac_limit_w"] = -1
 
         async with TestClient(
             TestServer(create_app(tmp_path, token, source="home_assistant"))
         ) as client:
             response = await client.post("/v1/ha/catalogue", json=metadata, headers=headers)
             assert response.status == 200, await response.text()
-            proposal = {**definitions, "installation": invalid}
+            proposal = {**deepcopy(definitions), "installation": invalid}
+            if fault in {"learning_start", "unrestricted_history_end"}:
+                proposal["solar"]["sources"][0][fault] = (
+                    datetime.now(UTC) + timedelta(days=1)
+                ).isoformat()
+                if fault == "unrestricted_history_end":
+                    proposal["solar"]["sources"][0]["unrestricted_history_start"] = (
+                        datetime.now(UTC) - timedelta(days=7)
+                    ).isoformat()
             for method, endpoint in (("POST", "/v1/setup/preview"), ("PUT", "/v1/setup")):
                 response = await client.request(method, endpoint, json=proposal, headers=headers)
                 assert response.status == 400
@@ -364,6 +387,10 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
                     "identity": ("device_identity", "home_assistant", None),
                     "disagreement": ("inverter_mismatch", "solar", solar_converter["inverter_id"]),
                     "nonhybrid": ("inverter_hybrid", "solar", solar_converter["inverter_id"]),
+                    "missing": ("battery_inverter_missing", "battery", "battery"),
+                    "shared_rating": ("inverter_settings", "solar", solar_converter["inverter_id"]),
+                    "learning_start": ("solar_learning_date", "solar", "sensor.roof"),
+                    "unrestricted_history_end": ("solar_history_date", "solar", "sensor.roof"),
                 }[fault]
                 assert (await response.json())["blocker"] == {
                     "code": code,
@@ -372,6 +399,8 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
                 }
             state = await (await client.get("/v1/setup", headers=headers)).json()
             assert all(state[name] is None for name in definitions)
+            if fault not in {"identity", "disagreement", "nonhybrid"}:
+                return
 
             saved = await client.put("/v1/setup", json=definitions, headers=headers)
             assert saved.status == 200, await saved.text()

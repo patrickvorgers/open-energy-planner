@@ -47,16 +47,18 @@ def _parse_settings_records(records, kind, parse, record_context):
 
 def validate_configuration_dates(configuration, now):
     """Reject learning and historical production dates beyond the current instant."""
-    if any(
+    for source in configuration.sources:
+        validate_source_dates(source, now)
+
+
+def validate_source_dates(source, now):
+    """Validate the dates for one metered solar source."""
+    if (
         source.unrestricted_history_end is not None
         and datetime.fromisoformat(source.unrestricted_history_end) > now
-        for source in configuration.sources
     ):
         raise ValueError("Historical production confirmation cannot cover the future")
-    if any(
-        source.learning_start is not None and datetime.fromisoformat(source.learning_start) > now
-        for source in configuration.sources
-    ):
+    if source.learning_start is not None and datetime.fromisoformat(source.learning_start) > now:
         raise ValueError("Solar learning start cannot be in the future")
 
 

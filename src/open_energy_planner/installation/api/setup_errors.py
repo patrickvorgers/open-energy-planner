@@ -3,6 +3,8 @@
 import re
 from contextlib import contextmanager
 
+from open_energy_planner.installation.model import MissingBatteryInverter
+
 _VALID_REFERENCE = re.compile(r"[A-Za-z0-9_.:-]{1,255}")
 _INVALID_SETTINGS = (ValueError, TypeError, KeyError, OverflowError)
 _FIELDS = {
@@ -12,7 +14,6 @@ _FIELDS = {
     "Battery SoC thresholds must increase in the permitted direction range": "battery_soc_thresholds",
     "Battery SoC power limits must tighten near the battery extreme": "battery_soc_power",
     "Battery charge and discharge meters must differ": "battery_energy_meters",
-    "Battery inverter reference missing": "battery_inverter_missing",
     "Measurement roles must be disjoint": "duplicate_measurement",
     "The final inverter stage must match the AC rating": "inverter_curve_endpoint",
     "Inverter stage power must increase": "inverter_curve_order",
@@ -52,11 +53,13 @@ def setup_validation(code, area, reference=None):
         yield
     except SetupBlocker:
         raise
+    except MissingBatteryInverter as error:
+        raise SetupBlocker("battery_inverter_missing", "battery", error.device_id) from None
     except _INVALID_SETTINGS as error:
         raise SetupBlocker(_FIELDS.get(str(error), code), area, reference) from None
 
 
-def setup_record(kind, value):
+def setup_record(kind, value, *, solar_inverters=()):
     """Identify editable records using the same stable identifiers as the draft."""
     code, area, key = {
         "battery": ("battery_settings", "battery", "device_id"),
@@ -65,4 +68,6 @@ def setup_record(kind, value):
         "solar": ("solar_settings", "solar", "entity_id"),
     }[kind]
     reference = value.get(key) if isinstance(value, dict) else None
+    if kind == "battery_inverter" and isinstance(reference, str) and reference in solar_inverters:
+        area = "solar"
     return setup_validation(code, area, reference)

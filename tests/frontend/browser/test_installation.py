@@ -1240,7 +1240,8 @@ def test_missing_energy_capacity_directs_user_to_home_assistant(app_page):
     assert read_settings(page, url)["installation"] is None
 
 
-def test_installation_failed_save_retains_draft_and_retries(app_page):
+@pytest.mark.parametrize("saved_before_failure", [False, True])
+def test_installation_failed_save_retains_draft_and_retries(app_page, saved_before_failure):
     """A failed setup save retains the draft, locks editing in flight and retries safely."""
     page, url = app_page
     discover(page, url)
@@ -1260,9 +1261,13 @@ def test_installation_failed_save_retains_draft_and_retries(app_page):
     expect(page.locator("#installation-save-bar")).to_have_attribute("data-save-state", "saving")
     expect(page.locator("#annual")).to_be_disabled()
     expect(page.locator("#discard-installation")).to_be_disabled()
-    pending[0].fulfill(status=503, body="private-test-only-provider-detail")
+    if saved_before_failure:
+        assert pending[0].fetch().ok
+        pending[0].abort()
+    else:
+        pending[0].fulfill(status=503, body="private-test-only-provider-detail")
     expect(page.locator("#installation-save-state")).to_contain_text(
-        "Open Energy Planner could not check the installation"
+        "Open Installation in another tab to check the saved settings before retrying."
     )
     expect(page.locator("#installation-save-state")).not_to_contain_text(
         "private-test-only-provider-detail"
@@ -1271,9 +1276,13 @@ def test_installation_failed_save_retains_draft_and_retries(app_page):
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     expect(page.locator("#annual")).to_have_value("3500")
     expect(page.locator("#annual")).to_be_enabled()
-    unchanged = read_settings(page, url)
-    assert all(unchanged[name] is None for name in ("demand", "solar", "installation"))
+    persisted = read_settings(page, url)
     assert_floating_save_bar(page)
+    if saved_before_failure:
+        assert persisted["demand"]["annual_kwh"] == 3500
+        assert persisted["installation"]["version"] and persisted["solar"]["version"]
+        return
+    assert all(persisted[name] is None for name in ("demand", "solar", "installation"))
     for identity in ("grid", "export-energy", "grid-invert"):
         expect(page.locator("#" + identity)).to_be_disabled()
     page.unroute("**/v1/setup")
@@ -1435,6 +1444,28 @@ def test_wizard_preview_explains_retry_and_source_refresh(app_page, failure):
         expect(alert).to_contain_text("Refresh Home Assistant data")
         expect(page.locator('[data-step="-1"]')).to_be_visible()
     expect(alert).to_be_focused()
+
+
+def test_wizard_changed_energy_membership_explains_how_to_reload(app_page):
+    """Use a real Energy membership change while a first-run draft is open."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    grid(page)
+    forward = page.get_by_role("button", name="Continue", exact=True)
+    forward.click()
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+
+    discover(page, url, devices=True)
+    with page.expect_response(
+        lambda response: response.url.endswith("/v1/setup/preview")
+    ) as attempt:
+        forward.click()
+    assert attempt.value.json()["blocker"]["code"] == "energy_membership"
+    alert = page.locator("#installation-blocker")
+    expect(alert).to_contain_text("Note your unsaved settings, reload Installation")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
+    assert read_settings(page, url)["installation"] is None
 
 
 def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
