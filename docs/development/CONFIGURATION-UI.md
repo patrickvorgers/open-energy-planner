@@ -389,7 +389,14 @@ written before Save installation at review. The review calls the existing server
 preview. Every detected source stays in the draft, even when another source is
 selected in the editor. An invalid hidden source is revealed before validation
 feedback is shown. Grid-only, solar-only and multi-battery installations retain
-their existing API contracts and source identities.
+their existing settings and source identities.
+
+Setup preview and save return a structured blocker for actionable validation
+failures. The response has a stable reason code, an editor area and an optional
+bounded source reference. The wizard localizes known codes and uses the
+reference to find a draft editor. It never renders raw server error text.
+Unknown failures retain the draft and direct the user to retry and check the app
+log. Server logs record the reason code and area.
 
 After a complete save, Installation opens as saved summaries. The area selector
 contains connection and household, solar production, batteries, planning strategy,

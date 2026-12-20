@@ -25,6 +25,8 @@ Start with the exact page status, affected source and requested action. A connec
 
 ## Installation setup is blocked
 
+Read the message next to **Continue** or **Save installation**. Correct the named setting in the indicated section, then retry. When the message names a Home Assistant source, check it in **Home Assistant Settings > Dashboards > Energy**. If the device list changed while you were editing, note the unsaved settings and reload Installation to rebuild the list before re-entering them. If a save could not be confirmed, open Installation in another tab and check the saved settings before retrying. For a recurring request failure, note the time and check **Settings > Apps > Open Energy Planner App > Logbook** in Home Assistant. The log shows the validation reason code and area for setup rejections. For connection or measurement problems, choose **Home Assistant Core** under **Settings > System > Logs** and search for `open_energy_planner`.
+
 Check the named missing item in **Home Assistant Settings > Dashboards > Energy**. Required power, capacity, SoC or cumulative-energy links belong there. Discovery can identify a configured device before its current measurements or history are usable.
 
 For a combined power sensor, inspect both constituents in HA. One missing half does not become zero or leave a valid half-sum. Check W/kW versus Wh/kWh and the normalized direction.
