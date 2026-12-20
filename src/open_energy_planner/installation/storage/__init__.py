@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime
 
+from open_energy_planner.core.wire import parse_setting_records
 from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.installation.calibration import BatteryCalibration
 from open_energy_planner.installation.calibration import definition as calibration_definition
@@ -17,7 +18,7 @@ from open_energy_planner.solar.calculation.model import SolarInverter
 ARCHIVE_HASH_LENGTH = 64
 
 
-def parse(body, *, existing_batteries=None):
+def parse(body, *, existing_batteries=None, record_context=None):
     """Read only declared installation fields, rejecting unknown executable/provider configuration."""
     if not isinstance(body, dict):
         raise TypeError("Installation settings required")
@@ -27,10 +28,17 @@ def parse(body, *, existing_batteries=None):
     for key in ("inverters", "batteries"):
         if not isinstance(data.get(key, []), list):
             raise TypeError("Invalid installation collection")
-    data["inverters"] = tuple(SolarInverter(**inverter) for inverter in data.get("inverters", []))
-    data["batteries"] = tuple(
-        _parse_battery(battery_item, existing_batteries)
-        for battery_item in data.get("batteries", [])
+    data["inverters"] = parse_setting_records(
+        data.get("inverters", []),
+        "battery_inverter",
+        _parse_inverter,
+        record_context=record_context,
+    )
+    data["batteries"] = parse_setting_records(
+        data.get("batteries", []),
+        "battery",
+        lambda battery: _parse_battery(battery, existing_batteries),
+        record_context=record_context,
     )
     for field in ("additional_grid_power_entities", "additional_grid_export_entities"):
         if field in data:
@@ -42,10 +50,15 @@ def parse(body, *, existing_batteries=None):
     return settings
 
 
-def parse_edit(body, current):
+def _parse_inverter(inverter):
+    """Construct an inverter and validate its rating and conversion stages."""
+    return SolarInverter(**inverter)
+
+
+def parse_edit(body, current, *, record_context=None):
     """Use creation defaults only for new batteries and retain existing coefficients on edits."""
     batteries = {battery.device_id: battery for battery in (current.batteries if current else ())}
-    return parse(body, existing_batteries=batteries)
+    return parse(body, existing_batteries=batteries, record_context=record_context)
 
 
 def _parse_battery(body, existing_batteries):

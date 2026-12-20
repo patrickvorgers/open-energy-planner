@@ -9,11 +9,18 @@ from aiohttp import web
 from open_energy_planner.home_assistant.catalogue import MAX_CATALOGUE_REQUEST_BYTES, HACatalogue
 from open_energy_planner.home_assistant.setup_catalogue import SetupDiscovery
 from open_energy_planner.installation.api import places
+from open_energy_planner.installation.api.setup_errors import SetupBlocker
 from open_energy_planner.installation.api.setup_workflow import SetupWorkflow
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _blocked_setup(blocker):
+    """Return bounded validation details and log the same reason for support."""
+    _LOGGER.info("Installation blocked. Area=%s Reason=%s", blocker.area, blocker.code)
+    return web.json_response({"blocker": blocker.document()}, status=blocker.status)
 
 
 @dataclass(frozen=True)
@@ -109,10 +116,10 @@ def register(request):
                     "annual_kwh": proposal["demand"].annual_kwh,
                 }
             )
+        except SetupBlocker as blocker:
+            return _blocked_setup(blocker)
         except (ValueError, TypeError, KeyError, OverflowError):
-            raise web.HTTPBadRequest(
-                text="Invalid setup: check units, ratings and shared inverter links"
-            ) from None
+            return _blocked_setup(SetupBlocker("draft_incomplete", "review"))
 
     async def configure(request):
         """Save only changed definitions and acknowledge without a planning or settlement read."""
@@ -127,10 +134,10 @@ def register(request):
                 try:
                     proposal = workflow.validated_setup(body, save=True)
                     names = workflow.setup_name_changes(body, proposal)
+                except SetupBlocker as blocker:
+                    return _blocked_setup(blocker)
                 except (ValueError, TypeError, KeyError, OverflowError):
-                    raise web.HTTPBadRequest(
-                        text="Invalid setup: check units, ratings and shared inverter links"
-                    ) from None
+                    return _blocked_setup(SetupBlocker("draft_incomplete", "review"))
                 changes = workflow.configuration_changes(proposal)
                 await workflow.persist_setup_updates(changes, names)
                 return web.json_response(workflow.saved_view())

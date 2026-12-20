@@ -6,6 +6,8 @@ Use **Settings > Installation** to describe the physical system OEP may plan. Ho
 
 The first-run wizard has five stages: Home Assistant, connection and household, solar production, batteries, and review. Complete the detected installation, inspect the review, then choose **Save installation**. Merely advancing a stage does not save the whole installation.
 
+If Continue or Save installation is blocked, read the message next to the wizard actions. It identifies the affected setting or source when available and tells you what to check. The wizard opens the relevant area and selects the affected source when it can identify one. Your draft stays available for correction. The Unsaved changes indicator is expected until you save the installation.
+
 If Energy is incomplete, correct it in Home Assistant and refresh discovery. Do not add replacement entity IDs in an unrelated OEP field. A configured meter may be discoverable before it has usable readings or history.
 
 Large source lists are transferred in complete, bounded parts. The app keeps the

@@ -218,6 +218,12 @@ def test_setup_preview_validates_optional_export_sensor(tmp_path, kind):
             }
             response = await client.post("/v1/setup/preview", headers=headers, json=body)
             assert response.status == (200 if kind == "energy" else 400)
+            if kind != "energy":
+                assert (await response.json())["blocker"] == {
+                    "code": "sensor_energy",
+                    "area": "connection",
+                    "reference": "sensor.export",
+                }
             state = await (await client.get("/v1/setup", headers=headers)).json()
             assert state["installation"] is None
 

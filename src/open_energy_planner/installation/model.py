@@ -195,6 +195,15 @@ class InstalledBattery:
         )
 
 
+class MissingBatteryInverter(ValueError):
+    """Report the affected battery when its configured inverter is missing."""
+
+    def __init__(self, device_id):
+        """Keep the original validation message and the battery identity."""
+        super().__init__("Battery inverter reference missing")
+        self.device_id = device_id
+
+
 @dataclass(frozen=True)
 class Installation:
     """One grid with optional independent batteries. PV definitions remain owned by solar configuration."""
@@ -235,7 +244,7 @@ class Installation:
         entities = self._grid_measurement_entities()
         for battery in self.batteries:
             if battery.inverter_id not in inverter_ids:
-                raise ValueError("Battery inverter reference missing")
+                raise MissingBatteryInverter(battery.device_id)
             entities.extend((battery.soc_entity, battery.power_entity))
         if len(set(entities)) != len(entities):
             raise ValueError("Measurement roles must be disjoint")
