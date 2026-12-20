@@ -96,6 +96,7 @@ def _setup_notification(data, planning_status, observation_issues, required_sour
         in (
             "missing_entity",
             "unsupported_unit",
+            "incompatible_device_class",
             "invalid_timestamp",
             "invalid_soc",
         )
@@ -114,7 +115,8 @@ def _setup_notification(data, planning_status, observation_issues, required_sour
         names = ", ".join(issue["entity_id"] for issue in actionable)
         return (
             "measurement_sources_unusable",
-            "Check the selected measurement sources, units and timestamps: " + names,
+            "Check the selected sensors, device classes, units and timestamps in Home Assistant: "
+            + names,
         )
     return None
 

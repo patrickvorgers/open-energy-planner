@@ -1,6 +1,7 @@
 """Shared browser setup for the EV settings page and its synthetic Energy devices."""
 
 import re
+from contextlib import contextmanager
 
 from playwright.sync_api import expect
 
@@ -32,6 +33,25 @@ def add_ev_appliance(page, kind, energy_entity=None):
             else sources.locator("button.source-choice:enabled").first
         )
         choice.click()
+
+
+@contextmanager
+def complete_ev_source_refresh(app_page, catalogue):
+    """Answer the refresh triggered by an EV editor action using the supplied Home Assistant data."""
+    page, url = app_page
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith("/v1/ha/source-choices/ev")
+        )
+    ) as pending:
+        yield
+    response = page.request.post(
+        url + "/v1/ha/source-choices",
+        headers={"Authorization": "Bearer " + TOKEN},
+        data={"scope": "ev", "id": pending.value.json()["id"], "page": catalogue},
+    )
+    assert response.ok and response.json()["accepted"]
+    expect(page.locator("#status")).to_contain_text("sources refreshed")
 
 
 def discover_charging_sources(page, url, *, country="NL"):

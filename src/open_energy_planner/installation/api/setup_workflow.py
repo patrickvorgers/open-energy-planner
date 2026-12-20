@@ -18,6 +18,7 @@ from open_energy_planner.installation.api.setup_errors import (
     setup_record,
     setup_validation,
 )
+from open_energy_planner.installation.api.setup_sensors import validate_setup_sensors
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.inverter_names import (
     inverter_name_state,
@@ -60,38 +61,6 @@ def _validate_energy_membership(physical, pv, terms, hints):
         raise SetupBlocker("energy_membership", "home_assistant", unmatched[0].energy_entity)
     if terms != hints["terms"]:
         raise SetupBlocker("energy_membership", "home_assistant")
-
-
-def _require_sensor(entities, entity, kind, area, *, role=None):
-    """Require the selected sensor to have current HA metadata for its measurement role."""
-    item = entities.get(entity, {})
-    units = {"power": ("W", "kW"), "energy": ("Wh", "kWh", "MWh"), "battery": ("%",)}
-    code = role or f"sensor_{kind}"
-    if item.get("unit") not in units[kind] or item.get("device_class") != kind:
-        raise SetupBlocker(code, area, entity)
-    if kind == "energy" and item.get("state_class") not in ("total", "total_increasing"):
-        raise SetupBlocker(code, area, entity)
-
-
-def _validate_setup_sensors(physical, pv, load, catalogue_entities):
-    """Validate all proposed grid, demand, PV and battery sensors before publication."""
-    entities = {item["entity_id"]: item for item in catalogue_entities}
-    _require_sensor(entities, physical.grid_power_entity, "power", "connection")
-    for entity in physical.additional_grid_power_entities:
-        _require_sensor(entities, entity, "power", "connection")
-    if physical.grid_export_entity:
-        _require_sensor(entities, physical.grid_export_entity, "energy", "connection")
-    for entity in physical.additional_grid_export_entities:
-        _require_sensor(entities, entity, "energy", "connection")
-    for source in pv.sources:
-        _require_sensor(entities, source.entity_id, "energy", "solar")
-    for battery in physical.batteries:
-        _require_sensor(entities, battery.soc_entity, "battery", "battery")
-        _require_sensor(
-            entities, battery.power_entity, "power", "battery", role="battery_power_sensor"
-        )
-    for term in load.terms:
-        _require_sensor(entities, term.entity_id, "energy", "connection")
 
 
 def _validate_setup_converters(physical, pv):
@@ -240,7 +209,7 @@ class SetupWorkflow:
         _validate_energy_membership(
             physical, pv, body["demand"]["terms"], current["data"]["suggestions"]
         )
-        _validate_setup_sensors(physical, pv, load, current["data"]["entities"])
+        validate_setup_sensors(physical, load, current["data"])
         with setup_validation("inverter_settings", "solar"):
             _validate_setup_converters(physical, pv)
         return {"installation": physical, "solar": pv, "demand": load}

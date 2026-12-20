@@ -59,6 +59,22 @@ def test_explicit_sign_translation_and_no_battery_requirement_without_battery():
     assert batch.readings[0].value == -1250
 
 
+def test_classless_battery_power_readings_can_mix_watts_and_kilowatts():
+    """Normalize each selected battery's unit independently in one live measurement batch."""
+    first = SourceBinding("battery.one.power", "sensor.battery_one_power", Quantity.POWER)
+    second = SourceBinding("battery.two.power", "sensor.battery_two_power", Quantity.POWER)
+    readings = [
+        state("600", "W", entity_id="sensor.battery_one_power"),
+        state("-1.25", "kW", entity_id="sensor.battery_two_power"),
+    ]
+    batch = StateNormalizer().normalize(readings, (first, second), NOW)
+    assert batch.ready, batch.issues
+    assert [(reading.value, reading.unit) for reading in batch.readings] == [
+        (600, "W"),
+        (-1250, "W"),
+    ]
+
+
 @pytest.mark.parametrize(
     "payload,reason",
     [
@@ -70,6 +86,10 @@ def test_explicit_sign_translation_and_no_battery_requirement_without_battery():
         ([state(True)], "invalid_number"),
         ([state("broken")], "invalid_number"),
         ([state(unit="kWh")], "unsupported_unit"),
+        (
+            [state(attributes={"unit_of_measurement": "kW", "device_class": "energy"})],
+            "incompatible_device_class",
+        ),
         ([state(attributes=None)], "invalid_attributes"),
         ([state(last_updated="bad")], "invalid_timestamp"),
         ([state(last_updated="2026-10-19T12:00:00")], "invalid_timestamp"),

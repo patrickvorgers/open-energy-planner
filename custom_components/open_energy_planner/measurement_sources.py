@@ -12,6 +12,7 @@ _UNITS = {
     Quantity.ENERGY: {"Wh": (0.001, "kWh"), "kWh": (1, "kWh"), "MWh": (1000, "kWh")},
     Quantity.SOC: {"%": (1, "%")},
 }
+_DEVICE_CLASSES = {Quantity.POWER: "power", Quantity.ENERGY: "energy", Quantity.SOC: "battery"}
 
 
 class SourceReadError(ValueError):
@@ -37,6 +38,8 @@ def _normalize_value(raw, attributes, binding):
         factor, unit = _UNITS[binding.quantity][attributes.get("unit_of_measurement")]
     except (KeyError, TypeError):
         raise SourceReadError("unsupported_unit") from None
+    if attributes.get("device_class") not in (None, "", _DEVICE_CLASSES[binding.quantity]):
+        raise SourceReadError("incompatible_device_class")
     value = _finite_reading(raw, factor, binding.multiplier)
     if binding.quantity == Quantity.SOC and not 0 <= value <= FULL_SOC_PERCENT:
         raise SourceReadError("invalid_soc")

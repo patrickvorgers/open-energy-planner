@@ -519,7 +519,7 @@ def test_transient_measurement_issue_is_quiet_during_core_startup(monkeypatch):
     integration.PlanCoordinator._update_snapshot_notification(peer, savings)
     peer.action_required.assert_called_once_with(
         "measurement_sources_unusable",
-        "Check the selected measurement sources, units and timestamps: sensor.grid",
+        "Check the selected sensors, device classes, units and timestamps in Home Assistant: sensor.grid",
     )
 
 

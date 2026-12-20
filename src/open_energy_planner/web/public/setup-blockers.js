@@ -38,6 +38,35 @@ const reasons = new Map([
     ["draft_incomplete", () => message("The installation draft is incomplete. Review Connection, Solar production and Batteries, then try again. If this keeps happening, check the Open Energy Planner App log.")],
 ]);
 
+const measurementRoles = new Map([
+    ["grid_power", () => message("Grid power")],
+    ["grid_import", () => message("Grid import energy")],
+    ["grid_export", () => message("Grid export energy")],
+    ["solar_energy", () => message("Solar production energy")],
+    ["battery_discharge", () => message("Energy discharged from the battery")],
+    ["battery_charge", () => message("Energy charged into the battery")],
+    ["battery_soc", () => message("State of charge sensor")],
+    ["battery_power", () => message("Actual battery power sensor")],
+]);
+const metadataAttributes = new Set(["device_class", "unit_of_measurement", "state_class"]);
+const metadataValue = /^[A-Za-z0-9_%°³/]{1,32}$/u;
+
+/** Accept a short list of expected labels and at most one recognized value from the app. */
+function hasSafeMetadataLabels({expected, found}) {
+    if (!Array.isArray(expected) || expected.length < 1 || expected.length > 3) return false;
+    return [...expected, found || "empty"].every(value => typeof value === "string" && metadataValue.test(value));
+}
+
+/** Describe only recognized roles and safe, bounded metadata labels from the app. */
+function sensorMetadataMessage(metadata, reference) {
+    const role = measurementRoles.get(metadata?.role);
+    if (!reference || !role || !metadataAttributes.has(metadata.attribute)) return null;
+    if (!hasSafeMetadataLabels(metadata)) return null;
+    const found = metadata.found || (metadata.unrecognized ? message("unrecognized value") : message("not set"));
+    const expected = new Intl.ListFormat(document.documentElement.lang || undefined, {type: "disjunction"}).format(metadata.expected);
+    return message("{0} uses {1}. Expected {2} to be {3}. Found {4}. In Home Assistant, inspect the sensor in Developer tools > States. For a template sensor, correct {2} in its template settings or YAML. For an integration sensor, correct it in the source integration or select a suitable sensor for this role in Settings > Dashboards > Energy. Then refresh Home Assistant data.", role(), reference, metadata.attribute, expected, found);
+}
+
 /** Accept only known setup reasons and bounded references. Other server text stays private. */
 export async function readSetupBlocker(response) {
     if (![400, 409].includes(response.status)) return null;
@@ -47,13 +76,18 @@ export async function readSetupBlocker(response) {
 
 /** Translate a known reason and retain only a bounded editor reference. */
 function recognizedSetupBlocker(blocker) {
-    if (!reasons.has(blocker?.code) || !setupAreas.has(blocker.area)) return null;
+    if (!setupAreas.has(blocker?.area)) return null;
+    const reference = typeof blocker.reference === "string" && /^[A-Za-z0-9_.:-]{1,255}$/.test(blocker.reference)
+        ? blocker.reference : null;
+    const explanation = blocker.code === "sensor_metadata"
+        ? sensorMetadataMessage(blocker.metadata, reference)
+        : reasons.get(blocker.code)?.();
+    if (!explanation) return null;
     return {
         code: blocker.code,
         area: setupAreas.get(blocker.area),
-        reference: typeof blocker.reference === "string" && /^[A-Za-z0-9_.:-]{1,255}$/.test(blocker.reference)
-            ? blocker.reference : null,
-        message: reasons.get(blocker.code)(),
+        reference,
+        message: explanation,
     };
 }
 

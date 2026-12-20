@@ -1,5 +1,11 @@
 /** Dutch translations for app-owned messages. English is the source and fallback. */
 export const dutch = {
+    "{0} uses {1}. Expected {2} to be {3}. Found {4}. In Home Assistant, inspect the sensor in Developer tools > States. For a template sensor, correct {2} in its template settings or YAML. For an integration sensor, correct it in the source integration or select a suitable sensor for this role in Settings > Dashboards > Energy. Then refresh Home Assistant data.": "{0} gebruikt {1}. Verwacht voor {2}: {3}. Gevonden: {4}. Bekijk de sensor in Home Assistant onder Ontwikkelaarstools > Statussen. Pas bij een templatesensor {2} aan in de template-instellingen of in YAML. Pas bij een integratiesensor de bronintegratie aan of kies een geschikte sensor voor deze rol onder Instellingen > Dashboards > Energie. Vernieuw daarna de Home Assistant-gegevens.",
+    "Grid import energy": "Net afgenomen energie",
+    "Solar production energy": "Opgewekte zonne-energie",
+    "unrecognized value": "onbekende waarde",
+    "not set": "niet ingesteld",
+    "The sensor device class conflicts with its configured measurement role. Check the entity in Home Assistant Developer tools > States and correct its integration or template configuration.": "De apparaatklasse van de sensor past niet bij de toegewezen meetrol. Controleer de entiteit in Home Assistant onder Ontwikkelaarstools > Statussen en pas de integratie- of templateconfiguratie aan.",
     "Open Energy Planner could not confirm what was saved. Open Installation in another tab to check the saved settings before retrying.": "Open Energy Planner kon niet bevestigen wat is opgeslagen. Open Installatie in een ander tabblad en controleer de opgeslagen instellingen voordat je opnieuw probeert.",
     "Save could not be confirmed.": "Opslaan kon niet worden bevestigd.",
     "Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.": "Je wijzigingen blijven behouden. Eerdere afzonderlijke instellingen kunnen al zijn opgeslagen. Verwerp wijzigingen om opnieuw te laden als er een versieconflict is.",
@@ -2812,6 +2818,7 @@ export const dutch = {
     "Current choice": "Huidige keuze",
     "{0} sensors": "{0} sensoren",
     "All integrations": "Alle integraties",
+    "Loading sensors from Home Assistant…": "Sensoren ophalen uit Home Assistant…",
     "No matching sensors. Adjust your search.": "Geen passende sensoren. Pas je zoekterm aan.",
     "No devices found.": "Geen apparaten gevonden.",
     "Select an integration first.": "Kies eerst een integratie.",

@@ -36,7 +36,7 @@ def test_snapshot_advice_prioritizes_required_sources_over_recoverable_domain_wa
     )
     assert select_snapshot_notification(data, None, issues, required) == (
         "measurement_sources_unusable",
-        "Check the selected measurement sources, units and timestamps: sensor.battery, sensor.grid",
+        "Check the selected sensors, device classes, units and timestamps in Home Assistant: sensor.battery, sensor.grid",
     )
     ignored_issues = issues[:2]
     assert select_snapshot_notification(data, None, ignored_issues, required)[0] == (

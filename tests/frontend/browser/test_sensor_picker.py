@@ -4,7 +4,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, complete_ev_source_refresh
 from tests.frontend.browser.helpers import TOKEN, discover
 from tests.frontend.browser.sensor_picker import (
     choice_labels,
@@ -41,16 +41,18 @@ def _catalogue_with_two_cars(page, url):
         )
     headers = {"Authorization": "Bearer " + TOKEN}
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body).ok
+    return body
 
 
 def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_page):
     """The shared chooser drills down, highlights the current sensor and cancels without change."""
     page, url = app_page
-    _catalogue_with_two_cars(page, url)
+    catalogue = _catalogue_with_two_cars(page, url)
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, catalogue):
+        add_ev_appliance(page, "vehicle")
     expect_sensor(page, "Vehicle state of charge", "")
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
     use = dialog.get_by_role("button", name="Use sensor", exact=True)
@@ -86,6 +88,59 @@ def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_
     dialog.locator("#sensor-picker-cancel").click()
     expect(dialog).to_be_hidden()
     expect_sensor(page, "Vehicle state of charge", OTHER)
+
+
+def test_scrollable_integration_rows_keep_sensor_counts_inside_the_buttons(app_page):
+    """Keep both text lines inside every integration row while the list scrolls."""
+    page, url = app_page
+    body = discover(page, url)
+    for index in range(14):
+        body["entities"].append(
+            {
+                "entity_id": f"sensor.synthetic_charge_{index}",
+                "name": "Battery level",
+                "unit": "%",
+                "device_class": "battery",
+                "state_class": "measurement",
+                "device_id": f"synthetic-device-{index}",
+                "device_name": "Synthetic battery",
+                "integration_id": f"synthetic-account-{index}",
+                "integration_name": f"Synthetic integration {index + 1:02}",
+            }
+        )
+    assert page.request.post(
+        url + "/v1/ha/catalogue",
+        headers={"Authorization": "Bearer " + TOKEN},
+        data=body,
+    ).ok
+    page.goto(url + "/appliance-settings/ev")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    add_ev_appliance(page, "vehicle")
+    _, dialog = open_sensor_picker(page, "Vehicle state of charge")
+    rows = dialog.locator("button[data-integration]")
+    expect(rows.filter(has_text="Synthetic integration")).to_have_count(14)
+    measurements = rows.filter(has_text="Synthetic integration").evaluate_all(
+        """rows => rows.map(row => {
+            const box = row.getBoundingClientRect();
+            const title = row.querySelector("strong").getBoundingClientRect();
+            const count = row.querySelector("small").getBoundingClientRect();
+            return {
+                titleInside: title.top >= box.top + 2,
+                linesOrdered: title.bottom <= count.top,
+                countInside: count.bottom <= box.bottom - 2,
+                aligned: Math.abs(title.left - count.left) < 1,
+            };
+        })"""
+    )
+    assert all(all(row.values()) for row in measurements), measurements
+    assert rows.last.evaluate(
+        "row => row.parentElement.scrollHeight > row.parentElement.clientHeight"
+    )
+    if page.viewport_size["width"] > 760:
+        rows.filter(has_text="Synthetic integration 01").click()
+    Path("results/ci").mkdir(parents=True, exist_ok=True)
+    dialog.screenshot(path=f"results/ci/sensor-picker-alignment-{page.viewport_size['width']}.png")
 
 
 def test_sensor_picker_scopes_sourceless_devices_to_their_integration(app_page):

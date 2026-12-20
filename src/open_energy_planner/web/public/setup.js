@@ -221,15 +221,15 @@ async function installationRequestFailure(response, path, method, signal) {
 
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
-    if (options.list) options.choices = sensorChoices(options.list, value);
-    const detected = options.list && value && sensorChoices(options.list).some(([id]) => id === value);
+    if (options.list) options.choices = sensorChoices(options.list, value, options.assigned);
+    const detected = options.list && value && sensorChoices(options.list, undefined, options.assigned).some(([id]) => id === value);
     return installationField(parent, {
         title: translate(title), key, value, options, detected, help: translate(help[key] || ""), helpId: identity("help"),
     });
 }
 
-function sensorChoices(kind, selected) {
-    return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected);
+function sensorChoices(kind, selected, assigned) {
+    return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected, assigned);
 }
 
 function row(container, collection, title, old = {}) {
@@ -621,8 +621,10 @@ function addBatteryReadings(node, old) {
     field(node, "Energy charged into the battery", "charge_energy_entity", old.charge_energy_entity, {
         choices: [[old.charge_energy_entity, batteryMeterLabel(old.charge_energy_entity)]], required: true,
     }).disabled = true;
+    const energyBattery = config.catalogue.data.suggestions.batteries.find(battery => battery.energy_entity === old.energy_entity);
     field(node, "State of charge sensor", "soc_entity", old.soc_entity, {
         list: "soc",
+        assigned: energyBattery?.soc_entity,
         managed: true,
         required: true,
     }).disabled = true;
@@ -631,7 +633,7 @@ function addBatteryReadings(node, old) {
         "Actual battery power sensor",
         "power_entity",
         old.power_entity,
-        { list: "power", required: true, managed: true },
+        { list: "power", required: true, managed: true, assigned: energyBattery?.power_entity },
     ).disabled = true;
     field(
         node,
@@ -1275,7 +1277,8 @@ function showInstallationFailure(error) {
         ? "Could not reach Open Energy Planner. Check the Home Assistant app connection and retry without leaving this page."
         : error.message);
     const label = blocker ? revealBlockedArea(blocker) : null;
-    setInstallationBlocker(label ? translate("Check {0}. {1}", label, message) : message, true);
+    const showLabel = label && !(blocker.code === "sensor_metadata" && label === blocker.reference);
+    setInstallationBlocker(showLabel ? translate("Check {0}. {1}", label, message) : message, true);
 }
 
 /** Open the owning step and identify the affected source or inverter by its label. */
@@ -1395,11 +1398,12 @@ function refreshSourceLabels(entities) {
 
 /** Apply the read-only grid sensor selections from the accepted Energy catalogue. */
 function loadGridSensorFields(hints) {
-    for (const [id, kind, selected] of [
+    for (const [id, kind, assigned, fallback] of [
         [
             "grid",
             "power",
-            hints.grid_power_entities?.[0] || hints.grid_power || config.installation?.grid_power_entity,
+            hints.grid_power_entities?.[0],
+            hints.grid_power || config.installation?.grid_power_entity,
         ],
         [
             "export-energy",
@@ -1407,8 +1411,9 @@ function loadGridSensorFields(hints) {
             hints.grid_export,
         ],
     ]) {
+        const selected = assigned || fallback;
         $(id).replaceChildren();
-        appendOptions($(id), sensorChoices(kind, selected));
+        appendOptions($(id), sensorChoices(kind, selected, assigned));
         $(id).value = selected || "";
         $(id).disabled = true;
     }
