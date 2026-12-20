@@ -1,5 +1,7 @@
 """Verify Energy setup recovery through the real wizard and catalogue API."""
 
+from datetime import UTC, datetime
+
 import pytest
 from playwright.sync_api import expect
 
@@ -32,10 +34,16 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
             "device_id": "",
         }
     )
-    catalogue["suggestions"]["consumers"] = [{"entity_id": "sensor.shed", "upstream": None}]
+    catalogue["suggestions"]["consumers"] = [
+        {"entity_id": "sensor.shed", "upstream": None},
+        {"entity_id": "sensor.roof", "upstream": None},
+    ]
     next(entity for entity in catalogue["entities"] if entity["entity_id"] == "sensor.shed")[
         "name"
     ] = "Dishwasher"
+    next(entity for entity in catalogue["entities"] if entity["entity_id"] == "sensor.roof")[
+        "name"
+    ] = "Dryer"
     headers = {"Authorization": f"Bearer {TOKEN}"}
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
     connect(page)
@@ -57,7 +65,43 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     installation_area(page, 0)
     expect(choice).to_have_value("binary_sensor.island")
     expect(page.locator("#island-mode-status")).to_have_text("Waiting for the island mode sensor")
+    _assert_island_sensor_status(page, url, headers, installation["version"])
     _save_island_appliance_permission(page, url, headers)
+
+
+def _assert_island_sensor_status(page, url, headers, revision):
+    """Report confirmed and unavailable measurements through the actual observation route."""
+    for value, label in (
+        (1, "Island mode active"),
+        (None, "Island mode sensor unavailable. Still using island mode."),
+        (0, "Grid connected"),
+    ):
+        now = datetime.now(UTC).isoformat()
+        sample = {"observed_at": now, "reported_at": now, "timestamp_kind": "ha_report"}
+        island = {"key": "grid.island_mode", "entity_id": "binary_sensor.island"}
+        readings = [
+            {**sample, "key": "grid.power", "entity_id": "sensor.grid", "value": 0, "unit": "W"}
+        ]
+        issues = []
+        if value is None:
+            issues.append({**island, "reason": "unavailable"})
+        else:
+            readings.append({**island, **sample, "value": value, "unit": "binary"})
+        response = page.request.post(
+            url + "/v1/observations",
+            headers=headers,
+            data={
+                "config_revision": revision,
+                "captured_at": now,
+                "readings": readings,
+                "issues": issues,
+            },
+        )
+        assert response.ok
+        page.reload()
+        connect(page)
+        installation_area(page, 0)
+        expect(page.locator("#island-mode-status")).to_have_text(label)
 
 
 def _save_island_appliance_permission(page, url, headers):
@@ -68,17 +112,22 @@ def _save_island_appliance_permission(page, url, headers):
         headers=headers,
         data={
             "expected_version": consumers["version"],
-            "selected": [{"entity_id": "sensor.shed", "weather_sensitive": False}],
+            "selected": [
+                {"entity_id": "sensor.shed", "weather_sensitive": False},
+                {"entity_id": "sensor.roof", "weather_sensitive": False},
+            ],
         },
     )
     assert response.ok
     page.goto(url + "/appliance-settings")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
+    selector = page.locator("#appliance-select")
+    selector.select_option("sensor.shed")
     page.get_by_role("button", name="Edit appliance settings", exact=True).click()
     permission = page.get_by_role("checkbox", name="Allow starts in island mode", exact=True)
     expect(permission).not_to_be_checked()
-    page.get_by_label("Allow shifting complete cycles", exact=True).check()
+    page.get_by_role("checkbox", name="Allow shifting complete cycles", exact=True).check()
     permission.check()
     permission.evaluate(
         "(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})"
@@ -87,8 +136,11 @@ def _save_island_appliance_permission(page, url, headers):
     page.get_by_role("button", name="Save appliance settings", exact=True).click()
     expect(page.locator("#save-state")).to_contain_text("All changes saved")
     devices = page.request.get(url + "/v1/appliances", headers=headers).json()["devices"]
-    assert devices[0]["entity_id"] == "sensor.shed"
-    assert devices[0]["allow_island_start"] is True
+    confirmed = {row["entity_id"]: row for row in devices}
+    assert confirmed["sensor.shed"]["allow_island_start"] is True
+    assert not confirmed.get("sensor.roof", {}).get("allow_island_start")
+    selector.select_option("sensor.roof")
+    expect(permission).not_to_be_checked()
 
 
 def _publish_incomplete_energy(page, url):

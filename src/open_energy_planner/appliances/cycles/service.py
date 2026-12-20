@@ -1039,10 +1039,12 @@ class ApplianceService:
             ):
                 yield self._task_work(entity, task, now)
 
-    def _collect_planning_work(self, intervals, now, excluded_entities, island_start_entities=None):
-        """Collect open tasks then otherwise unrepresented observed cycles in planning order."""
+    def _collect_planning_work(self, snapshot, now, excluded_entities):
+        """Collect admitted pending tasks and preserve the energy of observed cycles."""
+        intervals = snapshot.problem.intervals
+        permissions = snapshot.island_start_entities if snapshot.island_mode else None
         windows, entities = [], set(excluded_entities)
-        for work in self._pending_work(now, island_start_entities):
+        for work in self._pending_work(now, permissions):
             starts = candidates(work, intervals)
             if starts:
                 last = max(starts) + timedelta(seconds=work.profile.duration_seconds)
@@ -1138,12 +1140,7 @@ class ApplianceService:
         problem = snapshot.problem
         self.issue = None
         self._phase_limited_entities = set()
-        task_windows, entities = self._collect_planning_work(
-            problem.intervals,
-            now,
-            excluded_entities,
-            snapshot.island_start_entities if snapshot.island_mode else None,
-        )
+        task_windows, entities = self._collect_planning_work(snapshot, now, excluded_entities)
         if not task_windows and not entities and not self.consumers.selected:
             return replace(snapshot, appliance_revision=self.planning_revision)
         task_windows, uniform_boundaries, self._phase_limited_entities = phase_grid.admit_windows(

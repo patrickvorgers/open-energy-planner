@@ -613,6 +613,30 @@ def test_invalidating_during_solve_discards_candidate_and_allows_recovery(tmp_pa
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"entity_id": "sensor.island"},
+        {"required": True},
+        {"timestamp_attribute": "sampled_at"},
+        {"quantity": "power"},
+    ],
+)
+def test_island_mode_binding_rejects_ambiguous_binary_sensor_metadata(changes):
+    """Both the app and integration reject incompatible island source settings."""
+    from open_energy_planner.installation.storage import sources
+
+    config = sources(
+        Installation("sensor.grid", 5000, 3000, island_mode_entity="binary_sensor.island")
+    )
+    document = configuration_document(config)
+    document["bindings"][-1].update(changes)
+    with pytest.raises(ValueError):
+        parse_configuration(document)
+    with pytest.raises(ValueError):
+        ObservationBridge({}, document)
+
+
 def test_island_mode_transitions_freeze_grid_limits_and_reject_prior_plan():
     """Bridge real HA states into replans, keep the last mode through sensor failure, and fence prior commands."""
     from unittest.mock import Mock
@@ -654,7 +678,10 @@ def test_island_mode_transitions_freeze_grid_limits_and_reject_prior_plan():
 
     def capture_mode(seconds, value):
         clock[0] = NOW + timedelta(seconds=seconds)
+        previous = bridge.island_reading
         sensor.state = value
+        changed = bridge.source_changed(sensor.entity_id, sensor, clock[0])
+        assert changed is (value in ("on", "off") and (previous is None or value != previous[0]))
         ready, wire = bridge.capture(clock[0])
         assert ready
         live.receive(parse_report(wire, config, clock[0]))

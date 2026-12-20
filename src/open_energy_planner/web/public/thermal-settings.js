@@ -92,17 +92,24 @@ function renderEditor() {
     find("thermal-type").textContent = store.kind ? applicationType(store) : message("Electric boiler");
     find("thermal-boiler-context").hidden = Boolean(store.kind);
     find("thermal-detail").classList.toggle("thermal-application-layout", Boolean(store.kind));
-    if (store.kind) {
-        renderApplication({app: store, current, draft, editor, summary: find("thermal-summary"),
-            dialog: find("thermal-heat-source-dialog"), sourceActions: find("thermal-source-actions"), editing,
-            rerender: () => retainInputs(renderEditor), changed: () => saveState.update()});
-        if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor);
-        if (current.island_mode_configured && store.sources.some(source => source.allow_scheduling)) {
-            appendIslandStartToggle(editor, store, () => saveState.update());
-        }
-        syncEditor();
-        return;
+    if (store.kind) renderApplicationSettings(editor, store);
+    else renderBoilerSettings(editor, store, profileOpen);
+    syncEditor();
+}
+
+/** Render a thermal application and its optional physical buffer in the current draft. */
+function renderApplicationSettings(editor, store) {
+    renderApplication({app: store, current, draft, editor, summary: find("thermal-summary"),
+        dialog: find("thermal-heat-source-dialog"), sourceActions: find("thermal-source-actions"), editing,
+        rerender: () => retainInputs(renderEditor), changed: () => saveState.update()});
+    if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor);
+    if (current.island_mode_configured && store.sources.some(source => source.allow_scheduling)) {
+        appendIslandStartToggle(editor, store, () => saveState.update());
     }
+}
+
+/** Render the boiler's physical settings and its island start permission. */
+function renderBoilerSettings(editor, store, profileOpen) {
     renderBoilerEditor(editor, store, profileOpen, {
         current,
         energySources,
@@ -113,7 +120,6 @@ function renderEditor() {
     });
     if (current.island_mode_configured) appendIslandStartToggle(editor, store, () => saveState.update());
     renderSummary(store);
-    syncEditor();
 }
 
 /** Project saved settings and the retained request independently of unsaved inputs. */

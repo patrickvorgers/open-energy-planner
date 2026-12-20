@@ -166,6 +166,16 @@ def _configuration_action(mutation, service, ev, thermal):
     return None
 
 
+def _validate_raw_device(view, entity):
+    """Keep raw appliance details limited to a selected Energy member."""
+    if entity is None:
+        return
+    try:
+        view.member(entity)
+    except ValueError:
+        raise web.HTTPBadRequest(text="Select this consumer in Appliances settings first") from None
+
+
 def _settings_edits(body):
     """Validate the entire transport envelope before any change can be applied."""
     if not isinstance(body, dict) or set(body) != {"expected_version", "edits"}:
@@ -486,13 +496,7 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
         """Project committed evidence and only still-current start requests."""
         view = lock.settings.appliances
         raw_entity = request.query.get("raw_entity")
-        if raw_entity is not None:
-            try:
-                view.member(raw_entity)
-            except ValueError:
-                raise web.HTTPBadRequest(
-                    text="Select this consumer in Appliances settings first"
-                ) from None
+        _validate_raw_device(view, raw_entity)
         plan = (
             repository.state["plan"] if not lock.locked() and repository.state["enabled"] else None
         )
