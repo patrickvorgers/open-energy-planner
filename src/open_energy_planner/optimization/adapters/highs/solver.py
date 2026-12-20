@@ -406,6 +406,7 @@ class HighsSolver:
         progress.subscribe(native)
         _report_progress(observer, SolvePhase.FINANCIAL)
         run_status = native.run()
+        progress.checkpoint = None
         solve_seconds = perf_counter() - solving
         if run_status == highspy.HighsStatus.kError:
             return SolveResult(

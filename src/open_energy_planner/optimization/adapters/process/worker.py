@@ -270,6 +270,7 @@ class ProcessSolver:
         last_progress = None
         reserve_proof = None
         latest_candidate = None
+        worker_started = monotonic()
 
         def remember(progress):
             """Carry a native candidate observation forward even if the worker entered another phase."""
@@ -305,7 +306,13 @@ class ProcessSolver:
         except TimeoutError:
             if latest_candidate is not None:
                 return replace(
-                    latest_candidate, timeout_progress=last_progress, reserve_proof=reserve_proof
+                    latest_candidate,
+                    solve_seconds=max(
+                        latest_candidate.solve_seconds,
+                        monotonic() - worker_started - latest_candidate.build_seconds,
+                    ),
+                    timeout_progress=last_progress,
+                    reserve_proof=reserve_proof,
                 )
             return SolveResult(
                 Status.ERROR,

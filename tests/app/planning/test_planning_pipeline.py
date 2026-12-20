@@ -816,6 +816,8 @@ def test_worker_deadline_retains_only_a_completed_financial_candidate(
         assert stopped.stop_reason == "time_limit"
         assert stopped.plan is not None
         validate(problem(), stopped.plan)
+        assert stopped.solve_seconds >= 5
+        assert stopped.progress[-1].elapsed_seconds < stopped.solve_seconds
     else:
         assert stopped.stop_reason == "worker_timeout"
         assert stopped.plan is None
