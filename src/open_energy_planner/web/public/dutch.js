@@ -1546,6 +1546,7 @@ export const dutch = {
     "Allow starts in island mode": "Starten in eilandmodus toestaan",
     "Island mode active": "Eilandmodus actief",
     "Grid connected": "Verbonden met het net",
+    "Grid operating mode": "Netstatus",
     "Waiting for the island mode sensor": "Wachten op de eilandmodussensor",
     "Island mode sensor unavailable. Still using island mode.": "Eilandmodussensor onbeschikbaar. Eilandmodus blijft actief.",
     "Island mode sensor unavailable. Still using grid operation.": "Eilandmodussensor onbeschikbaar. Netbedrijf blijft actief.",

@@ -234,8 +234,10 @@ and closes that menu. It still refuses to discard unsaved edits.
 
 ### Shared sensor chooser
 
-Editable sensor bindings use the shared modal chooser in `sensor-picker.js` with
-styles in `sensor-picker.css`. It presents Integration, Device and Sensor columns
+Use the shared modal picker in `sensor-picker.js` whenever the user chooses or
+replaces a Home Assistant sensor. Reuse `sensor-picker.css` and filter for the role
+owned by the field. This includes the optional Installation island mode sensor,
+whose candidates are Home Assistant binary sensors. The picker presents Integration, Device and Sensor columns
 in that order. One search field filters all three levels by integration, account,
 device, sensor name or entity ID. Narrow screens show one level at a time with a
 breadcrumb path back to earlier levels. The current choice is marked. When the

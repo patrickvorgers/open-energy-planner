@@ -38,7 +38,7 @@ At a nominal 230 V per phase, three-phase 25 A gives `3 × 230 × 25 ÷ 1000 = 1
 
 ### Island mode
 
-In **Settings > Installation > Overview > Connection and household settings**, choose an optional **Island mode sensor** under the grid limits. Select a Home Assistant binary sensor that represents the inverter or transfer switch's real operating state. **On** means the installation is electrically islanded. **Off** means the grid is connected. A zero reading from the grid power meter does not indicate island mode.
+In **Settings > Installation > Overview > Connection and household settings**, open the **Island mode sensor** picker under the grid limits. Select a Home Assistant binary sensor that represents the inverter or transfer switch's real operating state. **On** means the installation is electrically islanded. **Off** means the grid is connected. A zero reading from the grid power meter does not indicate island mode.
 
 On a confirmed change, OEP withdraws its earlier commands and recalculates. In island mode, both planned grid import and export are zero. An unavailable export-bonus counter does not block the island plan. When the grid returns, OEP uses the configured connection limits and current battery state of charge to calculate the next plan. If the sensor becomes unavailable, OEP shows the fault and retains the last confirmed mode. With no confirmed reading yet, OEP waits before publishing commands.
 

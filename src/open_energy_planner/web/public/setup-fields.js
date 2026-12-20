@@ -25,18 +25,11 @@ export function matchesSensor(entity, kind) {
     return entity.device_class === "battery" && entity.unit === "%";
 }
 
-/** Describe the effect of leaving a sensor field empty. */
-function emptySensorLabel(kind) {
-    if (kind === "curtailment") return "No feedback sensor";
-    if (kind === "island") return "No island mode sensor";
-    return "Select a sensor…";
-}
-
 /** Preserve a configured source even if its current metadata does not match. */
 export function setupSensorChoices(entities, kind, selected) {
     const matches = entities.filter(entity => matchesSensor(entity, kind));
     const choices = [
-        ["", message(emptySensorLabel(kind))],
+        ["", message(kind === "curtailment" ? "No feedback sensor" : "Select a sensor…")],
         ...matches.map(entity => [entity.entity_id, `${sourceName(entity, message("Sensor"))} (${entity.entity_id})`]),
     ];
     if (selected && !matches.some(entity => entity.entity_id === selected)) {
@@ -100,7 +93,7 @@ function showDetectedSource(parent, label, input, title, value, managed) {
 }
 
 /** Bind the editable sensor picker while keeping its value in the shared installation form. */
-export function installationSensorField(parent, {title, key, value, help, helpId, entities, matches, detected, allowNone, noneLabel}) {
+export function installationSensorField(parent, {title, key, value, help, helpId, entities, matches, detected, allowNone, noneLabel, kind = "curtailment"}) {
     const hidden = document.createElement("select");
     hidden.hidden = true;
     hidden.dataset.key = key;
@@ -134,7 +127,7 @@ export function installationSensorField(parent, {title, key, value, help, helpId
             hidden.dispatchEvent(new Event("change", {bubbles: true}));
         },
     });
-    trigger.button.dataset.sensorKind = "curtailment";
+    trigger.button.dataset.sensorKind = kind;
     trigger.wrapper.querySelector("small").id = helpId;
     trigger.button.setAttribute("aria-describedby", helpId);
     let detectedNode = null;

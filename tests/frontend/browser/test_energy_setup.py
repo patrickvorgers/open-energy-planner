@@ -16,6 +16,13 @@ from tests.frontend.browser.helpers import (
     read_settings,
     wait_for_product_reads,
 )
+from tests.frontend.browser.sensor_picker import (
+    choose_sensor_in_dialog,
+    clear_sensor,
+    expect_sensor,
+    open_sensor_picker,
+    pick_sensor,
+)
 
 MY_ENERGY_SETTINGS = "https://my.home-assistant.io/redirect/config_energy/"
 
@@ -47,10 +54,16 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     headers = {"Authorization": f"Bearer {TOKEN}"}
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
     connect(page)
-    choice = page.get_by_label("Island mode sensor", exact=True)
-    expect(choice).to_have_value("")
-    expect(choice.locator("option")).to_have_count(2)
-    choice.select_option("binary_sensor.island")
+    expect_sensor(page, "Island mode sensor", "")
+    _, dialog = open_sensor_picker(page, "Island mode sensor")
+    search = dialog.get_by_role("searchbox")
+    search.fill("sensor.grid")
+    expect(dialog.get_by_text("No matching sensors. Adjust your search.")).to_be_visible()
+    search.fill("Inverter island mode")
+    page.screenshot(path=f"results/ci/island-picker-{page.viewport_size['width']}.png")
+    choose_sensor_in_dialog(dialog, "binary_sensor.island")
+    clear_sensor(page, "Island mode sensor", "No island mode sensor")
+    pick_sensor(page, "Island mode sensor", "binary_sensor.island", search="Inverter island mode")
     expect(page.get_by_role("checkbox", name="Allow starts in island mode")).to_have_count(0)
     settings = page.locator("#island-mode-settings")
     settings.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
@@ -63,8 +76,10 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     page.reload()
     connect(page)
     installation_area(page, 0)
-    expect(choice).to_have_value("binary_sensor.island")
-    expect(page.locator("#island-mode-status")).to_have_text("Waiting for the island mode sensor")
+    page.get_by_role("tab", name="Connection and household settings", exact=True).click()
+    saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
+    expect(saved).to_contain_text("binary_sensor.island")
+    expect(saved.get_by_text("Waiting for the island mode sensor", exact=True)).to_be_visible()
     _assert_island_sensor_status(page, url, headers, installation["version"])
     _save_island_appliance_permission(page, url, headers)
 
@@ -101,7 +116,9 @@ def _assert_island_sensor_status(page, url, headers, revision):
         page.reload()
         connect(page)
         installation_area(page, 0)
-        expect(page.locator("#island-mode-status")).to_have_text(label)
+        page.get_by_role("tab", name="Connection and household settings", exact=True).click()
+        saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
+        expect(saved.get_by_text(label, exact=True)).to_be_visible()
 
 
 def _save_island_appliance_permission(page, url, headers):
