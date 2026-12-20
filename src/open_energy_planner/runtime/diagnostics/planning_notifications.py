@@ -407,6 +407,13 @@ _PLANNING_NOTICES = {
         "/overview",
         "info",
     ),
+    "island_permissions_changed": NoticeText(
+        "Island mode appliance permissions changed",
+        "Previous commands were withdrawn. Planning is recalculating with the saved permissions.",
+        "View planning",
+        "/overview",
+        "info",
+    ),
     "island_plan_infeasible": NoticeText(
         "No feasible island mode plan",
         "Available solar and battery power cannot satisfy all installation constraints without grid transfer. "

@@ -45,7 +45,10 @@ def validate_shape(applications):
         raise TypeError(INVALID_APPLICATION)
     identities, areas = set(), set()
     for application in applications:
-        if not isinstance(application, dict) or set(application) - {"buffer"} != {
+        if not isinstance(application, dict) or set(application) - {
+            "buffer",
+            "allow_island_start",
+        } != {
             "id",
             "kind",
             "name",
@@ -54,6 +57,8 @@ def validate_shape(applications):
             "maximum_preheat_c",
             "sources",
         }:
+            raise ValueError(INVALID_APPLICATION)
+        if type(application.get("allow_island_start", False)) is not bool:
             raise ValueError(INVALID_APPLICATION)
         identity = application["id"]
         _validate_identity(identity, identities)

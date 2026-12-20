@@ -29,6 +29,7 @@ MEASUREMENT_BLOCKERS = frozenset(
         "report_expired",
         "island_mode_unconfirmed",
         "island_mode_changed",
+        "island_permissions_changed",
     }
 )
 REPLAN_BOUNDARY_MINUTES = 5
@@ -208,6 +209,7 @@ class LiveInputs:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.assembler = SnapshotAssembler()
         self.configuration = None
+        self.island_mode_configured = False
         self.report = None
         self.island_observation = None
         self.current_snapshot = None
@@ -253,6 +255,9 @@ class LiveInputs:
     def install_configuration(self, configuration):
         """Install roles derived from already durable settings, without a second competing settings write."""
         self.configuration = configuration
+        self.island_mode_configured = any(
+            spec.key == "grid.island_mode" for spec in configuration.bindings
+        )
         self.report = None
         self.island_observation = None
         self.current_snapshot = None
@@ -443,26 +448,27 @@ class LiveInputs:
 
     def grid_mode_status(self):
         """Project the last confirmed state and whether the current capture includes the sensor."""
-        if not self.configuration or not any(
-            spec.key == "grid.island_mode" for spec in self.configuration.bindings
-        ):
+        if not self.island_mode_configured:
             return None
         return {
-            "confirmed": bool(self.island_observation.value) if self.island_observation else None,
-            "available": bool(
-                self.report and any(item.key == "grid.island_mode" for item in self.report.readings)
-            ),
+            "confirmed": self._in_island_mode if self.island_observation is not None else None,
+            "available": self.report is not None
+            and self.island_observation in self.report.readings,
         }
 
     def _apply_grid_mode(self, snapshot):
         """Freeze grid authority and effective limits without changing installed limits."""
-        if not any(spec.key == "grid.island_mode" for spec in self.configuration.bindings):
+        if not self.island_mode_configured:
             return snapshot
         if self.island_observation is None:
             raise InputsUnavailable("island_mode_unconfirmed")
         boundary = self.island_observation.observed_at.isoformat()
         if not self.island_observation.value:
             return replace(snapshot, grid_mode_boundary=boundary)
+        permissions = self.island_start_entities()
+        previous = self.current_snapshot
+        if previous is not None and previous.island_start_entities != permissions:
+            self.invalidate("island_permissions_changed")
         problem = replace(
             snapshot.problem,
             grid_import_limit_w=0,
@@ -476,7 +482,7 @@ class LiveInputs:
             problem=problem,
             grid_mode_boundary=boundary,
             island_mode=True,
-            island_start_entities=self.island_start_entities(),
+            island_start_entities=permissions,
         )
 
     def _prepare(self, captured):

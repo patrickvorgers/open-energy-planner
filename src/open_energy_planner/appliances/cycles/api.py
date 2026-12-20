@@ -20,7 +20,7 @@ from open_energy_planner.runtime.diagnostics.logging import request_error_messag
 from open_energy_planner.storage.writes import complete_write
 
 CYCLE_STATUS = web.AppKey("cycle_status", Callable)
-SETTINGS_OPERATIONS = ("device", "profile_options", "manual_profile")
+SETTINGS_OPERATIONS = ("device", "profile_options", "manual_profile", "island_start")
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -127,6 +127,17 @@ def _configuration_action(mutation, service, ev, thermal):
             body["entity_id"],
             body["shiftable"],
             expected_version=body.get("expected_version"),
+        )
+    if operation == "island_start" and set(body) == {
+        "entity_id",
+        "allow_island_start",
+        "expected_version",
+    }:
+        return partial(
+            service.configure_island_start,
+            body["entity_id"],
+            body["allow_island_start"],
+            body["expected_version"],
         )
     if operation == "profile_options" and set(body) == {
         "entity_id",
@@ -486,6 +497,8 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
             repository.state["plan"] if not lock.locked() and repository.state["enabled"] else None
         )
 
+        island_mode_configured = bool(live and live.island_mode_configured)
+
         def respond(authorized_plan):
             """Render without borrowing any mutable appliance or repository service."""
             document = view.document(
@@ -502,6 +515,8 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 ),
                 default=None,
             )
+            if island_mode_configured:
+                document["island_mode_configured"] = True
             return web.json_response(document), first_expiry
 
         response, first_expiry = await asyncio.to_thread(respond, plan)

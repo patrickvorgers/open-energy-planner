@@ -71,6 +71,12 @@ class ObservationBridge:
         )
         return not required or self.source.read(required, now).ready
 
+    def source_changed(self, entity_id, state, now):
+        """Return whether a local event invalidates the previously installed commands."""
+        if entity_id == self.island_entity:
+            return self.record_grid_mode(state.state if state is not None else None, now)
+        return not self.required_entity_ready(entity_id, now)
+
     def _requires(self, key, required):
         """Keep battery measurements required while the disconnected grid may be unavailable."""
         island_mode = self.island_reading is not None and self.island_reading[0] == "on"

@@ -577,7 +577,7 @@ Logical resolution coalesces the full-plan ID and this preserved context ID.
 
 ## Durable documents
 
-The versioned installation document optionally stores `island_mode_entity` as a Home Assistant binary sensor identity and `island_start_entities` as an array of Energy consumer sensor identities allowed to start in island mode. Absent settings are omitted from the canonical installation document, preserving existing identities. The frozen plan input records `grid_mode_boundary` as an ISO timestamp and `island_mode` when the sensor is configured, and includes the nonempty allowlist used during island planning. Effective grid limits remain in the physical problem. These optional document fields use the existing schema.
+The versioned installation document optionally stores `island_mode_entity` as a Home Assistant binary sensor identity. Cycle appliance, EV charge-point and thermal configuration documents optionally store the boolean `allow_island_start` on the specific device record. An absent value means off. Absent settings are omitted from the canonical installation document, preserving existing identities. The frozen plan input records `grid_mode_boundary` as an ISO timestamp and `island_mode` when the sensor is configured, and includes a nonempty `island_start_entities` list of Energy consumer identities when permissions apply. Effective grid limits remain in the physical problem. These optional document fields use the existing schema.
 
 Owned by [`SqlDocuments`](../../src/open_energy_planner/storage/adapters/documents.py)
 and each typed store. Document names ending in `.json` are database keys, not files.

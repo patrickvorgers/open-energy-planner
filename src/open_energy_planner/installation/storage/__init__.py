@@ -35,7 +35,6 @@ def parse(body, *, existing_batteries=None):
     for field in (
         "additional_grid_power_entities",
         "additional_grid_export_entities",
-        "island_start_entities",
     ):
         if field in data:
             if not isinstance(data[field], list):

@@ -529,6 +529,14 @@ class EVService:
             if point["energy_entity"] not in available
         )
 
+    def _planning_points(self, snapshot):
+        """Keep unapproved EV consumption in the uncontrolled household baseline."""
+        points = self.state["points"]
+        if not snapshot.island_mode:
+            return points
+        allowed = set(snapshot.island_start_entities)
+        return [point for point in points if point["energy_entity"] in allowed]
+
     def prepare(
         self, snapshot, demand, now, timezone, *, excluded_entities=(), replacement_windows=()
     ):
@@ -538,15 +546,9 @@ class EVService:
             timezone,
             dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s,
         )
-        points = self.state["points"]
-        if snapshot.island_mode:
-            points = [
-                point
-                for point in points
-                if point["energy_entity"] in snapshot.island_start_entities
-            ]
-            point_ids = {point["id"] for point in points}
-            works = tuple(work for work in works if work.point_id in point_ids)
+        points = self._planning_points(snapshot)
+        point_ids = {point["id"] for point in points}
+        works = tuple(work for work in works if work.point_id in point_ids)
         entities = {point["energy_entity"] for point in points}
         entities.update(excluded_entities)
         prepared = self.appliances.prepare(

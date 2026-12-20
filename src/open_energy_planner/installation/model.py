@@ -209,7 +209,6 @@ class Installation:
     additional_grid_power_entities: tuple[str, ...] = ()
     additional_grid_export_entities: tuple[str, ...] = ()
     island_mode_entity: str | None = None
-    island_start_entities: tuple[str, ...] = ()
 
     def __post_init__(self):
         """Reject ambiguous shared converters, duplicated sensors and invented connection limits."""
@@ -234,21 +233,12 @@ class Installation:
         self._validate_measurement_roles(inverter_ids)
 
     def _validate_island_settings(self):
-        """Keep appliance permission deterministic and attached to an explicit binary sensor."""
+        """Require an explicit Home Assistant binary sensor when island mode is configured."""
         entity = self.island_mode_entity
         if entity is not None and (
             not isinstance(entity, str) or not entity.startswith("binary_sensor.")
         ):
             raise ValueError("Island mode requires a binary sensor")
-        permissions = self.island_start_entities
-        if (
-            not isinstance(permissions, tuple)
-            or not all(map(_is_sensor_entity, permissions))
-            or len(set(permissions)) != len(permissions)
-            or (permissions and entity is None)
-        ):
-            raise ValueError("Invalid island mode appliance permissions")
-        object.__setattr__(self, "island_start_entities", tuple(sorted(permissions)))
 
     def _validate_measurement_roles(self, inverter_ids):
         """Join grid and battery measurements after the topology identities are known."""
@@ -301,16 +291,13 @@ class Installation:
         data["inverters"] = tuple(inverter.record() for inverter in self.inverters)
         if self.island_mode_entity is None:
             data.pop("island_mode_entity")
-        if self.island_start_entities:
-            data["island_start_entities"] = list(self.island_start_entities)
-        else:
-            data.pop("island_start_entities")
-        data["additional_grid_power_entities"] = list(self.additional_grid_power_entities)
-        data["additional_grid_export_entities"] = list(self.additional_grid_export_entities)
-        if not data["additional_grid_export_entities"]:
-            data.pop("additional_grid_export_entities")
-        if not data["additional_grid_power_entities"]:
-            data.pop("additional_grid_power_entities")
+        for field in (
+            "additional_grid_power_entities",
+            "additional_grid_export_entities",
+        ):
+            values = data.pop(field)
+            if values:
+                data[field] = list(values)
         for battery in data["batteries"]:
             _omit_default_battery_settings(battery)
         return data

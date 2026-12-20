@@ -594,9 +594,7 @@ class PlanCoordinator:
         if not self._same_observation_authority(generation, observation_generation):
             return False
         candidate, plan = self._validated_plan_candidate(reply, plan_id)
-        if self.observation_bridge and not self.observation_bridge.admits_grid_mode(plan):
-            return False
-        if self.schedule.resume_after and candidate.generated_at <= self.schedule.resume_after:
+        if not self._accepts_command_boundary(candidate, plan):
             return False
         if not await self._confirm_received_plan(
             status, authorization, generation, observation_generation
@@ -608,6 +606,12 @@ class PlanCoordinator:
         self.schedule.install_candidate(candidate, plan, dt_util.utcnow())
         self.schedule.suspended = False
         return True
+
+    def _accepts_command_boundary(self, candidate, plan):
+        """Check the local grid transition and explicit resume boundary before acknowledgement."""
+        if self.observation_bridge and not self.observation_bridge.admits_grid_mode(plan):
+            return False
+        return not self.schedule.resume_after or candidate.generated_at > self.schedule.resume_after
 
     async def _confirm_received_plan(
         self, status, authorization, generation, observation_generation
@@ -773,12 +777,7 @@ class PlanCoordinator:
             if self.closed or self.observation_bridge is None:
                 return
             entity_id, now = event.data["entity_id"], dt_util.utcnow()
-            bridge = self.observation_bridge
-            state = event.data.get("new_state")
-            transitioned = entity_id == bridge.island_entity and bridge.record_grid_mode(
-                state.state if state is not None else None, now
-            )
-            if transitioned or not bridge.required_entity_ready(entity_id, now):
+            if self.observation_bridge.source_changed(entity_id, event.data.get("new_state"), now):
                 self.revoke_observation_authority()
             notify()
 

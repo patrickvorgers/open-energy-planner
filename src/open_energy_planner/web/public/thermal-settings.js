@@ -8,6 +8,7 @@ import {identity} from "./identity.js";
 import {sourceRefresh, retainInputs} from "./source-refresh.js";
 import {assignedEnergySources, pickEnergySource} from "./energy-source-picker.js";
 import {applianceSettingsApi} from "./appliance-settings-api.js";
+import {appendIslandStartToggle} from "./appliance-settings-detail.js";
 import {applicationType, HOT_WATER, renderApplication, SPACE_HEATING, validApplication} from "./thermal-applications.js";
 import {renderBoilerEditor, renderBoilerSummary, validBoiler} from "./thermal-boiler-settings.js";
 import {bufferDefaults, renderBuffer} from "./thermal-buffer-settings.js";
@@ -96,6 +97,9 @@ function renderEditor() {
             dialog: find("thermal-heat-source-dialog"), sourceActions: find("thermal-source-actions"), editing,
             rerender: () => retainInputs(renderEditor), changed: () => saveState.update()});
         if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor);
+        if (current.island_mode_configured && store.sources.some(source => source.allow_scheduling)) {
+            appendIslandStartToggle(editor, store, () => saveState.update());
+        }
         syncEditor();
         return;
     }
@@ -107,6 +111,7 @@ function renderEditor() {
         rerender: () => retainInputs(renderEditor),
         sync: syncEditor,
     });
+    if (current.island_mode_configured) appendIslandStartToggle(editor, store, () => saveState.update());
     renderSummary(store);
     syncEditor();
 }

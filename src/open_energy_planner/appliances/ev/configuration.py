@@ -195,7 +195,7 @@ def _validate_allowed_vehicles(allowed, vehicle_ids):
 
 def _charge_point(row, sources, vehicle_ids, appliances):
     """Validate one Energy-owned charge point and its permitted vehicles."""
-    if not isinstance(row, dict) or set(row) - {"ere"} != {
+    if not isinstance(row, dict) or set(row) - {"ere", "allow_island_start"} != {
         "id",
         "energy_entity",
         "power_entity",
@@ -205,6 +205,8 @@ def _charge_point(row, sources, vehicle_ids, appliances):
         "control",
         "vehicle_ids",
     }:
+        raise ValueError("Invalid charge-point fields")
+    if type(row.get("allow_island_start", False)) is not bool:
         raise ValueError("Invalid charge-point fields")
     identity(row["id"])
     _validate_charge_point_sources(row, sources)

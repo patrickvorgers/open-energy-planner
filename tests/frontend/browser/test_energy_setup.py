@@ -10,6 +10,7 @@ from tests.frontend.browser.helpers import (
     edit_strategy,
     finish,
     grid,
+    installation_area,
     read_settings,
     wait_for_product_reads,
 )
@@ -39,14 +40,10 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
     connect(page)
     choice = page.get_by_label("Island mode sensor", exact=True)
-    permission = page.get_by_role("checkbox", name="Dishwasher", exact=True)
     expect(choice).to_have_value("")
-    expect(permission).to_be_hidden()
     expect(choice.locator("option")).to_have_count(2)
     choice.select_option("binary_sensor.island")
-    expect(permission).to_be_visible()
-    expect(permission).not_to_be_checked()
-    permission.check()
+    expect(page.get_by_role("checkbox", name="Allow starts in island mode")).to_have_count(0)
     settings = page.locator("#island-mode-settings")
     settings.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
     page.screenshot(path=f"results/ci/island-mode-{page.viewport_size['width']}.png")
@@ -55,7 +52,43 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     finish(page)
     installation = read_settings(page, url)["installation"]
     assert installation["island_mode_entity"] == "binary_sensor.island"
-    assert installation["island_start_entities"] == ["sensor.shed"]
+    page.reload()
+    connect(page)
+    installation_area(page, 0)
+    expect(choice).to_have_value("binary_sensor.island")
+    expect(page.locator("#island-mode-status")).to_have_text("Waiting for the island mode sensor")
+    _save_island_appliance_permission(page, url, headers)
+
+
+def _save_island_appliance_permission(page, url, headers):
+    """Select an Energy appliance and save its opt-in through its own versioned settings."""
+    consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
+    response = page.request.put(
+        url + "/v1/consumers",
+        headers=headers,
+        data={
+            "expected_version": consumers["version"],
+            "selected": [{"entity_id": "sensor.shed", "weather_sensitive": False}],
+        },
+    )
+    assert response.ok
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    permission = page.get_by_role("checkbox", name="Allow starts in island mode", exact=True)
+    expect(permission).not_to_be_checked()
+    page.get_by_label("Allow shifting complete cycles", exact=True).check()
+    permission.check()
+    permission.evaluate(
+        "(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})"
+    )
+    page.screenshot(path=f"results/ci/island-device-{page.viewport_size['width']}.png")
+    page.get_by_role("button", name="Save appliance settings", exact=True).click()
+    expect(page.locator("#save-state")).to_contain_text("All changes saved")
+    devices = page.request.get(url + "/v1/appliances", headers=headers).json()["devices"]
+    assert devices[0]["entity_id"] == "sensor.shed"
+    assert devices[0]["allow_island_start"] is True
 
 
 def _publish_incomplete_energy(page, url):

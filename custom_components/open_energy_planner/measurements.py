@@ -38,6 +38,15 @@ def _validate_timestamp_attribute(attribute):
         raise ValueError("Timestamp attribute must be named explicitly")
 
 
+def _validate_binary_role(key, quantity, required, timestamp_attribute):
+    """Allow an optional binary state only for the island-mode role."""
+    binary = quantity == Quantity.BINARY
+    if (key == "grid.island_mode") != binary:
+        raise ValueError("Invalid island mode source binding")
+    if binary and (required or timestamp_attribute is not None):
+        raise ValueError("Invalid island mode source binding")
+
+
 class Quantity(StrEnum):
     """Identify supported normalized power, cumulative energy and state-of-charge measurements."""
 
@@ -62,11 +71,7 @@ class SourceBinding:
     def __post_init__(self):
         """Validate sensor identity, quantity, sign, positive freshness and optional timestamp key."""
         _validate_source_identity(self.key, self.entity_id, self.quantity)
-        if (self.key == "grid.island_mode") != (self.quantity == Quantity.BINARY) or (
-            self.quantity == Quantity.BINARY
-            and (self.required or self.timestamp_attribute is not None)
-        ):
-            raise ValueError("Invalid island mode source binding")
+        _validate_binary_role(self.key, self.quantity, self.required, self.timestamp_attribute)
         if not isinstance(self.quantity, Quantity) or type(self.required) is not bool:
             raise ValueError("Invalid quantity or required flag")
         if type(self.multiplier) is not int or self.multiplier not in (-1, 1):

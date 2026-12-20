@@ -1094,6 +1094,29 @@ def _synthetic_battery_catalogue(source, capture):
     return capture().problem.batteries if source == "synthetic" else ()
 
 
+def _island_start_entities(ev, thermal):
+    """Collect explicit permissions from the three appliance settings owners."""
+    allowed = ev.appliances.island_start_entities()
+    allowed.update(
+        point["energy_entity"]
+        for point in ev.state["points"]
+        if point.get("allow_island_start") is True and point["control"] != "read_only"
+    )
+    allowed.update(
+        row["energy_entity"]
+        for row in thermal.state["stores"]
+        if row.get("allow_island_start") is True and row["enabled"]
+    )
+    allowed.update(
+        source["energy_entity"]
+        for application in thermal.state.get("applications", ())
+        if application.get("allow_island_start") is True
+        for source in application["sources"]
+        if source["allow_scheduling"]
+    )
+    return tuple(sorted(allowed))
+
+
 def _restore_app_live_inputs(
     source,
     *,
@@ -1116,9 +1139,7 @@ def _restore_app_live_inputs(
     live = LiveInputs(planner, repository, basis_source, ev=ev)
     live.estimate_round_duration = planner.estimate_round_duration
     live.command_authority_changed = publish_plan_status
-    live.island_start_entities = lambda: (
-        installation.current.island_start_entities if installation.current else ()
-    )
+    live.island_start_entities = lambda: _island_start_entities(ev, thermal)
     live.prepare_snapshot = lambda snapshot, now: _prepare_live_appliances(
         _LiveAppliancePreparation(
             snapshot=snapshot,
