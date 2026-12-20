@@ -1415,7 +1415,9 @@ def test_wizard_finds_invalid_battery_and_allows_recovery(app_page):
     assert read_settings(page, url)["installation"]["batteries"][1]["maximum_soc"] == 95
 
 
-@pytest.mark.parametrize("case", ["missing_classes", "wrong_grid_class", "wrong_battery_unit"])
+@pytest.mark.parametrize(
+    "case", ["missing_classes", "wrong_grid_class", "wrong_battery_class", "wrong_battery_unit"]
+)
 def test_wizard_explains_energy_sensor_metadata(app_page, case):
     """Real preview accepts assigned classless sensors and directs users to precise metadata fixes."""
     page, url = app_page
@@ -1451,9 +1453,13 @@ def _set_wizard_sensor_metadata(body, case):
     if case == "wrong_grid_class":
         grid_entity = body["suggestions"]["grid_power_entities"][0]
         entities[grid_entity]["device_class"] = "energy"
+    elif case == "wrong_battery_class":
+        entities["sensor.battery_01_power_entity"]["device_class"] = "battery"
     elif case == "wrong_battery_unit":
         entities["sensor.battery_01_power_entity"]["unit"] = "kWh"
     else:
+        # HA Energy can mix a W sensor with a kW sensor on a separate battery.
+        entities["sensor.battery_01_power_entity"]["unit"] = "kW"
         _omit_device_classes(
             body, {"sensor.battery_01_soc_entity", "sensor.battery_01_power_entity"}
         )
@@ -1489,7 +1495,16 @@ def _fill_sensor_metadata_wizard(page):
 def _assert_sensor_metadata_blocker(page, dutch, case):
     """Check localized, actionable details, focus and navigation back to the affected editor."""
     alert = page.locator("#installation-blocker")
-    if dutch:
+    if case == "wrong_battery_class":
+        expect(page.locator('[data-step="2"]')).to_be_visible()
+        expect(page.locator("#installation-battery")).to_have_value("1")
+        expect(alert).to_contain_text(
+            "Actual battery power sensor uses sensor.battery_01_power_entity"
+        )
+        expect(alert).to_contain_text("Expected device_class to be power. Found battery.")
+        expect(alert).to_contain_text("correct device_class in its template settings or YAML")
+        expect(alert).to_contain_text("Settings > Dashboards > Energy")
+    elif dutch:
         expect(page.locator('[data-step="2"]')).to_be_visible()
         expect(page.locator("#installation-battery")).to_have_value("1")
         expect(alert).to_contain_text("sensor.battery_01_power_entity")

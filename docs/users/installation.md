@@ -29,6 +29,8 @@ Open **Settings > Dashboards > Energy** in Home Assistant and assign each sensor
 
 OEP accepts an omitted `device_class` for a sensor explicitly assigned to that role in Energy when its unit and, for cumulative energy, its `state_class` match. A conflicting class still blocks setup. For example, a battery state-of-charge sensor with `%` and `device_class: humidity` must be corrected to `battery` or replaced with the correct sensor. A battery power sensor reporting kWh needs an actual power reading in W or kW. Changing its unit label alone does not convert an energy counter to power.
 
+Each sensor may use any supported unit for its own role. One battery can report power in W while another reports it in kW. Cumulative meters in the same installation can use Wh, kWh or MWh independently. A battery power sensor that already reports W but declares `device_class: battery` needs the `power` class. Keep `battery` for a separate state-of-charge sensor reporting `%`.
+
 For example, the following Home Assistant YAML template sensors pass through existing values and declare their units. Replace the example source entities with your own and keep their units and sign conventions. For signed power, use the direction settings in Energy.
 
 ```yaml
