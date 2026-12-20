@@ -98,7 +98,9 @@ def follow_panels(source: SolarSource, settings: PanelSettings):
 
 def _validate_managed_panels(source, retained, settings):
     """Require the latest authorized geometry or the retained geometry during an outage."""
-    if settings.state == PanelState.UNAVAILABLE and retained is None:
+    if settings.state == PanelState.UNAVAILABLE and (
+        retained is None or retained.manual_panel_settings
+    ):
         raise ValueError("Wait for complete Home Assistant panel settings")
     baseline = replace(retained, manual_panel_settings=False) if retained else source
     expected = follow_panels(baseline, settings)

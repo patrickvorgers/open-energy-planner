@@ -501,6 +501,13 @@ def test_manual_override_survives_provider_updates_restart_and_reenables_followi
             restarted = await settings(client)
             assert restarted["solar"] == saved
             assert restarted["panel_settings"]["sensor.array"]["managed"] is False
+            candidate = deepcopy(restarted["solar"])
+            candidate["expected_version"] = candidate.pop("version")
+            candidate["sources"][0]["manual_panel_settings"] = False
+            response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
+            assert response.status == 400
+            assert "Wait for complete Home Assistant panel settings" in await response.text()
+            assert (await settings(client))["solar"] == saved
             latest = await upload(client, discovery(angle=82))
             assert latest["solar"] == saved
             assert latest["panel_settings"]["sensor.array"]["automatic"] == {
@@ -509,6 +516,18 @@ def test_manual_override_survives_provider_updates_restart_and_reenables_followi
             }
             candidate = deepcopy(latest["solar"])
             candidate["expected_version"] = candidate.pop("version")
+            handler = next(
+                route.handler.__self__
+                for route in client.server.app.router.routes()
+                if route.method == "POST" and route.resource.canonical == "/v1/ha/catalogue"
+            )
+            handler.catalogue.confirmed -= timedelta(minutes=16)
+            assert (await settings(client))["catalogue"]["stale"] is True
+            candidate["sources"][0]["manual_panel_settings"] = False
+            response = await client.put("/v1/solar", headers=HEADERS, json=candidate)
+            assert response.status == 400
+            assert (await settings(client))["solar"] == saved
+            await upload(client, discovery(angle=82))
             provider = discovery(angle=82)["suggestions"]["solar_configurations"][0]["providers"][0]
             candidate["sources"][0].update(
                 manual_panel_settings=False, panels=provider["panels"], ha_imports=[provider]

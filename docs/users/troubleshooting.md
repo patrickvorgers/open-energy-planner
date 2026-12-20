@@ -39,7 +39,7 @@ can remain fresh if the integration can still confirm its healthy Home Assistant
 metadata watches. The synchronization failure remains visible. Existing commands
 keep their normal expiry and safety checks.
 
-If OEP cannot import complete panel information and has no accepted Home Assistant geometry, enter the panel groups manually. If previously imported panel information remains unavailable, check the selected Forecast.Solar link
+If OEP cannot import complete panel information and has no accepted Home Assistant geometry, enter the panel groups manually. Select **Use manual panel settings** first when discovery is stale or unavailable, or restore fresh discovery. Select it to retain your entered geometry when the provider recovers. Otherwise, automatic following resumes and complete provider geometry replaces the fallback. Refresh Home Assistant sources before clearing a saved override. If previously imported panel information remains unavailable, check the selected Forecast.Solar link
 in the Home Assistant Energy dashboard and the app/integration connection. After
 repairing the source, use **Refresh Home Assistant sources**. Changed or missing
 sources require a complete metadata refresh. Retained panel settings do not prove
