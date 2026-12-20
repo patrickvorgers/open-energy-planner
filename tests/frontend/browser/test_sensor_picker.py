@@ -80,9 +80,10 @@ def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_
     expect(selected).to_have_attribute("aria-pressed", "true")
     expect(selected).to_contain_text("Other car: Current choice")
     dialog.locator("#sensor-picker-search").fill("no matching name")
-    expect(
-        dialog.get_by_text("No matching sensors. Adjust your search.", exact=True)
-    ).to_be_visible()
+    expect(dialog.locator("#sensor-picker-refresh-status")).to_have_text(
+        "Loading sensors from Home Assistant…"
+    )
+    expect(dialog.locator("#sensor-picker-no-matches")).to_be_hidden()
     dialog.locator("#sensor-picker-cancel").click()
     expect(dialog).to_be_hidden()
     expect_sensor(page, "Vehicle state of charge", OTHER)

@@ -2,6 +2,24 @@
 import {message} from "./app-language.js";
 export const SOURCE_WAIT_MS = 65000;
 const SOURCE_STATUS_MS = 1000;
+const refreshProgress = new EventTarget();
+let activeRefreshes = 0;
+
+/** Report whether the current page is waiting for Home Assistant source choices. */
+export function sourceRefreshPending() {
+    return activeRefreshes > 0;
+}
+
+/** Notify the shared picker when the page begins or finishes fetching sources. */
+export function onSourceRefreshChange(listener) {
+    refreshProgress.addEventListener("change", listener);
+}
+
+function changeActiveRefreshes(delta) {
+    const wasPending = sourceRefreshPending();
+    activeRefreshes += delta;
+    if (wasPending !== sourceRefreshPending()) refreshProgress.dispatchEvent(new Event("change"));
+}
 
 const nativeEditingEvents = ["focus", "blur"];
 
@@ -88,6 +106,7 @@ export function sourceRefresh(api, scope, button, status, apply) {
         if (busy) return;
         busy = true; button.disabled = true;
         status.textContent = message("Refreshing Home Assistant sources. Your edits are retained.");
+        changeActiveRefreshes(1);
         try {
             const signal = AbortSignal.timeout(SOURCE_WAIT_MS);
             const path = scope ? `v1/ha/source-choices/${scope}` : "v1/ha/catalogue/refresh";
@@ -99,6 +118,10 @@ export function sourceRefresh(api, scope, button, status, apply) {
                 ? message("Home Assistant sources refreshed. Your edits are retained.")
                 : message("Home Assistant returned no sources. Your edits are retained. Check the integration and configured sources.");
         } catch { status.textContent = message("Home Assistant sources could not be refreshed. Your edits are retained. Check the integration connection and choose Refresh Home Assistant sources to retry."); }
-        finally { busy = false; button.disabled = false; }
+        finally {
+            changeActiveRefreshes(-1);
+            busy = false;
+            button.disabled = false;
+        }
     };
 }
