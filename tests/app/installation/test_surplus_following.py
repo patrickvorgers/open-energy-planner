@@ -9,9 +9,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from custom_components.open_energy_planner.observation_bridge import ObservationBridge
 from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.home_assistant import plan_api
 from open_energy_planner.installation.commands import execution_document, plan_document
+from open_energy_planner.installation.model import island_problem
 from open_energy_planner.installation.surplus_following import preserve_surplus_authority
 from open_energy_planner.installation.valuation import TerminalValuation
 from open_energy_planner.optimization.adapters.highs.replay import dispatch
@@ -78,6 +80,59 @@ def test_charge_only_surplus_requires_stock_for_the_costly_quarter():
     assert result.plan.flows[0].grid_export == pytest.approx(0.05)
     assert result.plan.flows[1].batteries[0].discharge_kwh == pytest.approx(0.15)
     assert document["steps"][0]["grid_control_mode"] == "inactive"
+
+
+def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan():
+    """Solve both grid modes and require a new command boundary on reconnection."""
+    snapshot = _surplus_snapshot(needs_stock=False)
+    grid_problem = snapshot.problem
+    first, second = grid_problem.intervals
+    reduced_pv = replace(first, pv_kwh=0.125, pv_sources=(("pv", 0.125),))
+    disconnected = island_problem(replace(grid_problem, intervals=(reduced_pv, second)))
+    bridge = ObservationBridge(
+        {},
+        {
+            "revision": "config",
+            "bindings": [
+                {
+                    "key": "grid.island_mode",
+                    "entity_id": "binary_sensor.island",
+                    "quantity": "binary",
+                    "required": False,
+                    "multiplier": 1,
+                    "maximum_age_s": 60,
+                    "timestamp_attribute": None,
+                }
+            ],
+        },
+    )
+
+    def transition(mode, now, inputs):
+        assert bridge.record_grid_mode(mode, now)
+        current = replace(
+            snapshot,
+            problem=inputs,
+            island_mode=mode == "on",
+            grid_mode_boundary=now.isoformat(),
+        )
+        result = solve(inputs)
+        document = plan_document(current, result, result.plan.costs, now)
+        packet = execution_document(document, solar_surplus_following=True)
+        assert bridge.admits_grid_mode(packet)
+        return packet, result.plan.flows[0]
+
+    original, _ = transition("off", START, grid_problem)
+    assert Plan.parse(original, "config").steps[0].command.devices[0].mode == "follow_solar_surplus"
+
+    island, flow = transition("on", START + timedelta(seconds=1), disconnected)
+    assert not bridge.admits_grid_mode(original)
+    assert flow.grid_import == flow.grid_export == 0
+    assert Plan.parse(island, "config").steps[0].command.devices[0].mode == "fixed_power"
+
+    restored, _ = transition("off", START + timedelta(seconds=2), grid_problem)
+    assert not bridge.admits_grid_mode(original)
+    assert not bridge.admits_grid_mode(island)
+    assert Plan.parse(restored, "config").steps[0].command.devices[0].mode == "follow_solar_surplus"
 
 
 def test_newer_lower_soc_restores_the_fixed_power_before_publication():
