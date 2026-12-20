@@ -499,11 +499,8 @@ def _assert_refined_export_bonus(problem):
     ) == pytest.approx(0.16)
 
 
-@pytest.mark.parametrize("with_bonus", [False, True])
-def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(tasks, with_bonus):
-    """Six hours of .3-kWh residual plus the .83-kWh task totals 2.63, not household+task=3.23."""
-    from types import SimpleNamespace
-
+def _task_projection_inputs(tasks):
+    """Serve six 0.4 kWh household intervals including 0.1 kWh of appliance demand each."""
     from open_energy_planner.planning import InputSnapshot
 
     now = START + timedelta(days=1)
@@ -537,25 +534,43 @@ def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(
         3000,
         3000,
     )
-    if with_bonus:
-        from open_energy_planner.optimization.export_bonus import ExportBonus
-
-        original = replace(
-            original,
-            export_bonuses=(
-                ExportBonus(
-                    "bonus",
-                    (0.2,) * 6,
-                    (0.5,) * 3 + (0.7,) * 3,
-                    ("first",) * 3 + ("second",) * 3,
-                    0.4,
-                    prevent_battery_export=(True,) * 3 + (False,) * 3,
-                ),
-            ),
-        )
-    snapshot = InputSnapshot(
-        "snapshot", "configuration", now, "measurement", "forecast", "prices", original
+    return (
+        InputSnapshot(
+            "snapshot", "configuration", now, "measurement", "forecast", "prices", original
+        ),
+        residual,
     )
+
+
+def _add_projection_bonus(problem):
+    """Add two quota windows split at the independent three-hour boundary."""
+    from open_energy_planner.optimization.export_bonus import ExportBonus
+
+    return replace(
+        problem,
+        export_bonuses=(
+            ExportBonus(
+                "bonus",
+                (0.2,) * 6,
+                (0.5,) * 3 + (0.7,) * 3,
+                ("first",) * 3 + ("second",) * 3,
+                0.4,
+                prevent_battery_export=(True,) * 3 + (False,) * 3,
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("with_bonus", [False, True])
+def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(tasks, with_bonus):
+    """Six hours of .3-kWh residual plus the .83-kWh task totals 2.63, not household+task=3.23."""
+    from types import SimpleNamespace
+
+    snapshot, residual = _task_projection_inputs(tasks)
+    now = snapshot.measured_at
+    if with_bonus:
+        snapshot = replace(snapshot, problem=_add_projection_bonus(snapshot.problem))
+    original = snapshot.problem
     prepared = tasks.prepare(snapshot, SimpleNamespace(), now)
     assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(1.8)
     assert sum(step.load_kwh for step in original.intervals) == pytest.approx(2.4)
@@ -580,6 +595,18 @@ def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(
         }
     )
     assert tasks.revision == before, "Plan publication must not itself request another solver round"
+
+
+@pytest.mark.parametrize(("allowed", "task_count", "baseline"), [(False, 0, 2.4), (True, 1, 1.8)])
+def test_island_mode_cycle_permission_controls_only_new_work(tasks, allowed, task_count, baseline):
+    """Exclude a pending task by default while retaining 2.4 kWh of uncontrolled forecast demand."""
+    from types import SimpleNamespace
+
+    snapshot, _ = _task_projection_inputs(tasks)
+    island = replace(snapshot, island_mode=True, island_start_entities=(ENTITY,) if allowed else ())
+    prepared = tasks.prepare(island, SimpleNamespace(), island.measured_at)
+    assert len(prepared.problem.appliances) == task_count
+    assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(baseline)
 
 
 def test_running_cycle_keeps_actual_start_and_remaining_energy_after_replanning(tasks):

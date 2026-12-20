@@ -21,7 +21,9 @@ from open_energy_planner.runtime.connection_check import connection_evidence
 def connection():
     """Create an independent command interval and normalized HA capture with signed watts."""
 
-    def evidence(*, receipt, power, age, grid=None, follow=False, old_revision=False):
+    def evidence(
+        *, receipt, power, age, grid=None, follow=False, old_revision=False, surplus=False
+    ):
         """Read the real projection with a committed plan and a synthetic accepted observation."""
         now = datetime.now(UTC)
         generated = now - timedelta(minutes=2)
@@ -46,6 +48,8 @@ def connection():
             "mode": "follow_grid_target" if follow else "fixed_power",
             "power_w": None if follow else -1500,
         }
+        if surplus:
+            command["fallback_power_w"] = -400
         plan = {
             "config_revision": "revision",
             "plan_id": "original",
@@ -99,6 +103,15 @@ def test_grid_follow_checks_aggregate_meter_instead_of_fixed_battery_power(conne
     missing = connection(receipt="original", power=0, age=5, follow=True)
     assert matched["batteries"][0]["response"] == "grid_matches"
     assert missing["batteries"][0]["response"] == "grid_unverified"
+
+
+@pytest.mark.parametrize(("power", "expected"), [(-400, "unverified"), (300, "differs")])
+def test_solar_surplus_does_not_require_exact_grid_zero(connection, power, expected):
+    """Residual export is expected, while battery discharge violates the command."""
+    result = connection(
+        receipt="original", power=power, age=5, grid=-350, follow=True, surplus=True
+    )
+    assert result["batteries"][0]["response"] == expected
 
 
 def test_old_configuration_cannot_establish_battery_response(connection):

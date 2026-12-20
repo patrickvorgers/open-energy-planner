@@ -1142,6 +1142,7 @@ function definitions() {
             additional_grid_power_entities: (config.catalogue.data.suggestions.grid_power_entities || []).slice(1),
             grid_power_inverted: $("grid-invert").checked,
             grid_export_entity: $("export-energy").value.trim() || null,
+            island_mode_entity: $("island-mode-sensor").querySelector("select")?.value || null,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,
@@ -1379,10 +1380,14 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
     config.annual_estimate = state.annual_estimate;
+    if (state.installation?.island_mode_entity === config.installation?.island_mode_entity) {
+        config.island_mode_status = state.island_mode_status;
+    }
     refreshEditorOwnership(state.panel_settings, panelsChanged);
     refreshOptionNames(state.catalogue.data.entities);
     refreshSolarInverterChoices();
     refreshSourceLabels(state.catalogue.data.entities);
+    updateIslandModeFields();
     layout.refreshNames(config);
 }
 
@@ -1413,8 +1418,8 @@ function refreshSourceLabels(entities) {
         const metadata = entities.find(row => row.entity_id === label.dataset.sourceEntity);
         if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, translate("Sensor"))} (${label.dataset.sourceEntity}): `;
     }
-    for (const button of document.querySelectorAll('.sensor-trigger[data-sensor-kind="curtailment"]')) {
-        button._sensorTrigger?.update(entities, entity => matchesSensor(entity, "curtailment"));
+    for (const button of document.querySelectorAll(".sensor-trigger[data-sensor-kind]")) {
+        button._sensorTrigger?.update(entities, entity => matchesSensor(entity, button.dataset.sensorKind));
     }
 }
 
@@ -1442,9 +1447,45 @@ function loadGridSensorFields(hints) {
     $("grid-invert").disabled = true;
 }
 
+/** Present live status only for the sensor that currently owns island mode. */
+function updateIslandModeFields() {
+    const sensor = $("island-mode-sensor").querySelector("select")?.value;
+    const evidence = sensor === config.installation?.island_mode_entity ? config.island_mode_status : null;
+    const status = $("island-mode-status");
+    status.hidden = !evidence;
+    if (evidence) status.textContent = translate(islandModeStatusLabel(evidence));
+}
+
+/** Name the current mode, retaining the last confirmed state while unavailable. */
+function islandModeStatusLabel({available, confirmed}) {
+    if (available) return confirmed ? "Island mode active" : "Grid connected";
+    if (confirmed === null) return "Waiting for the island mode sensor";
+    return confirmed
+        ? "Island mode sensor unavailable. Still using island mode."
+        : "Island mode sensor unavailable. Still using grid operation.";
+}
+
+/** Rebuild the Grid editor from confirmed installation and Energy sources. */
+function loadIslandModeFields() {
+    const savedSensor = config.installation?.island_mode_entity;
+    const field = $("island-mode-sensor");
+    field.replaceChildren();
+    installationSensorField(field, {
+        title: translate("Island mode sensor"), key: "island_mode_entity", kind: "island",
+        value: savedSensor,
+        help: translate("Optional Home Assistant binary sensor. On means island mode. Off means grid connected."),
+        helpId: "island-mode-help", entities: config.catalogue.data.entities,
+        matches: entity => matchesSensor(entity, "island"),
+        allowNone: true, noneLabel: translate("No island mode sensor"),
+    });
+    field.onchange = updateIslandModeFields;
+    updateIslandModeFields();
+}
+
 /** Apply confirmed connection and household values to the editor. */
 function loadConnectionFields(catalogue, hints) {
     loadGridSensorFields(hints);
+    loadIslandModeFields();
     $("import").value = config.installation
         ? config.installation.import_limit_w / 1000
         : "";

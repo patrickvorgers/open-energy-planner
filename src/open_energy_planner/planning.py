@@ -28,6 +28,7 @@ from open_energy_planner.optimization.calculation.consumption import (
 
 from .installation.model import InstallationProblem
 from .installation.soc_limits import soc_command_allowed
+from .installation.surplus_following import preserve_surplus_authority
 from .installation.validation import DEFAULT_VALIDATION_TOLERANCE, validate
 from .notifications.model import NoticeText
 from .optimization.domain import (
@@ -147,10 +148,16 @@ class _SnapshotRecordMixin:
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
         record = asdict(self)
         record.pop("future_expiry_source")
-        if self.solver_budget_s is None:
-            record.pop("solver_budget_s")
-        if self.financial_tolerance is None:
-            record.pop("financial_tolerance")
+        for field, absent in (
+            ("solver_budget_s", None),
+            ("financial_tolerance", None),
+            ("island_start_entities", ()),
+        ):
+            if record[field] == absent:
+                record.pop(field)
+        if self.grid_mode_boundary is None:
+            record.pop("grid_mode_boundary")
+            record.pop("island_mode")
         return json.loads(json.dumps(record, default=encode, allow_nan=False))
 
     @property
@@ -205,6 +212,9 @@ class InputSnapshot(_SnapshotRecordMixin):
     financial_tolerance: FinancialTolerance | None = None
     future_expiry_source: str | None = None
     solver_budget_s: int | None = None
+    grid_mode_boundary: str | None = None
+    island_mode: bool = False
+    island_start_entities: tuple[str, ...] = ()
 
     def __post_init__(self):
         """Require explicit versions, aware time, a domain problem and a positive age bound."""
@@ -911,6 +921,24 @@ def _changed_planning_tasks(original, current):
     )
 
 
+def _planning_failure_reason(snapshot, outcome):
+    """Distinguish a proven island constraint failure from other calculation failures."""
+    if snapshot.island_mode and outcome.result and outcome.result.status == Status.INFEASIBLE:
+        return "island_plan_infeasible"
+    return outcome.reason or "no_usable_plan"
+
+
+def _authority_boundary_changed(original, current):
+    """Reject a candidate prepared for a different configuration, strategy or grid transition."""
+    if (original.config_revision, original.strategy) != (current.config_revision, current.strategy):
+        return "configuration_changed"
+    if original.grid_mode_boundary != current.grid_mode_boundary:
+        return "island_mode_changed"
+    if original.island_start_entities != current.island_start_entities:
+        return "island_permissions_changed"
+    return None
+
+
 def _planning_work_changed(original, current):
     """Treat a new problem type conservatively even without a task-specific change."""
     return type(original.problem) is not type(current.problem) or bool(
@@ -1149,11 +1177,8 @@ class PlanningCoordinator:
         original = self.active
         if original is None or current is None or self.closed:
             return "inputs_unavailable"
-        if (
-            original.config_revision != current.config_revision
-            or original.strategy != current.strategy
-        ):
-            return "configuration_changed"
+        if reason := _authority_boundary_changed(original, current):
+            return reason
         original_ev = getattr(original.problem, "ev_work", ())
         if _planning_work_changed(original, current):
             return "planning_work_changed"
@@ -1164,6 +1189,7 @@ class PlanningCoordinator:
 
     def publication_error(self, document, now, current):
         """Identify the rejected snapshot using the same clock as publication admission."""
+        preserve_surplus_authority(document, self.active, current)
         reason = self.publication_rejection(document, now, current)
         if reason is None:
             return None
@@ -1243,10 +1269,9 @@ class PlanningCoordinator:
             if snapshot is not self.latest:
                 return outcome.reason, False
             self.timeout_phase = outcome.timeout_phase
-            self._set_status(
-                "failed", outcome.reason or "no_usable_plan", block_text=outcome.block_text
-            )
-            return outcome.reason, None
+            reason = _planning_failure_reason(snapshot, outcome)
+            self._set_status("failed", reason, block_text=outcome.block_text)
+            return reason, None
         await self._publish_round(snapshot, outcome, started)
         if self.closed or self.latest is None:
             return "published", False

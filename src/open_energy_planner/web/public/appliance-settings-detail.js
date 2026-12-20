@@ -1,6 +1,30 @@
 /** Render saved, type-specific configuration with the shared Settings presentation. */
 import {message} from "./app-language.js";
 
+/** Present one device's island permission using the common Courtyard settings switch. */
+export function islandStartToggle(checked, onChange) {
+    const label = document.createElement("label"), input = document.createElement("input");
+    const text = document.createElement("span");
+    label.className = "settings-switch";
+    input.type = "checkbox";
+    input.dataset.field = "allow_island_start";
+    input.checked = checked;
+    text.textContent = message("Allow starts in island mode");
+    input.onchange = () => onChange(input.checked);
+    label.append(input, text);
+    return {label, input};
+}
+
+/** Keep an absent permission equivalent to off and preserve old device records. */
+export function appendIslandStartToggle(parent, draft, changed) {
+    const toggle = islandStartToggle(draft.allow_island_start === true, enabled => {
+        if (enabled) draft.allow_island_start = true;
+        else delete draft.allow_island_start;
+        changed();
+    });
+    parent.append(toggle.label);
+}
+
 export function settingsSummary(parent, sections) {
     parent.replaceChildren();
     for (const [heading, facts] of sections) {

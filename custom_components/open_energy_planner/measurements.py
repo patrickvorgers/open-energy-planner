@@ -9,10 +9,13 @@ from math import isfinite
 MAX_READING_AGE_SECONDS = 300
 
 
-def _validate_source_identity(key, entity_id):
+def _validate_source_identity(key, entity_id, quantity):
     """Require a named binding and an explicit Home Assistant sensor identity."""
     named_binding = isinstance(key, str) and bool(key.strip())
-    explicit_sensor = isinstance(entity_id, str) and re.fullmatch(r"sensor\.[a-z0-9_]+", entity_id)
+    domain = "binary_sensor" if quantity == Quantity.BINARY else "sensor"
+    explicit_sensor = isinstance(entity_id, str) and re.fullmatch(
+        rf"{domain}\.[a-z0-9_]+", entity_id
+    )
     if not (named_binding and explicit_sensor):
         raise ValueError("An explicit key and sensor entity ID are required")
 
@@ -35,12 +38,22 @@ def _validate_timestamp_attribute(attribute):
         raise ValueError("Timestamp attribute must be named explicitly")
 
 
+def _validate_binary_role(key, quantity, required, timestamp_attribute):
+    """Allow an optional binary state only for the island-mode role."""
+    binary = quantity == Quantity.BINARY
+    if (key == "grid.island_mode") != binary:
+        raise ValueError("Invalid island mode source binding")
+    if binary and (required or timestamp_attribute is not None):
+        raise ValueError("Invalid island mode source binding")
+
+
 class Quantity(StrEnum):
     """Identify supported normalized power, cumulative energy and state-of-charge measurements."""
 
     POWER = "power"
     ENERGY = "energy"
     SOC = "soc"
+    BINARY = "binary"
 
 
 @dataclass(frozen=True)
@@ -57,7 +70,8 @@ class SourceBinding:
 
     def __post_init__(self):
         """Validate sensor identity, quantity, sign, positive freshness and optional timestamp key."""
-        _validate_source_identity(self.key, self.entity_id)
+        _validate_source_identity(self.key, self.entity_id, self.quantity)
+        _validate_binary_role(self.key, self.quantity, self.required, self.timestamp_attribute)
         if not isinstance(self.quantity, Quantity) or type(self.required) is not bool:
             raise ValueError("Invalid quantity or required flag")
         if type(self.multiplier) is not int or self.multiplier not in (-1, 1):

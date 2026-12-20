@@ -11,6 +11,7 @@ pytest.importorskip("homeassistant", reason="Run the real Home Assistant integra
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util.dt import utcnow
 
+from custom_components.open_energy_planner.command_projection import command_event
 from custom_components.open_energy_planner.const import DOMAIN
 from custom_components.open_energy_planner.service_projection import service_devices
 from open_energy_planner.installation.api import catalogue
@@ -19,7 +20,8 @@ from tests.custom_component.support.chain import running_chain
 from tests.ha_contract.support.commands import command_plan
 
 
-def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
+@pytest.mark.parametrize("surplus", (False, True))
+def test_battery_power_limits_track_measured_soc_without_replacing_the_plan(surplus):
     """Publish tighter whole-watt limits at each real SoC transition under one following plan."""
 
     async def scenario():
@@ -51,7 +53,8 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
                 catalogue(store, SimpleNamespace(configuration=None))
             )
             now = utcnow()
-            coordinator.schedule.accept(command_plan(now, powers=(None,)), now)
+            command, expected_mode = _following_plan(now, surplus)
+            coordinator.schedule.accept(command, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             registry = er.async_get(hass)
@@ -71,6 +74,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
                 .attributes["friendly_name"]
                 .endswith("Effective discharge power limit")
             )
+            _assert_following_authority(hass, entry, mode, surplus)
             plan = coordinator.schedule.plan
             assert plan is not None
             assert hass.states.get(charge).state == "unavailable"
@@ -88,7 +92,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
                 await hass.async_block_till_done()
                 assert hass.states.get(charge).state == charge_w
                 assert hass.states.get(discharge).state == discharge_w
-                assert hass.states.get(mode).state == "follow_grid_target"
+                assert hass.states.get(mode).state == expected_mode
                 assert coordinator.schedule.plan is plan
             hass.states.async_set("sensor.live_battery_soc", 90, {"unit_of_measurement": "W"})
             await hass.async_block_till_done()
@@ -109,3 +113,40 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan():
             assert coordinator.schedule.plan is plan
 
     asyncio.run(scenario())
+
+
+def _following_plan(now, surplus):
+    """Supply normal following or the distinct charge-only wire contract."""
+    command = command_plan(now, powers=(None,))
+    if not surplus:
+        return command, "follow_grid_target"
+    step = command["steps"][0]
+    step["grid_control_mode"] = "solar_surplus"
+    step["devices"]["battery"].update(mode="follow_solar_surplus", fallback_power_w=-400)
+    return command, "fixed_power"
+
+
+def _assert_following_authority(hass, entry, mode, surplus):
+    """Keep the original automation inputs intact and expose an optional proposal."""
+    registry = er.async_get(hass)
+    zero_grid = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
+    )
+    grid_mode = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_grid_mode")
+    power = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_unit_battery_power")
+    expected = (
+        ("off", "inactive", "-400", True, -400)
+        if surplus
+        else ("on", "zero_grid", "unknown", None, None)
+    )
+    zero_state, grid_state, power_state, proposal, event_power = expected
+    assert hass.states.get(zero_grid).state == zero_state
+    assert hass.states.get(grid_mode).state == grid_state
+    assert hass.states.get(mode).attributes.get("solar_surplus") is proposal
+    assert hass.states.get(grid_mode).attributes.get("solar_surplus") is proposal
+    assert hass.states.get(power).state == power_state
+    assert hass.states.get(power).attributes["applicable"] is surplus
+    event = command_event(entry.runtime_data)
+    assert event["grid_control_mode"] == grid_state
+    assert event["devices"]["battery"]["power_w"] == event_power
+    assert event["devices"]["battery"].get("solar_surplus") is proposal

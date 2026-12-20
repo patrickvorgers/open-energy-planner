@@ -439,6 +439,8 @@ def _battery_cards(batteries, record, names, generated_names, inverter_groups):
             "fixed_power": "Fixed power",
             "follow_grid_target": "Zero on the meter: Local regulation is active.",
         }.get(target.get("mode"))
+        if "fallback_power_w" in target:
+            mode = "Solar surplus: Local charge-only regulation is active."
         observations = _battery_observations(battery, dispatch, record.interval.duration_h)
         stored = dispatch.get("end_kwh")
         label, generated = evidence_name(

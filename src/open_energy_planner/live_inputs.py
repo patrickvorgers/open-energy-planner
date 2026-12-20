@@ -17,13 +17,21 @@ from open_energy_planner.home_assistant.observations import (
 )
 
 from .home_assistant.observed_trajectory import trajectory_deviates
+from .installation.model import island_problem
 from .optimization.domain import Strategy
 from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
 from .runtime.diagnostics.logging import failure_trace
 
 MEASUREMENT_BLOCKERS = frozenset(
-    {"required_measurement_unavailable", "required_measurement_expired", "report_expired"}
+    {
+        "required_measurement_unavailable",
+        "required_measurement_expired",
+        "report_expired",
+        "island_mode_unconfirmed",
+        "island_mode_changed",
+        "island_permissions_changed",
+    }
 )
 REPLAN_BOUNDARY_MINUTES = 5
 BOUNDARY_START_WINDOW = timedelta(minutes=1)
@@ -202,7 +210,9 @@ class LiveInputs:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.assembler = SnapshotAssembler()
         self.configuration = None
+        self.island_mode_configured = False
         self.report = None
+        self.island_observation = None
         self.current_snapshot = None
         self.last_submission = None
         self.last_basis = None
@@ -215,6 +225,7 @@ class LiveInputs:
         self.solver_budget = lambda: None
         self.estimate_round_duration = lambda _snapshot, _now: timedelta(0)
         self.strategy_issue = lambda: None
+        self.island_start_entities = lambda: ()
         self.prepare_snapshot = lambda snapshot, now: snapshot
         self.command_authority_changed = lambda: None
 
@@ -250,7 +261,11 @@ class LiveInputs:
     def install_configuration(self, configuration):
         """Install roles derived from already durable settings, without a second competing settings write."""
         self.configuration = configuration
+        self.island_mode_configured = any(
+            spec.key == "grid.island_mode" for spec in configuration.bindings
+        )
         self.report = None
+        self.island_observation = None
         self.current_snapshot = None
         self.last_basis = None
         self._measurement_replan_pending = False
@@ -280,11 +295,25 @@ class LiveInputs:
             raise ValueError("Observation reports must advance capture time")
         first_capture = self.report is None
         self.report = report
+        self._accept_island_mode(report)
         if first_capture:
             _LOGGER.info(
                 "Home Assistant observation stream received (%d readings). Checking planning prerequisites.",
                 len(report.readings),
             )
+
+    def _accept_island_mode(self, report):
+        """Revoke publication on a newly confirmed grid transition."""
+        reading = next((item for item in report.readings if item.key == "grid.island_mode"), None)
+        if reading is None:
+            return
+        previous = self.island_observation
+        self.island_observation = reading
+        if previous is not None and (previous.value, previous.observed_at) != (
+            reading.value,
+            reading.observed_at,
+        ):
+            self.invalidate("island_mode_changed")
 
     def refresh(self, *, force=False):
         """Validate every capture and latch material changes for the scheduler."""
@@ -396,13 +425,14 @@ class LiveInputs:
                 raise InputsUnavailable("sources_not_configured")
             if self.report is None:
                 raise InputsUnavailable("waiting_for_measurements")
-            self.assembler.expiry(self.configuration, self.report, now)
-            basis = (
-                self.basis_source.current(self.configuration, now, report=self.report)
-                if self.basis_source
-                else None
+            self.assembler.expiry(
+                self.configuration, self.report, now, island_mode=self._in_island_mode
             )
-            snapshot = self.assembler.build(self.configuration, self.report, basis, now)
+            basis = self._current_basis(now)
+            snapshot = self.assembler.build(
+                self.configuration, self.report, basis, now, island_mode=self._in_island_mode
+            )
+            snapshot = self._apply_grid_mode(snapshot)
             snapshot = replace(
                 snapshot,
                 strategy=self.requested_strategy(),
@@ -412,6 +442,49 @@ class LiveInputs:
         except InputsUnavailable as error:
             return error
         return now, basis, snapshot
+
+    def _current_basis(self, now):
+        """Pass the grid boundary to pricing before any export-bonus inputs are required."""
+        if self.basis_source is None:
+            return None
+        mode = {"island_mode": True} if self._in_island_mode else {}
+        return self.basis_source.current(self.configuration, now, report=self.report, **mode)
+
+    @property
+    def _in_island_mode(self):
+        """Use only the last confirmed state to waive islanded grid measurements."""
+        return self.island_observation is not None and self.island_observation.value == 1
+
+    def grid_mode_status(self):
+        """Project the last confirmed state and whether the current capture includes the sensor."""
+        if not self.island_mode_configured:
+            return None
+        return {
+            "confirmed": self._in_island_mode if self.island_observation is not None else None,
+            "available": self.report is not None
+            and self.island_observation in self.report.readings,
+        }
+
+    def _apply_grid_mode(self, snapshot):
+        """Freeze grid authority and effective limits without changing installed limits."""
+        if not self.island_mode_configured:
+            return snapshot
+        if self.island_observation is None:
+            raise InputsUnavailable("island_mode_unconfirmed")
+        boundary = self.island_observation.observed_at.isoformat()
+        if not self.island_observation.value:
+            return replace(snapshot, grid_mode_boundary=boundary)
+        permissions = self.island_start_entities()
+        previous = self.current_snapshot
+        if previous is not None and previous.island_start_entities != permissions:
+            self.invalidate("island_permissions_changed")
+        return replace(
+            snapshot,
+            problem=island_problem(snapshot.problem),
+            grid_mode_boundary=boundary,
+            island_mode=True,
+            island_start_entities=permissions,
+        )
 
     def _prepare(self, captured):
         """Prepare appliances on the worker without reading event-loop-owned source caches.
@@ -501,7 +574,9 @@ class LiveInputs:
         """Check observation and forecast expiry again before installing completed preparation."""
         try:
             current = self.clock()
-            self.assembler.expiry(self.configuration, self.report, current)
+            self.assembler.expiry(
+                self.configuration, self.report, current, island_mode=self._in_island_mode
+            )
             basis.require_fresh(current)
         except InputsUnavailable as error:
             self.invalidate(str(error), block_text=error.block_text)

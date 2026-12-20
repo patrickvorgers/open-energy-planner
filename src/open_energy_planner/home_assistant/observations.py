@@ -135,6 +135,7 @@ class BasisSource(Protocol):
         now: datetime,
         *,
         report: ObservationReport | None = None,
+        island_mode: bool = False,
     ) -> PlanningBasis | None:
         """Return cached forecast/prices for the configuration or None when unavailable."""
         ...
@@ -185,10 +186,15 @@ def _require_forecast_basis(basis, revision, now):
     basis.require_fresh(now)
 
 
+def required_for_grid_mode(spec, island_mode):
+    """An electrically disconnected grid can lack readings while all other requirements persist."""
+    return spec.required and not (island_mode and spec.key.startswith("grid."))
+
+
 class SnapshotAssembler:
     """Combine validated current observations with independent future forecasts and prices."""
 
-    def expiry(self, configuration, report, now):
+    def expiry(self, configuration, report, now, *, island_mode=False):
         """Return the earliest required-source/report deadline or raise InputsUnavailable."""
         if report.config_revision != configuration.revision:
             raise InputsUnavailable("report_configuration_mismatch")
@@ -200,7 +206,7 @@ class SnapshotAssembler:
         issues = {issue.key for issue in report.issues}
         deadlines = [report.captured_at + timedelta(seconds=MAX_OBSERVATION_AGE_SECONDS)]
         for spec in configuration.bindings:
-            if not spec.required:
+            if not required_for_grid_mode(spec, island_mode):
                 continue
             reading = readings.get(spec.key)
             if spec.key in issues or reading is None:
@@ -214,14 +220,14 @@ class SnapshotAssembler:
             deadlines.append(deadline)
         return min(deadlines)
 
-    def build(self, configuration, report, basis, now):
+    def build(self, configuration, report, basis, now, *, island_mode=False):
         """Create immutable planning input with measured SoC and independently versioned forecasts.
 
         Clip a partially elapsed forecast interval using its average energy rate. Do
         not extrapolate present power into future load/PV. Bound validity by both source
         ages and future-input validity, retaining the original observation evidence.
         """
-        until = self.expiry(configuration, report, now)
+        until = self.expiry(configuration, report, now, island_mode=island_mode)
         intervals = _current_forecast_intervals(basis, configuration.revision, now)
         until = min(until, basis.valid_until)
         return InputSnapshot(

@@ -131,6 +131,9 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
                 **ere_document(now),
                 "catalogue": choices,
                 "energy_consumers": list(service.consumers.options),
+                **(
+                    {"island_mode_configured": True} if live and live.island_mode_configured else {}
+                ),
             }
 
     async def state(_request):

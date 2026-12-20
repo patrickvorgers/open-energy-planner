@@ -155,6 +155,7 @@ Both sensors carry these interpretation attributes:
 | `applicable` | For **Power target**, true only in `fixed_power`. For **Control mode**, true when its command exists. |
 | `grid_device` | `grid` while following the grid goal, otherwise empty. Points to the authoritative goal, not a second battery setpoint. |
 | `measurement_side` | `battery_terminal_dc`. Identifies the battery-side DC power boundary. |
+| `solar_surplus` | Present and true when this battery may follow solar surplus using the fixed charge as its limit. |
 
 ### Effective charge power limit and Effective discharge power limit
 
@@ -166,6 +167,27 @@ plan. **Use:** Apply both limits while following the Grid device's target. If
 either sensor is unavailable, leave grid-following mode and use your local
 fallback. Keep reserve recovery and calibration under the plan's fixed-power
 commands.
+
+### Follow solar surplus
+
+The Grid and selected battery **Control mode** sensors expose a
+`solar_surplus: true` attribute when charge-only following is available.
+Existing automations still see the Grid mode `inactive` and the battery mode
+`fixed_power` with its original signed **Power target**. The ordinary zero-grid
+request remains off.
+
+To use the proposal, explicitly add a branch to that battery's automation and
+listen for changes to its `solar_surplus` attribute. While the proposal is active,
+target 0 W at the grid meter, disable battery discharge, and limit charging to the
+lower of the current **Effective charge power limit** and the absolute value of
+the battery's **Power target**. Use this branch in place of fixed-power control
+for that interval. Any remaining surplus can flow to the grid.
+
+The planner uses this mode only when the expected surplus already exceeds
+available battery charging and skipping that charge would still leave enough
+stored energy for the remaining plan. A newer lower SoC can keep the original
+fixed charge in effect. Multiple batteries may be installed. Only one follows
+for this mode and the others keep their planned power.
 
 ### Zero-grid examples
 

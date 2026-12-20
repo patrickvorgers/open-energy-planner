@@ -1,12 +1,15 @@
 """Thin device-targeted appliance actions and read-only task projection. The app owns all decisions."""
 
 import hashlib
+import logging
+from asyncio import CancelledError
 from datetime import timedelta
 from functools import partial
 from itertools import pairwise
 from math import isfinite
 
 import voluptuous as vol
+from aiohttp import ClientError
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.components.recorder.statistics import statistics_during_period
@@ -29,6 +32,7 @@ from .subentries import add_grouped_entities, retire_empty_groups
 FINE_STATISTIC_MINUTES = 5
 MAX_CYCLE_READING_GAP_SECONDS = 900
 ENERGY_UNIT_FACTORS = {"Wh": 0.001, "kWh": 1, "MWh": 1000}
+_LOGGER = logging.getLogger(__name__)
 
 
 def consumer_identity(entity):
@@ -55,6 +59,8 @@ def register_services(hass):
                 "appliance_feedback": "feedback",
                 "appliance_record_cycle": "cycles",
             }[call.service]
+            if operation == "claim":
+                return await _claim(coordinator, body)
             if operation == "tasks":
                 body.setdefault("ready_at", dt_util.utcnow().isoformat())
             if operation == "feedback":
@@ -66,8 +72,6 @@ def register_services(hass):
                 )
             result = await coordinator.client.request("POST", "/v1/appliances/" + operation, body)
             await coordinator.sync()
-            if operation == "claim":
-                _validate_claim(result, body)
             return result
         except (ValueError, KeyError, TypeError) as error:
             raise HomeAssistantError(str(error)) from None
@@ -241,17 +245,80 @@ async def _fine_cycle_points(hass, entity, start, end):
     ]
 
 
-def _validate_claim(result, body):
-    """Require the returned lease to authorize this exact still-current request."""
+async def _claim(coordinator, body):
+    """Bind the claim to local authority and release only a provably undelivered lease."""
+    plan_id = _island_claim_plan(coordinator)
+    authority = coordinator.observation_generation
+    requested = {**body, "plan_id": plan_id} if plan_id is not None else body
+    result = await coordinator.client.request("POST", "/v1/appliances/claim", requested)
+    expires = _claim_expiry(result, body)
+    try:
+        await coordinator.sync()
+        _require_claim_authority(coordinator, authority, plan_id)
+        if expires <= dt_util.utcnow():
+            raise ValueError("Start claim is invalid or expired")
+    except (ValueError, CancelledError) as delivery_error:
+        try:
+            await _release_undelivered_claim(coordinator, body)
+        except ValueError as release_error:
+            if not isinstance(delivery_error, CancelledError):
+                raise
+            _LOGGER.warning("%s", release_error)
+        raise
+    return result
+
+
+def _island_claim_plan(coordinator):
+    """Read fresh local plan authority before the app can consume an attempt."""
+    bridge = coordinator.observation_bridge
+    if bridge is None or bridge.island_entity is None:
+        return None
+    schedule = coordinator.schedule
+    if (
+        not coordinator._capture_required_sources()
+        or not schedule.project(dt_util.utcnow()).command
+    ):
+        raise ValueError("No current grid plan authorizes this start")
+    if not bridge.admits_grid_mode(schedule.document):
+        raise ValueError("No current grid plan authorizes this start")
+    return schedule.plan.plan_id
+
+
+def _require_claim_authority(coordinator, authority, plan_id):
+    """Keep the original plan and local measurement authority after the network round trip."""
+    if coordinator.closed or coordinator.observation_generation != authority:
+        raise ValueError("Start authority changed while confirming the claim")
+    if _island_claim_plan(coordinator) != plan_id:
+        raise ValueError("Start authority changed while confirming the claim")
+
+
+async def _release_undelivered_claim(coordinator, body):
+    """Report exact nonexecution before handing any response to the automation."""
+    feedback = {
+        **body,
+        "event": "not_started",
+        "cancelled": True,
+        "at": dt_util.utcnow().isoformat(),
+    }
+    try:
+        await coordinator.client.request("POST", "/v1/appliances/feedback", feedback)
+    except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
+        raise ValueError(
+            "Start was withheld. Confirm cancellation of this attempt before retrying"
+        ) from error
+
+
+def _claim_expiry(result, body):
+    """Accept feedback eligibility only for a matching, explicitly authorized lease."""
     claimed = result.get("result") if isinstance(result, dict) else None
     if (
         not isinstance(claimed, dict)
         or claimed.get("authorized") is not True
-        or claimed.get("task_id") != body["task_id"]
-        or claimed.get("attempt_id") != body["attempt_id"]
-        or timestamp(claimed.get("expires_at")) <= dt_util.utcnow()
+        or (claimed.get("task_id"), claimed.get("attempt_id"))
+        != (body["task_id"], body["attempt_id"])
     ):
         raise ValueError("Start claim is invalid or expired")
+    return timestamp(claimed.get("expires_at"))
 
 
 def receive(coordinator, value):

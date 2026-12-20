@@ -14,7 +14,7 @@ from ..optimization.domain import Interval
 from ..runtime.diagnostics.input_expiry import future_input_notice
 from ..solar.basis import SolarEvidence, forecast_usable, solar_forecast_deadline
 from .calibration import CALIBRATION_PLANNING_WINDOW
-from .model import BatteryState, InstallationProblem, PVUnit
+from .model import BatteryState, InstallationProblem, PVUnit, island_problem
 
 COVERAGE_TOLERANCE_HOURS = 1e-08
 
@@ -244,7 +244,7 @@ class InstallationBasisSource:
             raise InputsUnavailable("solar_forecast_unavailable")
         return solar.configuration, pv
 
-    def current(self, configuration, now, *, report=None):
+    def current(self, configuration, now, *, report=None, island_mode=False):
         """Reject missing core inputs and compile every converter only at its own AC/DC boundary."""
         settings = self.store.current
         if self.store.issue:
@@ -289,7 +289,7 @@ class InstallationBasisSource:
             _basis_version(settings, load, pv.version if source_ids else solar.version, states),
             "contract_required",
             deadline,
-            problem,
+            island_problem(problem) if island_mode else problem,
             demand_evidence=(
                 DemandEvidence(
                     load.version,

@@ -594,7 +594,7 @@ class PlanCoordinator:
         if not self._same_observation_authority(generation, observation_generation):
             return False
         candidate, plan = self._validated_plan_candidate(reply, plan_id)
-        if self.schedule.resume_after and candidate.generated_at <= self.schedule.resume_after:
+        if not self._accepts_command_boundary(candidate, plan):
             return False
         if not await self._confirm_received_plan(
             status, authorization, generation, observation_generation
@@ -606,6 +606,12 @@ class PlanCoordinator:
         self.schedule.install_candidate(candidate, plan, dt_util.utcnow())
         self.schedule.suspended = False
         return True
+
+    def _accepts_command_boundary(self, candidate, plan):
+        """Check the local grid transition and explicit resume boundary before acknowledgement."""
+        if self.observation_bridge and not self.observation_bridge.admits_grid_mode(plan):
+            return False
+        return not self.schedule.resume_after or candidate.generated_at > self.schedule.resume_after
 
     async def _confirm_received_plan(
         self, status, authorization, generation, observation_generation
@@ -720,8 +726,13 @@ class PlanCoordinator:
 
     def _capture_required_sources(self):
         """Check required local inputs without depending on the app connection."""
-        ready, _report = self.observation_bridge.capture(dt_util.utcnow())
-        return ready
+        bridge = self.observation_bridge
+        now = dt_util.utcnow()
+        if bridge.observe_grid_mode(bridge.island_entity, now):
+            self.revoke_observation_authority()
+            return False
+        ready, _report = bridge.capture(now)
+        return ready and (bridge.island_entity is None or bridge.island_reading is not None)
 
     def _validate_command_plan(self, plan, devices, ev_points):
         """Reject commands that exceed independently reported installation capabilities."""
@@ -739,7 +750,8 @@ class PlanCoordinator:
         ):
             raise ValueError("Plan does not match configured device capabilities")
         if any(
-            value.get("mode") == "follow_grid_target" and key not in followers
+            value.get("mode") in ("follow_grid_target", "follow_solar_surplus")
+            and key not in followers
             for step in plan.get("steps", [])
             for key, value in step.get("devices", {}).items()
         ):
@@ -765,9 +777,8 @@ class PlanCoordinator:
             """Apply local source validity before queueing the independent network report."""
             if self.closed or self.observation_bridge is None:
                 return
-            if not self.observation_bridge.required_entity_ready(
-                event.data["entity_id"], dt_util.utcnow()
-            ):
+            entity_id, now = event.data["entity_id"], dt_util.utcnow()
+            if self.observation_bridge.source_changed(entity_id, event.data.get("new_state"), now):
                 self.revoke_observation_authority()
             notify()
 

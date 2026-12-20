@@ -163,6 +163,12 @@ def test_saved_settings_enable_only_an_unexpired_start_for_the_frozen_profile(
                 "task_id": task["id"],
                 "attempt_id": request["attempt_id"],
             }
+            stale = await client.post(
+                "/v1/appliances/claim", json={**claim, "plan_id": "older-plan"}
+            )
+            assert stale.status == 400
+            assert service.state["tasks"][ENTITY]["attempt"]["status"] == "requested"
+            claim["plan_id"] = plan["plan_id"]
             if at_plan_expiry:
                 original_document = ApplianceView.document
 
@@ -189,6 +195,17 @@ def test_saved_settings_enable_only_an_unexpired_start_for_the_frozen_profile(
                 replay = await client.post("/v1/appliances/claim", json=claim)
                 assert replay.status == 400
                 assert service.state["tasks"][ENTITY]["attempt"]["status"] == "claimed"
+                feedback = {
+                    **{key: claim[key] for key in ("entity_id", "task_id", "attempt_id")},
+                    "event": "not_started",
+                    "at": current_time.isoformat(),
+                    "cancelled": True,
+                }
+                for _ in range(2):
+                    recorded = await client.post("/v1/appliances/feedback", json=feedback)
+                    assert recorded.status == 200
+                    assert (await recorded.json())["result"]["status"] == "pending"
+                assert len(service.state["tasks"][ENTITY]["events"]) == 1
 
     asyncio.run(scenario())
 

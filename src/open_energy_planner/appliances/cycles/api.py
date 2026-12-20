@@ -20,7 +20,7 @@ from open_energy_planner.runtime.diagnostics.logging import request_error_messag
 from open_energy_planner.storage.writes import complete_write
 
 CYCLE_STATUS = web.AppKey("cycle_status", Callable)
-SETTINGS_OPERATIONS = ("device", "profile_options", "manual_profile")
+SETTINGS_OPERATIONS = ("device", "profile_options", "manual_profile", "island_start")
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -128,6 +128,17 @@ def _configuration_action(mutation, service, ev, thermal):
             body["shiftable"],
             expected_version=body.get("expected_version"),
         )
+    if operation == "island_start" and set(body) == {
+        "entity_id",
+        "allow_island_start",
+        "expected_version",
+    }:
+        return partial(
+            service.configure_island_start,
+            body["entity_id"],
+            body["allow_island_start"],
+            body["expected_version"],
+        )
     if operation == "profile_options" and set(body) == {
         "entity_id",
         "learn_additional_profile",
@@ -153,6 +164,16 @@ def _configuration_action(mutation, service, ev, thermal):
             body["expected_version"],
         )
     return None
+
+
+def _validate_raw_device(view, entity):
+    """Keep raw appliance details limited to a selected Energy member."""
+    if entity is None:
+        return
+    try:
+        view.member(entity)
+    except ValueError:
+        raise web.HTTPBadRequest(text="Select this consumer in Appliances settings first") from None
 
 
 def _settings_edits(body):
@@ -326,17 +347,18 @@ def _task_action(mutation, service, repository):
         )
     if operation == "cancel" and set(body) == {"entity_id", "task_id"}:
         return partial(service.cancel_task, body["entity_id"], body["task_id"])
-    if operation == "claim" and set(body) == {"entity_id", "task_id", "attempt_id"}:
+    if operation == "claim" and set(body) - {"plan_id"} == {"entity_id", "task_id", "attempt_id"}:
 
         def claim_current():
             """Check expiry when the operation runs, after lock and worker queue waits."""
+            plan = repository.state["plan"]
+            if "plan_id" in body and (not plan or body["plan_id"] != plan["plan_id"]):
+                raise ValueError("Start request expired, superseded, paused or already claimed")
             return service.claim(
                 body["entity_id"],
                 body["task_id"],
                 body["attempt_id"],
-                StartAuthority(
-                    datetime.now(UTC), repository.state["enabled"], repository.state["plan"]
-                ),
+                StartAuthority(datetime.now(UTC), repository.state["enabled"], plan),
             )
 
         return claim_current
@@ -475,18 +497,13 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
         """Project committed evidence and only still-current start requests."""
         view = lock.settings.appliances
         raw_entity = request.query.get("raw_entity")
-        if raw_entity is not None:
-            try:
-                view.member(raw_entity)
-            except ValueError:
-                raise web.HTTPBadRequest(
-                    text="Select this consumer in Appliances settings first"
-                ) from None
+        _validate_raw_device(view, raw_entity)
         plan = (
             repository.state["plan"] if not lock.locked() and repository.state["enabled"] else None
         )
 
         background_paused = bool(live and live.background_work.planning.is_set())
+        island_mode_configured = bool(live and live.island_mode_configured)
 
         def respond(authorized_plan):
             """Render without borrowing any mutable appliance or repository service."""
@@ -506,6 +523,8 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 ),
                 default=None,
             )
+            if island_mode_configured:
+                document["island_mode_configured"] = True
             return web.json_response(document), first_expiry
 
         response, first_expiry = await asyncio.to_thread(respond, plan)

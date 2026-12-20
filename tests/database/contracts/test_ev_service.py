@@ -213,7 +213,7 @@ def test_first_usable_ev_work_waits_for_the_next_boundary(ev_service):
     now = NOW
     planner = SimpleNamespace(submit=submitted.append, busy=False)
     live = LiveInputs(planner, None, clock=lambda: now, ev=ev_service)
-    live.assembler = SimpleNamespace(expiry=lambda *_arguments: None)
+    live.assembler = SimpleNamespace(expiry=lambda *_arguments, island_mode=False: None)
     live.report = SimpleNamespace(readings=())
 
     def capture(
@@ -319,7 +319,7 @@ def test_ev_connection_waits_for_fresh_work_when_a_boundary_is_busy(service):
             PlanningService(Solver(), clock=lambda: now), None, clock=lambda: now
         )
         live = LiveInputs(planner, None, clock=lambda: now, ev=service)
-        live.assembler = SimpleNamespace(expiry=lambda *_arguments: None)
+        live.assembler = SimpleNamespace(expiry=lambda *_arguments, island_mode=False: None)
         live.report = SimpleNamespace(readings=())
 
         def capture(seconds, *, connected, duration_h=1, tick=False):
@@ -399,7 +399,7 @@ def test_ev_power_deviation_waits_for_a_boundary_and_does_not_repeat(service, re
     clock = [NOW]
     planner = SimpleNamespace(published=(snapshot, document), submit=submitted.append, busy=False)
     live = LiveInputs(planner, None, clock=lambda: clock[0], ev=service)
-    live.assembler = SimpleNamespace(expiry=lambda *_arguments: None)
+    live.assembler = SimpleNamespace(expiry=lambda *_arguments, island_mode=False: None)
     live.report = SimpleNamespace(readings=())
     future = PlanningBasis(
         config_revision="config",

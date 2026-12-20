@@ -45,16 +45,7 @@ def validate_shape(applications):
         raise TypeError(INVALID_APPLICATION)
     identities, areas = set(), set()
     for application in applications:
-        if not isinstance(application, dict) or set(application) - {"buffer"} != {
-            "id",
-            "kind",
-            "name",
-            "area_id",
-            "climate_entity",
-            "maximum_preheat_c",
-            "sources",
-        }:
-            raise ValueError(INVALID_APPLICATION)
+        _validate_application_fields(application)
         identity = application["id"]
         _validate_identity(identity, identities)
         identities.add(identity)
@@ -66,6 +57,18 @@ def validate_shape(applications):
         _validate_application_binding(application, areas)
         if "buffer" in application:
             _validate_buffer(application)
+
+
+def _validate_application_fields(application):
+    """Check durable fields, including the optional boolean island permission."""
+    required = {"id", "kind", "name", "area_id", "climate_entity", "maximum_preheat_c", "sources"}
+    if (
+        not isinstance(application, dict)
+        or set(application) - {"buffer", "allow_island_start"} != required
+    ):
+        raise ValueError(INVALID_APPLICATION)
+    if type(application.get("allow_island_start", False)) is not bool:
+        raise ValueError(INVALID_APPLICATION)
 
 
 def _validate_buffer(application):
