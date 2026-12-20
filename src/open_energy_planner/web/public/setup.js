@@ -7,6 +7,7 @@ import {renderConnectionCheck} from "./connection-check.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
+import {fieldBlocker, readSetupBlocker} from "./setup-blockers.js";
 import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
@@ -165,12 +166,12 @@ const requestFailureMessages = new Map([
     ["/v1/setup?refresh=1", "Could not refresh installation settings. Try again."],
 ]);
 
-/** Select owned recovery text from the request and status without reading a server error body. */
+/** Select owned recovery text for unstructured or unrecognized responses. */
 function installationRequestErrorMessage(path, status) {
     if (status === 401) return "The installation token was rejected.";
     if (status === 409) return "Settings changed on the server. Reload before saving again.";
-    if (status === 400 && path === "/v1/setup/preview") {
-        return "Check the equipment ratings, units, and shared inverter links before reviewing the installation.";
+    if (path === "/v1/setup/preview" || path === "/v1/setup") {
+        return "Open Energy Planner could not check the installation. Keep your edits and retry. If it fails again, check the Open Energy Planner App log.";
     }
     return requestFailureMessages.get(path) ?? "The installation request failed. Try again.";
 }
@@ -188,8 +189,10 @@ async function api(path, method = "GET", body, signal) {
     });
     if (!response.ok && signal) throw new Error("Home Assistant source request failed.");
     if (!response.ok) {
-        const message = installationRequestErrorMessage(path, response.status);
-        throw Object.assign(new Error(message), {status: response.status});
+        const isSetupWrite = path === "/v1/setup/preview" || (path === "/v1/setup" && method === "PUT");
+        const blocker = isSetupWrite ? await readSetupBlocker(response) : null;
+        const message = blocker?.message ?? installationRequestErrorMessage(path, response.status);
+        throw Object.assign(new Error(message), {status: response.status, blocker});
     }
     const value = await response.json();
     signal?.throwIfAborted();
@@ -924,7 +927,8 @@ function watts(kilowatts, savedWatts) {
 function registerConverter(inverters, converter) {
     const {inverter_id} = converter;
     if (inverters.has(inverter_id) && JSON.stringify(inverters.get(inverter_id)) !== JSON.stringify(converter)) {
-        throw new Error("Sources sharing an inverter must use identical inverter settings.");
+        const message = translate("The sources connected to this inverter have conflicting ratings or conversion settings. Use the same inverter settings for every connected source.");
+        throw Object.assign(new Error(message), {blocker: {area: 1, code: "inverter_mismatch", reference: inverter_id}});
     }
     inverters.set(inverter_id, converter);
 }
@@ -1161,6 +1165,7 @@ $("run-connection-check").addEventListener("click", loadConnectionCheck);
 
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
+    if (step !== value) setInstallationBlocker("");
     step = value;
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
@@ -1186,6 +1191,7 @@ function validateVisible(area = step, selector = "input,select") {
     if (area === 0) layout.revealConnectionSettings();
     else revealInvalidSource(area, invalid);
     revealStageInput(invalid);
+    setInstallationBlocker(fieldBlocker(invalid));
     invalid.reportValidity();
     return false;
 }
@@ -1197,7 +1203,44 @@ function revealInvalidSource(area, input) {
     const selector = area === 1 ? "installation-solar" : "installation-battery";
     $(selector).value = String([...$(container).children].findIndex(row => row.contains(input)));
     layout.selectDevice(selector, container);
+    return $(selector).selectedOptions[0]?.dataset.name;
 }
+
+function setInstallationBlocker(message, focus = false) {
+    const alert = $("installation-blocker");
+    alert.textContent = message;
+    alert.hidden = !message;
+    if (focus && message) alert.focus();
+}
+
+/** Resolve a blocked source in the current draft. No server string becomes a selector. */
+function blockedEditor(blocker) {
+    const reference = blocker.reference;
+    if (!reference) return null;
+    if (blocker.area === 1) return solarRows.find(({old, node}) =>
+        old.entity_id === reference || node.querySelector('[data-key="inverter_id"]').value === reference);
+    if (blocker.area === 2) return batteryRows.find(({old, node}) =>
+        [old.device_id, old.soc_entity, old.power_entity, old.energy_entity, old.charge_energy_entity, node.dataset.standaloneInverter].includes(reference));
+    return null;
+}
+
+function showInstallationFailure(error) {
+    const blocker = error.blocker;
+    const message = translate(error instanceof TypeError
+        ? "Could not reach Open Energy Planner. Check the Home Assistant app connection and retry without leaving this page."
+        : error.message);
+    if (!blocker) {
+        setInstallationBlocker(message, true);
+        return;
+    }
+    const editor = blockedEditor(blocker);
+    if (blocker.area !== 3) showStep(blocker.area);
+    const name = editor && revealInvalidSource(blocker.area, editor.node);
+    if (blocker.area === 0) layout.revealConnectionSettings();
+    const label = blocker.code.startsWith("inverter") ? inverterName(blocker.reference, name) : name || blocker.reference;
+    setInstallationBlocker(label ? translate("{0}. {1}", label, message) : message, true);
+}
+
 const PRICE_STATUS_REFRESH_MS = 30000;
 const STRATEGY_RETRY_MS = 30000;
 const CENTS_PER_EURO = 100;
@@ -1650,11 +1693,12 @@ $("back").onclick = () => {
 /** Check the current stage and the connection details before asking the app for review. */
 function canAdvanceWizard() {
     if (busy || !validateVisible()) return false;
-    return step !== 2 || validateVisible(0);
+    return step !== 2 || (validateVisible(0) && validateVisible(1));
 }
 
 $("next").onclick = async () => {
     if (!canAdvanceWizard()) return;
+    setInstallationBlocker("");
     const from = step, generation = ++wizardAdvanceGeneration;
     try {
         if (from === 2) {
@@ -1669,7 +1713,7 @@ $("next").onclick = async () => {
         }
         showStep(from + 1);
     } catch (error) {
-        if (generation === wizardAdvanceGeneration) status(translate(error.message));
+        if (generation === wizardAdvanceGeneration) showInstallationFailure(error);
     }
 };
 $("wizard").onsubmit = (event) => event.preventDefault();
@@ -1811,7 +1855,7 @@ $("save").onclick = async () => {
     saveState.begin();
     layout.sync();
     status(translate("Saving installation…"));
-    let installationCommitted = false;
+    let installationCommitted = false, wizardError = null;
     try {
         if (step === 5) {
             await savePricePreferences();
@@ -1825,6 +1869,7 @@ $("save").onclick = async () => {
         if (hasEditedStrategy()) await saveEditedStrategy();
         showSavedSettings(message);
     } catch (error) {
+        if (layout.wizard) wizardError = error;
         const message = translate(error.message);
         const detail = translate("Save could not be confirmed: {0}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.", message);
         status(detail); saveState.update(detail);
@@ -1834,6 +1879,7 @@ $("save").onclick = async () => {
         if (installationCommitted) restoreSavedSolarEditors();
         setStrategyAvailability(requestedStrategy === null);
         showStep(step);
+        if (wizardError) showInstallationFailure(wizardError);
     }
 };
 

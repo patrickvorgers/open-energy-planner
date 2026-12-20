@@ -13,6 +13,11 @@ from open_energy_planner.home_assistant.catalogue import (
 )
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings
+from open_energy_planner.installation.api.setup_errors import (
+    SetupBlocker,
+    setup_record,
+    setup_validation,
+)
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.inverter_names import (
     inverter_name_state,
@@ -42,49 +47,51 @@ def _matches_energy_battery(battery, hint):
 def _validate_energy_membership(physical, pv, terms, hints):
     """Keep every proposed solar source, battery and household term tied to Energy."""
     if {source.entity_id for source in pv.sources} != set(hints["solar_sources"]):
-        raise ValueError("Solar sources must match the Energy dashboard")
+        raise SetupBlocker("energy_membership", "home_assistant")
     unmatched = list(physical.batteries)
     for hint in hints["batteries"]:
         match = next(
             (battery for battery in unmatched if _matches_energy_battery(battery, hint)), None
         )
         if match is None:
-            raise ValueError("Battery sensors must match the Energy dashboard")
+            raise SetupBlocker("energy_membership", "home_assistant", hint["energy_entity"])
         unmatched.remove(match)
     if unmatched:
-        raise ValueError("Remove or restore saved batteries absent from Energy")
+        raise SetupBlocker("energy_membership", "home_assistant", unmatched[0].energy_entity)
     if terms != hints["terms"]:
-        raise ValueError("Use the complete Energy dashboard household balance")
+        raise SetupBlocker("energy_membership", "home_assistant")
 
 
-def _require_sensor(entities, entity, kind):
+def _require_sensor(entities, entity, kind, area, *, role=None):
     """Require the selected sensor to have current HA metadata for its measurement role."""
     item = entities.get(entity, {})
     units = {"power": ("W", "kW"), "energy": ("Wh", "kWh", "MWh"), "battery": ("%",)}
-    message = "Choose an available sensor of the required type"
+    code = role or f"sensor_{kind}"
     if item.get("unit") not in units[kind] or item.get("device_class") != kind:
-        raise ValueError(message)
+        raise SetupBlocker(code, area, entity)
     if kind == "energy" and item.get("state_class") not in ("total", "total_increasing"):
-        raise ValueError(message)
+        raise SetupBlocker(code, area, entity)
 
 
 def _validate_setup_sensors(physical, pv, load, catalogue_entities):
     """Validate all proposed grid, demand, PV and battery sensors before publication."""
     entities = {item["entity_id"]: item for item in catalogue_entities}
-    _require_sensor(entities, physical.grid_power_entity, "power")
+    _require_sensor(entities, physical.grid_power_entity, "power", "connection")
     for entity in physical.additional_grid_power_entities:
-        _require_sensor(entities, entity, "power")
-    for term in load.terms:
-        _require_sensor(entities, term.entity_id, "energy")
+        _require_sensor(entities, entity, "power", "connection")
     if physical.grid_export_entity:
-        _require_sensor(entities, physical.grid_export_entity, "energy")
+        _require_sensor(entities, physical.grid_export_entity, "energy", "connection")
     for entity in physical.additional_grid_export_entities:
-        _require_sensor(entities, entity, "energy")
+        _require_sensor(entities, entity, "energy", "connection")
     for source in pv.sources:
-        _require_sensor(entities, source.entity_id, "energy")
+        _require_sensor(entities, source.entity_id, "energy", "solar")
     for battery in physical.batteries:
-        _require_sensor(entities, battery.soc_entity, "battery")
-        _require_sensor(entities, battery.power_entity, "power")
+        _require_sensor(entities, battery.soc_entity, "battery", "battery")
+        _require_sensor(
+            entities, battery.power_entity, "power", "battery", role="battery_power_sensor"
+        )
+    for term in load.terms:
+        _require_sensor(entities, term.entity_id, "energy", "connection")
 
 
 def _validate_setup_converters(physical, pv):
@@ -92,16 +99,14 @@ def _validate_setup_converters(physical, pv):
     converters = {inverter.inverter_id: inverter for inverter in pv.inverters}
     for converter in physical.inverters:
         if converter.inverter_id in converters and converters[converter.inverter_id] != converter:
-            raise ValueError("Shared inverter definitions disagree")
+            raise SetupBlocker("inverter_mismatch", "solar", converter.inverter_id)
         converters[converter.inverter_id] = converter
     ids = {source.source_id for source in pv.sources}
     if ids & {battery.device_id for battery in physical.batteries}:
-        raise ValueError("Device identities collide")
-    if any(
-        not converters[inverter_id].hybrid
-        for inverter_id in shared_inverter_ids(physical.batteries, pv.sources)
-    ):
-        raise ValueError("PV and storage sharing requires a hybrid converter")
+        raise SetupBlocker("device_identity", "home_assistant")
+    for inverter_id in sorted(shared_inverter_ids(physical.batteries, pv.sources)):
+        if not converters[inverter_id].hybrid:
+            raise SetupBlocker("inverter_hybrid", "solar", inverter_id)
     InstallationProblem(
         (
             Interval(
@@ -220,31 +225,45 @@ class SetupWorkflow:
         """Validate the complete proposal against one current source catalogue."""
         now = datetime.now(UTC)
         current = self.catalogue.current(now)
-        if (
-            current["stale"]
-            or not current["data"]
-            or current["data"]["suggestions"]["energy_status"] != "ready"
-        ):
-            raise web.HTTPConflict(
-                text="Connect Home Assistant and complete its Energy dashboard before setup"
-            )
-        if set(body) - {"inverter_names"} != {"installation", "solar", "demand"}:
-            raise ValueError("Complete setup required")
+        if not current["data"] or current["stale"]:
+            raise SetupBlocker("catalogue_stale", "home_assistant", status=409)
+        if current["data"]["suggestions"]["energy_status"] != "ready":
+            raise SetupBlocker("energy_incomplete", "home_assistant", status=409)
+        if not isinstance(body, dict) or set(body) - {"inverter_names"} != {
+            "installation",
+            "solar",
+            "demand",
+        }:
+            raise SetupBlocker("draft_incomplete", "review")
         self.check_versions(body, required=save)
-        physical = parse_edit(body["installation"], self.installation.current)
-        pv = parse_solar(body["solar"])
-        validate_configuration_dates(pv, now)
-        self.catalogue.validate_panel_settings(pv, self.solar.store.current, now)
-        self.catalogue.validate_membership("installation", physical)
-        self.catalogue.validate_membership("solar", pv)
-        load = parse_demand(body["demand"])
-        self.catalogue.validate_membership("demand", load)
+        physical, pv, load = self._parse_definitions(body, now)
         _validate_energy_membership(
             physical, pv, body["demand"]["terms"], current["data"]["suggestions"]
         )
         _validate_setup_sensors(physical, pv, load, current["data"]["entities"])
-        _validate_setup_converters(physical, pv)
+        with setup_validation("inverter_settings", "solar"):
+            _validate_setup_converters(physical, pv)
         return {"installation": physical, "solar": pv, "demand": load}
+
+    def _parse_definitions(self, body, now):
+        """Keep validation attached to the editor that owns the input."""
+        with setup_validation("connection_settings", "connection"):
+            physical = parse_edit(
+                body["installation"], self.installation.current, record_context=setup_record
+            )
+        with setup_validation("energy_membership", "home_assistant"):
+            self.catalogue.validate_membership("installation", physical)
+        with setup_validation("solar_settings", "solar"):
+            pv = parse_solar(body["solar"], record_context=setup_record)
+            validate_configuration_dates(pv, now)
+            self.catalogue.validate_panel_settings(pv, self.solar.store.current, now)
+        with setup_validation("energy_membership", "home_assistant"):
+            self.catalogue.validate_membership("solar", pv)
+        with setup_validation("household_settings", "connection"):
+            load = parse_demand(body["demand"])
+        with setup_validation("energy_membership", "home_assistant"):
+            self.catalogue.validate_membership("demand", load)
+        return physical, pv, load
 
     def setup_name_changes(self, body, proposal):
         """Refuse stale or unrelated names without reinterpreting a device ID."""

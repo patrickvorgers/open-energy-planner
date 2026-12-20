@@ -1,6 +1,7 @@
 """Strict local solar API serialization. No provider or native modeling objects."""
 
 import json
+from contextlib import nullcontext
 from dataclasses import asdict, fields
 from datetime import datetime
 
@@ -14,7 +15,7 @@ from open_energy_planner.solar.calculation.model import (
 )
 
 
-def parse_configuration(body):
+def parse_configuration(body, *, record_context=None):
     """Read explicit source and shared inverter lists, rejecting unknown configuration fields."""
     if not isinstance(body, dict) or set(body) - {
         "sources",
@@ -26,10 +27,15 @@ def parse_configuration(body):
     sources, inverters = body["sources"], body["inverters"]
     if not isinstance(sources, list) or not isinstance(inverters, list):
         raise TypeError("Expected solar source and inverter lists")
-    return SolarConfiguration(
-        tuple(parse_source(source) for source in sources),
-        tuple(SolarInverter(**inverter) for inverter in inverters),
-    )
+    parsed_sources = []
+    for source in sources:
+        with record_context("solar", source) if record_context else nullcontext():
+            parsed_sources.append(parse_source(source))
+    parsed_inverters = []
+    for inverter in inverters:
+        with record_context("solar_inverter", inverter) if record_context else nullcontext():
+            parsed_inverters.append(SolarInverter(**inverter))
+    return SolarConfiguration(tuple(parsed_sources), tuple(parsed_inverters))
 
 
 def validate_configuration_dates(configuration, now):

@@ -360,10 +360,16 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
             for method, endpoint in (("POST", "/v1/setup/preview"), ("PUT", "/v1/setup")):
                 response = await client.request(method, endpoint, json=proposal, headers=headers)
                 assert response.status == 400
-                assert (
-                    await response.text()
-                    == "Invalid setup: check units, ratings and shared inverter links"
-                )
+                code, area, reference = {
+                    "identity": ("device_identity", "home_assistant", None),
+                    "disagreement": ("inverter_mismatch", "solar", solar_converter["inverter_id"]),
+                    "nonhybrid": ("inverter_hybrid", "solar", solar_converter["inverter_id"]),
+                }[fault]
+                assert (await response.json())["blocker"] == {
+                    "code": code,
+                    "area": area,
+                    "reference": reference,
+                }
             state = await (await client.get("/v1/setup", headers=headers)).json()
             assert all(state[name] is None for name in definitions)
 
