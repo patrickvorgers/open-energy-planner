@@ -73,7 +73,7 @@ def test_battery_power_limits_track_measured_soc_without_replacing_the_plan(surp
                 .attributes["friendly_name"]
                 .endswith("Effective discharge power limit")
             )
-            _assert_following_authority(hass, entry, registry, mode, surplus)
+            _assert_following_authority(hass, entry, mode, surplus)
             plan = coordinator.schedule.plan
             assert plan is not None
             assert hass.states.get(charge).state == "unavailable"
@@ -126,9 +126,9 @@ def _following_plan(now, surplus):
     return command, mode
 
 
-def _assert_following_authority(hass, entry, registry, mode, surplus):
+def _assert_following_authority(hass, entry, mode, surplus):
     """Only bidirectional following asserts the ordinary zero-grid signal."""
-    zero_grid = registry.async_get_entity_id(
+    zero_grid = er.async_get(hass).async_get_entity_id(
         "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
     )
     assert hass.states.get(zero_grid).state == ("off" if surplus else "on")
