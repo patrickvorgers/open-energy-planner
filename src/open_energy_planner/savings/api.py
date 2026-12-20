@@ -368,6 +368,17 @@ def _capture_window_current(captured, current):
     )
 
 
+def _cached_capture_current(cache, arguments):
+    """Check a cached result against its bindings, Recorder cutoff and age."""
+    captured, result, completed = cache
+    if captured.identity() != arguments.identity() or not _capture_window_current(
+        captured, arguments
+    ):
+        return False
+    max_age = SAVINGS_WORKER_SECONDS if result is None else CAPTURE_PICKUP_SECONDS
+    return monotonic() - completed < max_age
+
+
 def register(
     app,
     plans,
@@ -462,14 +473,9 @@ def register(
         """Return recent settlement evidence and start at most one independent archive read."""
         nonlocal refresh_task
         arguments = capture_bindings()
-        if cached_request is not None:
-            captured, result, completed = cached_request
-            if captured.identity() == arguments.identity() and _capture_window_current(
-                captured, arguments
-            ):
-                max_age = SAVINGS_WORKER_SECONDS if result is None else CAPTURE_PICKUP_SECONDS
-                if monotonic() - completed < max_age:
-                    return None if daily_write_in_progress else result
+        if cached_request is not None and _cached_capture_current(cached_request, arguments):
+            _, result, _ = cached_request
+            return None if daily_write_in_progress else result
         if refresh_task is None or refresh_task.done():
             refresh_task = asyncio.create_task(refresh_capture(arguments, capture_generation))
         return None

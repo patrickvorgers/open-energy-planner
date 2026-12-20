@@ -53,6 +53,10 @@ PLAN_WATCH_RETRY_SECONDS = 5
 SERVICE_REQUEST_INTERVAL_SECONDS = 15
 STARTUP_MEASUREMENT_GRACE_SECONDS = 60
 HISTORY_FAILURE_WARNING_SECONDS = 300
+HISTORY_ERROR_REASONS = {
+    ForecastHistoryStaleError: "request changed",
+    SettlementCaptureError: "Recorder evidence unavailable",
+}
 PLAN_CONNECTION_ISSUES = {
     "installation_identity_changed",
     "release_mismatch",
@@ -958,12 +962,11 @@ class PlanCoordinator:
                 await self.client.request("POST", endpoint, historical)
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
-        except ForecastHistoryStaleError:
-            self._record_history_failure(endpoint, label, "request changed")
-        except SettlementCaptureError:
-            self._record_history_failure(endpoint, label, "Recorder evidence unavailable")
         except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
-            self._record_history_failure(endpoint, label, type(error).__name__)
+            error_type = type(error)
+            self._record_history_failure(
+                endpoint, label, HISTORY_ERROR_REASONS.get(error_type, error_type.__name__)
+            )
         else:
             if historical is None:
                 self._record_history_failure(endpoint, label)
