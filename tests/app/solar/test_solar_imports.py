@@ -216,6 +216,7 @@ def test_existing_saved_manual_configuration_keeps_its_version(tmp_path):
         source.pop("unrestricted_history_end")
         source.pop("learning_start")
         source.pop("curtailment_entity_id")
+        assert source.pop("manual_panel_settings") is False
     original_ref = version(original)
     assert configuration.version == original_ref
     store = make_store(tmp_path, SolarStore)

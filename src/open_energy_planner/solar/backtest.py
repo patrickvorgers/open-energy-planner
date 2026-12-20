@@ -106,6 +106,7 @@ def evidence_family(configuration, source, location, model_policy):
         """Keep causal source settings while ignoring requested forecast preference and display names."""
         definition = asdict(value)
         definition.pop("forecast_source")
+        definition.pop("manual_panel_settings")
         for group in (definition, *definition["ha_imports"]):
             for panel in group["panels"]:
                 panel.pop("name", None)

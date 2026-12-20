@@ -100,7 +100,7 @@ state updates do not trigger metadata work. Energy preference updates rebuild it
 dependency set. This includes the selected Forecast.Solar entries and all their
 panel subentries. Only Forecast.Solar is supported. An unsupported or unreadable
 selected provider remains explicitly incomplete and does not replace retained
-panel settings with partial geometry. Core configuration events refresh HA-owned
+panel settings with partial geometry. A fresh explicit provider failure permits manual entry if no accepted provider geometry exists. Core configuration events refresh HA-owned
 timezone, country and temperature units. Recorder statistics events update compact
 history independently from entity metadata.
 
