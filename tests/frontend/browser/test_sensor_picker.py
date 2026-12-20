@@ -4,7 +4,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, complete_ev_source_refresh
 from tests.frontend.browser.helpers import TOKEN, discover
 from tests.frontend.browser.sensor_picker import (
     choice_labels,
@@ -51,19 +51,8 @@ def test_sensor_picker_navigates_searches_and_cancels_on_desktop_and_mobile(app_
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    with page.expect_response(
-        lambda response: (
-            response.request.method == "POST" and response.url.endswith("/v1/ha/source-choices/ev")
-        )
-    ) as pending:
+    with complete_ev_source_refresh(app_page, catalogue):
         add_ev_appliance(page, "vehicle")
-    response = page.request.post(
-        url + "/v1/ha/source-choices",
-        headers={"Authorization": "Bearer " + TOKEN},
-        data={"scope": "ev", "id": pending.value.json()["id"], "page": catalogue},
-    )
-    assert response.ok and response.json()["accepted"]
-    expect(page.locator("#status")).to_contain_text("sources refreshed")
     expect_sensor(page, "Vehicle state of charge", "")
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
     use = dialog.get_by_role("button", name="Use sensor", exact=True)
