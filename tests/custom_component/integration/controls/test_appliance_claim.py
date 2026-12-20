@@ -10,6 +10,7 @@ import pytest
 
 pytest.importorskip("homeassistant", reason="Run in the pinned real-HA test image")
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -21,6 +22,7 @@ from open_energy_planner.installation.model import Installation
 from open_energy_planner.installation.storage import sources
 from script.provisioning.automations import simulator_automation
 from tests.custom_component.support.chain import running_chain
+from tests.ha_contract.support.commands import command_plan
 
 
 @pytest.mark.parametrize("device_state", ["removed", "present", "late"])
@@ -314,9 +316,104 @@ def _configure_island_sensor(hass, coordinator, now, sensor):
     """Bind the real HA sensor and confirm the starting grid connection."""
     coordinator.plan_watch_task.cancel()
     hass.states.async_set(sensor, "off")
+    hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W"})
     installation = Installation("sensor.grid", 5000, 3000, island_mode_entity=sensor)
     coordinator._configure_measurements(configuration_document(sources(installation)))
     assert coordinator.observation_bridge.observe_grid_mode(sensor, now)
+    plan = command_plan(now, powers=(0,), seconds=120)
+    plan["grid_mode_boundary"] = now.isoformat()
+    plan["config_revision"] = coordinator.schedule.config_revision
+    assert coordinator.schedule.accept(plan, now)
+    return plan["plan_id"]
+
+
+@pytest.mark.parametrize("transition", ("before", "during", "current", "during_feedback_failure"))
+def test_island_claim_requires_current_plan_and_releases_only_an_undelivered_lease(
+    monkeypatch, transition
+):
+    """The actual HA service fences stale starts and returns exact negative feedback."""
+
+    async def scenario():
+        async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            entity = "sensor.claim_test_island_dishwasher"
+            sensor = "binary_sensor.claim_test_island"
+            coordinator.consumer_forecasts = {
+                "options": [{"entity_id": entity, "name": "Claim test dishwasher"}]
+            }
+            device = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={(DOMAIN, entry.entry_id + "_" + consumer_identity(entity))},
+                name="Claim test dishwasher",
+            )
+            now = dt_util.utcnow()
+            plan = _configure_island_sensor(hass, coordinator, now, sensor)
+            lease = _claim_lease(now, "fresh")
+            requests = []
+            original_request = coordinator.client.request
+
+            def island():
+                hass.states.async_set(sensor, "on")
+                coordinator._capture_required_sources()
+
+            async def request(method, path, body=None):
+                if path not in ("/v1/appliances/claim", "/v1/appliances/feedback"):
+                    return await original_request(method, path, body)
+                requests.append((path, body))
+                if path == "/v1/appliances/feedback" and transition == "during_feedback_failure":
+                    raise TimeoutError
+                return {"result": lease} if path == "/v1/appliances/claim" else {}
+
+            async def sync():
+                if transition.startswith("during"):
+                    island()
+
+            async def claim():
+                return await hass.services.async_call(
+                    DOMAIN,
+                    "appliance_claim",
+                    {"device_id": device.id, "task_id": "task", "attempt_id": "attempt"},
+                    blocking=True,
+                    return_response=True,
+                )
+
+            monkeypatch.setattr(coordinator.client, "request", request)
+            monkeypatch.setattr(coordinator, "sync", sync)
+            if transition == "before":
+                island()
+                with pytest.raises(HomeAssistantError, match="No current grid plan"):
+                    await claim()
+                assert requests == []
+                return
+            error = {
+                "during": "Start authority changed",
+                "during_feedback_failure": "Confirm cancellation",
+            }.get(transition)
+            if error:
+                with pytest.raises(HomeAssistantError, match=error):
+                    await claim()
+            else:
+                assert await claim() == {"result": lease}
+            _assert_claim_requests(requests, entity, plan, transition)
+
+    asyncio.run(scenario())
+
+
+def _assert_claim_requests(requests, entity, plan, transition):
+    """Ensure only the correlated, confirmed undelivered lease is released."""
+    identity = {"entity_id": entity, "task_id": "task", "attempt_id": "attempt"}
+    assert requests[0] == ("/v1/appliances/claim", {**identity, "plan_id": plan})
+    if transition.startswith("during"):
+        assert len(requests) == 2
+        path, feedback = requests[1]
+        assert path == "/v1/appliances/feedback"
+        assert {key: value for key, value in feedback.items() if key != "at"} == {
+            **identity,
+            "event": "not_started",
+            "cancelled": True,
+        }
+    else:
+        assert len(requests) == 1
 
 
 @pytest.mark.parametrize(
@@ -333,7 +430,6 @@ def _configure_island_sensor(hass, coordinator, now, sensor):
         "wrong_attempt",
         "sync_expired",
         "delivery_expired",
-        "island_transition",
     ],
 )
 def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, reply_case):
@@ -381,9 +477,6 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
                 """Keep the controlled projection and optionally consume the lease while syncing."""
                 if reply_case == "sync_expired":
                     clock[0] += timedelta(seconds=120)
-                elif reply_case == "island_transition":
-                    hass.states.async_set(island_sensor, "on")
-                    coordinator._capture_required_sources()
 
             registry_type = type(hass.services)
             original_call = registry_type.async_call
@@ -409,19 +502,11 @@ def test_claim_and_automation_reject_unusable_or_late_responses(monkeypatch, rep
                 lambda time_zone=None: clock[0].astimezone(time_zone or dt_util.DEFAULT_TIME_ZONE),
             )
             monkeypatch.setattr(registry_type, "async_call", deliver)
-            island_sensor = "binary_sensor.claim_test_island"
-            if reply_case == "island_transition":
-                _configure_island_sensor(hass, coordinator, clock[0], island_sensor)
-            previous_authority = coordinator.observation_generation
-
             hass.bus.async_fire(
                 DOMAIN + "_appliance_request",
                 {"device_id": device.id, "task_id": "task", "attempt_id": "attempt"},
             )
             await hass.async_block_till_done()
-            if reply_case == "island_transition":
-                assert coordinator.observation_bridge.island_reading[0] == "on"
-                assert coordinator.observation_generation > previous_authority
             assert requests == [{"entity_id": entity, "task_id": "task", "attempt_id": "attempt"}]
             assert starts == (["started"] if reply_case == "fresh" else [])
 

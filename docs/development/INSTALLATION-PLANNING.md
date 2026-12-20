@@ -180,7 +180,14 @@ sequenceDiagram
 
 The integration watches the optional binary sensor through the existing observation subscription. Its last confirmed transition timestamp fences the command plan. A read of an unavailable sensor does not replace the last confirmed state. The app preserves original configured limits and uses zero limits for both transfer directions in the frozen island snapshot. Tariff preparation skips export-bonus windows and counters while islanded because no planned energy can be exported. The cycle appliance, EV charge point or thermal configuration owns its start permission. The app freezes enabled permissions by Energy consumer identity when islanded and revokes older island commands when they change. Existing cycle observations and baseline demand remain part of the balance.
 
-The Home Assistant appliance claim service checks the local observation authority again after receiving an app response and syncing. If a confirmed transition withdrew that authority during the request, the service rejects the response rather than handing it to the automation. Thermal work also checks the exact boiler or application permission when a meter is shared.
+With an island sensor configured, the Home Assistant appliance claim service
+requires a locally usable plan and includes that plan's identity in the request.
+The app compares it with its current plan before consuming the attempt. The
+service rechecks the same local authority after the response. If authority was
+lost during the request, a matching lease that never reached the automation is
+reported as cancelled and not started using the existing feedback contract.
+An uncertain claim keeps the normal confirmation and expiry rules. Thermal
+work also checks the exact boiler or application permission when a meter is shared.
 
 ```mermaid
 sequenceDiagram

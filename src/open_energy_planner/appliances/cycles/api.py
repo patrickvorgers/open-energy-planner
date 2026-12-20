@@ -347,17 +347,18 @@ def _task_action(mutation, service, repository):
         )
     if operation == "cancel" and set(body) == {"entity_id", "task_id"}:
         return partial(service.cancel_task, body["entity_id"], body["task_id"])
-    if operation == "claim" and set(body) == {"entity_id", "task_id", "attempt_id"}:
+    if operation == "claim" and set(body) - {"plan_id"} == {"entity_id", "task_id", "attempt_id"}:
 
         def claim_current():
             """Check expiry when the operation runs, after lock and worker queue waits."""
+            plan = repository.state["plan"]
+            if "plan_id" in body and (not plan or body["plan_id"] != plan["plan_id"]):
+                raise ValueError("Start request expired, superseded, paused or already claimed")
             return service.claim(
                 body["entity_id"],
                 body["task_id"],
                 body["attempt_id"],
-                StartAuthority(
-                    datetime.now(UTC), repository.state["enabled"], repository.state["plan"]
-                ),
+                StartAuthority(datetime.now(UTC), repository.state["enabled"], plan),
             )
 
         return claim_current
