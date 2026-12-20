@@ -192,20 +192,24 @@ async function api(path, method = "GET", body, signal) {
     signal?.throwIfAborted();
     return value;
 }
+/** Recognize the write whose response confirms persistence of the setup draft. */
 function isInstallationSave(path, method) {
     return path === "/v1/setup" && method === "PUT";
 }
 
+/** Give the operator a recovery step when the server may have committed the write. */
 function unconfirmedInstallationSave() {
     return new Error("Open Energy Planner could not confirm what was saved. Open Installation in another tab to check the saved settings before retrying.");
 }
 
+/** Distinguish an uncertain setup write from a failed read or preview. */
 function installationTransportError(error, path, method) {
     return isInstallationSave(path, method)
         ? unconfirmedInstallationSave()
         : error;
 }
 
+/** Convert a failed HTTP response into bounded installation recovery feedback. */
 async function installationRequestFailure(response, path, method, signal) {
     if (signal) return new Error("Home Assistant source request failed.");
     const isSave = isInstallationSave(path, method);
@@ -1223,6 +1227,7 @@ function revealInvalidSource(area, input) {
     return $(selector).selectedOptions[0]?.dataset.name;
 }
 
+/** Update and optionally focus the message alongside the wizard actions. */
 function setInstallationBlocker(message, focus = false) {
     const alert = $("installation-blocker");
     alert.textContent = message;
@@ -1241,6 +1246,7 @@ function blockedEditor(blocker) {
     return null;
 }
 
+/** Reveal the relevant draft before announcing the validation or request failure. */
 function showInstallationFailure(error) {
     const blocker = error.blocker;
     const message = translate(error instanceof TypeError
@@ -1250,6 +1256,7 @@ function showInstallationFailure(error) {
     setInstallationBlocker(label ? translate("{0}. {1}", label, message) : message, true);
 }
 
+/** Open the owning step and identify the affected source or inverter by its label. */
 function revealBlockedArea(blocker) {
     const editor = blockedEditor(blocker);
     if (blocker.area !== 3) showStep(blocker.area);
@@ -1894,6 +1901,7 @@ $("save").onclick = async () => {
     }
 };
 
+/** Restore draft controls before opening the editor named by any blocker. */
 function finishInstallationSave(installationCommitted, failure) {
     busy = false;
     saveState.end();
@@ -1903,6 +1911,7 @@ function finishInstallationSave(installationCommitted, failure) {
     if (failure) reportInstallationSaveFailure(failure);
 }
 
+/** Keep recovery text beside the save actions and in the active wizard step. */
 function reportInstallationSaveFailure(error) {
     const detail = [translate("Save could not be confirmed."), translate(error.message), translate("Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.")].join(" ");
     status(detail);

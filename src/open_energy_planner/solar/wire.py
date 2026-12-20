@@ -34,10 +34,16 @@ def parse_configuration(body, *, record_context=None):
 
 
 def _parse_inverter(inverter):
+    """Construct an inverter and validate its rating and conversion stages."""
     return SolarInverter(**inverter)
 
 
 def _parse_settings_records(records, kind, parse, record_context):
+    """Parse records in order, with an optional context factory for each row.
+
+    The factory receives the record kind and raw row so setup can attach field
+    ownership to validation errors. Other callers retain the original exceptions.
+    """
     result = []
     for record in records:
         with record_context(kind, record) if record_context else nullcontext():

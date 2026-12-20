@@ -45,6 +45,7 @@ export async function readSetupBlocker(response) {
     return recognizedSetupBlocker(body?.blocker);
 }
 
+/** Translate a known reason and retain only a bounded editor reference. */
 function recognizedSetupBlocker(blocker) {
     if (!reasons.has(blocker?.code) || !setupAreas.has(blocker.area)) return null;
     return {
