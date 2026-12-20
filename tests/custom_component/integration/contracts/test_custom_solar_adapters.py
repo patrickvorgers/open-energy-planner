@@ -383,17 +383,25 @@ def test_open_meteo_fixed_geometry_requires_complete_declared_array_values(
         assert result["providers"][0]["inverter_limit_w"] == expected_limit
 
 
-@pytest.mark.parametrize("defect", ["missing_dc", "duplicate_id", "unloaded", "schema"])
+@pytest.mark.parametrize(
+    "defect",
+    ["missing_dc", "duplicate_id", "unloaded", "schema", "all_excluded", "invalid_exclusion"],
+)
 def test_missing_solcast_evidence_does_not_import_partial_meter(defect):
     """An incomplete selected Solcast rooftop blocks only the production group using it."""
     solcast, meteo = solcast_entry(), open_meteo_entry()
-    sites = solcast.runtime_data.coordinator.solcast.sites
+    api = solcast.runtime_data.coordinator.solcast
+    sites = api.sites
     if defect == "missing_dc":
         sites[0].pop("capacity_dc")
     elif defect == "duplicate_id":
         sites[1]["resource_id"] = "site-east"
     elif defect == "unloaded":
         solcast.state = ConfigEntryState.NOT_LOADED
+    elif defect == "all_excluded":
+        api.options.exclude_sites = [site["resource_id"] for site in sites]
+    elif defect == "invalid_exclusion":
+        api.options.exclude_sites = [False]
     else:
         solcast.version = 99
     hass = fixture_hass(solcast, meteo)

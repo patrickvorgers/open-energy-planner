@@ -114,20 +114,28 @@ def solcast_coordinator(entry):
     return entry.runtime_data.coordinator
 
 
-def _solcast_sites(api):
-    """Read exactly the rooftop sites included in Solcast's combined forecast."""
-    exclusions = api.options.exclude_sites
-    if not isinstance(api.sites, list) or not isinstance(exclusions, (list, tuple)):
+def _solcast_site_index(rows):
+    """Validate the rooftop cache shape and require unambiguous resource identities."""
+    if not isinstance(rows, list):
         raise TypeError("Invalid Solcast rooftop collection")
-    if any(not isinstance(identity, str) or not identity for identity in exclusions):
-        raise ValueError("Invalid Solcast site exclusion")
-    excluded = set(exclusions)
     sites = {}
-    for site in api.sites:
+    for site in rows:
         resource_id = site["resource_id"]
         if not isinstance(resource_id, str) or not resource_id or resource_id in sites:
             raise ValueError("Invalid Solcast site identity")
         sites[resource_id] = site
+    return sites
+
+
+def _solcast_sites(api):
+    """Read exactly the rooftop sites included in Solcast's combined forecast."""
+    exclusions = api.options.exclude_sites
+    if not isinstance(exclusions, (list, tuple)):
+        raise TypeError("Invalid Solcast rooftop exclusion collection")
+    if any(not isinstance(identity, str) or not identity for identity in exclusions):
+        raise ValueError("Invalid Solcast site exclusion")
+    sites = _solcast_site_index(api.sites)
+    excluded = set(exclusions)
     selected = {identity: sites[identity] for identity in sorted(sites.keys() - excluded)}
     if not selected:
         raise ValueError("No included Solcast sites")
