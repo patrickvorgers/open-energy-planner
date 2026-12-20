@@ -197,6 +197,28 @@ class ApplianceService:
         data["devices"].setdefault(entity, {})["shiftable"] = enabled
         self.commit(data)
 
+    def island_start_entities(self):
+        """Return opted-in cycle meters for the frozen island planning policy."""
+        return {
+            entity
+            for entity, settings in self.state["devices"].items()
+            if settings.get("allow_island_start") is True and settings.get("shiftable") is True
+        }
+
+    def configure_island_start(self, entity, enabled, expected_version):
+        """Persist island permission on the existing appliance configuration."""
+        self.member(entity)
+        if expected_version != self.revision:
+            raise ValueError("Appliance settings changed. Reload before saving")
+        if type(enabled) is not bool:
+            raise ValueError("Island mode start permission must be boolean")
+        current = self.state["devices"].get(entity, {}).get("allow_island_start") is True
+        if enabled == current:
+            return
+        data = deepcopy(self.state)
+        data["devices"].setdefault(entity, {})["allow_island_start"] = enabled
+        self.commit(data)
+
     def configure_additional_profile(self, entity, enabled, expected_version):
         """Persist a per-device opt-in and rebuild it from the existing source-bound archive."""
         from .evidence import refine
@@ -1003,7 +1025,7 @@ class ApplianceService:
             return False
         return True
 
-    def _pending_work(self, now):
+    def _pending_work(self, now, island_start_entities=None):
         """Yield admitted task work with unresolved activity already represented elsewhere."""
         for entity, task in self.state["tasks"].items():
             if task["status"] == "execution_observed":
@@ -1012,14 +1034,17 @@ class ApplianceService:
                 continue
             if task["status"] not in OPEN_STATUSES:
                 continue
-            if not self._planning_member(entity):
-                continue
-            yield self._task_work(entity, task, now)
+            if self._planning_member(entity) and self._cycle_admitted(
+                entity, island_start_entities
+            ):
+                yield self._task_work(entity, task, now)
 
-    def _collect_planning_work(self, intervals, now, excluded_entities):
-        """Collect open tasks then otherwise unrepresented observed cycles in planning order."""
+    def _collect_planning_work(self, snapshot, now, excluded_entities):
+        """Collect admitted pending tasks and preserve the energy of observed cycles."""
+        intervals = snapshot.problem.intervals
+        permissions = snapshot.island_start_entities if snapshot.island_mode else None
         windows, entities = [], set(excluded_entities)
-        for work in self._pending_work(now):
+        for work in self._pending_work(now, permissions):
             starts = candidates(work, intervals)
             if starts:
                 last = max(starts) + timedelta(seconds=work.profile.duration_seconds)
@@ -1032,6 +1057,20 @@ class ApplianceService:
             )
             entities.add(observed.entity_id)
         return windows, entities
+
+    def _cycle_admitted(self, entity, island_start_entities):
+        """Admit any on-grid work, restricting island mode to opted-in or running devices."""
+        return (
+            island_start_entities is None
+            or entity in island_start_entities
+            or self._confirmed_cycle_start(entity)
+        )
+
+    def _confirmed_cycle_start(self, entity):
+        """Keep measured or explicitly confirmed runs, never a claim for a future start."""
+        observed = self.observed(entity)
+        attempt = self.state["tasks"].get(entity, {}).get("attempt") or {}
+        return bool(attempt.get("started_at") or (observed and observed["status"] == "observed"))
 
     def _task_work(self, entity, task, now):
         """Freeze eligible task work and prefer the confirmed start and program evidence."""
@@ -1101,9 +1140,7 @@ class ApplianceService:
         problem = snapshot.problem
         self.issue = None
         self._phase_limited_entities = set()
-        task_windows, entities = self._collect_planning_work(
-            problem.intervals, now, excluded_entities
-        )
+        task_windows, entities = self._collect_planning_work(snapshot, now, excluded_entities)
         if not task_windows and not entities and not self.consumers.selected:
             return replace(snapshot, appliance_revision=self.planning_revision)
         task_windows, uniform_boundaries, self._phase_limited_entities = phase_grid.admit_windows(

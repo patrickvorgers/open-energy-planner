@@ -95,8 +95,14 @@ class DeviceTarget(DeviceCommand, SensorEntity):
         if command is None:
             return None
         if self.key == "mode":
-            return command.mode
-        return command.power_w if self.kind == "battery" else "on" if command.enabled else "off"
+            return command.automation_mode
+        return (
+            command.automation_power_w
+            if self.kind == "battery"
+            else "on"
+            if command.enabled
+            else "off"
+        )
 
     @property
     def extra_state_attributes(self):
@@ -110,11 +116,12 @@ class DeviceTarget(DeviceCommand, SensorEntity):
                 "measurement_side": "solar_production",
             }
 
-        mode = command.mode if command else None
+        mode = command.automation_mode if command else None
         return {
             "mode": mode,
             "applicable": command is not None and (self.key != "power" or mode == "fixed_power"),
             "grid_device": "grid" if mode == "follow_grid_target" else None,
+            **({"solar_surplus": True} if command and command.solar_surplus else {}),
             "measurement_side": "battery_terminal_dc",
         }
 

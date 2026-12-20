@@ -127,6 +127,7 @@ class SetupWorkflow:
         return {
             "mode": "home_assistant" if self.live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
+            "island_mode_status": self.live.grid_mode_status() if self.live else None,
             **self.setup_definitions(),
             "catalogue": self.catalogue.current(now),
             "market_area_options": COUNTRY_BIDDING_AREA_OPTIONS.get(country, ()),

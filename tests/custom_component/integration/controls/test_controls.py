@@ -1282,8 +1282,14 @@ def test_english_state_labels_load_through_ha_without_changing_raw_states():
             "expired": "Expired",
             "stale": "Stale",
         },
-        "grid_mode": {"zero_grid": "Zero grid", "inactive": "Inactive"},
-        "battery_mode": {"fixed_power": "Fixed power", "follow_grid_target": "Follow grid target"},
+        "grid_mode": {
+            "zero_grid": "Zero grid",
+            "inactive": "Inactive",
+        },
+        "battery_mode": {
+            "fixed_power": "Fixed power",
+            "follow_grid_target": "Follow grid target",
+        },
         "solar_enabled": {"on": "On", "off": "Off"},
         "setup_status": {"configured": "Configured", "setup_required": "Setup required"},
         "permission": {"yes": "Yes", "no": "No"},

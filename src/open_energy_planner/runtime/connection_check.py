@@ -78,6 +78,13 @@ def _battery_result(command, readings, grid, since):
         return "no_target"
     if since is None:
         return "unverified"
+    if "fallback_power_w" in command:
+        reading = readings.get("power")
+        if _comparable(reading, since):
+            tolerance = POWER_COMPARISON_TOLERANCE_W
+            if not command["fallback_power_w"] - tolerance <= reading["value"] <= tolerance:
+                return "differs"
+        return "unverified"
     if command["mode"] == "follow_grid_target":
         result = _power_result(grid, 0, since)
         return f"grid_{result}"

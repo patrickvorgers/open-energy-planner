@@ -7,6 +7,7 @@ import {money, optionLabel} from "./display.js";
 import {profileMetrics} from "./appliance-profile.js";
 import {pollApplianceEvidence} from "./appliance-evidence.js";
 import {applianceSettingsApi} from "./appliance-settings-api.js";
+import {islandStartToggle} from "./appliance-settings-detail.js";
 /** Configuration uses the existing consumers and appliance APIs. Source meters remain owned by Home Assistant Energy. */
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
@@ -25,6 +26,7 @@ const saveState = new SaveBar({
     read: () => [...consumerChoices].map(([id, inputs]) => [
         id, inputs.enabled.checked, inputs.enabled.checked && inputs.weather.checked,
         inputs.permission.checked, inputs.additional.checked, inputs.duration.value, inputs.energy.value,
+        inputs.island.input.checked,
     ]),
 });
 /** Build labels as text so source names cannot inject markup. */
@@ -34,7 +36,7 @@ function hasOpenCycle(task) {
     return Boolean(task && !["completed", "cancelled"].includes(task.status));
 }
 /** Keep all OEP-owned source choices in Settings while preserving EV/thermal-owned selections and unresolved cycles. */
-function settings(consumers, specializedMeters, devices) {
+function settings(consumers, specializedMeters, devices, islandModeConfigured) {
     energySources = consumers;
     consumerVersion = consumers.version;
     savedConsumers = JSON.stringify([...consumers.selected].sort((left, right) => left.entity_id.localeCompare(right.entity_id)));
@@ -56,6 +58,10 @@ function settings(consumers, specializedMeters, devices) {
         const permissionLabel = node("label"), permissionText = node("span", message("Allow shifting complete cycles"));
         permissionLabel.className = "settings-switch"; permissionText.append(node("small", message("Allow a complete cycle to be scheduled before its deadline."))); permissionLabel.append(permission, permissionText); card.append(permissionLabel);
         weather.setAttribute("aria-label", message("Consumption depends on outdoor temperature")); permission.setAttribute("aria-label", message("Allow shifting complete cycles"));
+        const island = islandStartToggle(appliance?.allow_island_start === true, () => saveState.update(""));
+        island.label.hidden = !islandModeConfigured;
+        island.input.disabled = !permission.checked;
+        card.append(island.label);
         const additional = node("input");
         additional.type = "checkbox"; additional.name = device.entity_id + "_additional_profile";
         additional.checked = Boolean(appliance?.learn_additional_profile); additional.disabled = !enabled.checked;
@@ -81,8 +87,8 @@ function settings(consumers, specializedMeters, devices) {
             input.oninput = () => saveState.update("");
         }
         if (device.upstream) card.append(node("small", message("Included in {0}", device.upstream)));
-        const inputs = {enabled, weather, permission, additional, duration, energy, card, device, appliance, evidence: appliance, openCycle: enabled.disabled};
-        permission.onchange = () => { if (permission.checked === Boolean(inputs.appliance?.shiftable)) pending.delete(device.entity_id); else pending.set(device.entity_id, permission.checked); saveState.update(""); };
+        const inputs = {enabled, weather, permission, island, additional, duration, energy, card, device, appliance, evidence: appliance, openCycle: enabled.disabled};
+        permission.onchange = () => { island.input.disabled = !permission.checked; if (permission.checked === Boolean(inputs.appliance?.shiftable)) pending.delete(device.entity_id); else pending.set(device.entity_id, permission.checked); saveState.update(""); };
         find("settings-devices").append(card); consumerChoices.set(device.entity_id, inputs);
     }
 }
@@ -97,7 +103,7 @@ async function load() {
         if (failed) throw failed.reason;
         const [data, consumers] = results.map(result => result.value);
         if (!Array.isArray(consumers.charging_meters) || !Array.isArray(consumers.thermal_meters)) throw new Error(message("Specialized-meter membership unavailable. Reload before editing appliance settings."));
-        settings(consumers, new Set([...consumers.charging_meters, ...consumers.thermal_meters]), data.devices);
+        settings(consumers, new Set([...consumers.charging_meters, ...consumers.thermal_meters]), data.devices, data.island_mode_configured);
         applianceVersion = data.revision;
         pending.clear(); editing = false;
         find("connect").hidden = true;
@@ -122,6 +128,7 @@ function confirmedApplianceSettings() {
         Boolean(appliance?.shiftable), Boolean(appliance?.learn_additional_profile),
         String(appliance?.manual_profile?.duration_minutes ?? ""),
         String(appliance?.manual_profile?.energy_kwh ?? ""),
+        appliance?.allow_island_start === true,
     ]);
 }
 
@@ -183,6 +190,20 @@ function additionalProfileChanges() {
     });
 }
 
+/** Save changed island permission through the same revision guard as other appliance edits. */
+function islandStartChanges() {
+    return [...consumerChoices].flatMap(([entity_id, inputs]) => {
+        const allow_island_start = inputs.island.input.checked;
+        if (inputs.island.label.hidden || !inputs.enabled.checked ||
+            allow_island_start === (inputs.appliance?.allow_island_start === true)) return [];
+        return [{
+            operation: "island_start",
+            fields: {entity_id, allow_island_start},
+            confirm: () => { inputs.appliance = {...inputs.appliance, allow_island_start}; },
+        }];
+    });
+}
+
 function manualProfileChanges(manualChanges) {
     return manualChanges.map(([entity_id, inputs]) => {
         const manual = {duration_minutes: Number(inputs.duration.value), energy_kwh: Number(inputs.energy.value)};
@@ -219,6 +240,7 @@ find("appliance-settings").onsubmit = async (event) => {
         await saveApplianceChanges([
             ...permissionChanges(true),
             ...additionalProfileChanges(),
+            ...islandStartChanges(),
             ...manualProfileChanges(manualChanges),
         ]);
         if (!await load()) throw new Error(message("Settings were saved but could not be reloaded."));
@@ -312,6 +334,8 @@ function reconcileApplianceSettings(inputs, device) {
     inputs.appliance = device;
     inputs.permission.checked = Boolean(device?.shiftable);
     inputs.additional.checked = Boolean(device?.learn_additional_profile);
+    inputs.island.input.checked = device?.allow_island_start === true;
+    inputs.island.input.disabled = !inputs.permission.checked;
     const duration = String(device?.manual_profile?.duration_minutes ?? "");
     const energy = String(device?.manual_profile?.energy_kwh ?? "");
     if (inputs.duration.value !== duration) inputs.duration.value = duration;

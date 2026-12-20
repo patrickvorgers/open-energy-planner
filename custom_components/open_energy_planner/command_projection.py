@@ -46,27 +46,38 @@ def guard_local_commands(coordinator):
 def command_event(coordinator):
     """Describe the completed shared projection without including physical source values."""
     command = coordinator.projection.command
-    return {
+    plan = coordinator.schedule.plan
+    event = {
         "entry_id": coordinator.entry.entry_id,
         "available": command is not None,
         "status": coordinator.projection.status,
-        "mode": command.mode if command else None,
-        "grid_control_mode": command.grid_control_mode if command else None,
-        "devices": {
-            target.device_id: {
-                "kind": target.kind,
-                "power_w": target.power_w,
-                "enabled": target.enabled,
-                **({"buffer_mode": target.buffer_mode} if target.buffer_mode is not None else {}),
-                **(
-                    {"buffer_delivery_w": target.buffer_delivery_w}
-                    if target.buffer_delivery_w is not None
-                    else {}
-                ),
-            }
-            for target in command.devices
-        }
-        if command
-        else {},
-        "plan_id": coordinator.schedule.plan.plan_id if coordinator.schedule.plan else None,
+        "mode": None,
+        "grid_control_mode": None,
+        "devices": {},
+        "plan_id": plan.plan_id if plan else None,
     }
+    if command is not None:
+        event.update(
+            mode=command.automation_mode,
+            grid_control_mode=command.automation_grid_mode,
+            devices={target.device_id: _device_event(target) for target in command.devices},
+        )
+        if command.solar_surplus:
+            event["solar_surplus"] = True
+    return event
+
+
+def _device_event(target):
+    """Include optional capability evidence only for the affected device."""
+    event = {
+        "kind": target.kind,
+        "power_w": target.automation_power_w,
+        "enabled": target.enabled,
+    }
+    if target.solar_surplus:
+        event["solar_surplus"] = True
+    if target.buffer_mode is not None:
+        event["buffer_mode"] = target.buffer_mode
+    if target.buffer_delivery_w is not None:
+        event["buffer_delivery_w"] = target.buffer_delivery_w
+    return event

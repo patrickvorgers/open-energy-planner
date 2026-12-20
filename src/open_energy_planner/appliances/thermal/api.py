@@ -150,6 +150,11 @@ def register(request):
                     **projection,
                     "catalogue": catalogue.value,
                     "energy_consumers": list(service.consumers.options),
+                    **(
+                        {"island_mode_configured": True}
+                        if live and live.island_mode_configured
+                        else {}
+                    ),
                     "occupied_meters": sorted(service.occupied_meters),
                     "mode_attribution": service.mode_attribution(
                         projection["shared_sources"], datetime.now(UTC)

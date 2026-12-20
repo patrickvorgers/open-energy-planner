@@ -18,6 +18,7 @@ from open_energy_planner.home_assistant.observations import (
     PlanningBasis,
     SourceConfiguration,
 )
+from open_energy_planner.installation.model import island_problem
 from open_energy_planner.installation.valuation import derive
 from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS, TERMINAL_VALUATION_HOURS
 from open_energy_planner.prices.model import PriceSeries, PriceTimeline
@@ -72,25 +73,23 @@ class ContractBasisSource:
         self.counters = counters
 
     def current(
-        self, configuration: SourceConfiguration, now: datetime, *, report=None
+        self, configuration: SourceConfiguration, now: datetime, *, report=None, island_mode=False
     ) -> PlanningBasis:
         """Apply available dated rules, shorten missing-price tails and bound source validity."""
         contract, prices = self._current_tariff_sources(now)
         future, problem = self._checked_forecast_inputs(configuration, now, report)
+        if island_mode:
+            problem = island_problem(problem)
         coverage = _command_tariffs(prices, contract, problem.intervals, now)
         location = report.location if report else None
-        compiler = BonusCompiler()
-        intervals, used = _billable_intervals(contract, problem.intervals, coverage, location)
-        book = self.counters()
-        try:
-            bonus_rules, bonus_evidence = compiler.compile(
-                contract, intervals, used, BonusPlanningEvidence(now, book, configuration, location)
-            )
-        except (ValueError, TypeError, KeyError) as error:
-            reason = str(error)
-            raise InputsUnavailable(
-                reason if reason.startswith("bonus_") else "bonus_rules_invalid"
-            ) from error
+        intervals, used = _billable_intervals(
+            contract, problem.intervals, coverage, location, include_bonus=not island_mode
+        )
+        book = None if island_mode else self.counters()
+        opening = BonusPlanningEvidence(now, book, configuration, location)
+        bonus_rules, bonus_evidence = _compile_bonus(
+            contract, intervals, used, opening, include_bonus=not island_mode
+        )
         priced = replace(problem, intervals=tuple(intervals), export_bonuses=bonus_rules)
         terminal_tariffs = ()
         if priced.batteries:
@@ -142,6 +141,19 @@ class ContractBasisSource:
         return future, problem
 
 
+def _compile_bonus(contract, intervals, tariffs, opening, *, include_bonus):
+    """Require export evidence only while the island boundary permits grid connection."""
+    if not include_bonus:
+        return (), ()
+    try:
+        return BonusCompiler().compile(contract, intervals, tariffs, opening)
+    except (ValueError, TypeError, KeyError) as error:
+        reason = str(error)
+        raise InputsUnavailable(
+            reason if reason.startswith("bonus_") else "bonus_rules_invalid"
+        ) from error
+
+
 def _price_version(versions: tuple[str, str, str | None], location, tariffs):
     """Hash market, contract and applicable counter versions in their persisted order."""
     selected = _selected_tariff_segments(tariffs)
@@ -168,12 +180,12 @@ def _command_tariffs(prices, contract, intervals, now):
     return _CommandTariffCoverage(now, timeline.covered_until, evidence)
 
 
-def _billable_intervals(contract, source_intervals, coverage, location):
+def _billable_intervals(contract, source_intervals, coverage, location, *, include_bonus=True):
     """Refine executable intervals with admitted tariff and bonus payment boundaries."""
     try:
         edges = (
             BonusCompiler().boundaries(contract, coverage.start, coverage.covered_until, location)
-            if coverage.tariffs
+            if include_bonus and coverage.tariffs
             else set()
         )
     except (ValueError, TypeError, KeyError) as error:

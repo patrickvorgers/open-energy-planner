@@ -11,6 +11,48 @@ from open_energy_planner.installation.calculation.annual_estimate import annual_
 from tests.ha_contract.support.metadata import setup_metadata
 
 
+def test_island_mode_permissions_include_only_schedulable_device_owners():
+    """Exclude measurement-only EVs, disabled boilers and unschedulable heat sources."""
+    from types import SimpleNamespace
+
+    from open_energy_planner.app import _island_start_entities
+
+    def allowed(entity, **settings):
+        """Declare a device with saved permission regardless of its hardware capability."""
+        return {"energy_entity": f"sensor.{entity}", "allow_island_start": True, **settings}
+
+    ev = SimpleNamespace(
+        appliances=SimpleNamespace(island_start_entities=lambda: {"sensor.dishwasher"}),
+        state={
+            "points": [
+                allowed("charger", control="variable"),
+                allowed("monitor", control="read_only"),
+                {"energy_entity": "sensor.other_charger", "control": "on_off"},
+            ]
+        },
+    )
+    thermal = SimpleNamespace(
+        state={
+            "stores": [allowed("boiler", enabled=True), allowed("unused_boiler", enabled=False)],
+            "applications": [
+                {
+                    "allow_island_start": True,
+                    "sources": [
+                        {"energy_entity": "sensor.heater", "allow_scheduling": True},
+                        {"energy_entity": "sensor.heat_monitor", "allow_scheduling": False},
+                    ],
+                }
+            ],
+        }
+    )
+    assert _island_start_entities(ev, thermal) == (
+        "sensor.boiler",
+        "sensor.charger",
+        "sensor.dishwasher",
+        "sensor.heater",
+    )
+
+
 @pytest.mark.parametrize("available_days", [365, 180, 28])
 def test_setup_uses_all_available_days_in_the_last_year(available_days):
     """A recent winter peak must not replace the available year's seasonal balance."""
