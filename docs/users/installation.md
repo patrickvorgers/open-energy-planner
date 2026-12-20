@@ -60,7 +60,18 @@ template:
 
 Use `total_increasing` when a cumulative meter increases between resets, or `total` when the total can legitimately decrease. Keep cumulative sensors included in Recorder and check their sum statistics under **Developer tools > Statistics**. The app needs usable sum history for historical estimates and learning.
 
-If the wizard flags the class, unit or state class, correct the source in its integration or template helper or YAML. Reload the template entities after editing YAML. When replacing a sensor, select the replacement in Energy. Return to OEP and choose **Refresh Home Assistant data** before retrying.
+If the wizard flags the class, unit or state class, check what the sensor actually measures. Correct the metadata in the integration or template settings if the reading already has the correct meaning and unit. Reload template entities after editing their YAML.
+
+If an integration sensor publishes the right reading and offers no setting for the incorrect attribute, use Home Assistant entity customization. Add the override under the existing `homeassistant` and `customize` keys in `configuration.yaml`, or create those keys if absent. The example corrects the class of an existing sensor that already reports actual battery terminal power in watts. [Home Assistant entity customization](https://www.home-assistant.io/docs/configuration/customizing-devices/)
+
+```yaml
+homeassistant:
+  customize:
+    sensor.example_battery_watts:
+      device_class: power
+```
+
+Replace the example entity ID with your own and override only the incorrect attribute. Reload the Home Assistant core configuration and confirm the published attributes in **Developer tools > States** after the sensor updates. An override changes attributes only. If the existing sensor reports cumulative kWh, select a separate live W or kW sensor for battery power. If you replace a sensor, select the replacement in Energy. Return to OEP and choose **Refresh Home Assistant data** before retrying.
 
 ## Review the installation overview
 

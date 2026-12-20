@@ -1502,7 +1502,11 @@ def _assert_sensor_metadata_blocker(page, dutch, case):
             "Actual battery power sensor uses sensor.battery_01_power_entity"
         )
         expect(alert).to_contain_text("Expected device_class to be power. Found battery.")
-        expect(alert).to_contain_text("correct device_class in its template settings or YAML")
+        expect(alert).to_contain_text(
+            "If the reading is already correct for this role, fix the metadata"
+        )
+        expect(alert).to_contain_text("or use customize in YAML")
+        expect(alert).to_contain_text("If the sensor measures something else")
         expect(alert).to_contain_text("Settings > Dashboards > Energy")
     elif dutch:
         expect(page.locator('[data-step="2"]')).to_be_visible()
@@ -1510,13 +1514,15 @@ def _assert_sensor_metadata_blocker(page, dutch, case):
         expect(alert).to_contain_text("sensor.battery_01_power_entity")
         expect(alert).to_contain_text("Verwacht voor unit_of_measurement: W of kW. Gevonden: kWh.")
         expect(alert).to_contain_text("Ontwikkelaarstools > Statussen")
-        expect(alert).to_contain_text("template-instellingen of in YAML")
+        expect(alert).to_contain_text("Als de meetwaarde al klopt voor deze rol")
+        expect(alert).to_contain_text("of gebruik customize in YAML")
+        expect(alert).to_contain_text("Meet de sensor iets anders, kies dan een geschikte sensor")
     else:
         expect(page.locator('[data-step="0"]')).to_be_visible()
         expect(alert).to_contain_text("Grid power uses sensor.grid")
         expect(alert).to_contain_text("Expected device_class to be power. Found energy.")
         expect(alert).to_contain_text("Developer tools > States")
-        expect(alert).to_contain_text("template settings or YAML")
+        expect(alert).to_contain_text("integration or template settings")
     expect(alert).to_be_focused()
     screenshots = Path("results/ci")
     screenshots.mkdir(parents=True, exist_ok=True)

@@ -64,7 +64,7 @@ function sensorMetadataMessage(metadata, reference) {
     if (!hasSafeMetadataLabels(metadata)) return null;
     const found = metadata.found || (metadata.unrecognized ? message("unrecognized value") : message("not set"));
     const expected = new Intl.ListFormat(document.documentElement.lang || undefined, {type: "disjunction"}).format(metadata.expected);
-    return message("{0} uses {1}. Expected {2} to be {3}. Found {4}. In Home Assistant, inspect the sensor in Developer tools > States. For a template sensor, correct {2} in its template settings or YAML. For an integration sensor, correct it in the source integration or select a suitable sensor for this role in Settings > Dashboards > Energy. Then refresh Home Assistant data.", role(), reference, metadata.attribute, expected, found);
+    return message("{0} uses {1}. Expected {2} to be {3}. Found {4}. Check the sensor in Home Assistant under Developer tools > States. If the reading is already correct for this role, fix the metadata in the integration or template settings, or use customize in YAML. If the sensor measures something else, select a suitable sensor in Settings > Dashboards > Energy. Then refresh Home Assistant data.", role(), reference, metadata.attribute, expected, found);
 }
 
 /** Accept only known setup reasons and bounded references. Other server text stays private. */
