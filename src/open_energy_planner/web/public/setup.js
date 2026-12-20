@@ -339,9 +339,31 @@ function localizedAzimuthLabel(value) {
     return separator === -1 ? translate(label) : label.slice(0, separator) + ": " + translate(label.slice(separator + 2));
 }
 
-function solarOwnershipMessage(state, capacity) {
+/** Explain the repair for this meter using only the normalized Energy discovery result. */
+function solarPanelRecovery(entity) {
+    const catalogue = config.catalogue;
+    const suggestions = catalogue?.data?.suggestions;
+    if (catalogue?.stale || suggestions?.energy_status !== "ready") return "";
+    const issue = suggestions.solar_configurations?.find(group => group.entity_id === entity)?.issue;
+    if (issue === "solar_configuration_unsupported") {
+        return translate("OEP cannot import panel settings in the format used by the linked forecast. Check the link in Home Assistant Energy and update or reload the integration if supported.");
+    }
+    if (issue === "solar_configuration_incomplete") {
+        return translate("The linked forecast did not supply complete panel settings. Check the panel data and the forecast link in Home Assistant Energy.");
+    }
+    if (issue === "solar_configuration_ambiguous") {
+        return translate("The forecast association is ambiguous. Check that each forecast entry is assigned to only one production meter in Home Assistant Energy.");
+    }
+    return "";
+}
+
+/** Present accepted ownership alongside the repair suggested by current discovery. */
+function solarOwnershipMessage(state, capacity, recovery) {
     if (!state.managed) return translate("Manual panel settings. No forecast configuration is linked in Home Assistant.");
-    if (state.state !== "unavailable") return translate("Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.");
+    if (state.state !== "unavailable") return translate("Managed by Home Assistant. Panel settings are followed automatically. Edit them in Home Assistant.");
+    if (recovery) {
+        return capacity ? recovery + " " + translate("Last accepted settings are retained.") : recovery;
+    }
     return capacity
         ? translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.")
         : translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
@@ -384,7 +406,7 @@ function bindSolarGeometryOwnership(geometry, editor) {
         }
         changed ||= !savedSource && state.managed && !followDraftGeometry;
         geometry.disabled = state.managed;
-        const explanation = solarOwnershipMessage(state, editor.old.capacity_w);
+        const explanation = solarOwnershipMessage(state, editor.old.capacity_w, solarPanelRecovery(editor.old.entity_id));
         geometry.querySelector("[data-panel-ownership]").textContent = changed
             ? explanation + " " + translate("Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving.")
             : explanation;

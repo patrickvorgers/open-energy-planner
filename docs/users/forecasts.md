@@ -77,8 +77,8 @@ In **Home Assistant Settings > Dashboards > Energy**, associate the forecast
 integration with the solar production meter that measures those panels.
 Supported providers are Home Assistant's **Forecast.Solar**, **Solcast Solar**
 and **Open-Meteo Solar Forecast**. Select every entry behind that meter and use
-each entry for only one meter. One Solcast entry covers its included rooftop sites.
-One Open-Meteo entry can cover several fixed arrays.
+each entry for only one meter. Solcast's single entry covers its included rooftop
+sites as one group. An Open-Meteo entry can cover several fixed arrays.
 
 With complete linked metadata, OEP follows the provider's panel Wp, azimuth and
 tilt. Enter your physical inverter's AC rating and confirm the wiring separately.
@@ -91,6 +91,14 @@ correct those values in Solcast, reload the integration if necessary and choose
 their declared module Wp and orientation. For its forecast to be usable, it also
 needs a shared model inverter limit or a model limit for every array. A usable
 Home Assistant forecast also needs fresh data from all selected entries.
+
+If OEP reports an unsupported configuration for a meter, check its forecast link
+in Home Assistant Energy. For Forecast.Solar, update Home Assistant Core to a
+supported version and reload the integration. For Solcast or Open-Meteo, update
+and reload the custom integration. Home Assistant and the integrations apply
+their own configuration migrations. If the schema is recognized but settings are
+incomplete, check the panel data for every forecast entry behind that meter.
+Forecast.Solar planes with sensor-driven angles do not supply fixed panel geometry.
 
 Solar production meters imported from Home Assistant Energy measure only solar production, including groups on hybrid or shared inverters. They can support learning and accuracy comparisons at their declared AC or DC boundary. Available solar DC energy and measured AC production remain different quantities. Conversion losses, actual curtailment and clipping still affect comparability. If groups share an inverter, their combined AC production determines whether the inverter limit was reached. Missing group readings leave the affected comparison unavailable. Other usable hours and the planning forecast remain available. Do not infer forecast failure from values at different measurement boundaries.
 

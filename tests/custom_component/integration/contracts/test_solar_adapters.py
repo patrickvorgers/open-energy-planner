@@ -336,7 +336,7 @@ async def _accepted_core_solar_provider(hass, oep_entry, url):
         source="user",
         title="Roof",
         unique_id=None,
-        version=2,
+        version=3,
         state=ConfigEntryState.LOADED,
         minor_version=1,
         discovery_keys=MappingProxyType({}),
@@ -504,10 +504,15 @@ def test_selected_core_planes_reach_the_app_catalogue():
     asyncio.run(scenario())
 
 
-def entry(identity, *, domain="forecast_solar", capacity=3410, tilt=45, azimuth=205):
+def entry(
+    identity, *, domain="forecast_solar", capacity=3410, tilt=45, azimuth=205, sensor_key=None
+):
     """Use the actual Core subentry shape with unrelated credentials that must never leave HA."""
+    data = {"modules_power": capacity, "declination": tilt, "azimuth": azimuth}
+    if sensor_key is not None:
+        data[sensor_key] = "sensor.panel_angle"
     plane = ConfigSubentry(
-        data=MappingProxyType({"modules_power": capacity, "declination": tilt, "azimuth": azimuth}),
+        data=MappingProxyType(data),
         subentry_id="plane_" + identity,
         subentry_type="plane",
         title="Not a geometry data source",
@@ -515,6 +520,8 @@ def entry(identity, *, domain="forecast_solar", capacity=3410, tilt=45, azimuth=
     )
     return SimpleNamespace(
         domain=domain,
+        version=3,
+        minor_version=1,
         entry_id=identity,
         title="Roof " + identity,
         modified_at=datetime(2026, 6, 20, tzinfo=UTC),
@@ -1094,6 +1101,14 @@ def test_unregistered_provider_remains_unsupported():
         suggestion(entry("other", domain="unknown_solar"))["issue"]
         == "solar_configuration_unsupported"
     )
+
+
+@pytest.mark.parametrize("sensor_key", ["azimuth_sensor", "declination_sensor"])
+def test_core_does_not_import_sensor_angles_as_fixed_geometry(sensor_key):
+    """The current plane schema permits an angle sensor that supersedes a fixed value."""
+    result = suggestion(entry("tracking", sensor_key=sensor_key))
+    assert result["issue"] == "solar_configuration_incomplete"
+    assert not result["providers"]
 
 
 @pytest.mark.parametrize(

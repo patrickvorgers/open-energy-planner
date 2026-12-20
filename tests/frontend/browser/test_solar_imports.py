@@ -441,7 +441,7 @@ def _assert_unreadable_roof_has_no_assumed_geometry(page, url, source):
     for label in ("Panel capacity (kWp)", "Azimuth (° clockwise from north)", "Tilt (°)"):
         expect(source.get_by_label(label, exact=True)).to_have_value("")
         expect(source.get_by_label(label, exact=True)).to_be_disabled()
-    expect(source).to_contain_text("No panel geometry has been assumed")
+    expect(source).to_contain_text("The linked forecast did not supply complete panel settings.")
     expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_be_enabled()
     mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
     page.screenshot(

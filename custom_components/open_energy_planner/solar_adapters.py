@@ -18,10 +18,21 @@ MAX_SOLAR_TILT_DEGREES = 90
 MAX_SOLAR_AZIMUTH_DEGREES = 360
 MAX_SOLAR_PANEL_NAME_LENGTH = 200
 WATTS_PER_KILOWATT = 1000
+FORECAST_SOLAR_CONFIG_SCHEMA = (3, 1)
 SOLCAST_DOMAIN = "solcast_solar"
-SOLCAST_CONFIG_VERSION = 20
+SOLCAST_CONFIG_SCHEMA = (20, 1)
 OPEN_METEO_DOMAIN = "open_meteo_solar_forecast"
-OPEN_METEO_CONFIG_VERSION = 1
+OPEN_METEO_CONFIG_SCHEMA = (1, 1)
+
+
+class _UnsupportedSolarSchema(ValueError):
+    """Keep unknown configuration versions distinct from unreadable current settings."""
+
+
+def _require_schema(entry, schema):
+    """Require the exact HA config-entry schema proved by the provider's current flow."""
+    if (entry.version, entry.minor_version) != schema:
+        raise _UnsupportedSolarSchema("Unsupported solar configuration schema")
 
 
 def _quantity(value, lower, upper):
@@ -36,6 +47,12 @@ def _forecast_solar_panels(entry):
     planes = entry.get_subentries_of_type("plane")
     if not planes:
         raise ValueError("Incomplete solar panel configuration")
+    if any(
+        "azimuth_sensor" in plane.data or "declination_sensor" in plane.data for plane in planes
+    ):
+        raise ValueError(
+            "Forecast.Solar sensor-driven angles do not represent fixed panel geometry"
+        )
     panels = [
         {
             "panel_id": entry.entry_id + "." + plane.subentry_id,
@@ -60,6 +77,7 @@ def forecast_solar_configuration(entry):
     Forecast.Solar stores module ratings in watts, tilt in degrees and azimuth
     clockwise from north. An inverter setting does not establish physical wiring.
     """
+    _require_schema(entry, FORECAST_SOLAR_CONFIG_SCHEMA)
     panels = _forecast_solar_panels(entry)
     limit = entry.options.get("inverter_size")
     result = {
@@ -89,15 +107,21 @@ def _custom_configuration(entry, panels, inverter_limit):
 
 
 def solcast_coordinator(entry):
-    """Read the loaded Solcast schema-20 runtime established in release 4.7.0."""
-    if entry.version != SOLCAST_CONFIG_VERSION or entry.state is not ConfigEntryState.LOADED:
+    """Read the loaded rooftop cache from the current Solcast schema."""
+    _require_schema(entry, SOLCAST_CONFIG_SCHEMA)
+    if entry.state is not ConfigEntryState.LOADED:
         raise ValueError("Solcast configuration unavailable")
     return entry.runtime_data.coordinator
 
 
 def _solcast_sites(api):
     """Read exactly the rooftop sites included in Solcast's combined forecast."""
-    excluded = set(api.options.exclude_sites)
+    exclusions = api.options.exclude_sites
+    if not isinstance(api.sites, list) or not isinstance(exclusions, (list, tuple)):
+        raise TypeError("Invalid Solcast rooftop collection")
+    if any(not isinstance(identity, str) or not identity for identity in exclusions):
+        raise ValueError("Invalid Solcast site exclusion")
+    excluded = set(exclusions)
     sites = {}
     for site in api.sites:
         resource_id = site["resource_id"]
@@ -151,8 +175,7 @@ def _broadcast_array_option(value, count):
 
 def _open_meteo_panels(entry):
     """Read ordered fixed arrays with individually declared module power."""
-    if entry.version != OPEN_METEO_CONFIG_VERSION:
-        raise ValueError("Open-Meteo configuration schema unavailable")
+    _require_schema(entry, OPEN_METEO_CONFIG_SCHEMA)
     options = entry.options
     capacities = _array_values(options.get("modules_power"))
     count = len(capacities)
@@ -235,7 +258,9 @@ def _read_selected_providers(hass, selected):
             return [], "solar_configuration_unsupported"
         try:
             providers.append(adapter(entry))
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except _UnsupportedSolarSchema:
+            return [], "solar_configuration_unsupported"
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
             return [], "solar_configuration_incomplete"
     return providers, None
 

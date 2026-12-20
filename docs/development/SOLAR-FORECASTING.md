@@ -57,8 +57,18 @@ Missing metadata never removes part of a proposed array.
 
 | HA provider | Configuration evidence | Forecast-model AC limit |
 |---|---|---|
-| [Solcast Solar 4.7.0](https://github.com/BJReplay/ha-solcast-solar/tree/v4.7.0) | Schema 20. The loaded coordinator's rooftop cache supplies each included site's `capacity_dc` in kWp, tilt and north-based, west-positive azimuth. Sites excluded from the combined forecast are excluded from the panel suggestion. OEP uses an opaque panel ID derived from the site identity. | Site AC capacity and per-key hard limits do not describe one aggregate limit. |
-| [Open-Meteo Solar Forecast 0.1.33](https://github.com/rany2/ha-open-meteo-solar-forecast/tree/0.1.33) | Schema 1. Config entry options supply ordered fixed arrays with individually declared module Wp, compass azimuth and declination. A tracking array or an incomplete array leaves the group unreadable. | A single shared model limit, or one array's dedicated limit for a single array. Per-array limits supersede the shared setting. Independent limits for a multi-array entry are not projected as a single number. |
+| [Core Forecast.Solar](https://github.com/home-assistant/core/tree/2026.11.0/homeassistant/components/forecast_solar) | Schema 3.1 on Home Assistant Core 2026.11.0 and in the current test image. Every `plane` subentry needs declared Wp and fixed compass azimuth and declination. A sensor-driven angle is not fixed geometry. | The entry's `inverter_size` in W. |
+| [Solcast Solar 4.7.0](https://github.com/BJReplay/ha-solcast-solar/tree/v4.7.0) | Schema 20.1. The loaded coordinator's rooftop cache supplies each included site's `capacity_dc` in kWp, tilt and north-based, west-positive azimuth. Sites excluded from the combined forecast are excluded from the panel suggestion. OEP uses an opaque panel ID derived from the site identity. | Site AC capacity and per-key hard limits do not describe one aggregate limit. |
+| [Open-Meteo Solar Forecast 0.1.33](https://github.com/rany2/ha-open-meteo-solar-forecast/tree/0.1.33) | Schema 1.1. Config entry options supply ordered fixed arrays with individually declared module Wp, compass azimuth and declination. A tracking array or an incomplete array leaves the group unreadable. | A single shared model limit, or one array's dedicated limit for a single array. Per-array limits supersede the shared setting. Independent limits for a multi-array entry are not projected as a single number. |
+
+Schema numbers are the Home Assistant config entry's `version` and
+`minor_version`. Release numbers identify the upstream code checked for each
+contract. OEP accepts only the schema and documented shapes above. HA or the
+provider owns migration. OEP does not reinterpret older or unknown versions.
+An unsupported schema and incomplete metadata produce distinct per-meter
+results. The rest of the Energy catalogue remains publishable. If any selected
+entry is unreadable, OEP does not import a partial set of panels behind that
+meter.
 
 The custom adapters use numbered panel headings. They do not forward private
 site names, raw rooftop IDs, coordinates, keys, URLs or horizon file paths.
