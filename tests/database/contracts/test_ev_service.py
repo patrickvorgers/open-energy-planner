@@ -518,6 +518,77 @@ def service(ev_service):
     return ev_service
 
 
+@pytest.mark.parametrize(
+    ("control", "power", "lead_seconds"),
+    [
+        ("on_off", 10910, 0),
+        ("on_off", 11065, 0),
+        ("on_off", 6, 130),
+        ("on_off", None, 130),
+        ("on_off", 10400, 130),
+        ("variable", 11000, 130),
+    ],
+)
+def test_dispatch_lead_distinguishes_continuing_on_off_charge_from_a_new_start(
+    service, control, power, lead_seconds
+):
+    """Only a live 11 kW on/off session can continue through the 130-second delivery allowance."""
+    configuration = settings()
+    configuration["points"][0]["control"] = control
+    service.configure(configuration, catalogue())
+    body = observations(service)
+    body["points"][0]["power_w"] = power
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+
+    (work,) = service.work(NOW, "Europe/Amsterdam", dispatch_lead_seconds=130)
+    assert work.ready_at == NOW + timedelta(seconds=lead_seconds)
+    assert service.work(NOW + timedelta(minutes=5), "Europe/Amsterdam") == ()
+
+
+def test_charging_at_replan_can_use_the_opening_interval(service):
+    """The first five cheap minutes take 11 kW continuously. A tighter grid cap still stops that dispatch."""
+    from open_energy_planner.appliances.ev.model import refine
+    from open_energy_planner.installation.model import InstallationProblem
+    from open_energy_planner.optimization.domain import Interval
+    from tests.app.ev.support.solver import solve
+
+    configuration = settings()
+    configuration["points"][0]["control"] = "on_off"
+    service.configure(configuration, catalogue())
+    body = observations(service)
+    body["points"][0]["power_w"] = 11000
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    works = service.work(NOW, "Europe/Amsterdam")
+    next_price = NOW + timedelta(minutes=5)
+    intervals = (
+        Interval(NOW, 5 / 60, 0.05, 0),
+        Interval(next_price, 3, 0.35, 0),
+    )
+    inputs = InstallationProblem(intervals, (), (), (), 15000, 15000)
+    continuing_inputs = refine(inputs, works)
+    continued = solve(continuing_inputs)
+    waiting = solve(refine(inputs, (replace(works[0], ready_at=NOW + timedelta(seconds=130)),)))
+    constrained = solve(
+        refine(
+            replace(
+                inputs,
+                intervals=(replace(intervals[0], load_kwh=0.5), intervals[1]),
+            ),
+            works,
+        )
+    )
+    assert continued.flows[0].ev[0].power_w == 11000
+    assert sum(
+        flow.ev[0].ac_kwh
+        for interval, flow in zip(continuing_inputs.intervals, continued.flows, strict=True)
+        if interval.start < next_price
+    ) == pytest.approx(11 * 5 / 60)
+    assert waiting.flows[0].ev[0].power_w == 0
+    assert constrained.flows[0].ev[0].power_w == 0
+
+
 def test_unidentified_car_is_never_planned_even_if_only_one_is_allowed(service):
     """A connected sensor proves presence, not identity. No default car is inferred."""
     service.receive(observations(service), NOW)

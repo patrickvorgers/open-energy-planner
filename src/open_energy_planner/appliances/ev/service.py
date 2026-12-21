@@ -439,9 +439,9 @@ class EVService:
             return None
         if vehicle_observation[1].get("soc") is None:
             return None
-        return self._requested_work(point, actual["session_id"], vehicle_observation, timing)
+        return self._requested_work(point, actual, vehicle_observation, timing)
 
-    def _requested_work(self, point, session_id, vehicle_observation, timing):
+    def _requested_work(self, point, actual, vehicle_observation, timing):
         """Project one current request onto the admitted equipment and live session."""
         car, measured = vehicle_observation
         request = active_request(self.state, car["id"])
@@ -454,12 +454,23 @@ class EVService:
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
+        observed_power = actual.get("power_w")
+        already_charging = (
+            point["control"] == "on_off"
+            and observed_power is not None
+            and observed_power > 0
+            and abs(observed_power - maximum) < EV_POWER_DEVIATION_W
+        )
+        # The lead time reserves computation and delivery time for a new start.
+        # A fresh, matching full-power session can be included from the opening
+        # of the solve, where the normal physical limits still apply.
+        dispatch = timing.now if already_charging else timing.earliest_dispatch
         ready = min(
-            max(timing.earliest_dispatch, instant(request["ready_at"])),
+            max(dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
         )
         return EVWork(
-            session_id,
+            actual["session_id"],
             point["id"],
             car["id"],
             ready,
