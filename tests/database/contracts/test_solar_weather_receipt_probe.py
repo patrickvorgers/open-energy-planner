@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import create_engine, select
 
 from open_energy_planner import app as app_module
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.forecast_quality import api
 from open_energy_planner.forecast_quality.daily import DailyForecastArchive, forecast_context
 from open_energy_planner.installation.location import SiteLocation
@@ -92,7 +93,7 @@ async def _publish_second_run(runtime, session, clock, monkeypatch):
         advance.put_nowait(None)
         await asyncio.wait_for(polls.get(), 15)
 
-    live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+    live = SimpleNamespace(report=SimpleNamespace(location=SITE), background_work=BackgroundWork())
     app = web.Application()
     service.register(
         app,
