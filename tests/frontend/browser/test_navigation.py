@@ -660,12 +660,12 @@ def test_grouped_navigation_is_consistent_accessible_with_courtyard_theme(app_pa
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
-def test_compact_sidebar_spacing_keeps_desktop_navigation_visible(app_page):
-    """Compact group and item spacing keep the full sidebar visible with an active notification."""
+def test_sidebar_starts_energy_higher_without_tightening_spacing(app_page):
+    """Move the Energy group upward while retaining the existing group and item spacing."""
     page, url = app_page
     width = page.viewport_size["width"]
     if width > 640:
-        page.set_viewport_size({"width": 1280, "height": 1080})
+        page.set_viewport_size({"width": 1280, "height": 1300})
     notice = notification_document(
         "ready",
         "ev_control_deferred",
@@ -679,19 +679,29 @@ def test_compact_sidebar_spacing_keeps_desktop_navigation_visible(app_page):
     expect(page.get_by_role("button", name="Notifications: 1 active", exact=True)).to_be_visible()
     sidebar = page.locator(".sidebar")
     metrics = sidebar.evaluate(
-        """element => ({
-            scrollHeight: element.scrollHeight,
-            clientHeight: element.clientHeight,
-            groupGap: getComputedStyle(element.querySelector('nav')).rowGap,
-            itemGap: getComputedStyle(element.querySelector('.nav-group')).rowGap,
-            linkHeights: [...element.querySelectorAll('nav a')].map(link => link.getBoundingClientRect().height),
-        })"""
+        """element => {
+            const navigation = element.querySelector('nav');
+            const notification = element.querySelector('.notification-center');
+            return {
+                scrollHeight: element.scrollHeight,
+                clientHeight: element.clientHeight,
+                notificationBottom: notification?.getBoundingClientRect().bottom ?? null,
+                navigationTop: navigation.getBoundingClientRect().top,
+                groupGap: getComputedStyle(navigation).rowGap,
+                itemGap: getComputedStyle(navigation.querySelector('.nav-group')).rowGap,
+                linkHeights: [...element.querySelectorAll('nav a')].map(link => link.getBoundingClientRect().height),
+            };
+        }"""
     )
-    assert metrics["groupGap"] == "10px"
-    assert metrics["itemGap"] == "2px"
+    assert metrics["itemGap"] == "4px"
     assert min(metrics["linkHeights"]) >= 44
     if width > 640:
+        assert metrics["groupGap"] == "28px"
+        assert metrics["notificationBottom"] is not None
+        assert 0 <= metrics["navigationTop"] - metrics["notificationBottom"] <= 12
         assert metrics["scrollHeight"] <= metrics["clientHeight"]
+    else:
+        assert metrics["groupGap"] == "18px"
     Path("results/ci").mkdir(parents=True, exist_ok=True)
     page.screenshot(path=f"results/ci/sidebar-spacing-{width}.png", full_page=False)
 
