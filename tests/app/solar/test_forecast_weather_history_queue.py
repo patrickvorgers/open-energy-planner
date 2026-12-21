@@ -208,6 +208,52 @@ def test_original_gap_retry_survives_restart_and_accepts_a_recovered_receipt(
     asyncio.run(verify())
 
 
+@pytest.mark.parametrize("damage", ["date", "deadline", "attempts", "issue"])
+def test_invalid_retry_metadata_cannot_suppress_an_actual_missing_download(tmp_path, damage):
+    """Reject malformed retry evidence while preserving valid neighboring deadlines."""
+
+    async def verify():
+        """Restore a valid original and retry only the genuinely missing, unprotected date."""
+        now = INITIALIZED + timedelta(hours=8)
+        latest = INITIALIZED - timedelta(days=3)
+        protected = latest - timedelta(days=1)
+        first = latest - timedelta(days=2)
+        store = make_store(tmp_path, SolarStore)
+        seed = OpenMeteoWeatherSource(FrozenRunSession(), store)
+        original = await seed.read_run(SITE, first, None, now)
+        valid = {
+            "retry_after": (now + timedelta(minutes=15)).isoformat(),
+            "attempts": 1,
+            "issue": "forecast_run_missing",
+        }
+        key, invalid = latest.isoformat(), dict(valid)
+        if damage == "date":
+            key = (latest + timedelta(hours=1)).isoformat()
+        elif damage == "deadline":
+            invalid["retry_after"] = (now + timedelta(days=2)).isoformat()
+        elif damage == "attempts":
+            invalid["attempts"] = 0
+        else:
+            invalid["issue"] = "unknown"
+        store.documents.write(
+            seed._retry_document(SITE), {protected.isoformat(): valid, key: invalid}
+        )
+        session = FrozenRunSession()
+        restarted = OpenMeteoWeatherSource(session, store, history_start=lambda: first)
+        assert await restarted.import_runs(SITE, now) == (original,)
+        assert restarted.initial_download_progress() == (0, 1)
+        assert restarted.initial_retry_progress() == (0, 1)
+        accepted = await restarted.import_runs(SITE, now)
+        assert len(accepted) == 2 and requested_runs(session) == [latest]
+        assert restarted.initial_retry_progress() == (0, 1)
+        await restarted.import_runs(SITE, now + timedelta(minutes=15))
+        assert requested_runs(session) == [latest, protected]
+        assert restarted.initial_retry_progress() == (0, 0)
+        assert restarted.initial_history_progress() == (3, 3)
+
+    asyncio.run(verify())
+
+
 @pytest.mark.parametrize("damage", ["pointer", "missing_manifest"])
 def test_restart_preserves_damaged_original_and_restores_other_dates(tmp_path, damage):
     """Leave a damaged original pending without replacement HTTP or blockage of older cached dates."""

@@ -406,23 +406,10 @@ class OpenMeteoWeatherSource:
     async def _import_original_batch(self, location, site, now, first, stopping):
         """Hydrate local originals first, then consume bounded due provider work."""
         self._refresh_history_queue(now)
-        if self.cache is not None:
-            try:
-                if not await self._restore_retry_scope(location, site, now):
-                    return
-                before = len(self._runs)
-                await self._restore_original_batch(location, site, now, first, stopping)
-            except (OSError, TimeoutError):
-                if site == self._run_site:
-                    self._cache_retry_after = now + timedelta(minutes=HISTORICAL_RUN_RETRY_MINUTES)
-                    raise
-                return
-            if site != self._run_site:
-                return
-            self._cache_retry_after = None
-            if len(self._runs) > before:
-                # Publish the restored cohort even if a subsequent provider request would fail.
-                return
+        if self.cache is not None and not await self._restore_local_batch(
+            location, site, now, first, stopping
+        ):
+            return
         if self.history_retry_after and now < self.history_retry_after:
             return
         for _ in range(HISTORICAL_RUN_BATCH_SIZE):
@@ -436,6 +423,24 @@ class OpenMeteoWeatherSource:
             self._advance_history_import(initialized, queue)
         if site == self._run_site:
             self.history_retry_after = None
+
+    async def _restore_local_batch(self, location, site, now, first, stopping):
+        """Return whether network work can proceed after validating the retained local cohort."""
+        try:
+            if not await self._restore_retry_scope(location, site, now):
+                return False
+            before = len(self._runs)
+            await self._restore_original_batch(location, site, now, first, stopping)
+        except (OSError, TimeoutError):
+            if site == self._run_site:
+                self._cache_retry_after = now + timedelta(minutes=HISTORICAL_RUN_RETRY_MINUTES)
+                raise
+            return False
+        if site != self._run_site:
+            return False
+        self._cache_retry_after = None
+        # Deliver restored originals before starting a possibly failing provider request.
+        return len(self._runs) == before
 
     def _cached_scan_window(self, first):
         """Choose the next bounded descending cache scan, prioritizing newly complete dates."""
@@ -577,13 +582,18 @@ class OpenMeteoWeatherSource:
             or not valid_run_initialization(initialized)
             or initialized.hour != HISTORICAL_RUN_INITIALIZATION_HOUR
             or not IFS_HISTORY_FIRST_DATE <= initialized.date() <= now.date()
-            or retry.utcoffset() != timedelta(0)
-            or retry < initialized
-            or type(attempts) is not int
-            or not 1 <= attempts <= MAX_HISTORICAL_RUN_RETRY_ATTEMPTS
-            or issue not in ("forecast_run_missing", "forecast_run_unusable")
         ):
-            raise ValueError("Invalid original weather retry evidence")
+            raise ValueError("Invalid original weather retry initialization")
+        if (
+            retry.utcoffset() != timedelta(0)
+            or retry < initialized
+            or retry > now + timedelta(hours=MAX_HISTORICAL_RUN_RETRY_HOURS)
+        ):
+            raise ValueError("Invalid original weather retry deadline")
+        if type(attempts) is not int or not 1 <= attempts <= MAX_HISTORICAL_RUN_RETRY_ATTEMPTS:
+            raise ValueError("Invalid original weather retry attempt count")
+        if issue not in ("forecast_run_missing", "forecast_run_unusable"):
+            raise ValueError("Invalid original weather retry issue")
         return initialized, retry, attempts, issue
 
     async def _restore_retry_scope(self, location, site, now):
