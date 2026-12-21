@@ -21,6 +21,7 @@ from open_energy_planner.appliances.forecasting import (
     component,
 )
 from open_energy_planner.appliances.weather_model import WeatherDemandModel
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.demand.calculation.forecasting import (
     RidgeDemandModel,
     WeekdayProfile,
@@ -738,7 +739,9 @@ def test_recovered_provider_history_reaches_the_daily_fit(
         app = web.Application()
         events = Events(ActivityStore(demand_store.documents.engine))
         app[EVENTS] = events
-        live = SimpleNamespace(report=SimpleNamespace(location=location))
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=location), background_work=BackgroundWork()
+        )
         weather_service.register_history(
             app,
             live,

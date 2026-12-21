@@ -537,7 +537,14 @@ def register_history(
 
             async def wait_for_temperature_refresh(delay):
                 """Wake early on a changed accepted history boundary, preserving provider failure backoff."""
-                if delay != WEATHER_REFRESH_SECONDS:
+                scope = temperature_scope()
+                if (
+                    delay != WEATHER_REFRESH_SECONDS
+                    or accepted_scope is None
+                    or polling.oldest_history is None
+                    or scope is None
+                    or scope[0] != accepted_scope[0]
+                ):
                     await asyncio.sleep(delay)
                     return
                 loop = asyncio.get_running_loop()

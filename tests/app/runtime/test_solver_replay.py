@@ -119,8 +119,8 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(mon
     original = replace(original, problem=problem)
     base = uncontrolled_snapshot(original).problem
     tolerance = FinancialTolerance(0.25, 0.5)
-    inputs = ReplayInput(problem, SolveOptions(120, financial_tolerance=tolerance), 125)
-    alternative = ReplayInput(base, SolveOptions(30, financial_tolerance=tolerance), 35)
+    inputs = ReplayInput(problem, SolveOptions(120, financial_tolerance=tolerance), 150)
+    alternative = ReplayInput(base, SolveOptions(30, financial_tolerance=tolerance), 60)
     result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
     capture = LocalSolveCapture(tmp_path)
     capture.store((problem, inputs.options, inputs.timeout_s), result)

@@ -75,11 +75,17 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
         """Check each refresh delay and the observations admitted on that attempt."""
         final_attempt = len(attempts) - 1
         for attempt, (delay, _result) in enumerate(attempts):
-            assert await asyncio.wait_for(sleeps.get(), 3) == delay
-            assert len(calls) == attempt + 1
-            assert runtimes[0].temperatures == (
-                () if attempt < final_attempt or location_changed else temperatures
-            )
+            remaining = delay
+            while remaining > 0:
+                interval = await asyncio.wait_for(sleeps.get(), 3)
+                assert 0 < interval <= remaining
+                remaining -= interval
+                assert len(calls) == attempt + 1
+                assert runtimes[0].temperatures == (
+                    () if attempt < final_attempt or location_changed else temperatures
+                )
+                if remaining > 0:
+                    resume.put_nowait(None)
             if attempt < final_attempt:
                 resume.put_nowait(None)
 
@@ -101,11 +107,14 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
     async def scenario():
         """Release each actual scheduled wait and inspect evidence before cleanup."""
         sleeps, resume = asyncio.Queue(), asyncio.Queue()
+        elapsed = 0.0
 
         async def sleep(seconds):
-            """Capture the actual next refresh interval without waiting an hour."""
+            """Capture each poll and advance the simulated monotonic clock when released."""
+            nonlocal elapsed
             sleeps.put_nowait(seconds)
             await resume.get()
+            elapsed += seconds
 
         monkeypatch.setattr(app_module, "DemandRuntime", runtime_factory)
         monkeypatch.setattr(app_module, "LiveInputs", live_factory)
@@ -115,6 +124,7 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
             SimpleNamespace(
                 create_task=asyncio.create_task,
                 current_task=asyncio.current_task,
+                get_running_loop=lambda: SimpleNamespace(time=lambda: elapsed),
                 sleep=sleep,
                 CancelledError=asyncio.CancelledError,
             ),
