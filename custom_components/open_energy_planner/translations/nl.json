@@ -75,9 +75,6 @@
       "discharge_limit_w": {
         "name": "Geplande ontlaadvermogenslimiet"
       },
-      "battery_command": {
-        "name": "Batterijopdracht"
-      },
       "effective_charge_limit": {
         "name": "Actuele laadvermogenslimiet"
       },

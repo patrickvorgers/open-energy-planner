@@ -140,17 +140,18 @@ flag. It skips the full `forecast` attribute.
 Before updating, pause OEP and withdraw the current hardware setpoint if your
 automations use the former battery mode or power target conventions. Update
 your app and integration together, and adapt the automations to use the new
-**Battery command** fields below. Resume once they release the setpoint when
-the command becomes unavailable.
+individual battery sensors below. Resume once your automations release the
+setpoint when a required control sensor becomes unavailable.
 
-The **Battery command** sensor exposes the current `fixed_power` or `dynamic_power` instruction. Use its attributes from one state snapshot when driving an inverter. Those attributes give `plan_id`, `valid_from`, `valid_until`, `island_mode`, `objective`, `charge_source`, `discharge_destination`, `charge_limit_w`, `discharge_limit_w` and `power_w`. The command becomes unavailable when there is no eligible plan, it expires or OEP is paused. Release the previous setpoint on loss of authority.
+The command sensors are **Control mode**, **Control objective**, **Charge source**, **Discharge destination**, **Planned charge power limit**, **Planned discharge power limit** and **Power target**. The planned limits and target are in whole DC watts at the battery terminals.
 
-If an automation triggers on the OEP command event, read the current **Battery
-command** sensor before applying the setpoint. Track the sensor's validity
-attributes for renewals and stop at expiry. A plan with the same battery
-instruction may renew the sensor without emitting another command event.
+- **Power target** is the requested setpoint in `fixed_power` mode. Positive means discharge, negative means charge and zero means idle. Use the value only when `applicable: true`.
+- **Planned charge power limit** and **Planned discharge power limit** cap the allowed power in each direction. They constrain both fixed and dynamic control. A limit of 0 W disables that direction.
+- **Control objective** is `not_applicable` in fixed mode. In dynamic mode it tells the local controller which measurement to follow. The controller chooses the actual setpoint within the two limits. In that mode **Power target** displays 0 W with `applicable: false`.
 
-The individual inspection sensors are **Control mode**, **Control objective**, **Charge source**, **Discharge destination**, **Planned charge power limit**, **Planned discharge power limit** and **Power target**. The two planned limits and target are in whole DC watts at the battery terminals. The fixed target is positive for discharge, negative for charge and zero for idle. For a valid fixed command, **Control objective** shows `not_applicable`. For a valid dynamic command, the standalone **Power target** shows 0 W with `applicable: false`. The atomic **Battery command** has no fixed setpoint in dynamic mode.
+For example, a battery following the grid target can be allowed to charge up to 2,000 W or discharge up to 3,000 W. The live grid meter determines which direction and how much power to use. For a fixed −2,000 W charge, **Power target** requests charging at 2,000 W, and the charge limit still caps the command.
+
+Read the current sensors together when evaluating a command. An automation can use the integration's command-change event as a trigger after the sensor updates. Release the setpoint when a required control sensor becomes unavailable.
 
 ### Effective charge power limit and Effective discharge power limit
 
@@ -160,7 +161,7 @@ These sensors use live measured SoC and the configured limits. For normal operat
 
 | Scenario | Grid sensors | Battery sensors | Local control |
 | --- | --- | --- | --- |
-| Pause, expiry or missing plan | **Control mode**, **Zero on the meter requested** and **Power target** are unavailable. | **Battery command** and planned command sensors are unavailable. | Withdraw the previous setpoint. |
+| Pause, expiry or missing plan | **Control mode**, **Zero on the meter requested** and **Power target** are unavailable. | **Control mode** and the planned command sensors are unavailable. | Withdraw the previous setpoint. |
 | Valid idle or calibration hold at zero power | **Control mode** `inactive`, **Zero on the meter requested** `off`. | `fixed_power`, `disabled` charging and discharge, both limits 0 W, **Power target** 0 W. | Set 0 W. |
 | Fixed charging using the grid | `inactive`, `off`. | `fixed_power`, **Charge source** `grid_allowed`, **Discharge destination** `disabled`, for example **Power target** −3000 W and charge limit 3000 W. | Charge within both charge limits. The grid may supplement local generation. |
 | Fixed discharge for the house | `inactive`, `off`. | `fixed_power`, `disabled` charging, **Discharge destination** `self_consumption_only`, for example **Power target** +1500 W and discharge limit 1500 W. | Reduce discharge when uncovered household demand drops. |

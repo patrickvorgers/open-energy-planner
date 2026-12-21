@@ -138,10 +138,10 @@ def _following_plan(now, surplus):
     ],
     ids=("idle", "grid-charge", "home-discharge", "export", "zero-grid", "surplus"),
 )
-def test_explicit_battery_instruction_is_published_atomically_and_withdrawn(
+def test_explicit_battery_sensors_and_event_are_published_and_withdrawn(
     power, objective, source, destination, charge_cap, discharge_cap
 ):
-    """Expose the same accepted permissions and target as scalars and one HA entity."""
+    """Expose the accepted permissions and target in the individual sensors and event."""
 
     async def scenario():
         """Use a real HA entity registry and active schedule."""
@@ -176,11 +176,7 @@ def test_explicit_battery_instruction_is_published_atomically_and_withdrawn(
                 )
                 return hass.states.get(entity_id)
 
-            command = read("battery_command")
-            assert command.state == mode
-            assert command.attributes["plan_id"] == document["plan_id"]
-            assert command.attributes["valid_until"] == document["valid_until"]
-            assert {key: command.attributes[key] for key in instruction} == instruction
+            assert read("mode").state == mode
             assert read("objective").state == (objective or "not_applicable")
             target = read("power")
             assert target.state == str(power if power is not None else 0)
@@ -195,7 +191,7 @@ def test_explicit_battery_instruction_is_published_atomically_and_withdrawn(
             coordinator.schedule.pause(now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
-            assert read("battery_command").state == "unavailable"
+            assert read("mode").state == "unavailable"
             assert read("objective").state == "unavailable"
             assert read("power").state == "unavailable"
             assert read("discharge_destination").state == "unavailable"
@@ -242,10 +238,17 @@ def test_matching_updates_use_the_explicit_contract_without_a_local_option():
             coordinator = entry.runtime_data
             assert await coordinator.sync_plan()
             assert coordinator.schedule.plan.steps[0].command.devices[0].dispatch is not None
-            entity_id = er.async_get(hass).async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_battery_command"
+            registry = er.async_get(hass)
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_charge_source"
             )
-            assert hass.states.get(entity_id).name.endswith("Batterijopdracht")
+            assert hass.states.get(entity_id).name.endswith("Laadbron")
+            assert (
+                registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_battery_command"
+                )
+                is None
+            )
 
     asyncio.run(scenario())
 

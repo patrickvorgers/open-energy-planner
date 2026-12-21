@@ -14,7 +14,6 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util.dt import utcnow
 
 from .battery_dispatch import CHARGE_SOURCES, DISCHARGE_DESTINATIONS, OBJECTIVES
-from .battery_dispatch import body as battery_dispatch_body
 from .configuration_sensors import DeviceProperty, property_values
 from .const import projection_id
 from .entity import PlannerEntity, source_device_name
@@ -156,12 +155,11 @@ _BATTERY_DISPATCH_SENSORS = {
     "discharge_destination": DISCHARGE_DESTINATIONS,
     "charge_limit_w": None,
     "discharge_limit_w": None,
-    "battery_command": None,
 }
 
 
 class BatteryDispatchSensor(DeviceCommand, SensorEntity):
-    """Expose scalar inspection entities and one atomic automation instruction."""
+    """Expose battery permissions and directional limits as individual sensors."""
 
     def __init__(self, coordinator, device, key):
         """Bind the existing battery identity and choose the matching HA sensor type."""
@@ -172,42 +170,32 @@ class BatteryDispatchSensor(DeviceCommand, SensorEntity):
         if options is not None:
             self._attr_device_class = SensorDeviceClass.ENUM
             self._attr_options = list(options)
-        elif key != "battery_command":
+        else:
             self._attr_device_class = SensorDeviceClass.POWER
             self._attr_native_unit_of_measurement = UnitOfPower.WATT
             self._attr_suggested_display_precision = 0
 
-    def _instruction(self):
-        """Fence the displayed command against current schedule authority and time."""
+    def _dispatch(self):
+        """Read permissions while the command remains valid."""
         command = self.command()
-        if command is None or command.dispatch is None:
+        if command is None or self.coordinator.schedule.command_window(utcnow(), command) is None:
             return None
-        window = self.coordinator.schedule.command_window(utcnow(), command)
-        if window is None:
-            return None
-        return {**battery_dispatch_body(command), **window}
+        return command.dispatch
 
     @property
     def available(self):
-        """Withdraw every explicit command value when the admitted command expires."""
-        return super().available and self._instruction() is not None
+        """Withdraw the sensor value when the admitted command expires."""
+        return super().available and self._dispatch() is not None
 
     @property
     def native_value(self):
-        """Use mode as the atomic entity state and expose individual fields separately."""
-        instruction = self._instruction()
-        if instruction is not None and self.key == "objective":
-            return instruction["objective"] or "not_applicable"
-        return (
-            instruction.get("mode" if self.key == "battery_command" else self.key)
-            if instruction
-            else None
-        )
-
-    @property
-    def extra_state_attributes(self):
-        """Give automations every permission and validity field from one entity snapshot."""
-        return self._instruction() if self.key == "battery_command" else None
+        """Read this sensor's field from the current battery dispatch."""
+        dispatch = self._dispatch()
+        if dispatch is None:
+            return None
+        if self.key == "objective":
+            return dispatch.objective or "not_applicable"
+        return getattr(dispatch, self.key)
 
 
 class PlannedBatterySoc(DeviceCommand, SensorEntity):

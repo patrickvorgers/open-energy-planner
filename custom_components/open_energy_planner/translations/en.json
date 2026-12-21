@@ -75,9 +75,6 @@
       "discharge_limit_w": {
         "name": "Planned discharge power limit"
       },
-      "battery_command": {
-        "name": "Battery command"
-      },
       "effective_charge_limit": {
         "name": "Effective charge power limit"
       },

@@ -30,7 +30,7 @@ class BatteryDispatch:
         )
 
     def record(self):
-        """Return the public HA sensor and event representation."""
+        """Return the battery permissions for Home Assistant command events."""
         return asdict(self)
 
 

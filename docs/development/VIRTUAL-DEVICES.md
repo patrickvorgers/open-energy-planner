@@ -15,7 +15,6 @@ consumer forecasts, cycle tasks, boilers and EVs, see the
 | Each battery | Control mode and objective | `fixed_power` or `dynamic_power`. A dynamic instruction has a `follow_grid_target` or `charge_from_surplus` objective. |
 | Each battery | Charge source and Discharge destination | Direction-specific permissions for an active instruction. |
 | Each battery | Planned charge power limit and Planned discharge power limit | Whole DC watts authorized by the current instruction. Zero forbids that direction. |
-| Each battery | Battery command | Atomic mode, target, objective, permissions, directional limits and validity window for automations. |
 | Each battery | Power target | Signed whole DC watts in fixed mode: positive discharge, negative charge, zero real idle. Dynamic control displays 0 W with `applicable: false`. The entity stays enabled. |
 | Each configured battery | Effective charge power limit and Effective discharge power limit | Whole DC watts from the current measured SoC, configured ratings, operating window and directional limits. These values update independently of the plan. |
 | Controllable solar source | Enabled target | Read-only `on`/`off` enum, only when on/off permission is configured. Fixed production has no command entity. |
@@ -75,19 +74,10 @@ The HA plan endpoint projects a
 `inactive`. The local automation observes available PV surplus and the live
 effective battery cap. No fixed charging fallback is granted for this objective.
 
-```mermaid
-sequenceDiagram
-    participant App as OEP app
-    participant HA as HA integration
-    participant Automation as Local automation
-    participant Inverter as Battery inverter
-    App->>HA: Publish valid device commands
-    HA->>HA: Validate revision, permissions and command window
-    HA->>Automation: Publish one complete Battery command
-    Automation->>Inverter: Apply within live and shared limits
-    HA->>Automation: Withdraw command on expiry or net-mode transition
-    Automation->>Inverter: Release existing setpoint
-```
+The integration validates the plan and updates the individual sensors before
+emitting a command-change event. Local automations apply the live device and
+shared inverter limits, and release their setpoints when a required command
+sensor becomes unavailable.
 
 ## Settings and links
 
