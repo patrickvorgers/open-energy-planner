@@ -82,12 +82,12 @@ def register(request):
     async def build_demand(job):
         """Publish the live result independently of the newest historical batch."""
         nonlocal pending
-        binding = job[-1]
+        binding = job.replay_binding
         jobs = []
         result = await off_loop(demand.build, job, jobs)
         if binding == demand.replay_binding():
             if jobs:
-                pending = binding, jobs, job[1].timezone
+                pending = binding, jobs, job.configuration.timezone
                 if live:
                     live.background_work.report("Device model comparisons", 0, len(jobs))
                 ready.set()

@@ -40,7 +40,9 @@ and progress contract. The planning coordinator owns its instance, while each
 domain owns its outstanding work, idempotency, accepted checkpoints and retry
 policy. A central scheduler does not duplicate payloads or store a second
 queue of measurements. Existing yearly meter requests, individual weather runs
-and historical comparison days are natural bounded units. Native model fits
+and historical comparison days are natural bounded units. Historical temperature
+imports pause between yearly ranges and committed contiguous missing-day requests.
+Native model fits
 that have already started are allowed to finish, and their immutable inputs and
 acceptance checks remain unchanged. Current source and command expiry remain
 independent of background priority.
@@ -57,13 +59,19 @@ explains temporary resource contention and clears only when the tracked initial
 work is resolved. Actual planning failures remain separate notices with their
 original stop reason. Initial completion should survive an ordinary restart
 without reclassifying the next scheduled daily refresh as installation setup.
+If no marker exists, even an installation with an archived plan checks its actual
+backlogs before writing completion. Empty temperature responses leave initial
+work pending until usable history is accepted.
 
 The native optimization budget and the parent-process watchdog have separate
 purposes. A bounded transport allowance covers cold process startup, native
 result delivery and scheduling delays without extending the native solver's
 configured budget or relaxing the publication deadline. Changes to this
 allowance must also consider EV dispatch lead, fallback, capture/replay bounds
-and Supervisor shutdown.
+and Supervisor shutdown. Closing a planning coordinator signals both native
+child lanes and reaps them before releasing storage. The full primary and
+fallback budgets apply during normal rounds, while shutdown stops the children
+at their process-poll boundary and does not start a new fallback.
 
 ## EV solver start
 

@@ -61,14 +61,14 @@ class InitialPreparation:
     """Track an installation's initial bounded backlog independently of ongoing maintenance."""
 
     def __init__(self, repository, live, demand, solar, appliances, lock):
-        """Restore the completion marker, retaining existing established installations."""
+        """Restore durable completion; existing plans are only publication milestones."""
         self.documents = SqlDocuments(repository.engine, "planning")
         self.live, self.demand, self.solar, self.lock = live, demand, solar, lock
         self.appliances = appliances
         self.previous_plan = bool(repository.list_plans(limit=1))
         self.marked = self.documents.exists(_INITIAL_DOCUMENT)
         marker = self.documents.read(_INITIAL_DOCUMENT) if self.marked else None
-        self.complete = marker == {"complete": True} if self.marked else self.previous_plan
+        self.complete = marker == {"complete": True}
         self.rows = ()
 
     def notices(self):
@@ -130,6 +130,7 @@ class InitialPreparation:
         """Keep the initial notice current without starting a second set of domain tasks."""
 
         async def watch():
+            """Poll every five seconds until durable completion, retrying transient status errors."""
             while not self.complete:
                 try:
                     await self.refresh()

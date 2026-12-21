@@ -10,6 +10,7 @@ from aiohttp import web
 
 from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.demand.api import DemandApiRequest, register
+from open_energy_planner.demand.build import DemandWork
 from open_energy_planner.demand.calculation.forecasting import RidgeDemandModel
 from open_energy_planner.demand.calculation.model import DemandConfiguration, DemandHour, EnergyTerm
 from open_energy_planner.demand.storage import DemandStore
@@ -83,6 +84,26 @@ def test_replay_spreads_cold_and_mild_original_forecasts():
             } == {2, 14}
 
 
+def replay_job(key, *, blocked_sources=None):
+    """Use the production captured work shape with trailing retained-source metadata."""
+    return DemandWork(
+        key,
+        SimpleNamespace(timezone="UTC"),
+        (),
+        (),
+        datetime.now(UTC),
+        False,
+        (),
+        "none",
+        None,
+        None,
+        (),
+        {},
+        ("current",),
+        blocked_retained_sources=blocked_sources,
+    )
+
+
 def test_slow_background_replay_does_not_hold_live_prediction():
     """Finish two live requests while one historical batch is blocked, then install evidence."""
 
@@ -130,16 +151,11 @@ def test_slow_background_replay_does_not_hold_live_prediction():
         lifecycle = app.cleanup_ctx[-1](app)
         await anext(lifecycle)
         try:
-            assert (
-                await asyncio.wait_for(
-                    build_live((1, SimpleNamespace(timezone="UTC"), ("current",))), 3
-                )
-                == 1
-            )
+            assert await asyncio.wait_for(build_live(replay_job(1)), 3) == 1
             assert await asyncio.to_thread(started.wait, 3)
             assert (
                 await asyncio.wait_for(
-                    build_live((2, SimpleNamespace(timezone="UTC"), ("current",))), 3
+                    build_live(replay_job(2, blocked_sources=frozenset({"sensor.blocked"}))), 3
                 )
                 == 2
             )
@@ -672,7 +688,7 @@ def test_interrupted_device_replay_resumes_without_publishing_a_partial_batch():
         lifecycle = app.cleanup_ctx[-1](app)
         await anext(lifecycle)
         try:
-            assert await build_live((1, SimpleNamespace(timezone="UTC"), ("current",))) == 1
+            assert await build_live(replay_job(1)) == 1
             assert await asyncio.to_thread(started.wait, 3)
             work.planning.set()
             release.set()

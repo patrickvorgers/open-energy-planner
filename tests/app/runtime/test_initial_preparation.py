@@ -6,14 +6,17 @@ from datetime import UTC, datetime
 from threading import Event
 from types import SimpleNamespace
 
+import pytest
+
 from open_energy_planner.appliances.forecasting import ConsumerForecasts
 from open_energy_planner.background_work import BackgroundWork, CheckpointStop
 from open_energy_planner.runtime import initial_preparation
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
 
+@pytest.mark.parametrize("previous_plan", [False, True])
 def test_initial_progress_stays_visible_after_first_plan_and_clears_after_restart(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, previous_plan
 ):
     """Keep the initial notice with a valid plan and remember actual completion across app recreation."""
     monkeypatch.setattr(initial_preparation, "demand_usable", lambda *_arguments: True)
@@ -41,6 +44,8 @@ def test_initial_progress_stays_visible_after_first_plan_and_clears_after_restar
         )
         appliances = SimpleNamespace(initial_history_progress=lambda _excluded: (0, 0))
         with closing(SqlPlanRepository(tmp_path)) as repository:
+            if previous_plan:
+                monkeypatch.setattr(repository, "list_plans", lambda limit: [object()])
             lock = asyncio.Lock()
             lock.settings = SimpleNamespace(charging_meters=(), thermal_meters=())
             lifecycle = initial_preparation.InitialPreparation(
@@ -51,7 +56,9 @@ def test_initial_progress_stays_visible_after_first_plan_and_clears_after_restar
             assert notice.text.level == "info" and not notice.blocks
             assert "Household meter history: 1 of 2 complete." in notice.text.message
             assert "Original weather runs: determining workload." in notice.text.message
-            assert "First published plan: 0 of 1 complete." in notice.text.message
+            assert (
+                f"First published plan: {int(previous_plan)} of 1 complete." in notice.text.message
+            )
             live.planner.first_plan_published = True
             await lifecycle.refresh()
             assert "First published plan: 1 of 1 complete." in lifecycle.notices()[0].text.message

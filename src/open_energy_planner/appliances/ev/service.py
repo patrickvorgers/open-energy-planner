@@ -555,11 +555,8 @@ class EVService:
         self, snapshot, demand, now, timezone, *, excluded_entities=(), replacement_windows=()
     ):
         """Remove every configured charger forecast and add only explicit live SOC work."""
-        works = self.work(
-            now,
-            timezone,
-            dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s,
-        )
+        dispatch_lead = EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s
+        works = self.work(now, timezone, dispatch_lead_seconds=dispatch_lead)
         points = self._planning_points(snapshot)
         point_ids = {point["id"] for point in points}
         works = tuple(work for work in works if work.point_id in point_ids)
@@ -583,7 +580,7 @@ class EVService:
             ev_power_bounds=tuple((point["energy_entity"], point["maximum_w"]) for point in points)
             if works
             else (),
-            ev_evidence=self._work_evidence(works, now) if works else (),
+            ev_evidence=self._work_evidence(works, now, dispatch_lead) if works else (),
             ev_connections=self._connection_evidence(now),
         )
 
@@ -610,7 +607,19 @@ class EVService:
         reading = readings.get(vehicle_id, {})
         return {"point_id": point["id"], "vehicle_id": vehicle_id, "soc": reading.get("soc")}
 
-    def _work_evidence(self, works, now):
+    @staticmethod
+    def _continuation_evidence(work, now, dispatch_lead):
+        """Freeze the new-start boundary when an observed on/off session admitted earlier work."""
+        start = min(
+            now + timedelta(seconds=dispatch_lead), work.deadline - timedelta(microseconds=1)
+        )
+        return (
+            {"continuation_until": start}
+            if work.control == "on_off" and work.ready_at < start
+            else {}
+        )
+
+    def _work_evidence(self, works, now, dispatch_lead):
         """Archive source and measurement evidence that supported the submitted work."""
         points = {point["id"]: point for point in self.state["points"]}
         vehicles = {car["id"]: car for car in self.state["vehicles"]}
@@ -618,6 +627,7 @@ class EVService:
         return tuple(
             {
                 "work": asdict(work),
+                **self._continuation_evidence(work, now, dispatch_lead),
                 "energy_entity": points[work.point_id]["energy_entity"],
                 "soc_reading": deepcopy(readings[work.vehicle_id]),
                 "recognition": recognition_evidence(self.state, self.report, work.point_id),

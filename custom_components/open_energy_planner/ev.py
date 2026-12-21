@@ -12,13 +12,14 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, projection_id
 from .measurement_sources import FULL_SOC_PERCENT, HomeAssistantMeasurementSource
-from .measurements import Quantity, SourceBinding
+from .measurements import MAX_READING_AGE_SECONDS, Quantity, SourceBinding
 from .protocol import identifier, timestamp
 from .subentries import add_grouped_entities, retire_empty_groups
 from .wire_limits import MAX_API_RESPONSE_BYTES, validate_projection_size
 
 MAX_EV_POWER_W = 100000
 MAX_EV_CAPACITY_KWH = 1000
+EV_CONTINUATION_TOLERANCE_W = 500
 SAMPLE_TIME_ATTRIBUTES = ("Last updated", "sampled_at", "sample_time", "last_updated")
 
 
@@ -122,6 +123,20 @@ def _soc_withdrawals(coordinator, vehicle_ids):
             yield point["id"]
 
 
+def _continuation_withdrawals(coordinator, point_ids):
+    """Withdraw early positive on/off grants once the observed charger stops matching them."""
+    for point in coordinator.ev.get("points", []):
+        if point["id"] not in point_ids:
+            continue
+        target = _connected_target(coordinator, point, coordinator.projection)
+        if (
+            target
+            and target.power_w > 0
+            and not _continuation_allowed(coordinator, point, target, dt_util.utcnow())
+        ):
+            yield point["id"]
+
+
 def _connection_changed(coordinator, point_id, state):
     """Rotate the session on every physical transition, even between app polls."""
     connected = {"on": True, "off": False}.get(state.state) if state else None
@@ -139,18 +154,34 @@ def watch_inputs(coordinator):
     soc_sources = tuple(
         sorted((car["soc_entity"], car["id"]) for car in coordinator.ev.get("vehicles", []))
     )
-    sources = (connections, soc_sources)
+    power_sources = tuple(
+        sorted(
+            (point["power_entity"], point["id"])
+            for point in coordinator.ev.get("points", [])
+            if point.get("control") == "on_off" and point.get("power_entity")
+        )
+    )
+    sources = (connections, soc_sources, power_sources)
     if sources == coordinator.ev_watch:
         return
     if coordinator.ev_cancel:
         coordinator.ev_cancel()
         coordinator.ev_cancel = None
     coordinator.ev_watch = sources
+    active_points = {point_id for _, point_id in connections}
+    coordinator.ev_continuation_blocks = {
+        point_id: identity
+        for point_id, identity in coordinator.ev_continuation_blocks.items()
+        if point_id in active_points
+    }
     by_connection = dict(connections)
     by_soc = {}
     for entity_id, vehicle_id in soc_sources:
         by_soc.setdefault(entity_id, set()).add(vehicle_id)
-    entities = sorted(by_connection.keys() | by_soc.keys())
+    by_power = {}
+    for entity_id, point_id in power_sources:
+        by_power.setdefault(entity_id, set()).add(point_id)
+    entities = sorted(by_connection.keys() | by_soc.keys() | by_power.keys())
     if not entities:
         return
 
@@ -162,6 +193,7 @@ def watch_inputs(coordinator):
         entity_id = event.data["entity_id"]
         point_id = by_connection.get(entity_id)
         withdrawals = set(_soc_withdrawals(coordinator, by_soc.get(entity_id, ())))
+        withdrawals.update(_continuation_withdrawals(coordinator, by_power.get(entity_id, ())))
         if withdrawals:
             coordinator.withdraw_ev_commands(withdrawals)
         if point_id and _connection_changed(coordinator, point_id, event.data.get("new_state")):
@@ -197,6 +229,8 @@ def _point_observation(coordinator, point, now):
     connected = {"on": True, "off": False}.get(state.state) if state else None
     session, _rotated = _connection_session(coordinator, point["id"], connected)
     measured = power_reading(coordinator.hass, point, now)
+    if point.get("control") == "on_off" and not _recent_power_evidence(measured, now):
+        measured = None
     energy = energy_reading(coordinator.hass, point, now)
     return {
         "id": point["id"],
@@ -532,7 +566,73 @@ def _charge_allowed(coordinator, point, vehicle, target):
     if soc is None or soc >= request["target_soc"]:
         return False
     maximum = min(point["maximum_w"], vehicle["maximum_w"])
-    return point["control"] != "read_only" and target.power_w <= maximum
+    return (
+        point["control"] != "read_only"
+        and target.power_w <= maximum
+        and _continuation_allowed(coordinator, point, target, now)
+    )
+
+
+def _continuation_allowed(coordinator, point, target, now):
+    """Allow the opening grant only while its frozen session still demonstrably continues."""
+    if not target.power_w:
+        return True
+    document = coordinator.schedule.document
+    if not document:
+        return False
+    work = next(
+        (
+            row
+            for row in document.get("ev_context", {}).get("work", [])
+            if row["point_id"] == point["id"]
+        ),
+        {},
+    )
+    until = work.get("continuation_until")
+    if until is None or now >= timestamp(until):
+        return True
+    identity = (document["plan_id"], target.session_id)
+    blocks = coordinator.ev_continuation_blocks
+    if blocks.get(point["id"]) == identity:
+        return False
+    if _continuation_power_matches(coordinator, point, target, now):
+        return True
+    blocks[point["id"]] = identity
+    return False
+
+
+def next_continuation_boundary(coordinator, now):
+    """Reproject the accepted EV command at the exact end of a continuation-only restriction."""
+    document = coordinator.schedule.document or {}
+    return min(
+        (
+            timestamp(row["continuation_until"])
+            for row in document.get("ev_context", {}).get("work", [])
+            if row.get("continuation_until") and timestamp(row["continuation_until"]) > now
+        ),
+        default=None,
+    )
+
+
+def _recent_power_evidence(measured, now):
+    """Require a recent HA power report specifically for on/off continuation evidence."""
+    return bool(
+        measured
+        and measured.reported_at is not None
+        and 0 <= (now - measured.reported_at).total_seconds() <= MAX_READING_AGE_SECONDS
+    )
+
+
+def _continuation_power_matches(coordinator, point, target, now):
+    """Require a recent positive matching AC reading from the locally configured meter."""
+    if point.get("control") != "on_off" or not point.get("power_entity"):
+        return False
+    measured = power_reading(coordinator.hass, point, now)
+    return bool(
+        _recent_power_evidence(measured, now)
+        and measured.value > 0
+        and abs(measured.value - target.power_w) < EV_CONTINUATION_TOLERANCE_W
+    )
 
 
 def _sync_device_name(hass, entry, row):

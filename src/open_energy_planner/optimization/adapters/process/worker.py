@@ -88,7 +88,20 @@ class _BaseDispatch:
         """Prevent queued progress from opening a completed round's base lane."""
         self.closed = True
         self.stop.set()
+        self.ready.set()
         self._schedule(None)
+
+
+class _WorkerStop:
+    """Combine whole-solver shutdown with optional speculative-lane cancellation."""
+
+    def __init__(self, shutdown, lane):
+        """Borrow thread-safe stop signals without exposing event-loop state."""
+        self.shutdown, self.lane = shutdown, lane
+
+    def is_set(self):
+        """Stop a native child when either owning scope ends."""
+        return self.shutdown.is_set() or (self.lane is not None and self.lane.is_set())
 
 
 def _worker_hints(options):
@@ -133,8 +146,13 @@ class ProcessSolver:
         """Set positive parent/solver deadlines in seconds. The parent also bounds worker transport."""
         self.timeout_s, self.solver_time_limit_s = timeout_s, solver_time_limit_s
         self.solve_capture = solve_capture
+        self._shutdown = Event()
         if timeout_s <= 0 or solver_time_limit_s <= 0:
             raise ValueError("Worker deadlines must be positive")
+
+    def request_stop(self):
+        """Stop both native lanes at their next process-poll boundary during app shutdown."""
+        self._shutdown.set()
 
     def _primary_timeout(self, options):
         """Keep the configured worker transport allowance when the solver budget changes."""
@@ -168,7 +186,7 @@ class ProcessSolver:
         result = await asyncio.to_thread(
             self._run, problem, options.strategy, **self._primary_hints(options)
         )
-        return await self._capture(problem, options, result)
+        return result if self._shutdown.is_set() else await self._capture(problem, options, result)
 
     async def solve_with_ev_fallback(
         self,
@@ -205,11 +223,15 @@ class ProcessSolver:
                 **self._primary_hints(options),
             )
             primary_seconds = monotonic() - started
+            if self._shutdown.is_set():
+                return primary, None
             if not eligible_ev_stop(primary):
                 return await self._capture(problem, options, primary), None
 
             dispatch.ready.set()
             outcome = await base
+            if self._shutdown.is_set():
+                return primary, None
             attempt = _fallback_attempt(primary, primary_seconds, options.time_limit_s, outcome)
             alternative, _, usable = outcome
             captured = await self._capture(
@@ -223,8 +245,6 @@ class ProcessSolver:
             return selected, attempt
         finally:
             dispatch.close()
-            if not base.done():
-                base.cancel()
             await asyncio.gather(base, return_exceptions=True)
 
     async def _capture(self, problem, options, result, **alternative):
@@ -240,6 +260,8 @@ class ProcessSolver:
     async def _prepare_fallback(self, problem, options, dispatch, check):
         """Wait for dispatch before spending CPU on the independently checked base."""
         await dispatch.ready.wait()
+        if dispatch.stop.is_set() or self._shutdown.is_set():
+            return SolveResult(Status.ERROR, None, "worker_cancelled", 0, 0, None), 0, False
         started = monotonic()
         result = await asyncio.to_thread(
             self._run,
@@ -251,7 +273,12 @@ class ProcessSolver:
             **_worker_hints(options),
         )
         elapsed = monotonic() - started
-        usable = result.plan is not None and (check is None or await check(result))
+        usable = (
+            not dispatch.stop.is_set()
+            and not self._shutdown.is_set()
+            and result.plan is not None
+            and (check is None or await check(result))
+        )
         return result, elapsed, usable
 
     def _run(
@@ -300,7 +327,7 @@ class ProcessSolver:
                 timeout_s or self.timeout_s,
                 options,
                 on_progress=remember,
-                **({"cancel": cancel} if cancel is not None else {}),
+                cancel=_WorkerStop(self._shutdown, cancel),
             )
             return _checked_child_result(result, reserve_proof)
         except TimeoutError:

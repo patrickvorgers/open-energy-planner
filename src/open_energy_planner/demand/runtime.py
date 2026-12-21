@@ -327,7 +327,7 @@ class DemandRuntime:
         """Bind all model inputs to the quarter, weather and replay versions being built."""
         binding = self.replay_binding()
         replay = self._replay_evidence
-        return (
+        return DemandWork(
             key,
             self.configuration,
             tuple(self.histories.values()),

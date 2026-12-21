@@ -521,18 +521,20 @@ def service(ev_service):
 @pytest.mark.parametrize(
     ("control", "power", "lead_seconds"),
     [
-        ("on_off", 10910, 0),
-        ("on_off", 11065, 0),
-        ("on_off", 6, 130),
-        ("on_off", None, 130),
-        ("on_off", 10400, 130),
-        ("variable", 11000, 130),
+        ("on_off", 10501, 0),
+        ("on_off", 11499, 0),
+        ("on_off", 10500, 155),
+        ("on_off", 11500, 155),
+        ("on_off", 6, 155),
+        ("on_off", None, 155),
+        ("on_off", 10400, 155),
+        ("variable", 11000, 155),
     ],
 )
 def test_dispatch_lead_distinguishes_continuing_on_off_charge_from_a_new_start(
     service, control, power, lead_seconds
 ):
-    """Only a live 11 kW on/off session can continue through the 130-second delivery allowance."""
+    """Only a matching observed 11 kW on/off session can continue through the 155-second allowance."""
     configuration = settings()
     configuration["points"][0]["control"] = control
     service.configure(configuration, catalogue())
@@ -541,8 +543,12 @@ def test_dispatch_lead_distinguishes_continuing_on_off_charge_from_a_new_start(
     service.receive(body, NOW)
     service.assign(POINT, CAR, SESSION, NOW)
 
-    (work,) = service.work(NOW, "Europe/Amsterdam", dispatch_lead_seconds=130)
+    (work,) = service.work(NOW, "Europe/Amsterdam")
     assert work.ready_at == NOW + timedelta(seconds=lead_seconds)
+    (evidence,) = service._work_evidence((work,), NOW, 155)
+    assert evidence.get("continuation_until") == (
+        NOW + timedelta(seconds=155) if lead_seconds == 0 else None
+    )
     assert service.work(NOW + timedelta(minutes=5), "Europe/Amsterdam") == ()
 
 

@@ -81,8 +81,11 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
                 assert 0 < interval <= remaining
                 remaining -= interval
                 assert len(calls) == attempt + 1
-                assert runtimes[0].temperatures == (
-                    () if attempt < final_attempt or location_changed else temperatures
+                accepted = attempt == final_attempt and not location_changed
+                assert runtimes[0].temperatures == (temperatures if accepted else ())
+                assert (
+                    live_inputs[0].background_work.progress_for("Historical temperatures").complete
+                    is accepted
                 )
                 if remaining > 0:
                     resume.put_nowait(None)

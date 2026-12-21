@@ -486,16 +486,19 @@ def _execution_points(rows):
     """Validate EV work windows and require a unique point, vehicle and session for each row."""
     by_point = {}
     identities = {"vehicle_id": set(), "session_id": set()}
+    required = {
+        "point_id",
+        "vehicle_id",
+        "session_id",
+        "maximum_w",
+        "minimum_w",
+        "control",
+        "ready_at",
+        "deadline",
+    }
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {
-            "point_id",
-            "vehicle_id",
-            "session_id",
-            "maximum_w",
-            "minimum_w",
-            "control",
-            "ready_at",
-            "deadline",
+        if not isinstance(row, dict) or not required <= set(row) <= required | {
+            "continuation_until"
         }:
             raise ValueError("Invalid EV execution fields")
         point_id = identifier(row["point_id"])
@@ -504,8 +507,14 @@ def _execution_points(rows):
         by_point[point_id] = row
         _reserve_ev_execution_identities(row, identities)
         _validate_ev_execution_power(row)
-        if timestamp(row["ready_at"]) >= timestamp(row["deadline"]):
+        ready, deadline = timestamp(row["ready_at"]), timestamp(row["deadline"])
+        if ready >= deadline:
             raise ValueError("Invalid EV execution window")
+        if "continuation_until" in row and (
+            row["control"] != "on_off"
+            or not ready < timestamp(row["continuation_until"]) < deadline
+        ):
+            raise ValueError("Invalid EV continuation window")
     return by_point
 
 

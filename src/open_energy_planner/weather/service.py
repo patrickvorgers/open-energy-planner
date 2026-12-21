@@ -409,7 +409,7 @@ def register_history(
         """Fetch temperature independently from planning, with hourly success and 30-minute failure retries."""
         async with weather_factory() as weather_source:
             weather_logger = BackgroundLog(_LOGGER, "Historical temperature refresh")
-            accepted_scope = None
+            accepted_scope = attempted_scope = None
 
             def temperature_scope():
                 """Keep the initial backlog aware of newly discovered older Recorder history."""
@@ -424,18 +424,26 @@ def register_history(
                 if not recipient.needs_history():
                     return 0, 0
                 scope = temperature_scope()
-                return (0, None) if scope is None else (int(scope == accepted_scope), 1)
+                if scope is None:
+                    return 0, None
+                covered = (
+                    accepted_scope is not None
+                    and scope[0] == accepted_scope[0]
+                    and scope[1] >= accepted_scope[1]
+                )
+                return int(covered), 1
 
             live.background_work.register_progress("Historical temperatures", temperature_progress)
 
             async def install_temperatures(location, temperatures, scope):
                 """Publish completed hours only for the current site and demand configuration."""
-                nonlocal accepted_scope
+                nonlocal accepted_scope, attempted_scope
                 async with lock:
                     if not (recipient.needs_history() and _location_matches(live, location)):
                         return False
                     recipient.receive_history(temperatures)
-                    accepted_scope = scope
+                    attempted_scope = scope
+                    accepted_scope = scope if temperatures else None
                     if temperatures:
                         weather_logger.success(
                             f"Received {len(temperatures)} temperature hours. Next refresh in {WEATHER_REFRESH_SECONDS / SECONDS_PER_MINUTE:g} minutes."
@@ -540,16 +548,23 @@ def register_history(
                 scope = temperature_scope()
                 if (
                     delay != WEATHER_REFRESH_SECONDS
-                    or accepted_scope is None
+                    or attempted_scope is None
                     or polling.oldest_history is None
                     or scope is None
-                    or scope[0] != accepted_scope[0]
+                    or scope[0] != attempted_scope[0]
                 ):
                     await asyncio.sleep(delay)
                     return
                 loop = asyncio.get_running_loop()
                 due = loop.time() + delay
-                while temperature_scope() == accepted_scope:
+                while True:
+                    scope = temperature_scope()
+                    if (
+                        scope is None
+                        or scope[0] != attempted_scope[0]
+                        or scope[1] < attempted_scope[1]
+                    ):
+                        return
                     remaining = due - loop.time()
                     if remaining <= 0:
                         return

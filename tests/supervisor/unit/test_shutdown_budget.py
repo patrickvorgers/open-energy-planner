@@ -10,7 +10,12 @@ from time import monotonic, sleep
 
 import pytest
 
-from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+from open_energy_planner.optimization.adapters.process.worker import (
+    GRACEFUL_JOIN_SECONDS,
+    TERMINATE_JOIN_SECONDS,
+    WORKER_STOP_POLL_SECONDS,
+    ProcessSolver,
+)
 from open_energy_planner.runtime.entrypoint import HTTP_SHUTDOWN_TIMEOUT_SECONDS
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
@@ -19,15 +24,16 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 def test_app_manifest_allows_worker_and_http_cleanup_before_platform_kill():
-    """The independently specified 150-second worker and two 60-second HTTP phases fit HA's grace."""
+    """Even a maximum-budget primary and speculative fallback can stop inside HA's grace."""
     manifest = json.loads((ROOT / "ha_app/config.yaml").read_text(encoding="utf-8"))
     assert ProcessSolver().timeout_s == 150
-    # Two additional seconds cover the existing 0.2-second join and one-second terminate join.
-    # Discovery has its own default 60-second runner cleanup.
+    # Count both possible child cleanup paths conservatively, in addition to the
+    # HTTP server and discovery cleanup. Shutdown signals bypass 270/60s run deadlines.
+    child_stop_bound = 2 * (
+        WORKER_STOP_POLL_SECONDS + GRACEFUL_JOIN_SECONDS + TERMINATE_JOIN_SECONDS
+    )
     assert (
-        ProcessSolver().timeout_s + HTTP_SHUTDOWN_TIMEOUT_SECONDS + 60 + 2
-        <= manifest.get("timeout", 10)
-        <= 300
+        HTTP_SHUTDOWN_TIMEOUT_SECONDS + 60 + child_stop_bound <= manifest.get("timeout", 10) <= 300
     )
 
 

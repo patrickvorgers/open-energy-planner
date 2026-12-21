@@ -1392,4 +1392,7 @@ class PlanningCoordinator:
     async def close(self):
         """Prevent further submission and await completion without publishing a closed result."""
         self.closed = True
+        stop = getattr(getattr(self.service, "solver", None), "request_stop", None)
+        if stop is not None:
+            stop()
         await self.wait()

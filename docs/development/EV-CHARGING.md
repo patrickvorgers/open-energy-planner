@@ -388,7 +388,14 @@ Assistant handover. On an identified, connected on/off charge point, a fresh
 measurement near its configured charging power lets the new plan include the
 running charge from the opening interval. The saved ready time, departure,
 target and physical limits still apply. The planner can stop the charge when
-the new plan requires it.
+the new plan requires it. Its optional `ev_context.work[].continuation_until`
+freezes the earliest ordinary new-start instant for that on/off session. Before
+that instant Home Assistant requires recent positive metered power within 500 W
+of the commanded fixed power. A missing, stale or mismatched reading withdraws
+that plan's early grant and a later matching reading cannot re-arm it. At the
+boundary the integration reprojects the same still-valid plan under ordinary
+session, connection, SoC, and equipment guards. A zero target always permits a
+planned stop; grid and reserve constraints retain their priority.
 
 
 Once the charging forecasts are separated, OEP prepares the conservative
@@ -397,7 +404,9 @@ when EV remains the last reported phase for five seconds, or when an eligible
 EV stop arrives first. Short EV phases and slow non-EV phases do not start a
 second worker. The controlled solve keeps its full configured budget. The base
 worker gets 30 solver seconds and 30 seconds for startup and transport. A usable
-controlled result takes precedence and an unfinished base is cancelled. If
+controlled result takes precedence and an unfinished base is signalled and reaped.
+During app shutdown both process lanes are signalled and any pending fallback is
+prevented from launching; ordinary primary and fallback budgets remain independent. If
 HiGHS returns `ev_service_unproven` or `ev_service_time_limit`, or if the parent
 times out with EV as the last reported phase, OEP can publish the independently
 checked base without EV commands. The fallback restores

@@ -175,6 +175,7 @@ class PlanCoordinator:
         self.ev_intent_generation = 0
         self.ev_writes_pending = 0
         self.ev_sessions = {}
+        self.ev_continuation_blocks = {}
         self.ev_watch = ()
         self.ev_cancel = None
         self.thermal = {}
@@ -245,9 +246,14 @@ class PlanCoordinator:
         if self.boundary_cancel:
             self.boundary_cancel()
             self.boundary_cancel = None
+        from .ev import next_continuation_boundary
         from .thermal import next_buffer_boundary
 
-        boundaries = (self.schedule.next_refresh_boundary(now), next_buffer_boundary(self, now))
+        boundaries = (
+            self.schedule.next_refresh_boundary(now),
+            next_buffer_boundary(self, now),
+            next_continuation_boundary(self, now),
+        )
         boundary = min((value for value in boundaries if value is not None), default=None)
         if boundary:
             self.boundary_cancel = async_track_point_in_utc_time(self.hass, self.refresh, boundary)
