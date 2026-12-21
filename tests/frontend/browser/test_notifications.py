@@ -19,6 +19,51 @@ from tests.app.notifications.support import measurement_evidence, notification_d
 from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigation
 
 
+def _text_line_count(locator):
+    """Count rendered text lines by grouping client rectangles that share a top edge."""
+    return locator.evaluate(
+        """element => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+        }"""
+    )
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_notification_center_fits_long_preparation_progress_lines(app_page):
+    """Keep long progress lines readable on one desktop line while fitting the mobile viewport."""
+    from open_energy_planner.background_work import WorkProgress
+    from open_energy_planner.runtime.initial_preparation import preparation_notice
+
+    page, url = app_page
+    stages = {
+        "Historical outdoor temperatures": WorkProgress(1, 1),
+        "Original weather downloads": WorkProgress(),
+    }
+    result = {
+        "notifications": [
+            preparation_notice(stages.items(), first_install=False).document("initial-preparation")
+        ]
+    }
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
+    page.goto(url + "/quality")
+    page.locator(".notification-toggle").click()
+    popup = page.locator("#notification-center-panel")
+    progress_lines = (
+        popup.get_by_text("Historical outdoor temperatures: 1 of 1 complete.", exact=True),
+        popup.get_by_text("Solar model weather data: checking stored weather data.", exact=True),
+    )
+    for line in progress_lines:
+        expect(line).to_be_visible()
+    popup.screenshot(path=f"results/ci/notification-popup-width-{page.viewport_size['width']}.png")
+    assert popup.evaluate(
+        "element => { const box = element.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; }"
+    )
+    if page.viewport_size["width"] > 640:
+        assert [_text_line_count(line) for line in progress_lines] == [1, 1]
+
+
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 @pytest.mark.parametrize("first_install", [True, False])
 def test_initial_preparation_notification_updates_and_clears(app_page, first_install):

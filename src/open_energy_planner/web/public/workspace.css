@@ -154,7 +154,7 @@
 .workspace .notification-toggle { display:flex; align-items:center; gap:8px; width:100%; min-height:44px; padding:10px; color:var(--oep-ink); background:white; border:1px solid #d4a04c; }
 .notification-bell { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
 .notification-count { display:inline-grid; place-items:center; min-width:22px; height:22px; margin-left:auto; border-radius:50%; background:#9a5710; color:white; font-size:12px; font-weight:700; }
-.notification-popup { position:fixed; margin:0; width:380px; max-width:calc(100vw - 32px); padding:18px; border:1px solid var(--oep-line); border-radius:14px; background:var(--oep-paper); color:var(--oep-ink); box-shadow:0 8px 32px #19263f30; overflow:auto; box-sizing:border-box; }
+.notification-popup { position:fixed; margin:0; width:460px; max-width:calc(100vw - 32px); padding:18px; border:1px solid var(--oep-line); border-radius:14px; background:var(--oep-paper); color:var(--oep-ink); box-shadow:0 8px 32px #19263f30; overflow:auto; box-sizing:border-box; }
 .notification-popup > header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .workspace .notification-popup h2 { margin:0; font-size:19px; }
 .notification-popup ul { list-style:none; margin:12px 0 0; padding:0; }
