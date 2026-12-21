@@ -211,7 +211,7 @@
           "explicit_battery_dispatch": "Expliciete batterijcommando’s gebruiken"
         },
         "data_description": {
-          "explicit_battery_dispatch": "Schakel dit in nadat je bestaande batterijautomatiseringen hebt aangepast aan de sensor Batterijcommando."
+          "explicit_battery_dispatch": "Schakel dit in nadat je bestaande batterijautomatiseringen hebt aangepast aan de sensor Batterijopdracht."
         }
       }
     }

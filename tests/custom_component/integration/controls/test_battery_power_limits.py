@@ -237,6 +237,7 @@ def test_existing_entry_keeps_the_legacy_contract_until_the_options_flow_opts_in
             assert await before.sync_plan()
             assert before.schedule.plan.steps[0].command.devices[0].dispatch is None
 
+            hass.config.language = "nl"
             flow = await manager.options.async_init(entry.entry_id, context={"source": "user"})
             assert flow["type"] == "form"
             result = await manager.options.async_configure(
@@ -248,6 +249,10 @@ def test_existing_entry_keeps_the_legacy_contract_until_the_options_flow_opts_in
             assert after is not before
             assert await after.sync_plan()
             assert after.schedule.plan.steps[0].command.devices[0].dispatch is not None
+            entity_id = er.async_get(hass).async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_battery_command"
+            )
+            assert hass.states.get(entity_id).name.endswith("Batterijopdracht")
 
     asyncio.run(scenario())
 
