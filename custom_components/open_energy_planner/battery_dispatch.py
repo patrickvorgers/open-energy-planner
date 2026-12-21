@@ -20,6 +20,15 @@ class BatteryDispatch:
     charge_limit_w: int
     discharge_limit_w: int
 
+    @property
+    def requires_grid(self):
+        """Identify commands that depend on the grid during island-mode admission."""
+        return (
+            self.charge_source == "grid_allowed"
+            or self.discharge_destination == "export_allowed"
+            or self.objective == "follow_grid_target"
+        )
+
     def record(self):
         """Return the public HA sensor and event representation."""
         return asdict(self)

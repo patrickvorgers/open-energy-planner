@@ -827,19 +827,23 @@ def _parse_plan_step(raw, previous_end):
     if previous_end not in (None, start):
         raise ValueError("Plan intervals must be contiguous")
     devices = device_commands(raw.get("devices"))
+    _validate_step_objectives(grid_control_mode, devices)
+    return Step(start, end, Command(grid_control_mode, devices))
+
+
+def _validate_step_objectives(grid_control_mode, devices):
+    """Match site regulation and charge-only authority to battery objectives."""
     has_grid_follower = any(item.objective == "follow_grid_target" for item in devices)
-    solar_followers = sum(item.objective == "charge_from_surplus" for item in devices)
     if has_grid_follower != (grid_control_mode == "zero_grid"):
         raise ValueError("Grid command and battery follower modes disagree")
-    legacy_surplus = grid_control_mode == "solar_surplus"
-    explicit_surplus = any(
-        item.dispatch is not None and item.objective == "charge_from_surplus" for item in devices
-    )
-    if solar_followers != int(legacy_surplus or explicit_surplus) or (
-        explicit_surplus and grid_control_mode != "inactive"
-    ):
-        raise ValueError("Solar surplus requires exactly one charge-only battery")
-    return Step(start, end, Command(grid_control_mode, devices))
+    surplus = [item for item in devices if item.objective == "charge_from_surplus"]
+    if not surplus and grid_control_mode != "solar_surplus":
+        return
+    if len(surplus) == 1:
+        expected_mode = "inactive" if surplus[0].dispatch is not None else "solar_surplus"
+        if grid_control_mode == expected_mode:
+            return
+    raise ValueError("Solar surplus requires exactly one charge-only battery")
 
 
 def _parse_plan_steps(raw_steps):
@@ -986,11 +990,7 @@ class Plan:
         if document.get("solution_status") not in ("optimal", "feasible"):
             raise ValueError("No usable candidate")
         steps = _parse_plan_steps(document.get("steps"))
-        island_mode = document.get("island_mode", False)
-        if type(island_mode) is not bool:
-            raise ValueError("Invalid island mode")
-        if island_mode:
-            _check_island_dispatch(steps)
+        island_mode = _island_mode(document, steps)
         validate_ev_context(document.get("ev_context"), steps)
         validate_thermal_context(document.get("thermal_context"), steps)
         made, until = (
@@ -1012,17 +1012,18 @@ class Plan:
         )
 
 
-def _check_island_dispatch(steps):
-    """Keep island commands from claiming any import or export permission."""
-    for step in steps:
-        for item in step.command.devices:
-            dispatch = item.dispatch
-            if dispatch and (
-                dispatch.charge_source == "grid_allowed"
-                or dispatch.discharge_destination == "export_allowed"
-                or dispatch.objective == "follow_grid_target"
-            ):
-                raise ValueError("Island commands cannot use the grid")
+def _island_mode(document, steps):
+    """Reject explicit grid exchange or regulation when running in island mode."""
+    island = document.get("island_mode", False)
+    if type(island) is not bool:
+        raise ValueError("Invalid island mode")
+    if island and any(
+        item.dispatch is not None and item.dispatch.requires_grid
+        for step in steps
+        for item in step.command.devices
+    ):
+        raise ValueError("Island commands cannot use the grid")
+    return island
 
 
 @dataclass(frozen=True)

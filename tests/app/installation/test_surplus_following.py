@@ -348,3 +348,40 @@ def test_wire_rejects_an_additional_follower_in_a_solar_surplus_step(additional_
         ValueError, match="Grid command and battery follower modes disagree|exactly one"
     ):
         Plan.parse(packet, "config")
+
+
+@pytest.mark.parametrize(
+    ("changes", "grid_mode", "island_mode", "message"),
+    [
+        ({"charge_limit_w": True}, "inactive", False, "direction permission or limit"),
+        ({"charge_limit_w": 401}, "inactive", False, "direction limits disagree"),
+        ({"objective": "follow_grid_target"}, "inactive", False, "fixed battery objective"),
+        ({}, "inactive", True, "Island commands cannot use the grid"),
+        ({}, "zero_grid", False, "follower modes disagree"),
+        ({}, "inactive", "on", "Invalid island mode"),
+    ],
+)
+def test_explicit_fixed_dispatch_rejects_unsafe_wire_contract(
+    changes, grid_mode, island_mode, message
+):
+    """Reject invalid permission and site-mode combinations before accepting a command."""
+    snapshot = _surplus_snapshot(needs_stock=False)
+    result = solve(snapshot.problem)
+    stored = plan_document(snapshot, result, result.plan.costs, START)
+    packet = execution_document(stored, explicit_battery_dispatch=True)
+    packet["island_mode"] = island_mode
+    step = packet["steps"][0]
+    step["grid_control_mode"] = grid_mode
+    step["devices"]["battery"] = {
+        "kind": "battery",
+        "mode": "fixed_power",
+        "power_w": -400,
+        "objective": None,
+        "charge_source": "grid_allowed",
+        "discharge_destination": "disabled",
+        "charge_limit_w": 400,
+        "discharge_limit_w": 0,
+        **changes,
+    }
+    with pytest.raises(ValueError, match=message):
+        Plan.parse(packet, "config")

@@ -11,7 +11,7 @@ from datetime import timedelta
 import pytest
 
 from custom_components.open_energy_planner.protocol import Plan
-from open_energy_planner.installation.commands import plan_document
+from open_energy_planner.installation.commands import execution_document, plan_document
 from open_energy_planner.installation.model import InstalledBattery
 from open_energy_planner.installation.storage import InstallationStore, document, parse
 from open_energy_planner.planning import InputSnapshot, battery_dispatch_available
@@ -243,7 +243,7 @@ def test_zero_grid_execution_preserves_optimal_flows_and_costs(permission, futur
     # An eight-minute provider deadline beats the independently specified 20-minute quarter grace.
     envelope = plan_document(snapshot, result, result.plan.costs, START)
     assert envelope["valid_until"] == (START + timedelta(minutes=future_minutes or 20)).isoformat()
-    parsed = Plan.parse(envelope, "config")
+    parsed = Plan.parse(execution_document(envelope), "config")
     assert result.plan.costs.cash_cost == pytest.approx(1)
     first, second = parsed.steps
     assert first.command.grid_control_mode == "inactive"
@@ -304,7 +304,7 @@ def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, per
     flow = result.plan.flows[0]
     assert flow.grid_import == pytest.approx(max(grid_power_w, 0) * duration_h / 1000)
     assert flow.grid_export == pytest.approx(max(-grid_power_w, 0) * duration_h / 1000)
-    command = Plan.parse(envelope, "config").steps[0].command
+    command = Plan.parse(execution_document(envelope), "config").steps[0].command
     assert command.grid_control_mode == ("zero_grid" if follows else "inactive")
     assert command.devices[0].mode == ("follow_grid_target" if follows else "fixed_power")
     assert command.devices[0].power_w == (None if follows else min(demand_w, 1000))
@@ -336,7 +336,7 @@ def test_zero_grid_selection_checks_every_segment_of_a_control_interval(second_l
     snapshot = InputSnapshot("test", "config", START, "measured", "forecast", "price", inputs)
     envelope = plan_document(snapshot, result, result.plan.costs, START)
 
-    (step,) = Plan.parse(envelope, "config").steps
+    (step,) = Plan.parse(execution_document(envelope), "config").steps
     assert step.end == START + timedelta(minutes=15)
     assert step.command.grid_control_mode == ("zero_grid" if following else "inactive")
     assert step.command.devices[0].mode == ("follow_grid_target" if following else "fixed_power")

@@ -128,16 +128,20 @@ class DeviceTarget(DeviceCommand, SensorEntity):
                 "measurement_side": "solar_production",
             }
 
-        mode = command.automation_mode if command else None
-        return {
-            "mode": mode,
-            "applicable": command is not None and (self.key != "power" or mode == "fixed_power"),
-            "grid_device": "grid"
-            if command and command.objective == "follow_grid_target"
-            else None,
-            **({"solar_surplus": True} if command and command.solar_surplus else {}),
-            "measurement_side": "battery_terminal_dc",
-        }
+        return self._battery_attributes(command)
+
+    def _battery_attributes(self, command):
+        """Describe which battery target applies and which local signal it follows."""
+        attributes = {"measurement_side": "battery_terminal_dc", "grid_device": None}
+        if command is None:
+            return {**attributes, "mode": None, "applicable": False}
+        mode = command.automation_mode
+        attributes.update(mode=mode, applicable=self.key != "power" or mode == "fixed_power")
+        if command.objective == "follow_grid_target":
+            attributes["grid_device"] = "grid"
+        if command.solar_surplus:
+            attributes["solar_surplus"] = True
+        return attributes
 
 
 _BATTERY_DISPATCH_SENSORS = {
