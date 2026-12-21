@@ -27,7 +27,9 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
     """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
     groups = {}
-    for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
+    for interval_index, (interval, flow, route) in enumerate(
+        zip(problem.intervals, flows, routes, strict=True)
+    ):
         group = interval.control_group or interval_index
         if group not in groups:
             restricted = {
@@ -45,8 +47,8 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
         selection = groups[group]
         selection.followers.intersection_update(eligible)
         # One calibration setpoint spans billing segments, including full-battery clipping.
-        if routes is not None:
-            selection.record_calibration_import(routes[interval_index])
+        if route is not None:
+            selection.record_calibration_import(route)
         stored.update({battery.device_id: battery.end_kwh for battery in flow.batteries})
     return groups
 
@@ -197,20 +199,22 @@ def _same_controls(previous, step, require_adjacency):
     return all(previous[key] == step[key] for key in ("devices", "grid_control_mode"))
 
 
-def _plan_steps(problem, flows, hold_ends, routes=None, *, grid_connected=True):
+def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
     groups = _battery_groups(problem, flows, units, hold_ends, routes)
     previous_group = None
-    for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
+    for interval_index, (interval, flow, route) in enumerate(
+        zip(problem.intervals, flows, routes, strict=True)
+    ):
         group = groups[interval.control_group or interval_index]
         commands = _battery_commands(
             units,
             flow.batteries,
             interval.duration_h,
             group,
-            routes[interval_index] if routes is not None else None,
+            route,
             grid_connected=grid_connected,
         )
         _add_non_battery_commands(problem, flow, commands, interval.duration_h)
@@ -493,7 +497,7 @@ def simulation_document(original, problem, plan, costs, *, status):
         "expected_bonuses": [asdict(bonus) for bonus in plan.export_bonus_results],
         "appliance_schedule": _appliance_schedule(problem, dict(plan.appliance_starts)),
         "ev_schedule": _ev_schedule(problem.ev_work, plan.flows),
-        "steps": _plan_steps(problem, plan.flows, hold_ends),
+        "steps": _plan_steps(problem, plan.flows, hold_ends, (None,) * len(plan.flows)),
         **({"ere": _ere_schedule(problem, plan)} if problem.ere_credits else {}),
     }
 

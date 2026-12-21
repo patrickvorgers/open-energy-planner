@@ -129,6 +129,7 @@ def register_group_recovery(coordinator):
     remains authoritative and never triggers recovery.
     """
     entry = coordinator.entry
+    explicit_at_setup = entry.options.get(CONF_EXPLICIT_BATTERY_DISPATCH) is True
     reloading = False
 
     async def updated(hass, changed_entry):
@@ -142,7 +143,7 @@ def register_group_recovery(coordinator):
         withdrawn = {group for identity, group in known.items() if identity not in current}
         known = current
         explicit = changed_entry.options.get(CONF_EXPLICIT_BATTERY_DISPATCH) is True
-        format_changed = explicit != coordinator.client.explicit_battery_dispatch
+        format_changed = explicit != explicit_at_setup
         group_removed = withdrawn & configured_groups(coordinator)
         if reloading or not (format_changed or group_removed):
             return
