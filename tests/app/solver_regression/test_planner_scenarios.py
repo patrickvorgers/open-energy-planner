@@ -5,6 +5,7 @@ from fractions import Fraction
 
 import pytest
 
+from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs.replay import dispatch
 from open_energy_planner.optimization.domain import Battery, Status
@@ -208,6 +209,14 @@ def test_corrected_pv_forecast_changes_curtailment_and_grid_following(solver, au
         "kind": "battery",
         "mode": "fixed_power",
         "power_w": -2000,
+        "dispatch": {
+            "mode": "fixed_power",
+            "objective": None,
+            "charge_source": "surplus_only",
+            "discharge_destination": "disabled",
+            "charge_limit_w": 2000,
+            "discharge_limit_w": 0,
+        },
     }
     assert first["grid_control_mode"] == "inactive"
     assert exposed["grid_control_mode"] == ("zero_grid" if authorized else "inactive")
@@ -246,7 +255,9 @@ def _forecast_command_document(solver, problem):
     assert result.status == Status.OPTIMAL, result.stop_reason
     snapshot = replace(capture(START), problem=problem)
     document = plan_document(snapshot, result, validate(problem, result.plan), START)
-    assert len(Plan.parse(document, "demo-1").steps) == len(problem.intervals)
+    assert len(
+        Plan.parse(execution_document(document, explicit_battery_dispatch=True), "demo-1").steps
+    ) == len(problem.intervals)
     return document
 
 

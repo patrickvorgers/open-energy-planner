@@ -126,7 +126,21 @@ def _following_plan(now, surplus):
     return command, "fixed_power"
 
 
-def test_explicit_battery_instruction_is_published_atomically_and_withdrawn():
+@pytest.mark.parametrize(
+    ("power", "objective", "source", "destination", "charge_cap", "discharge_cap"),
+    [
+        (0, None, "disabled", "disabled", 0, 0),
+        (-500, None, "grid_allowed", "disabled", 500, 0),
+        (500, None, "disabled", "self_consumption_only", 0, 500),
+        (500, None, "disabled", "export_allowed", 0, 500),
+        (None, "follow_grid_target", "surplus_only", "self_consumption_only", 500, 500),
+        (None, "charge_from_surplus", "surplus_only", "disabled", 400, 0),
+    ],
+    ids=("idle", "grid-charge", "home-discharge", "export", "zero-grid", "surplus"),
+)
+def test_explicit_battery_instruction_is_published_atomically_and_withdrawn(
+    power, objective, source, destination, charge_cap, discharge_cap
+):
     """Expose the same accepted permissions and target as scalars and one HA entity."""
 
     async def scenario():
@@ -135,14 +149,22 @@ def test_explicit_battery_instruction_is_published_atomically_and_withdrawn():
             coordinator = entry.runtime_data
             coordinator.plan_watch_task.cancel()
             now = utcnow()
-            document = command_plan(now, powers=(500,))
-            document["steps"][0]["devices"]["battery"].update(
-                objective=None,
-                charge_source="disabled",
-                discharge_destination="export_allowed",
-                charge_limit_w=0,
-                discharge_limit_w=500,
+            document = command_plan(now, powers=(power or 0,))
+            mode = "dynamic_power" if objective else "fixed_power"
+            instruction = {
+                "mode": mode,
+                "power_w": power,
+                "objective": objective,
+                "charge_source": source,
+                "discharge_destination": destination,
+                "charge_limit_w": charge_cap,
+                "discharge_limit_w": discharge_cap,
+            }
+            step = document["steps"][0]
+            step["grid_control_mode"] = (
+                "zero_grid" if objective == "follow_grid_target" else "inactive"
             )
+            step["devices"]["battery"].update(instruction)
             coordinator.schedule.accept(document, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
@@ -155,15 +177,16 @@ def test_explicit_battery_instruction_is_published_atomically_and_withdrawn():
                 return hass.states.get(entity_id)
 
             command = read("battery_command")
-            assert command.state == "fixed_power"
+            assert command.state == mode
             assert command.attributes["plan_id"] == document["plan_id"]
-            assert command.attributes["power_w"] == 500
-            assert command.attributes["discharge_destination"] == "export_allowed"
             assert command.attributes["valid_until"] == document["valid_until"]
-            assert read("charge_source").state == "disabled"
-            assert read("discharge_destination").state == "export_allowed"
-            assert read("charge_limit_w").state == "0"
-            assert read("discharge_limit_w").state == "500"
+            assert {key: command.attributes[key] for key in instruction} == instruction
+            assert read("charge_source").state == source
+            assert read("discharge_destination").state == destination
+            assert read("charge_limit_w").state == str(charge_cap)
+            assert read("discharge_limit_w").state == str(discharge_cap)
+            event = command_event(coordinator)["devices"]["battery"]
+            assert {key: event[key] for key in instruction} == instruction
 
             coordinator.schedule.pause(now)
             coordinator.refresh(now)

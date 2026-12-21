@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from custom_components.open_energy_planner.protocol import Plan as WirePlan
 from open_energy_planner.app import create_app
 from open_energy_planner.installation import api as installation_api
+from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.installation.model import (
     BatteryState,
     InstallationProblem,
@@ -396,7 +397,9 @@ async def _assert_rebound_battery_plan(session, url, metadata, previous_plan):
         session, url, configuration, previous_plan_id=previous_plan["plan_id"]
     )
     revised = snapshot["plan"]
-    WirePlan.parse(revised, configuration["revision"])
+    WirePlan.parse(
+        execution_document(revised, explicit_battery_dispatch=True), configuration["revision"]
+    )
     cell = revised["input_snapshot"]["problem"]["batteries"][0]["battery"]
     assert cell["initial_kwh"] == 1.5
     assert cell["minimum_kwh"] == pytest.approx(1.8)
@@ -778,7 +781,9 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                 )
                 state = await _wait_for_live_plan_snapshot(session, url, config)
                 plan = state["plan"]
-                WirePlan.parse(plan, config["revision"])
+                WirePlan.parse(
+                    execution_document(plan, explicit_battery_dispatch=True), config["revision"]
+                )
                 assert plan["device_commands"] is True
                 assert plan["reference_policy"] == "unoptimized-loads-v1"
                 if reference_error:

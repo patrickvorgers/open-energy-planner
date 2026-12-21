@@ -127,7 +127,15 @@ plan's points for that battery. Each point has `end` (an ISO timestamp with time
 zone), `soc` (percent), and `zero_on_meter_requested` (whether the plan calls
 for zero grid exchange in that interval). The sensor also exposes the current
 `zero_on_meter_requested` flag. That flag describes the installation-wide
-goal. The battery's ### Battery command
+goal. The battery's **Control mode** shows whether it participates.
+
+The sensor is unavailable without a usable current plan and matching battery
+forecast. Later points describe expected operation even beyond the current
+command's validity. Use the physical SoC sensor for actual charge. Home
+Assistant Recorder can keep the numeric sensor history and the current NoM
+flag. It skips the full `forecast` attribute.
+
+### Battery command
 
 The **Battery command** sensor exposes the current `fixed_power` or `dynamic_power` instruction. Use its attributes from one state snapshot when driving an inverter. Those attributes give `plan_id`, `valid_from`, `valid_until`, `island_mode`, `objective`, `charge_source`, `discharge_destination`, `charge_limit_w`, `discharge_limit_w` and `power_w`. The command becomes unavailable when there is no eligible plan, it expires or OEP is paused. Release the previous setpoint on loss of authority.
 

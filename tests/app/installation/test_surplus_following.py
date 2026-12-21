@@ -68,8 +68,13 @@ def test_charge_only_surplus_keeps_residual_export_and_projects_a_legacy_fallbac
     assert modern.steps[0].command.devices[0].fallback_power_w == -400
     assert legacy.steps[0].command.grid_control_mode == "inactive"
     assert legacy.steps[0].command.devices[0].power_w == -400
+    explicit = Plan.parse(execution_document(document, explicit_battery_dispatch=True), "config")
+    assert explicit.steps[0].command.devices[0].objective == "charge_from_surplus"
     if multiple:
         assert modern.steps[0].command.devices[1].mode == "fixed_power"
+        fixed = explicit.steps[0].command.devices[1]
+        assert fixed.power_w == 0
+        assert fixed.dispatch.charge_source == fixed.dispatch.discharge_destination == "disabled"
 
 
 def test_charge_only_surplus_requires_stock_for_the_costly_quarter():
@@ -82,7 +87,8 @@ def test_charge_only_surplus_requires_stock_for_the_costly_quarter():
     assert document["steps"][0]["grid_control_mode"] == "inactive"
 
 
-def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan():
+@pytest.mark.parametrize("explicit", (False, True), ids=("legacy", "explicit"))
+def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan(explicit):
     """Solve both grid modes and require a new command boundary on reconnection."""
     snapshot = _surplus_snapshot(needs_stock=False)
     grid_problem = snapshot.problem
@@ -117,22 +123,30 @@ def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan(
         )
         result = solve(inputs)
         document = plan_document(current, result, result.plan.costs, now)
-        packet = execution_document(document, solar_surplus_following=True)
+        packet = execution_document(
+            document, solar_surplus_following=True, explicit_battery_dispatch=explicit
+        )
         assert bridge.admits_grid_mode(packet)
         return packet, result.plan.flows[0]
 
     original, _ = transition("off", START, grid_problem)
-    assert Plan.parse(original, "config").steps[0].command.devices[0].mode == "follow_solar_surplus"
+    following_mode = "dynamic_power" if explicit else "follow_solar_surplus"
+    assert Plan.parse(original, "config").steps[0].command.devices[0].mode == following_mode
 
     island, flow = transition("on", START + timedelta(seconds=1), disconnected)
     assert not bridge.admits_grid_mode(original)
     assert flow.grid_import == flow.grid_export == 0
-    assert Plan.parse(island, "config").steps[0].command.devices[0].mode == "fixed_power"
+    accepted = Plan.parse(island, "config")
+    assert accepted.island_mode
+    island_battery = accepted.steps[0].command.devices[0]
+    assert island_battery.mode == "fixed_power"
+    if explicit:
+        assert not island_battery.dispatch.requires_grid
 
     restored, _ = transition("off", START + timedelta(seconds=2), grid_problem)
     assert not bridge.admits_grid_mode(original)
     assert not bridge.admits_grid_mode(island)
-    assert Plan.parse(restored, "config").steps[0].command.devices[0].mode == "follow_solar_surplus"
+    assert Plan.parse(restored, "config").steps[0].command.devices[0].mode == following_mode
 
 
 def test_newer_lower_soc_restores_the_fixed_power_before_publication():
@@ -385,3 +399,25 @@ def test_explicit_fixed_dispatch_rejects_unsafe_wire_contract(
     }
     with pytest.raises(ValueError, match=message):
         Plan.parse(packet, "config")
+
+
+def test_grid_arbitrage_publishes_fixed_grid_charge_then_home_only_discharge():
+    """Solve an actual buy-low/use-later plan and check both battery instructions."""
+    inputs = problem(prices=(1, 3), loads=(0, 1))
+    snapshot = InputSnapshot(
+        "arbitrage", "config", START, "measurement", "forecast", "prices", inputs
+    )
+    result = solve(inputs)
+    assert result.plan.flows[0].grid_import == pytest.approx(1)
+    assert result.plan.flows[1].grid_import == pytest.approx(0)
+    stored = plan_document(snapshot, result, result.plan.costs, START)
+    packet = execution_document(stored, explicit_battery_dispatch=True)
+    parsed = Plan.parse(packet, "config")
+    charge, discharge = [step.command.devices[0] for step in parsed.steps]
+    assert (charge.mode, charge.power_w) == ("fixed_power", -1000)
+    assert charge.dispatch.charge_source == "grid_allowed"
+    assert charge.dispatch.charge_limit_w == 1000
+    assert charge.dispatch.discharge_limit_w == 0
+    assert (discharge.mode, discharge.power_w) == ("fixed_power", 1000)
+    assert discharge.dispatch.discharge_destination == "self_consumption_only"
+    assert discharge.dispatch.discharge_limit_w == 1000

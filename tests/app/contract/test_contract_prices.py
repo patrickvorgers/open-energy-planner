@@ -16,6 +16,7 @@ from open_energy_planner.home_assistant.observations import (
     PlanningBasis,
     SnapshotAssembler,
 )
+from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval
@@ -876,7 +877,7 @@ def test_truncated_tariffs_limit_real_worker_coverage_and_command_expiry(
         remaining_kwh
     )
     assert document["independent_costs"]["cash_cost"] == pytest.approx(expected_cost, abs=1e-6)
-    plan = Plan.parse(document, config.revision)
+    plan = Plan.parse(execution_document(document, explicit_battery_dispatch=True), config.revision)
     assert plan.steps[0].start == now
     assert len(plan.steps) == len(prices)
     assert plan.steps[-1].end == NOW + timedelta(minutes=15 * len(prices))

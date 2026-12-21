@@ -23,7 +23,7 @@ CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
 ZERO_GRID_MAX_EXCHANGE_W = 20
 
 
-def _battery_groups(problem, flows, units, hold_ends):
+def _battery_groups(problem, flows, units, hold_ends, routes):
     """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
     groups = {}
@@ -42,7 +42,10 @@ def _battery_groups(problem, flows, units, hold_ends):
         )
         eligible = _grid_followers(units, stored, grid_exchange_w)
         # Billing splits must not create a new following/fixed decision inside one original control.
-        groups[group].followers.intersection_update(eligible)
+        selection = groups[group]
+        selection.followers.intersection_update(eligible)
+        # One calibration setpoint spans billing segments, including full-battery clipping.
+        selection.record_calibration_import(routes[interval_index])
         stored.update({battery.device_id: battery.end_kwh for battery in flow.batteries})
     return groups
 
@@ -68,6 +71,13 @@ class _BatteryGroup:
     followers: set[str]
     restricted: set[str]
     calibration_commands: dict[str, int] = field(default_factory=dict)
+    calibration_import: dict[str, float] = field(default_factory=dict)
+
+    def record_calibration_import(self, routes):
+        """Keep planned grid charging permission stable through a calibration control group."""
+        for identity in self.restricted:
+            imports = routes.get(identity, {}).get("charge", {}).get("grid_import", 0)
+            self.calibration_import[identity] = self.calibration_import.get(identity, 0) + imports
 
 
 def _battery_power_w(unit, battery, duration_h, calibration_charge):
@@ -95,6 +105,9 @@ def _battery_commands(units, batteries, duration_h, group, routes, *, grid_conne
         if calibration_charge:
             power = group.calibration_commands.setdefault(battery.device_id, power)
         following = battery.device_id in group.followers
+        route = routes.get(battery.device_id, {})
+        if calibration_charge:
+            route = {"charge": {"grid_import": group.calibration_import[battery.device_id]}}
         commands[battery.device_id] = {
             "kind": "battery",
             "mode": "follow_grid_target" if following else "fixed_power",
@@ -102,9 +115,7 @@ def _battery_commands(units, batteries, duration_h, group, routes, *, grid_conne
             "dispatch": (
                 grid_dispatch(unit.battery)
                 if following
-                else fixed_dispatch(
-                    power, routes.get(battery.device_id, {}), grid_connected=grid_connected
-                )
+                else fixed_dispatch(power, route, grid_connected=grid_connected)
             ),
         }
     return commands
@@ -181,7 +192,7 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
-    groups = _battery_groups(problem, flows, units, hold_ends)
+    groups = _battery_groups(problem, flows, units, hold_ends, routes)
     previous_group = None
     for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
         group = groups[interval.control_group or interval_index]
