@@ -16,7 +16,10 @@ Forecast quality, Planning performance and Activity. Settings contains Installat
 Page headings use the matching task icon and navigation label. The shared
 overview changes its heading between Planning and Savings. Links use
 existing routes, including the trusted Home Assistant ingress prefix. Desktop groups
-remain expanded. The shared workspace script owns only the outer page selection.
+remain expanded. The Energy group starts higher in the sidebar through a smaller
+top margin for the navigation. The spacing between groups, between menu items
+and in the footer stays unchanged. The shared workspace script owns only the
+outer page selection.
 
 ## Page navigation and authentication
 
