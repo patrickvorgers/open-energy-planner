@@ -78,6 +78,19 @@ class _DispatchTiming:
     now: datetime
     earliest_dispatch: datetime
 
+    def available_from(
+        self, control: str, observed_power: float | None, maximum: float
+    ) -> datetime:
+        """Reserve the lead only when full-power on/off charging is not already observed."""
+        if (
+            control == "on_off"
+            and observed_power is not None
+            and observed_power > 0
+            and abs(observed_power - maximum) < EV_POWER_DEVIATION_W
+        ):
+            return self.now
+        return self.earliest_dispatch
+
 
 class EVService:
     """Retain intent and labelled SoC estimates while requiring fresh physical connection evidence."""
@@ -454,17 +467,7 @@ class EVService:
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
-        observed_power = actual.get("power_w")
-        already_charging = (
-            point["control"] == "on_off"
-            and observed_power is not None
-            and observed_power > 0
-            and abs(observed_power - maximum) < EV_POWER_DEVIATION_W
-        )
-        # The lead time reserves computation and delivery time for a new start.
-        # A fresh, matching full-power session can be included from the opening
-        # of the solve, where the normal physical limits still apply.
-        dispatch = timing.now if already_charging else timing.earliest_dispatch
+        dispatch = timing.available_from(point["control"], actual.get("power_w"), maximum)
         ready = min(
             max(dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
