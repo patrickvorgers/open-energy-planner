@@ -638,7 +638,7 @@ Exact component releases must match for new plan acceptance. Only loaded valid p
 |---|---|
 | EMS | Enable intent, actual status/reasons, calculation status, key comparison results |
 | Grid | Binary zero-grid request and active/inactive enum. The Grid power entity shows the active 0 W goal or the original interval's expected net AC exchange. |
-| Battery | Derived Fixed power/Follow grid target mode and applicable signed fixed W |
+| Battery | Fixed or dynamic mode, objective, directional permissions and limits, and applicable signed fixed watts |
 | PV | Binary production permission and existing on/off enum for configured on/off curtailment |
 
 Grid owns the authoritative zero-grid command. A configured follower's mode is derived, not a second independent command. Otherwise `fixed_power` publishes a usable signed numeric target. The app plans consistency. HA projects it. Users translate grid control physically and process fixed power only in the appropriate numeric mode.
@@ -647,10 +647,11 @@ Grid owns the authoritative zero-grid command. A configured follower's mode is d
 |---|---|---|
 | Planned charge/discharge | `fixed_power` | Signed W |
 | Planned idle | `fixed_power` | 0 W |
-| Following active zero-grid goal | `follow_grid_target` | `None` → HA `unknown`, `applicable: false` |
+| Following active zero-grid goal | `dynamic_power`, objective `follow_grid_target` | 0 W, `applicable: false` |
+| Charging from measured solar surplus | `dynamic_power`, objective `charge_from_surplus` | 0 W, `applicable: false` |
 | No usable plan/explicit pause | Reason on EMS status | `unavailable` |
 
-Keep the entity enabled and identity stable during mode changes. Registry `disabled` is configuration, not operating mode. A numeric sensor has no generic “not applicable” state, so mode/applicability explain empty numeric state. Valid fixed power has `applicable: true`. The UI may show `Not applicable - following grid target`. This is not unknown control. Zero would be real idle, an old number stale instruction, unavailable failure/pause. Measured power remains separate.
+Keep the entity enabled and identity stable during mode changes. Registry `disabled` is configuration, not operating mode. The display value of 0 W in dynamic mode has `applicable: false`. A fixed idle command has `applicable: true`. Automations must check the mode and applicability before using a numeric target. Unavailable sensors signal withdrawal. Measured power remains separate.
 
 Shared internal projection does not make independent HA writes atomic. Test transitions both ways, unchanged values, faults/pause and coherent triggers. Never use `float(0)` to turn absent numeric commands into idle. Publication order/trigger design must prove the contract. References: [entity registry](https://contributors.home-assistant.io/core/entities/registry/), [sensor](https://contributors.home-assistant.io/core/entities/sensor/), [availability](https://contributors.home-assistant.io/core/entities/entity-class/).
 

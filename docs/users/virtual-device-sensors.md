@@ -27,7 +27,7 @@ into physical actions and retains electrical limits and equipment protections.
 | State or attribute | Meaning and automation use |
 |---|---|
 | Numeric `0` | A real numeric value, interpreted according to the sensor. A battery's fixed `0 W` target means idle. It does not mean a missing target. |
-| `unknown` | The entity exists but has no value, for example a battery power target while following the grid. Read its mode and `applicable` attribute. Never convert this automatically to zero. |
+| `unknown` | The entity exists but has no value, for example a missing grid exchange forecast. Read its mode and `applicable` attribute. Never convert this automatically to zero. |
 | `unavailable` | The entity cannot currently provide its value. Do not retain an old command as current authorization. Use your controller's defined fallback. |
 | `applicable: false` | This numeric target is not used in the current mode. It is not an instruction to apply zero. |
 
@@ -135,94 +135,49 @@ command's validity. Use the physical SoC sensor for actual charge. Home
 Assistant Recorder can keep the numeric sensor history and the current NoM
 flag. It skips the full `forecast` attribute.
 
-**Control mode**
+### Battery command
 
-`fixed_power`: apply this battery's numeric target. `follow_grid_target`: follow the Grid device's target instead. **Use:** Choose the appropriate branch in your battery/inverter automation.
+Before updating, pause OEP and withdraw the current hardware setpoint if your
+automations use the former battery mode or power target conventions. Update
+your app and integration together, and adapt the automations to use the new
+individual battery sensors below. Resume once your automations release the
+setpoint when a required control sensor becomes unavailable.
 
-**Power target**
+The command sensors are **Control mode**, **Control objective**, **Charge source**, **Discharge destination**, **Planned charge power limit**, **Planned discharge power limit** and **Power target**. The planned limits and target are in whole DC watts at the battery terminals.
 
-Whole DC watts at the battery terminals in `fixed_power` mode. Positive means discharge, negative means charge, and zero means idle. In `follow_grid_target`, the value is `unknown` and `applicable` is false. **Use:** Convert the signed DC target to the physical controller's supported units and convention. Do not feed it directly into an AC setpoint without accounting for the different boundary and losses.
+- **Power target** is the requested setpoint in `fixed_power` mode. Positive means discharge, negative means charge and zero means idle. Use the value only when `applicable: true`.
+- **Planned charge power limit** and **Planned discharge power limit** cap the allowed power in each direction. They constrain both fixed and dynamic control. A limit of 0 W disables that direction.
+- **Control objective** is `not_applicable` in fixed mode. In dynamic mode it tells the local controller which measurement to follow. The controller chooses the actual setpoint within the two limits. In that mode **Power target** displays 0 W with `applicable: false`.
 
-For example, `-1200 W` means a proposed charge of 1,200 DC watts, not discharge
-and not 1,200 watts of measured grid import. Both sensors become unavailable when
-there is no usable current command for that battery.
+For example, a battery following the grid target can be allowed to charge up to 2,000 W or discharge up to 3,000 W. The live grid meter determines which direction and how much power to use. For a fixed −2,000 W charge, **Power target** requests charging at 2,000 W, and the charge limit still caps the command.
 
-Both sensors carry these interpretation attributes:
-
-| Attribute | Meaning and use |
-|---|---|
-| `mode` | The current battery mode. Read it together with the numeric target. |
-| `applicable` | For **Power target**, true only in `fixed_power`. For **Control mode**, true when its command exists. |
-| `grid_device` | `grid` while following the grid goal, otherwise empty. Points to the authoritative goal, not a second battery setpoint. |
-| `measurement_side` | `battery_terminal_dc`. Identifies the battery-side DC power boundary. |
-| `solar_surplus` | Present and true when this battery may follow solar surplus using the fixed charge as its limit. |
+Read the current sensors together when evaluating a command. An automation can use the integration's command-change event as a trigger after the sensor updates. Release the setpoint when a required control sensor becomes unavailable.
 
 ### Effective charge power limit and Effective discharge power limit
 
-These sensors give the maximum charge and discharge power at the battery
-terminals in DC watts. Limits follow the latest measured SoC and the configured
-SoC bands and normal operating window. At an exact band boundary the tighter
-limit applies. Both sensors update when SoC changes, without waiting for a new
-plan. **Use:** Apply both limits while following the Grid device's target. If
-either sensor is unavailable, leave grid-following mode and use your local
-fallback. Keep reserve recovery and calibration under the plan's fixed-power
-commands.
+These sensors use live measured SoC and the configured limits. For normal operation, take the lower of the planned and effective limit for each direction. On invalid SoC, use the local safety behavior instead of substituting a nameplate rating. Preserve the special fixed instructions and applicable physical protection during reserve recovery and calibration.
 
-### Follow solar surplus
+### Battery command scenarios
 
-The Grid and selected battery **Control mode** sensors expose a
-`solar_surplus: true` attribute when charge-only following is available.
-Existing automations still see the Grid mode `inactive` and the battery mode
-`fixed_power` with its original signed **Power target**. The ordinary zero-grid
-request remains off.
+| Scenario | Grid sensors | Battery sensors | Local control |
+| --- | --- | --- | --- |
+| Pause, expiry or missing plan | **Control mode**, **Zero on the meter requested** and **Power target** are unavailable. | **Control mode** and the planned command sensors are unavailable. | Withdraw the previous setpoint. |
+| Valid idle or calibration hold at zero power | **Control mode** `inactive`, **Zero on the meter requested** `off`. | `fixed_power`, `disabled` charging and discharge, both limits 0 W, **Power target** 0 W. | Set 0 W. |
+| Fixed charging using the grid | `inactive`, `off`. | `fixed_power`, **Charge source** `grid_allowed`, **Discharge destination** `disabled`, for example **Power target** −3000 W and charge limit 3000 W. | Charge within both charge limits. The grid may supplement local generation. |
+| Fixed discharge for the house | `inactive`, `off`. | `fixed_power`, `disabled` charging, **Discharge destination** `self_consumption_only`, for example **Power target** +1500 W and discharge limit 1500 W. | Reduce discharge when uncovered household demand drops. |
+| Fixed discharge with planned battery export | `inactive`, `off`, negative **Power target** when net export is forecast. | `fixed_power`, `disabled` charging, `export_allowed`, for example **Power target** +4000 W and discharge limit 4000 W. | Allow surplus battery output to reach the grid within installation constraints. Use the actual meter for observed export. |
+| Zero on the meter | `zero_grid`, `on`, **Power target** 0 W. | `dynamic_power`, `follow_grid_target`, `surplus_only` for enabled charging, `self_consumption_only` for enabled discharge. A disabled direction has a 0 W planned limit. **Power target** shows 0 W with `applicable: false`. | Close the loop against the live meter. Only use allowed directions. |
+| Charge from solar surplus | `inactive`, `off`. | `dynamic_power`, `charge_from_surplus`, `surplus_only`, `disabled` discharge with a 0 W discharge limit. **Power target** shows 0 W with `applicable: false`. | Charge from actual surplus up to both charge limits. Stop charging when it is gone. Allow remaining PV to export only within installation constraints. |
+| Reserve recovery or calibration charge | Read the grid's current forecast and mode. | Use the specific fixed charge, explicit charge source and 0 W discharge cap. | Apply the authorized charge within the physical protection and active operating limits. |
+| Island transition | The previous grid command expires immediately on a confirmed change. The new island plan has zero grid transfer capacity. | A previous grid permission no longer applies. New battery advice carries `island_mode`. | Withdraw the previous command and apply only a valid command for the confirmed mode. |
 
-To use the proposal, explicitly add a branch to that battery's automation and
-listen for changes to its `solar_surplus` attribute. While the proposal is active,
-target 0 W at the grid meter, disable battery discharge, and limit charging to the
-lower of the current **Effective charge power limit** and the absolute value of
-the battery's **Power target**. Use this branch in place of fixed-power control
-for that interval. Any remaining surplus can flow to the grid.
-
-The planner uses this mode only when the expected surplus already exceeds
-available battery charging and skipping that charge would still leave enough
-stored energy for the remaining plan. A newer lower SoC can keep the original
-fixed charge in effect. Multiple batteries may be installed. Only one follows
-for this mode and the others keep their planned power.
+A plug-in battery with a setpoint expressed in AC watts needs an AC conversion at the local controller. Honor the hardware's supported steps and minimum power. A hybrid inverter can charge with direct DC solar while the house imports for other loads. The live AC meter cannot establish the amount of available direct DC solar.
 
 ### Zero-grid examples
 
-In OEP, go to **Installation → Batteries** and select the battery. For a saved
-installation, choose **Edit installation**. Enable **Can follow zero grid
-target** if your local controller can adjust that battery's power from the live
-net meter reading, then save. With the option off, OEP still plans the battery
-and uses its fixed power commands.
+With two batteries on one grid connection, a fixed battery contributes its planned power and a following battery corrects the residual grid exchange. If both follow, the local automation must allocate one correction across them. Also enforce the single AC limit of a shared inverter and use one physical command when battery banks expose only one shared setpoint.
 
-With the option enabled, OEP can select grid following when the current plan
-expects at most 20 W of average grid exchange and the battery meets the
-reserve and calibration conditions. Import and export both count toward the
-limit. In a 15-minute interval, 20 W equals 5 Wh. The plan keeps its
-original expected grid exchange. The Grid mode becomes `zero_grid` with a
-0 W target when at least one battery is following. The battery's own mode
-identifies whether it participates in this interval.
-
-| Example | Virtual device | Control mode | Power target |
-| --- | --- | --- | --- |
-| One battery selected to follow | Grid | `zero_grid` | `0 W` at the shared net meter |
-| One battery selected to follow | Battery | `follow_grid_target` | `unknown` |
-| Two batteries, one selected to follow | Grid | `zero_grid` | `0 W` at the shared net meter |
-| Two batteries, one selected to follow | Battery A | `follow_grid_target` | `unknown` |
-| Two batteries, one selected to follow | Battery B | `fixed_power` | For example, `+500 W` DC discharge |
-
-In the second example, Battery B applies its fixed target. The local controller
-uses the live net meter reading to adjust Battery A for any remaining import
-or export, within its operating limits. If OEP selects both batteries to
-follow, coordinate their response in the local controller so they share the
-correction. For example, a measured 1,000 W import calls for about 1,000 W of
-additional AC supply in total. Independent controllers that each try to supply
-the full 1,000 W can overshoot.
-
-See the [zero-grid contract](../development/VIRTUAL-DEVICES.md#zero-grid-selection)
-for the detailed selection rules.
+See the [zero-grid contract](../development/VIRTUAL-DEVICES.md#zero-grid-selection) for selection and the automation boundary.
 
 ## Consumption and cycles: forecast consumers
 

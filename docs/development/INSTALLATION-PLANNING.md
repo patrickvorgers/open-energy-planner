@@ -567,13 +567,19 @@ models nor historical plans are silently recomputed by this change.
 All executable plans use wire schema 3. Each step includes `grid_control_mode`,
 either `zero_grid` or `inactive`, and the same configured device/kind set
 throughout the plan. The integration checks the catalogue and requires a battery
-in `follow_grid_target` exactly when the grid mode is `zero_grid`. The Grid
+with objective `follow_grid_target` exactly when the grid mode is `zero_grid`. The Grid
 control target is 0 W for that mode. During `inactive`, the Grid power entity
 shows the expected net AC watts in the current physical interval. The Optimizer
 strip reads the selected plan's mode directly. Synthetic development planning
 uses the same installation model and wire contract.
 
-Each battery gets its own virtual power target. Only controllable PV sources get
+Each battery gets its own command and virtual power target. The execution
+projection includes the objective, charging source, discharge destination and
+planned DC limits. Fixed permissions reflect the validated per-battery energy
+routes. Dynamic grid following permits only local correction. Charge-only
+surplus following keeps the admitted charge ceiling without granting grid
+charging or discharge. The integration publishes the executable values together
+with the active plan window. Only controllable PV sources get
 an enabled-target entity. Configured devices remain visible before a plan exists,
 with unavailable command values. Pause, expiry and core input failure revoke
 targets. Zero is a valid planned exchange. Withdrawing a capability removes the

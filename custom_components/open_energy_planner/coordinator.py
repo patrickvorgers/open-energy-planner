@@ -599,6 +599,9 @@ class PlanCoordinator:
         reply = await self.client.plan(plan_id)
         if not self._same_observation_authority(generation, observation_generation):
             return False
+        if reply.get("plan") is None:
+            self.schedule.invalidate()
+            return False
         candidate, plan = self._validated_plan_candidate(reply, plan_id)
         if not self._accepts_command_boundary(candidate, plan):
             return False
@@ -640,10 +643,17 @@ class PlanCoordinator:
     def _validated_plan_candidate(self, reply, plan_id):
         """Validate the requested plan identity, admitted devices and command document."""
         plan = reply["plan"]
-        if plan.get("plan_id") != plan_id:
+        if not isinstance(plan, dict) or plan.get("plan_id") != plan_id:
             raise ValueError("Command plan identity mismatch")
         self._validate_command_plan(plan, reply.get("devices"), reply.get("ev_points", []))
-        return self.schedule.validate_candidate(plan, dt_util.utcnow()), plan
+        candidate = self.schedule.validate_candidate(plan, dt_util.utcnow())
+        if any(
+            device.kind == "battery" and device.dispatch is None
+            for step in candidate.steps
+            for device in step.command.devices
+        ):
+            raise ValueError("Current battery commands require explicit dispatch")
+        return candidate, plan
 
     async def _apply_plan_status(self, status):
         """Apply durable enable intent and fail closed independently of publication acceptance."""
@@ -756,7 +766,7 @@ class PlanCoordinator:
         ):
             raise ValueError("Plan does not match configured device capabilities")
         if any(
-            value.get("mode") in ("follow_grid_target", "follow_solar_surplus")
+            value.get("mode") in ("follow_grid_target", "follow_solar_surplus", "dynamic_power")
             and key not in followers
             for step in plan.get("steps", [])
             for key, value in step.get("devices", {}).items()

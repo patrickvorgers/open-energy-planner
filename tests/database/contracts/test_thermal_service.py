@@ -20,7 +20,7 @@ from open_energy_planner.appliances.forecasting import (
 from open_energy_planner.appliances.thermal.service import ThermalService
 from open_energy_planner.demand.calculation.model import DemandConfiguration, EnergyTerm
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
-from open_energy_planner.installation.commands import plan_document
+from open_energy_planner.installation.commands import execution_document, plan_document
 from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.domain import Interval
@@ -914,7 +914,7 @@ def _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved):
     recorded[0]["configuration"]["buffer"]["delivery_w"] = limit
     scoped = replace(prepared, problem=changed, thermal_evidence=recorded)
     plan = plan_document(scoped, solved, validate(changed, solved.plan), NOW)
-    decoded = Plan.parse(plan, scoped.config_revision)
+    decoded = Plan.parse(execution_document(plan), scoped.config_revision)
     assert (
         max(
             command.buffer_delivery_w
@@ -944,7 +944,7 @@ def _assert_published_buffer_plan(prepared, service, metadata):
         }
         for command in commands
     )
-    decoded = Plan.parse(plan, prepared.config_revision)
+    decoded = Plan.parse(execution_document(plan), prepared.config_revision)
     assert {
         command.buffer_mode
         for step in decoded.steps

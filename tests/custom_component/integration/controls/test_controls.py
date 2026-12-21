@@ -1289,6 +1289,7 @@ def test_english_state_labels_load_through_ha_without_changing_raw_states():
         "battery_mode": {
             "fixed_power": "Fixed power",
             "follow_grid_target": "Follow grid target",
+            "dynamic_power": "Dynamic power",
         },
         "solar_enabled": {"on": "On", "off": "Off"},
         "setup_status": {"configured": "Configured", "setup_required": "Setup required"},
@@ -1325,7 +1326,10 @@ def test_english_state_labels_load_through_ha_without_changing_raw_states():
                 assert state.state == raw
                 assert registry.async_get(state.entity_id).translation_key == key
                 assert state.attributes["device_class"] == "enum"
-                assert set(state.attributes["options"]) == set(expected[key])
+                options = set(expected[key])
+                if key == "battery_mode":
+                    options.remove("follow_grid_target")
+                assert set(state.attributes["options"]) == options
 
     asyncio.run(scenario())
 

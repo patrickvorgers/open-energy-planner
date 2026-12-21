@@ -1010,7 +1010,16 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
                     "end": (now + timedelta(minutes=15)).isoformat(),
                     "grid_control_mode": "inactive",
                     "devices": {
-                        "battery": {"kind": "battery", "power_w": -500},
+                        "battery": {
+                            "kind": "battery",
+                            "mode": "fixed_power",
+                            "power_w": -500,
+                            "objective": None,
+                            "charge_source": "grid_allowed",
+                            "discharge_destination": "disabled",
+                            "charge_limit_w": 500,
+                            "discharge_limit_w": 0,
+                        },
                         "wallbox": {
                             "kind": "ev",
                             "power_w": 7000,

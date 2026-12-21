@@ -356,13 +356,17 @@ Schema-3 `steps[].devices` contains authoritative typed per-device commands.
 stored in both the full plan record and the detached historical context.
 A `solar_surplus` step identifies its one charge-only follower by the signed
 `fallback_power_w` on its `follow_grid_target` command. This is the original
-fixed charge and caps the follower's charging magnitude. The HA projection
-sends either a distinct charge-only command or the fixed charge, depending on
-client capability. Original billing flows
+fixed charge and caps the follower's charging magnitude. HA receives a
+charge-only command with that cap and without a fixed fallback. Original billing flows
 remain separate from merged control steps. Appliance schedules, EV session
 context and thermal context retain their execution safeguards.
 
 The archival read path preserves original JSON and its content hashes.
+New battery step records carry an optional `dispatch` JSON object with the
+execution mode, objective, charge source, discharge destination and planned
+charge and discharge limits in terminal DC watts. The plan can record a boolean
+`island_mode` for current execution. These are additions to the immutable plan
+document. Archive table columns and previously saved records keep their layout.
 Executable advice requires the current plan wire schema.
 
 ### `oep_archive_meta`

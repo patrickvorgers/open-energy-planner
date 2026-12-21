@@ -41,8 +41,39 @@
       "battery_mode": {
         "state": {
           "fixed_power": "Vast vermogen",
-          "follow_grid_target": "Volgt netvermogensdoel"
+          "follow_grid_target": "Volgt netvermogensdoel",
+          "dynamic_power": "Dynamisch vermogen"
         }
+      },
+      "objective": {
+        "name": "Regeldoel",
+        "state": {
+          "follow_grid_target": "Volgt netvermogensdoel",
+          "charge_from_surplus": "Laden met zonneoverschot",
+          "not_applicable": "Niet van toepassing"
+        }
+      },
+      "charge_source": {
+        "name": "Laadbron",
+        "state": {
+          "disabled": "Uitgeschakeld",
+          "surplus_only": "Alleen zonneoverschot",
+          "grid_allowed": "Netladen toegestaan"
+        }
+      },
+      "discharge_destination": {
+        "name": "Ontlaadbestemming",
+        "state": {
+          "disabled": "Uitgeschakeld",
+          "self_consumption_only": "Alleen eigen verbruik",
+          "export_allowed": "Teruglevering toegestaan"
+        }
+      },
+      "charge_limit_w": {
+        "name": "Geplande laadvermogenslimiet"
+      },
+      "discharge_limit_w": {
+        "name": "Geplande ontlaadvermogenslimiet"
       },
       "effective_charge_limit": {
         "name": "Actuele laadvermogenslimiet"

@@ -30,6 +30,7 @@ from open_energy_planner.contracts.wire import (
 )
 from open_energy_planner.home_assistant.observation_wire import parse_configuration, parse_report
 from open_energy_planner.home_assistant.observations import InputsUnavailable, SnapshotAssembler
+from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -1005,7 +1006,7 @@ def test_second_day_bonus_boundary_prices_one_indivisible_pv_command(tmp_path, r
     ]
     assert billed == [(slot_start, enabled), (edge, enabled)]
     document = CommandMapper().build(snapshot, result, costs, NOW)
-    parsed = Plan.parse(document, config.revision)
+    parsed = Plan.parse(execution_document(document), config.revision)
     assert len(parsed.steps) == 192
     slot_end = slot_start + timedelta(minutes=15)
     [physical_step] = [

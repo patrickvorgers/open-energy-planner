@@ -126,6 +126,79 @@ def _following_plan(now, surplus):
     return command, "fixed_power"
 
 
+@pytest.mark.parametrize(
+    ("power", "objective", "source", "destination", "charge_cap", "discharge_cap"),
+    [
+        (0, None, "disabled", "disabled", 0, 0),
+        (-500, None, "grid_allowed", "disabled", 500, 0),
+        (500, None, "disabled", "self_consumption_only", 0, 500),
+        (500, None, "disabled", "export_allowed", 0, 500),
+        (None, "follow_grid_target", "surplus_only", "self_consumption_only", 500, 500),
+        (None, "charge_from_surplus", "surplus_only", "disabled", 400, 0),
+    ],
+    ids=("idle", "grid-charge", "home-discharge", "export", "zero-grid", "surplus"),
+)
+def test_explicit_battery_sensors_and_event_are_published_and_withdrawn(
+    power, objective, source, destination, charge_cap, discharge_cap
+):
+    """Expose the accepted permissions and target in the individual sensors and event."""
+
+    async def scenario():
+        """Use a real HA entity registry and active schedule."""
+        async with running_chain() as (hass, entry, _app_url, _runtime_root):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            now = utcnow()
+            document = command_plan(now, powers=(power or 0,))
+            mode = "dynamic_power" if objective else "fixed_power"
+            instruction = {
+                "mode": mode,
+                "power_w": power,
+                "objective": objective,
+                "charge_source": source,
+                "discharge_destination": destination,
+                "charge_limit_w": charge_cap,
+                "discharge_limit_w": discharge_cap,
+            }
+            step = document["steps"][0]
+            step["grid_control_mode"] = (
+                "zero_grid" if objective == "follow_grid_target" else "inactive"
+            )
+            step["devices"]["battery"].update(instruction)
+            coordinator.schedule.accept(document, now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+
+            def read(key):
+                """Resolve the actual integration entity for this battery."""
+                entity_id = er.async_get(hass).async_get_entity_id(
+                    "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_{key}"
+                )
+                return hass.states.get(entity_id)
+
+            assert read("mode").state == mode
+            assert read("objective").state == (objective or "not_applicable")
+            target = read("power")
+            assert target.state == str(power if power is not None else 0)
+            assert target.attributes["applicable"] is (power is not None)
+            assert read("charge_source").state == source
+            assert read("discharge_destination").state == destination
+            assert read("charge_limit_w").state == str(charge_cap)
+            assert read("discharge_limit_w").state == str(discharge_cap)
+            event = command_event(coordinator)["devices"]["battery"]
+            assert {key: event[key] for key in instruction} == instruction
+
+            coordinator.schedule.pause(now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+            assert read("mode").state == "unavailable"
+            assert read("objective").state == "unavailable"
+            assert read("power").state == "unavailable"
+            assert read("discharge_destination").state == "unavailable"
+
+    asyncio.run(scenario())
+
+
 def _assert_following_authority(hass, entry, mode, surplus):
     """Keep the original automation inputs intact and expose an optional proposal."""
     registry = er.async_get(hass)
@@ -150,3 +223,75 @@ def _assert_following_authority(hass, entry, mode, surplus):
     assert event["grid_control_mode"] == grid_state
     assert event["devices"]["battery"]["power_w"] == event_power
     assert event["devices"]["battery"].get("solar_surplus") is proposal
+
+
+def test_matching_updates_use_the_explicit_contract_without_a_local_option():
+    """Expose the current command immediately after a matched app and HA update."""
+
+    async def scenario():
+        """Verify the real default route after loading the entry in Dutch."""
+        async with running_chain() as (hass, entry, _app_url, _runtime_root):
+            assert not entry.options
+            hass.config.language = "nl"
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            coordinator = entry.runtime_data
+            assert await coordinator.sync_plan()
+            assert coordinator.schedule.plan.steps[0].command.devices[0].dispatch is not None
+            registry = er.async_get(hass)
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_charge_source"
+            )
+            assert hass.states.get(entity_id).name.endswith("Laadbron")
+            assert (
+                registry.async_get_entity_id(
+                    "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_battery_command"
+                )
+                is None
+            )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("old_wire", (False, True), ids=("no-projection", "legacy-packet"))
+def test_legacy_archive_projection_waits_and_accepts_a_fresh_plan(monkeypatch, old_wire):
+    """Keep the coordinator command-free when the server has no explicit dispatch evidence."""
+
+    async def scenario():
+        """Deliver a null projection once, then recover through the real app endpoint."""
+        async with running_chain() as (_, entry, _app_url, _runtime_root):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
+            coordinator.schedule.plan = None
+            coordinator.schedule.document = None
+            request = coordinator.client.plan
+
+            async def missing_dispatch(plan_id):
+                """Match the null projection of an archived plan from before this feature."""
+                response = await request(plan_id)
+                if old_wire:
+                    for step in response["plan"]["steps"]:
+                        target = step["devices"]["battery"]
+                        for field in (
+                            "objective",
+                            "charge_source",
+                            "discharge_destination",
+                            "charge_limit_w",
+                            "discharge_limit_w",
+                        ):
+                            target.pop(field)
+                    return response
+                return {**response, "plan": None}
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(coordinator.client, "plan", missing_dispatch)
+                assert not await coordinator.sync_plan()
+                assert coordinator.schedule.plan is None
+                assert coordinator.projection.command is None
+                if not old_wire:
+                    assert coordinator.issue != "synchronization_failed"
+            assert await coordinator.sync_plan()
+            assert coordinator.projection.command is not None
+
+    asyncio.run(scenario())

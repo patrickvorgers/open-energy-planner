@@ -150,7 +150,18 @@ def _assert_published_hold(basis, start, hold_until):
     """Keep fixed watts and the archived deadline throughout the observed hold."""
     document = _publish_first_interval(basis, start)
     (step,) = document["steps"]
-    assert step["devices"]["battery"] == {"kind": "battery", "mode": "fixed_power", "power_w": 0}
+    target = step["devices"]["battery"]
+    assert target["kind"] == "battery"
+    assert target["mode"] == "fixed_power"
+    assert target["power_w"] == 0
+    assert target["dispatch"] == {
+        "mode": "fixed_power",
+        "objective": None,
+        "charge_source": "disabled",
+        "discharge_destination": "disabled",
+        "charge_limit_w": 0,
+        "discharge_limit_w": 0,
+    }
     assert physical_context(document).batteries[0].calibration_hold_until == hold_until
 
 

@@ -780,6 +780,14 @@ def test_below_reserve_fixed_commands_cannot_be_replaced_by_grid_following():
         "kind": "battery",
         "mode": "fixed_power",
         "power_w": -4000,
+        "dispatch": {
+            "mode": "fixed_power",
+            "objective": None,
+            "charge_source": "surplus_only",
+            "discharge_destination": "disabled",
+            "charge_limit_w": 4000,
+            "discharge_limit_w": 0,
+        },
     }
 
 

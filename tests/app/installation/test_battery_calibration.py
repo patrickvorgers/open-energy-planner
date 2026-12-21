@@ -384,7 +384,20 @@ def test_natural_full_charge_enforces_hold_before_charging_window(tracker):
         replace(capture(now=NOW), problem=inputs), result, result.plan.costs, NOW
     )
     assert all(
-        step["devices"]["battery"] == {"kind": "battery", "mode": "fixed_power", "power_w": 0}
+        step["devices"]["battery"]
+        == {
+            "kind": "battery",
+            "mode": "fixed_power",
+            "power_w": 0,
+            "dispatch": {
+                "mode": "fixed_power",
+                "objective": None,
+                "charge_source": "disabled",
+                "discharge_destination": "disabled",
+                "charge_limit_w": 0,
+                "discharge_limit_w": 0,
+            },
+        }
         for step in published["steps"]
     )
 
@@ -1516,10 +1529,17 @@ def test_predicted_hold_release_expires_the_live_command_plan(release_source, fo
 def _assert_released_battery_commands(step, follow_grid):
     """Check that the released battery returns to its configured command mode."""
     assert step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
-    assert step["devices"]["battery"] == {
-        "kind": "battery",
-        "mode": "follow_grid_target" if follow_grid else "fixed_power",
-        "power_w": None if follow_grid else 4000,
+    target = step["devices"]["battery"]
+    assert target["kind"] == "battery"
+    assert target["mode"] == ("follow_grid_target" if follow_grid else "fixed_power")
+    assert target["power_w"] == (None if follow_grid else 4000)
+    assert target["dispatch"] == {
+        "mode": "dynamic_power" if follow_grid else "fixed_power",
+        "objective": "follow_grid_target" if follow_grid else None,
+        "charge_source": "surplus_only" if follow_grid else "disabled",
+        "discharge_destination": "self_consumption_only",
+        "charge_limit_w": 4000 if follow_grid else 0,
+        "discharge_limit_w": 4000,
     }
 
 
@@ -1644,7 +1664,19 @@ def test_fractional_last_charge_reaches_capacity_with_bounded_whole_watt_request
     assert len(steps) == 1
     assert steps[0]["end"] == (NOW + timedelta(minutes=15)).isoformat()
     command = steps[0]["devices"]["battery"]
-    assert command == {"kind": "battery", "mode": "fixed_power", "power_w": -1}
+    assert command == {
+        "kind": "battery",
+        "mode": "fixed_power",
+        "power_w": -1,
+        "dispatch": {
+            "mode": "fixed_power",
+            "objective": None,
+            "charge_source": "grid_allowed",
+            "discharge_destination": "disabled",
+            "charge_limit_w": 1,
+            "discharge_limit_w": 0,
+        },
+    }
 
 
 @pytest.mark.planner_scenario
@@ -1690,7 +1722,20 @@ def test_holding_never_emits_grid_following_and_archived_context_restores_deadli
     snapshot = replace(capture(now=NOW), problem=inputs)
     document = plan_document(snapshot, result, result.plan.costs, NOW)
     assert all(
-        step["devices"]["battery"] == {"kind": "battery", "mode": "fixed_power", "power_w": 0}
+        step["devices"]["battery"]
+        == {
+            "kind": "battery",
+            "mode": "fixed_power",
+            "power_w": 0,
+            "dispatch": {
+                "mode": "fixed_power",
+                "objective": None,
+                "charge_source": "disabled",
+                "discharge_destination": "disabled",
+                "charge_limit_w": 0,
+                "discharge_limit_w": 0,
+            },
+        }
         for step in document["steps"]
     )
     assert physical_context(document).batteries[0].calibration_hold_until == deadline

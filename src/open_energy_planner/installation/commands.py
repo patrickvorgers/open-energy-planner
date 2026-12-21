@@ -10,10 +10,12 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT, WATTS_PER_KW
 
 from ..build_info import RELEASE
 from ..planning_policy import command_deadline
+from .battery_dispatch import fixed_dispatch, grid_dispatch, project_battery_dispatch
+from .battery_flows import battery_flow_attribution
 from .battery_soc_projection import battery_soc_projection
 from .calibration import calibration_hold_ends, calibration_restricts
 from .grid_power_projection import grid_power_projection
-from .surplus_following import mark_solar_surplus_step, project_solar_surplus
+from .surplus_following import mark_solar_surplus_step
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -21,11 +23,13 @@ CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
 ZERO_GRID_MAX_EXCHANGE_W = 20
 
 
-def _battery_groups(problem, flows, units, hold_ends):
+def _battery_groups(problem, flows, units, hold_ends, routes):
     """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
     groups = {}
-    for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
+    for interval_index, (interval, flow, route) in enumerate(
+        zip(problem.intervals, flows, routes, strict=True)
+    ):
         group = interval.control_group or interval_index
         if group not in groups:
             restricted = {
@@ -40,7 +44,11 @@ def _battery_groups(problem, flows, units, hold_ends):
         )
         eligible = _grid_followers(units, stored, grid_exchange_w)
         # Billing splits must not create a new following/fixed decision inside one original control.
-        groups[group].followers.intersection_update(eligible)
+        selection = groups[group]
+        selection.followers.intersection_update(eligible)
+        # One calibration setpoint spans billing segments, including full-battery clipping.
+        if route is not None:
+            selection.record_calibration_import(route)
         stored.update({battery.device_id: battery.end_kwh for battery in flow.batteries})
     return groups
 
@@ -66,6 +74,13 @@ class _BatteryGroup:
     followers: set[str]
     restricted: set[str]
     calibration_commands: dict[str, int] = field(default_factory=dict)
+    calibration_import: dict[str, float] = field(default_factory=dict)
+
+    def record_calibration_import(self, routes):
+        """Keep planned grid charging permission stable through a calibration control group."""
+        for identity in self.restricted:
+            imports = routes.get(identity, {}).get("charge", {}).get("grid_import", 0)
+            self.calibration_import[identity] = self.calibration_import.get(identity, 0) + imports
 
 
 def _battery_power_w(unit, battery, duration_h, calibration_charge):
@@ -83,7 +98,7 @@ def _battery_power_w(unit, battery, duration_h, calibration_charge):
     return rounded
 
 
-def _battery_commands(units, batteries, duration_h, group):
+def _battery_commands(units, batteries, duration_h, group, routes, *, grid_connected):
     """Map terminal DC energy to signed whole watts, keeping one calibration target per group."""
     commands = {}
     for battery in batteries:
@@ -93,12 +108,28 @@ def _battery_commands(units, batteries, duration_h, group):
         if calibration_charge:
             power = group.calibration_commands.setdefault(battery.device_id, power)
         following = battery.device_id in group.followers
-        commands[battery.device_id] = {
+        command = {
             "kind": "battery",
             "mode": "follow_grid_target" if following else "fixed_power",
             "power_w": None if following else power,
         }
+        if routes is not None:
+            command["dispatch"] = _planned_dispatch(
+                unit, power, group, routes, grid_connected=grid_connected
+            )
+        commands[battery.device_id] = command
     return commands
+
+
+def _planned_dispatch(unit, power, group, routes, *, grid_connected):
+    """Use the whole-group source for calibration and the validated route otherwise."""
+    identity = unit.device_id
+    if identity in group.followers:
+        return grid_dispatch(unit.battery)
+    route = routes.get(identity, {})
+    if unit.calibration_charge and identity in group.restricted:
+        route = {"charge": {"grid_import": group.calibration_import[identity]}}
+    return fixed_dispatch(power, route, grid_connected=grid_connected)
 
 
 def _ev_command_power(work, power_w):
@@ -168,15 +199,24 @@ def _same_controls(previous, step, require_adjacency):
     return all(previous[key] == step[key] for key in ("devices", "grid_control_mode"))
 
 
-def _plan_steps(problem, flows, hold_ends):
+def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
-    groups = _battery_groups(problem, flows, units, hold_ends)
+    groups = _battery_groups(problem, flows, units, hold_ends, routes)
     previous_group = None
-    for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
+    for interval_index, (interval, flow, route) in enumerate(
+        zip(problem.intervals, flows, routes, strict=True)
+    ):
         group = groups[interval.control_group or interval_index]
-        commands = _battery_commands(units, flow.batteries, interval.duration_h, group)
+        commands = _battery_commands(
+            units,
+            flow.batteries,
+            interval.duration_h,
+            group,
+            route,
+            grid_connected=grid_connected,
+        )
         _add_non_battery_commands(problem, flow, commands, interval.duration_h)
         step = {
             "start": interval.start.isoformat(),
@@ -396,7 +436,16 @@ def plan_document(snapshot, result, costs, now):
     starts = dict(plan.appliance_starts)
     _validate_controlled_components(snapshot, starts)
     hold_ends = calibration_hold_ends(problem, plan)
-    steps = _plan_steps(problem, plan.flows, hold_ends)
+    record = snapshot.record()
+    expected_flows = [asdict(flow_item) for flow_item in plan.flows]
+    routes = battery_flow_attribution(record["problem"], expected_flows)
+    steps = _plan_steps(
+        problem,
+        plan.flows,
+        hold_ends,
+        routes or [{}] * len(expected_flows),
+        grid_connected=not snapshot.island_mode,
+    )
     calibration = _calibration_forecast(problem, hold_ends)
     mark_solar_surplus_step(problem, plan.flows, steps, grid_margin_w=ZERO_GRID_MAX_EXCHANGE_W)
     return {
@@ -410,7 +459,8 @@ def plan_document(snapshot, result, costs, now):
         "solution_status": result.status.value,
         "input_snapshot_id": snapshot.snapshot_id,
         "input_sha256": snapshot.digest,
-        "input_snapshot": snapshot.record(),
+        "input_snapshot": record,
+        "island_mode": snapshot.island_mode,
         **(
             {"grid_mode_boundary": snapshot.grid_mode_boundary}
             if snapshot.grid_mode_boundary
@@ -425,7 +475,7 @@ def plan_document(snapshot, result, costs, now):
         },
         "ev_context": _ev_context(snapshot),
         "independent_costs": asdict(costs),
-        "expected_flows": [asdict(flow_item) for flow_item in plan.flows],
+        "expected_flows": expected_flows,
         "expected_bonuses": [asdict(bonus_result) for bonus_result in plan.export_bonus_results],
         "steps": steps,
         **({"battery_calibration": calibration} if calibration else {}),
@@ -447,14 +497,14 @@ def simulation_document(original, problem, plan, costs, *, status):
         "expected_bonuses": [asdict(bonus) for bonus in plan.export_bonus_results],
         "appliance_schedule": _appliance_schedule(problem, dict(plan.appliance_starts)),
         "ev_schedule": _ev_schedule(problem.ev_work, plan.flows),
-        "steps": _plan_steps(problem, plan.flows, hold_ends),
+        "steps": _plan_steps(problem, plan.flows, hold_ends, (None,) * len(plan.flows)),
         **({"ere": _ere_schedule(problem, plan)} if problem.ere_credits else {}),
     }
 
 
-def execution_document(plan, *, solar_surplus_following=False):
+def execution_document(plan):
     """Keep native execution transport bounded, leaving original physical/financial evidence in the archive API."""
-    if plan is None:
+    if plan is None or not _has_battery_dispatch(plan):
         return None
     document = deepcopy(
         {
@@ -476,6 +526,7 @@ def execution_document(plan, *, solar_surplus_following=False):
                 "battery_power_side",
                 "device_commands",
                 "grid_mode_boundary",
+                "island_mode",
                 "steps",
                 "ev_context",
                 "thermal_context",
@@ -483,9 +534,19 @@ def execution_document(plan, *, solar_surplus_following=False):
         }
     )
     for step in document.get("steps", ()):
-        project_solar_surplus(step, solar_surplus_following)
+        project_battery_dispatch(step)
     if forecast := battery_soc_projection(plan):
         document["battery_soc"] = forecast
     if forecast := grid_power_projection(plan):
         document["grid_power"] = forecast
     return document
+
+
+def _has_battery_dispatch(plan):
+    """Wait for a current plan when upgrading from a command without permission evidence."""
+    return all(
+        "dispatch" in target
+        for step in plan.get("steps", ())
+        for target in step.get("devices", {}).values()
+        if target.get("kind") == "battery"
+    )

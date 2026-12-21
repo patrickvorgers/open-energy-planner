@@ -10,6 +10,7 @@ from math import isfinite
 from re import fullmatch
 from uuid import UUID
 
+from .battery_dispatch import DISPATCH_FIELDS, BatteryDispatch, parse_dispatch
 from .const import RELEASE
 from .measurement_sources import FULL_SOC_PERCENT
 from .measurements import Quantity, SourceBinding
@@ -263,6 +264,17 @@ class DeviceCommand:
     session_id: str | None = None
     buffer_mode: str | None = None
     buffer_delivery_w: float | None = None
+    dispatch: BatteryDispatch | None = None
+
+    @property
+    def objective(self):
+        """Find the control objective for modern commands and supported legacy documents."""
+        if self.dispatch is not None:
+            return self.dispatch.objective
+        return {
+            "follow_grid_target": "follow_grid_target",
+            "follow_solar_surplus": "charge_from_surplus",
+        }.get(self.mode)
 
     @property
     def solar_surplus(self):
@@ -293,6 +305,7 @@ def device_commands(body):
             {"kind", "power_w"},
             {"kind", "power_w", "mode"},
             {"kind", "power_w", "mode", "fallback_power_w"},
+            {"kind", "power_w", "mode"} | DISPATCH_FIELDS,
         ):
             result.append(_battery_target(identity, value))
         elif (
@@ -322,6 +335,9 @@ def _battery_target(identity, value):
     """Validate fixed whole watts or an explicit grid-following target without watts."""
     power = value["power_w"]
     mode = value.get("mode", "fixed_power")
+    if "objective" in value:
+        dispatch = parse_dispatch(value, MAX_COMMAND_POWER_W)
+        return DeviceCommand(identity, "battery", power_w=power, mode=mode, dispatch=dispatch)
     if mode not in ("fixed_power", "follow_grid_target", "follow_solar_surplus"):
         raise ValueError("Invalid battery control mode")
     fallback = _battery_fallback(mode, value)
@@ -811,16 +827,23 @@ def _parse_plan_step(raw, previous_end):
     if previous_end not in (None, start):
         raise ValueError("Plan intervals must be contiguous")
     devices = device_commands(raw.get("devices"))
-    has_grid_follower = any(
-        device_item.kind == "battery" and device_item.mode == "follow_grid_target"
-        for device_item in devices
-    )
-    solar_followers = sum(item.mode == "follow_solar_surplus" for item in devices)
+    _validate_step_objectives(grid_control_mode, devices)
+    return Step(start, end, Command(grid_control_mode, devices))
+
+
+def _validate_step_objectives(grid_control_mode, devices):
+    """Match site regulation and charge-only authority to battery objectives."""
+    has_grid_follower = any(item.objective == "follow_grid_target" for item in devices)
     if has_grid_follower != (grid_control_mode == "zero_grid"):
         raise ValueError("Grid command and battery follower modes disagree")
-    if solar_followers != int(grid_control_mode == "solar_surplus"):
-        raise ValueError("Solar surplus requires exactly one charge-only battery")
-    return Step(start, end, Command(grid_control_mode, devices))
+    surplus = [item for item in devices if item.objective == "charge_from_surplus"]
+    if not surplus and grid_control_mode != "solar_surplus":
+        return
+    if len(surplus) == 1:
+        expected_mode = "inactive" if surplus[0].dispatch is not None else "solar_surplus"
+        if grid_control_mode == expected_mode:
+            return
+    raise ValueError("Solar surplus requires exactly one charge-only battery")
 
 
 def _parse_plan_steps(raw_steps):
@@ -943,6 +966,7 @@ class Plan:
     steps: tuple[Step, ...]
     battery_soc: BatterySocForecast | None = None
     grid_power: GridPowerForecast | None = None
+    island_mode: bool = False
 
     @classmethod
     def parse(cls, document, config_revision):
@@ -966,6 +990,7 @@ class Plan:
         if document.get("solution_status") not in ("optimal", "feasible"):
             raise ValueError("No usable candidate")
         steps = _parse_plan_steps(document.get("steps"))
+        island_mode = _island_mode(document, steps)
         validate_ev_context(document.get("ev_context"), steps)
         validate_thermal_context(document.get("thermal_context"), steps)
         made, until = (
@@ -983,7 +1008,22 @@ class Plan:
             tuple(steps),
             _battery_soc_forecast(document.get("battery_soc"), steps),
             _grid_power_forecast(document.get("grid_power"), steps),
+            island_mode,
         )
+
+
+def _island_mode(document, steps):
+    """Reject explicit grid exchange or regulation when running in island mode."""
+    island = document.get("island_mode", False)
+    if type(island) is not bool:
+        raise ValueError("Invalid island mode")
+    if island and any(
+        item.dispatch is not None and item.dispatch.requires_grid
+        for step in steps
+        for item in step.command.devices
+    ):
+        raise ValueError("Island commands cannot use the grid")
+    return island
 
 
 @dataclass(frozen=True)
@@ -1111,6 +1151,28 @@ class Schedule:
                 watts = grid_power.at(now) if grid_power else None
                 return Projection("active", step.command, index, watts)
         return Projection("not_ready", None)
+
+    def command_window(self, now, target):
+        """Return the identity and execution window for the current admitted instruction."""
+        from datetime import timedelta
+
+        if self._command_unavailable_status(now):
+            return None
+        plan = self.plan
+        for step in plan.steps:
+            if step.start <= now < step.end and target in step.command.devices:
+                until = min(
+                    step.end,
+                    plan.valid_until,
+                    plan.generated_at + timedelta(seconds=self.max_age_seconds),
+                )
+                return {
+                    "plan_id": plan.plan_id,
+                    "valid_from": max(step.start, plan.generated_at).isoformat(),
+                    "valid_until": until.isoformat(),
+                    "island_mode": plan.island_mode,
+                }
+        return None
 
     def next_boundary(self, now):
         """Return the next step/freshness/validity boundary, or None without an enabled plan."""
