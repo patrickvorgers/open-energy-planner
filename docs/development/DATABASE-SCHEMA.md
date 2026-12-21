@@ -724,7 +724,7 @@ admitted identities and do not treat not-yet-loaded runs as withdrawals. They
 preserve saved models during startup without bulk-restoring weather payloads.
 Routine additive inputs retain daily model reuse.
 
-Solar `forecast-weather-retries-<scope-hash>.json` retains per-original-run retry
+Weather `forecast-weather-retries-<scope-hash>.json` retains per-original-run retry
 deadlines, bounded attempts and issue labels for the normalized site, model, query
 and normalization policy. Entries are limited to supported daily initialization
 dates and cleared when valid original payloads are accepted. This advisory schedule

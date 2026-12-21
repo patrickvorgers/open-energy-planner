@@ -525,7 +525,7 @@ class OpenMeteoWeatherSource:
                 (
                     initialized
                     for initialized in self._pending_network
-                    if initialized.date() >= first
+                    if initialized.date() >= first and initialized not in self._missing_run_retries
                 ),
                 default=None,
             ), "network"
@@ -691,6 +691,7 @@ class OpenMeteoWeatherSource:
 
     async def _clear_run_retry(self, location, initialized):
         """Clear recovered backoff even if a crash happened after the original receipt was saved."""
+        self._pending_network.discard(initialized)
         had_retry = self._missing_run_retries.pop(initialized, None) is not None
         self._missing_run_attempts.pop(initialized, None)
         self.history_issues.pop(initialized, None)

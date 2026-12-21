@@ -208,6 +208,61 @@ def test_original_gap_retry_survives_restart_and_accepts_a_recovered_receipt(
     asyncio.run(verify())
 
 
+def test_failed_retry_checkpoint_preserves_deadline_and_other_downloads(tmp_path, monkeypatch):
+    """A missing run must not re-enter the regular provider queue after its retry write fails."""
+
+    async def verify():
+        """Fail the first retry checkpoint, resolve other runs, then retry only at the deadline."""
+        now = INITIALIZED + timedelta(hours=8)
+        latest = INITIALIZED - timedelta(days=3)
+        first = latest - timedelta(days=2)
+
+        class MissingOnce(FrozenRunSession):
+            """Return one missing-run response, then recover the same initialization."""
+
+            def get(self, url, **kwargs):
+                """Count the initial failure as a real network attempt."""
+                if not self.calls:
+                    self.calls.append((url, kwargs))
+                    raise ClientResponseError(None, (), status=404)
+                return super().get(url, **kwargs)
+
+        store = make_store(tmp_path, SolarStore)
+        session = MissingOnce()
+        source = OpenMeteoWeatherSource(session, store, history_start=lambda: first)
+        write = store.documents.write
+        fail_checkpoint = True
+
+        def write_once(name, value):
+            """Fail retry metadata independently of original-run payload writes."""
+            nonlocal fail_checkpoint
+            if name == source._retry_document(SITE) and fail_checkpoint:
+                fail_checkpoint = False
+                raise OSError("Synthetic retry checkpoint failure")
+            return write(name, value)
+
+        monkeypatch.setattr(store.documents, "write", write_once)
+        with pytest.raises(OSError, match="retry checkpoint failure"):
+            await source.import_runs(SITE, now)
+        assert requested_runs(session) == [latest]
+        assert source._missing_run_retries[latest] == now + timedelta(minutes=15)
+        assert source.initial_download_progress() == (0, 2)
+        assert source.initial_retry_progress() == (0, 1)
+        await source.import_runs(SITE, now + timedelta(minutes=1))
+        assert requested_runs(session) == [latest, latest - timedelta(days=1), first]
+        assert source.initial_history_progress() == (2, 3)
+        assert source.initial_download_progress() == (0, 0)
+        await source.import_runs(SITE, now + timedelta(minutes=14))
+        assert len(session.calls) == 3
+        await source.import_runs(SITE, now + timedelta(minutes=15))
+        assert requested_runs(session) == [latest, latest - timedelta(days=1), first, latest]
+        assert source.initial_history_progress() == (3, 3)
+        assert source.initial_retry_progress() == (0, 0)
+        assert store.documents.read(source._retry_document(SITE)) == {}
+
+    asyncio.run(verify())
+
+
 @pytest.mark.parametrize("damage", ["date", "deadline", "attempts", "issue"])
 def test_invalid_retry_metadata_cannot_suppress_an_actual_missing_download(tmp_path, damage):
     """Reject malformed retry evidence while preserving valid neighboring deadlines."""

@@ -303,7 +303,7 @@ provider coverage gaps reduce that intersection. They remain unknown and are
 not filled from predictions or reanalysis. Existing paired history can meet
 training and forecast-admission requirements without waiting for new days.
 
-Original forecast runs use a durable cache in the solar namespace of the active
+Original forecast runs use a durable cache in the weather namespace of the active
 database. The cache binds provider endpoint, model/domain, site, run
 initialization, full query, normalization and units. Retraining and restart reuse
 accepted runs without refetching them. Changed model, site, initialization or
