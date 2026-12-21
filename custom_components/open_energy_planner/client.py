@@ -142,11 +142,13 @@ class LocalClient:
         fingerprint=None,
         *,
         expected_instance_id=None,
+        explicit_battery_dispatch=False,
     ):
         """Bind an installation URL/token without creating a separate HA connection or session."""
         self.session, self.url, self.token = session, url.rstrip("/"), token
         self.fingerprint = Fingerprint(bytes.fromhex(fingerprint)) if fingerprint else True
         self.expected_instance_id = expected_instance_id
+        self.explicit_battery_dispatch = explicit_battery_dispatch
         self.instance_confirmed = False
         self.instance_mismatch = False
         self.instance_generation = 0
@@ -303,7 +305,10 @@ class LocalClient:
 
     async def plan(self, plan_id):
         """Fetch commands only for the still-current plan identity."""
-        options = {"plan_id": plan_id, "battery_dispatch": "1"}
+        capability = (
+            "battery_dispatch" if self.explicit_battery_dispatch else "solar_surplus_following"
+        )
+        options = {"plan_id": plan_id, capability: "1"}
         return await self.request("GET", "/v1/ha/plan?" + urlencode(options))
 
     async def measurement_config(self, revision):

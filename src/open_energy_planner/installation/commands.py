@@ -45,7 +45,8 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
         selection = groups[group]
         selection.followers.intersection_update(eligible)
         # One calibration setpoint spans billing segments, including full-battery clipping.
-        selection.record_calibration_import(routes[interval_index])
+        if routes is not None:
+            selection.record_calibration_import(routes[interval_index])
         stored.update({battery.device_id: battery.end_kwh for battery in flow.batteries})
     return groups
 
@@ -105,20 +106,28 @@ def _battery_commands(units, batteries, duration_h, group, routes, *, grid_conne
         if calibration_charge:
             power = group.calibration_commands.setdefault(battery.device_id, power)
         following = battery.device_id in group.followers
-        route = routes.get(battery.device_id, {})
-        if calibration_charge:
-            route = {"charge": {"grid_import": group.calibration_import[battery.device_id]}}
-        commands[battery.device_id] = {
+        command = {
             "kind": "battery",
             "mode": "follow_grid_target" if following else "fixed_power",
             "power_w": None if following else power,
-            "dispatch": (
-                grid_dispatch(unit.battery)
-                if following
-                else fixed_dispatch(power, route, grid_connected=grid_connected)
-            ),
         }
+        if routes is not None:
+            command["dispatch"] = _planned_dispatch(
+                unit, power, group, routes, grid_connected=grid_connected
+            )
+        commands[battery.device_id] = command
     return commands
+
+
+def _planned_dispatch(unit, power, group, routes, *, grid_connected):
+    """Use the whole-group source for calibration and the validated route otherwise."""
+    identity = unit.device_id
+    if identity in group.followers:
+        return grid_dispatch(unit.battery)
+    route = routes.get(identity, {})
+    if unit.calibration_charge and identity in group.restricted:
+        route = {"charge": {"grid_import": group.calibration_import[identity]}}
+    return fixed_dispatch(power, route, grid_connected=grid_connected)
 
 
 def _ev_command_power(work, power_w):
@@ -188,7 +197,7 @@ def _same_controls(previous, step, require_adjacency):
     return all(previous[key] == step[key] for key in ("devices", "grid_control_mode"))
 
 
-def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected):
+def _plan_steps(problem, flows, hold_ends, routes=None, *, grid_connected=True):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
@@ -201,7 +210,7 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected):
             flow.batteries,
             interval.duration_h,
             group,
-            routes[interval_index],
+            routes[interval_index] if routes is not None else None,
             grid_connected=grid_connected,
         )
         _add_non_battery_commands(problem, flow, commands, interval.duration_h)

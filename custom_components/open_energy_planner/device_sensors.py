@@ -145,12 +145,12 @@ class DeviceTarget(DeviceCommand, SensorEntity):
 
 
 _BATTERY_DISPATCH_SENSORS = {
-    "objective": ("Control objective", OBJECTIVES),
-    "charge_source": ("Charge source", CHARGE_SOURCES),
-    "discharge_destination": ("Discharge destination", DISCHARGE_DESTINATIONS),
-    "charge_limit_w": ("Planned charge power limit", None),
-    "discharge_limit_w": ("Planned discharge power limit", None),
-    "battery_command": ("Battery command", None),
+    "objective": OBJECTIVES,
+    "charge_source": CHARGE_SOURCES,
+    "discharge_destination": DISCHARGE_DESTINATIONS,
+    "charge_limit_w": None,
+    "discharge_limit_w": None,
+    "battery_command": None,
 }
 
 
@@ -159,8 +159,9 @@ class BatteryDispatchSensor(DeviceCommand, SensorEntity):
 
     def __init__(self, coordinator, device, key):
         """Bind the existing battery identity and choose the matching HA sensor type."""
-        name, options = _BATTERY_DISPATCH_SENSORS[key]
-        super().__init__(coordinator, device, key, name)
+        options = _BATTERY_DISPATCH_SENSORS[key]
+        super().__init__(coordinator, device, key, None)
+        del self._attr_name
         self._attr_translation_key = key
         if options is not None:
             self._attr_device_class = SensorDeviceClass.ENUM

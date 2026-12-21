@@ -54,6 +54,11 @@ def test_period_simulation_keeps_prefix_and_moves_discharge():
     assert result["economics"]["alternative"] - result["economics"]["original"] == pytest.approx(
         0.10
     )
+    assert all(
+        "dispatch" not in device
+        for step in result["plan"]["steps"]
+        for device in step["devices"].values()
+    )
     assert json.dumps(original) == original_bytes
 
 

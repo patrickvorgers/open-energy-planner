@@ -206,7 +206,13 @@
     "step": {
       "init": {
         "title": "Instellen in de app",
-        "description": "[Open Open Energy Planner]({url}). Stel de installatie in de app in. Virtuele apparaten worden automatisch bijgewerkt. Home Assistant OS gebruikt je bestaande Home Assistant-aanmelding."
+        "description": "[Open Open Energy Planner]({url}). Stel de installatie in de app in. Virtuele apparaten worden automatisch bijgewerkt. Home Assistant OS gebruikt je bestaande Home Assistant-aanmelding.",
+        "data": {
+          "explicit_battery_dispatch": "Expliciete batterijcommando’s gebruiken"
+        },
+        "data_description": {
+          "explicit_battery_dispatch": "Schakel dit in nadat je bestaande batterijautomatiseringen hebt aangepast aan de sensor Batterijcommando."
+        }
       }
     }
   }

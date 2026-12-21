@@ -12,7 +12,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util.dt import utcnow
 
 from custom_components.open_energy_planner.command_projection import command_event
-from custom_components.open_energy_planner.const import DOMAIN
+from custom_components.open_energy_planner.const import CONF_EXPLICIT_BATTERY_DISPATCH, DOMAIN
 from custom_components.open_energy_planner.service_projection import service_devices
 from open_energy_planner.installation.api import catalogue
 from open_energy_planner.installation.model import InstalledBattery
@@ -221,3 +221,61 @@ def _assert_following_authority(hass, entry, mode, surplus):
     assert event["grid_control_mode"] == grid_state
     assert event["devices"]["battery"]["power_w"] == event_power
     assert event["devices"]["battery"].get("solar_surplus") is proposal
+
+
+def test_existing_entry_keeps_the_legacy_contract_until_the_options_flow_opts_in():
+    """Reload a pre-feature entry, then switch its real app request via HA configuration."""
+
+    async def scenario():
+        """Verify the saved option and the resulting command projection after a reload."""
+        async with running_chain() as (hass, entry, _app_url, _runtime_root):
+            manager = hass.config_entries
+            assert entry.options[CONF_EXPLICIT_BATTERY_DISPATCH] is True
+            manager.async_update_entry(entry, options={})
+            await hass.async_block_till_done()
+            before = entry.runtime_data
+            assert await before.sync_plan()
+            assert before.schedule.plan.steps[0].command.devices[0].dispatch is None
+
+            flow = await manager.options.async_init(entry.entry_id, context={"source": "user"})
+            assert flow["type"] == "form"
+            result = await manager.options.async_configure(
+                flow["flow_id"], {CONF_EXPLICIT_BATTERY_DISPATCH: True}
+            )
+            assert result["type"] == "create_entry"
+            await hass.async_block_till_done()
+            after = entry.runtime_data
+            assert after is not before
+            assert await after.sync_plan()
+            assert after.schedule.plan.steps[0].command.devices[0].dispatch is not None
+
+    asyncio.run(scenario())
+
+
+def test_legacy_archive_projection_waits_and_accepts_a_fresh_plan(monkeypatch):
+    """Keep the coordinator command-free when the server has no explicit dispatch evidence."""
+
+    async def scenario():
+        """Deliver a null projection once, then recover through the real app endpoint."""
+        async with running_chain() as (_, entry, _app_url, _runtime_root):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
+            coordinator.schedule.plan = None
+            coordinator.schedule.document = None
+            request = coordinator.client.plan
+
+            async def missing_dispatch(plan_id):
+                """Match the null projection of an archived plan from before this feature."""
+                return {**await request(plan_id), "plan": None}
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(coordinator.client, "plan", missing_dispatch)
+                assert not await coordinator.sync_plan()
+                assert coordinator.schedule.plan is None
+                assert coordinator.projection.command is None
+                assert coordinator.issue != "synchronization_failed"
+            assert await coordinator.sync_plan()
+            assert coordinator.projection.command is not None
+
+    asyncio.run(scenario())

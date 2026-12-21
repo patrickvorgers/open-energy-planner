@@ -421,3 +421,16 @@ def test_grid_arbitrage_publishes_fixed_grid_charge_then_home_only_discharge():
     assert (discharge.mode, discharge.power_w) == ("fixed_power", 1000)
     assert discharge.dispatch.discharge_destination == "self_consumption_only"
     assert discharge.dispatch.discharge_limit_w == 1000
+
+
+def test_pre_dispatch_archive_remains_readable_without_new_execution_permission():
+    """Keep legacy replay and clients usable while waiting for fresh permission evidence."""
+    snapshot = _surplus_snapshot(needs_stock=False)
+    result = solve(snapshot.problem)
+    stored = plan_document(snapshot, result, result.plan.costs, START)
+    for step in stored["steps"]:
+        step["devices"]["battery"].pop("dispatch")
+    assert execution_document(stored, explicit_battery_dispatch=True) is None
+    archived_view = execution_document(stored)
+    assert Plan.parse(archived_view, "config").steps[0].command.devices[0].power_w == -400
+    assert stored["steps"][0]["devices"]["battery"]["fallback_power_w"] == -400
