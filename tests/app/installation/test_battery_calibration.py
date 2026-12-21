@@ -954,9 +954,10 @@ def test_hold_waits_for_measured_completion_before_releasing():
 
 
 @pytest.mark.planner_scenario
+@pytest.mark.parametrize("hybrid", [False, True])
 @pytest.mark.parametrize(("hold_quarters", "initial_kwh"), [(1, 0), (12, 0), (12, 2)])
 def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
-    hold_quarters, initial_kwh
+    hold_quarters, initial_kwh, hybrid
 ):
     """Use cheap quarters for the hold and use an initially full battery before and after it."""
     original = problem(interval_count=hold_quarters + 5)
@@ -971,6 +972,7 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
     )
     inputs = replace(
         original,
+        inverters=(replace(original.inverters[0], ac_limit_w=6000, hybrid=hybrid),),
         batteries=(unit,),
         intervals=tuple(
             replace(
@@ -991,6 +993,9 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
     assert battery[0].discharge_kwh == pytest.approx(1 if initial_kwh else 0)
     assert [row.discharge_kwh for row in battery[1:release_index]] == pytest.approx(
         [0] * (release_index - 1)
+    )
+    assert [row.end_kwh for row in battery[2:release_index]] == pytest.approx(
+        [2] * (release_index - 2)
     )
     assert battery[release_index].discharge_kwh == pytest.approx(1)
 
@@ -1622,14 +1627,19 @@ def test_charge_after_calibration_release_requires_a_whole_watt(choose_later_hol
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("initial_kwh", [1.9999, 1.9998])
+@pytest.mark.parametrize("hybrid", [False, True])
 def test_fractional_last_charge_reaches_capacity_with_bounded_whole_watt_request(
-    split, initial_kwh
+    split, initial_kwh, hybrid
 ):
     """At a 1 W limit, a 0.0001 kWh deficit fills in the first half and 0.0002 kWh in the second, without changing requests."""
     from open_energy_planner.installation.commands import plan_document
     from open_energy_planner.synthetic import capture
 
     original = problem(interval_count=1)
+    original = replace(
+        original,
+        inverters=(replace(original.inverters[0], ac_limit_w=6000, hybrid=hybrid),),
+    )
     if split:
         original = replace(
             original,

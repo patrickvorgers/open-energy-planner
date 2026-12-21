@@ -494,10 +494,72 @@ class BusInverter:
             ("direction", "clip"),
         )
 
+    def _restrict_switches(self, context, variables):
+        """Bound clipping and share the only storage direction when PV is absent."""
+        inverter = self.inverter
+        if (
+            not inverter.hybrid
+            or not self.batteries
+            or inverter.charge_stages
+            or inverter.discharge_stages
+        ):
+            return
+        battery_switches = tuple(
+            (unit, context.binding("bat:" + unit.device_id).variables) for unit in self.batteries
+        )
+        source_ids = {source.source_id for source in self.sources}
+        production = tuple(
+            sum(available for source_id, available in step.pv_sources if source_id in source_ids)
+            for step in context.intervals
+        )
+        self._fix_unreachable_clipping(context, variables, battery_switches, production)
+        self._share_idle_pv_directions(
+            context, variables["direction"], battery_switches, production
+        )
+
+    @staticmethod
+    def _share_idle_pv_directions(context, inverter_direction, battery_switches, production):
+        """Use one direction where a single battery owns all local DC behavior."""
+        if len(battery_switches) != 1:
+            return
+        battery_direction = battery_switches[0][1]["direction"]
+        for inverter_switch, battery_switch, pv_kwh in zip(
+            inverter_direction, battery_direction, production, strict=True
+        ):
+            if pv_kwh == 0:
+                context.native.addConstr(inverter_switch == battery_switch)
+
+    def _fix_unreachable_clipping(self, context, variables, battery_switches, production):
+        """Fix clipping only below the rating, keeping the full flag for calibration."""
+        discharge_w = sum(
+            unit.battery.discharge_limit_w * unit.dc_efficiency for unit in self.batteries
+        )
+        fixable_full = tuple(
+            switches["full"] for unit, switches in battery_switches if not unit.calibration_charge
+        )
+        inverter = self.inverter
+        impossible_columns = []
+        for interval_index, (step, pv_kwh) in enumerate(
+            zip(context.intervals, production, strict=True)
+        ):
+            hours_per_kw = step.duration_h / WATTS_PER_KW
+            maximum_ac_kwh = (pv_kwh + discharge_w * hours_per_kw) * inverter.efficiency
+            if maximum_ac_kwh < inverter.ac_limit_w * hours_per_kw - WHOLE_WATT_STEP_EPSILON_KWH:
+                impossible_columns.append(int(variables["clip"][interval_index]))
+                impossible_columns.extend(int(full[interval_index]) for full in fixable_full)
+        if impossible_columns:
+            zero_bounds = [0.0] * len(impossible_columns)
+            status = context.native.changeColsBounds(
+                len(impossible_columns), impossible_columns, zero_bounds, zero_bounds
+            )
+            if status != highspy.HighsStatus.kOk:
+                raise ValueError("Could not bound unreachable inverter clipping")
+
     def add_constraints(self, context, binding):
         """Direct PV-to-battery DC stays local and never consumes shared AC throughput."""
         context.require_binding(binding, "inv:" + self.inverter.inverter_id)
         variables = binding.variables
+        self._restrict_switches(context, variables)
         add_constraint = context.native.addConstr
         pv = [
             context.binding("pv:" + source_item.source_id).variables for source_item in self.sources

@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+import highspy
 import pytest
 
 from open_energy_planner.installation.model import (
@@ -14,6 +15,7 @@ from open_energy_planner.installation.model import (
 )
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
 from open_energy_planner.optimization.domain import Battery, Interval, SolveOptions, Status
 from open_energy_planner.optimization.export_bonus import ExportBonus
 from open_energy_planner.solar.calculation.model import SolarInverter
@@ -340,6 +342,48 @@ def test_natural_clipping_requires_saturated_converter_and_storage_acceptance(
     assert flow.batteries[0].charge_kwh == pytest.approx(expected_charge)
     assert flow.grid_export == pytest.approx(1)
     assert flow.solar[0].used_kwh == pytest.approx(1 + expected_charge)
+
+
+@pytest.mark.parametrize(
+    ("pv_kwh", "discharge_limit_w", "shared", "clipping_available", "free_directions"),
+    [
+        (0, 900, False, False, False),
+        (0.1, 900, False, True, True),
+        (0, 900, True, True, True),
+        (0, 450, True, False, True),
+    ],
+)
+def test_inverter_only_eliminates_physically_redundant_switches(
+    pv_kwh, discharge_limit_w, shared, clipping_available, free_directions
+):
+    """Keep the AC rating boundary and independent directions with PV or shared storage."""
+    inputs = problem(prices=(1,), loads=(0,), pv=(pv_kwh,))
+    battery = inputs.batteries[0]
+    battery = replace(
+        battery, battery=replace(battery.battery, discharge_limit_w=discharge_limit_w)
+    )
+    batteries = (battery, replace(battery, device_id="second")) if shared else (battery,)
+    inputs = replace(inputs, batteries=batteries)
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    assert result.plan.flows[0].solar[0].used_kwh == pytest.approx(pv_kwh)
+
+    model = InstallationModelFactory().build(inputs)
+    native = model.context.native
+    inverter = model.context.binding("inv:inverter").variables
+    storage = model.context.binding("bat:battery").variables
+    lp = native.getLp()
+    assert lp.col_upper_[int(inverter["clip"][0])] == int(clipping_available)
+    assert lp.col_upper_[int(storage["full"][0])] == int(clipping_available)
+    native.changeColBounds(int(inverter["direction"][0]), 0, 0)
+    native.changeColBounds(int(storage["direction"][0]), 1, 1)
+    native.run()
+    expected = (
+        highspy.HighsModelStatus.kOptimal
+        if free_directions
+        else highspy.HighsModelStatus.kInfeasible
+    )
+    assert native.getModelStatus() == expected
 
 
 @pytest.mark.planner_scenario

@@ -83,6 +83,20 @@ child lanes and reaps them before releasing storage. The full primary and
 fallback budgets apply during normal rounds, while shutdown stops the children
 at their process-poll boundary and does not start a new fallback.
 
+## Hybrid inverter model reduction
+
+Before native presolve, a hybrid inverter with fixed conversion efficiency can
+skip the clipping decision when forecast DC production and the combined
+configured battery discharge limits cannot reach its AC rating. The battery
+full flag can also be fixed in those intervals when it only participates in
+clipping. A calibration charge keeps its full flag because the flag also permits
+a whole-watt request to finish early when the battery reaches capacity.
+
+An inverter with exactly one battery can share that battery's direction in
+intervals with zero forecast DC production. With production or multiple
+batteries, the inverter retains its separate direction. Calibration starts,
+protected holds and release rules continue to use their existing constraints.
+
 ## EV solver start
 
 For a single EV with on/off charging, HiGHS can spend up to 10 seconds of the shared planning deadline looking for an early full-charge candidate. The auxiliary model proposes whole quarters and an exact final charging pulse, taking forecast load headroom and the import price into account. It first solves a continuous relaxation, then offers the already integral choices to HiGHS to complete the remaining discrete decisions. The original model keeps all of its choices. An early candidate must reach the requested useful energy and satisfy the original model and its current priority locks.
