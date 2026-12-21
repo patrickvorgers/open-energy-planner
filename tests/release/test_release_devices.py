@@ -250,7 +250,7 @@ def test_zero_grid_execution_preserves_optimal_flows_and_costs(permission, futur
     assert first.command.devices[0].mode == "fixed_power"
     assert first.command.devices[0].power_w == -1000
     assert second.command.grid_control_mode == ("zero_grid" if permission else "inactive")
-    assert second.command.devices[0].mode == ("follow_grid_target" if permission else "fixed_power")
+    assert second.command.devices[0].mode == ("dynamic_power" if permission else "fixed_power")
     assert second.command.devices[0].power_w == (None if permission else 1000)
     assert envelope["expected_flows"][1]["batteries"][0]["discharge_kwh"] == pytest.approx(1)
     assert envelope["independent_costs"]["cash_cost"] == pytest.approx(1)
@@ -306,7 +306,7 @@ def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, per
     assert flow.grid_export == pytest.approx(max(-grid_power_w, 0) * duration_h / 1000)
     command = Plan.parse(execution_document(envelope), "config").steps[0].command
     assert command.grid_control_mode == ("zero_grid" if follows else "inactive")
-    assert command.devices[0].mode == ("follow_grid_target" if follows else "fixed_power")
+    assert command.devices[0].mode == ("dynamic_power" if follows else "fixed_power")
     assert command.devices[0].power_w == (None if follows else min(demand_w, 1000))
 
 
@@ -339,7 +339,7 @@ def test_zero_grid_selection_checks_every_segment_of_a_control_interval(second_l
     (step,) = Plan.parse(execution_document(envelope), "config").steps
     assert step.end == START + timedelta(minutes=15)
     assert step.command.grid_control_mode == ("zero_grid" if following else "inactive")
-    assert step.command.devices[0].mode == ("follow_grid_target" if following else "fixed_power")
+    assert step.command.devices[0].mode == ("dynamic_power" if following else "fixed_power")
     assert step.command.devices[0].power_w == (None if following else 1000)
 
 

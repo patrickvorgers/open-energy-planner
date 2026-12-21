@@ -914,9 +914,7 @@ def _check_fractional_buffer_delivery_at_the_coil_limit(prepared, solved):
     recorded[0]["configuration"]["buffer"]["delivery_w"] = limit
     scoped = replace(prepared, problem=changed, thermal_evidence=recorded)
     plan = plan_document(scoped, solved, validate(changed, solved.plan), NOW)
-    decoded = Plan.parse(
-        execution_document(plan, explicit_battery_dispatch=True), scoped.config_revision
-    )
+    decoded = Plan.parse(execution_document(plan), scoped.config_revision)
     assert (
         max(
             command.buffer_delivery_w
@@ -946,9 +944,7 @@ def _assert_published_buffer_plan(prepared, service, metadata):
         }
         for command in commands
     )
-    decoded = Plan.parse(
-        execution_document(plan, explicit_battery_dispatch=True), prepared.config_revision
-    )
+    decoded = Plan.parse(execution_document(plan), prepared.config_revision)
     assert {
         command.buffer_mode
         for step in decoded.steps

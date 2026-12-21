@@ -127,17 +127,8 @@ def _follower(step):
     )
 
 
-def project_solar_surplus(step, supported):
-    """Project the typed follower when supported or retain the original fixed command."""
-    if step.get("grid_control_mode") == "solar_surplus":
-        if supported:
-            _follower(step)[1]["mode"] = "follow_solar_surplus"
-        else:
-            _restore_fixed_command(step)
-
-
 def _restore_fixed_command(step):
-    """Restore the validated ordinary command for older peers or newer lower SoC."""
+    """Restore the validated fixed command when newer SoC invalidates the proposal."""
     _, target = _follower(step)
     target["power_w"] = target.pop("fallback_power_w")
     target["mode"] = "fixed_power"

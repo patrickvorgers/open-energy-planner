@@ -88,12 +88,7 @@ def test_real_worker_validates_48_hour_plan_and_preserves_input_and_costs():
         assert document["input_snapshot_id"] == snapshot.snapshot_id
         assert document["input_sha256"] == snapshot.digest
         assert document["input_snapshot"] == snapshot.record()
-        assert (
-            Plan.parse(
-                execution_document(document, explicit_battery_dispatch=True), "demo-1"
-            ).strategy
-            == "minimize cost"
-        )
+        assert Plan.parse(execution_document(document), "demo-1").strategy == "minimize cost"
 
     asyncio.run(scenario())
 
@@ -146,7 +141,7 @@ def test_dst_48_hour_worker_plan_preserves_distinct_tariff_quarters(
     document = outcome.document
     assert document["independent_costs"]["cash_cost"] == pytest.approx(expected_cost, abs=1e-6)
     assert document["independent_costs"]["objective"] == pytest.approx(expected_cost, abs=1e-6)
-    received = Plan.parse(execution_document(document, explicit_battery_dispatch=True), "demo-1")
+    received = Plan.parse(execution_document(document), "demo-1")
     assert received.strategy == strategy
     assert len(received.steps) == 192
     assert received.steps[0].start == start
@@ -172,7 +167,7 @@ def test_solver_generation_after_first_interval_start_is_a_valid_document():
     async def scenario():
         outcome = await service(clock=lambda: NOW + timedelta(seconds=2)).calculate(capture(NOW))
         assert outcome.reason == "validated"
-        packet = execution_document(outcome.document, explicit_battery_dispatch=True)
+        packet = execution_document(outcome.document)
         assert Plan.parse(packet, "demo-1").generated_at > NOW
 
     asyncio.run(scenario())

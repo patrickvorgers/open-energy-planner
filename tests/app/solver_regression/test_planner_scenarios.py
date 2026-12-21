@@ -255,9 +255,7 @@ def _forecast_command_document(solver, problem):
     assert result.status == Status.OPTIMAL, result.stop_reason
     snapshot = replace(capture(START), problem=problem)
     document = plan_document(snapshot, result, validate(problem, result.plan), START)
-    assert len(
-        Plan.parse(execution_document(document, explicit_battery_dispatch=True), "demo-1").steps
-    ) == len(problem.intervals)
+    assert len(Plan.parse(execution_document(document), "demo-1").steps) == len(problem.intervals)
     return document
 
 

@@ -12,7 +12,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util.dt import utcnow
 
 from custom_components.open_energy_planner.command_projection import command_event
-from custom_components.open_energy_planner.const import CONF_EXPLICIT_BATTERY_DISPATCH, DOMAIN
+from custom_components.open_energy_planner.const import DOMAIN
 from custom_components.open_energy_planner.service_projection import service_devices
 from open_energy_planner.installation.api import catalogue
 from open_energy_planner.installation.model import InstalledBattery
@@ -223,32 +223,19 @@ def _assert_following_authority(hass, entry, mode, surplus):
     assert event["devices"]["battery"].get("solar_surplus") is proposal
 
 
-def test_existing_entry_keeps_the_legacy_contract_until_the_options_flow_opts_in():
-    """Reload a pre-feature entry, then switch its real app request via HA configuration."""
+def test_matching_updates_use_the_explicit_contract_without_a_local_option():
+    """Expose the current command immediately after a matched app and HA update."""
 
     async def scenario():
-        """Verify the saved option and the resulting command projection after a reload."""
+        """Verify the real default route after loading the entry in Dutch."""
         async with running_chain() as (hass, entry, _app_url, _runtime_root):
-            manager = hass.config_entries
-            assert entry.options[CONF_EXPLICIT_BATTERY_DISPATCH] is True
-            manager.async_update_entry(entry, options={})
-            await hass.async_block_till_done()
-            before = entry.runtime_data
-            assert await before.sync_plan()
-            assert before.schedule.plan.steps[0].command.devices[0].dispatch is None
-
+            assert not entry.options
             hass.config.language = "nl"
-            flow = await manager.options.async_init(entry.entry_id, context={"source": "user"})
-            assert flow["type"] == "form"
-            result = await manager.options.async_configure(
-                flow["flow_id"], {CONF_EXPLICIT_BATTERY_DISPATCH: True}
-            )
-            assert result["type"] == "create_entry"
+            assert await hass.config_entries.async_reload(entry.entry_id)
             await hass.async_block_till_done()
-            after = entry.runtime_data
-            assert after is not before
-            assert await after.sync_plan()
-            assert after.schedule.plan.steps[0].command.devices[0].dispatch is not None
+            coordinator = entry.runtime_data
+            assert await coordinator.sync_plan()
+            assert coordinator.schedule.plan.steps[0].command.devices[0].dispatch is not None
             entity_id = er.async_get(hass).async_get_entity_id(
                 "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_battery_command"
             )
@@ -257,7 +244,8 @@ def test_existing_entry_keeps_the_legacy_contract_until_the_options_flow_opts_in
     asyncio.run(scenario())
 
 
-def test_legacy_archive_projection_waits_and_accepts_a_fresh_plan(monkeypatch):
+@pytest.mark.parametrize("old_wire", (False, True), ids=("no-projection", "legacy-packet"))
+def test_legacy_archive_projection_waits_and_accepts_a_fresh_plan(monkeypatch, old_wire):
     """Keep the coordinator command-free when the server has no explicit dispatch evidence."""
 
     async def scenario():
@@ -272,14 +260,28 @@ def test_legacy_archive_projection_waits_and_accepts_a_fresh_plan(monkeypatch):
 
             async def missing_dispatch(plan_id):
                 """Match the null projection of an archived plan from before this feature."""
-                return {**await request(plan_id), "plan": None}
+                response = await request(plan_id)
+                if old_wire:
+                    for step in response["plan"]["steps"]:
+                        target = step["devices"]["battery"]
+                        for field in (
+                            "objective",
+                            "charge_source",
+                            "discharge_destination",
+                            "charge_limit_w",
+                            "discharge_limit_w",
+                        ):
+                            target.pop(field)
+                    return response
+                return {**response, "plan": None}
 
             with monkeypatch.context() as scoped:
                 scoped.setattr(coordinator.client, "plan", missing_dispatch)
                 assert not await coordinator.sync_plan()
                 assert coordinator.schedule.plan is None
                 assert coordinator.projection.command is None
-                assert coordinator.issue != "synchronization_failed"
+                if not old_wire:
+                    assert coordinator.issue != "synchronization_failed"
             assert await coordinator.sync_plan()
             assert coordinator.projection.command is not None
 

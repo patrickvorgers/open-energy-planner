@@ -646,7 +646,14 @@ class PlanCoordinator:
         if not isinstance(plan, dict) or plan.get("plan_id") != plan_id:
             raise ValueError("Command plan identity mismatch")
         self._validate_command_plan(plan, reply.get("devices"), reply.get("ev_points", []))
-        return self.schedule.validate_candidate(plan, dt_util.utcnow()), plan
+        candidate = self.schedule.validate_candidate(plan, dt_util.utcnow())
+        if any(
+            device.kind == "battery" and device.dispatch is None
+            for step in candidate.steps
+            for device in step.command.devices
+        ):
+            raise ValueError("Current battery commands require explicit dispatch")
+        return candidate, plan
 
     async def _apply_plan_status(self, status):
         """Apply durable enable intent and fail closed independently of publication acceptance."""

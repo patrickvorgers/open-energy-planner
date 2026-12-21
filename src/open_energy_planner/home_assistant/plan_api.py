@@ -83,15 +83,9 @@ def register_status(app, repository, planner, live):
     app.router.add_get("/v1/ha/measurement-config", measurement_config)
 
 
-def _render_plan_response(
-    instance_id, current, context, *, solar_surplus_following=False, explicit_battery_dispatch=False
-):
+def _render_plan_response(instance_id, current, context):
     """Keep optional display data from pushing executable commands over the HA wire limit."""
-    plan = execution_document(
-        current,
-        solar_surplus_following=solar_surplus_following,
-        explicit_battery_dispatch=explicit_battery_dispatch,
-    )
+    plan = execution_document(current)
     response = {"instance_id": instance_id, "plan": plan, **context}
     encoded = json.dumps(response)
     for field in ("grid_power", "battery_soc"):
@@ -117,8 +111,6 @@ def plan_handler(repository, live, lock, command_context):
                 state["instance_id"],
                 current,
                 context,
-                solar_surplus_following=request.query.get("solar_surplus_following") == "1",
-                explicit_battery_dispatch=request.query.get("battery_dispatch") == "1",
             )
         _require_current_plan(
             repository, live, requested_id, "The requested plan is no longer active"

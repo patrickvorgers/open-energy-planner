@@ -63,24 +63,18 @@ def _dispatch(mode, objective, charge_source, destination, charge_w, discharge_w
     }
 
 
-def project_battery_dispatch(step, *, explicit, solar_surplus_following):
-    """Keep archived compatibility fields outside the modern executable command."""
-    from .surplus_following import project_solar_surplus
-
-    if not explicit:
-        project_solar_surplus(step, solar_surplus_following)
+def project_battery_dispatch(step):
+    """Publish explicit permissions from a copied, validated execution step."""
     for target in step["devices"].values():
         if target["kind"] == "battery":
-            _project_target(target, explicit)
-    if explicit and step["grid_control_mode"] == "solar_surplus":
+            _project_target(target)
+    if step["grid_control_mode"] == "solar_surplus":
         step["grid_control_mode"] = "inactive"
 
 
-def _project_target(target, explicit):
-    """Remove redundant archive fields and grant no unverified fallback."""
-    dispatch = target.pop("dispatch", None)
-    if not explicit or dispatch is None:
-        return
+def _project_target(target):
+    """Replace archive metadata with the current fields and omit any fixed fallback."""
+    dispatch = target.pop("dispatch")
     fallback = target.pop("fallback_power_w", None)
     if fallback is not None:
         dispatch = surplus_dispatch(-fallback)

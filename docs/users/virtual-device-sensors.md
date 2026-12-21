@@ -137,15 +137,11 @@ flag. It skips the full `forecast` attribute.
 
 ### Battery command
 
-For an existing integration that still uses its previous battery automation,
-pause OEP and withdraw the current hardware setpoint before switching.
-Update the automation to use the complete **Battery command** snapshot and
-release the setpoint when that sensor becomes unavailable. In Home Assistant,
-open the OEP integration's **Configure** dialog and enable **Use explicit
-battery commands**. Resume OEP once the automation can apply the new command.
-Existing integrations keep their previous command format until this option is
-enabled. New integrations use explicit battery commands by default.
-
+Before updating, pause OEP and withdraw the current hardware setpoint if your
+automations use the former battery mode or power target conventions. Update
+your app and integration together, and adapt the automations to use the new
+**Battery command** fields below. Resume once they release the setpoint when
+the command becomes unavailable.
 
 The **Battery command** sensor exposes the current `fixed_power` or `dynamic_power` instruction. Use its attributes from one state snapshot when driving an inverter. Those attributes give `plan_id`, `valid_from`, `valid_until`, `island_mode`, `objective`, `charge_source`, `discharge_destination`, `charge_limit_w`, `discharge_limit_w` and `power_w`. The command becomes unavailable when there is no eligible plan, it expires or OEP is paused. Release the previous setpoint on loss of authority.
 

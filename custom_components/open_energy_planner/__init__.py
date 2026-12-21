@@ -1,6 +1,6 @@
 """Thin Home Assistant entry point for the synthetic chain milestone."""
 
-from .const import CONF_EXPLICIT_BATTERY_DISPATCH, PLATFORMS, projection_id
+from .const import PLATFORMS, projection_id
 
 
 async def async_setup(hass, config):
@@ -34,7 +34,6 @@ async def async_setup_entry(hass, entry):
         entry.data["token"],
         entry.data.get("fingerprint"),
         expected_instance_id=entry.unique_id,
-        explicit_battery_dispatch=entry.options.get(CONF_EXPLICIT_BATTERY_DISPATCH) is True,
     )
     coordinator = PlanCoordinator(hass, entry, client)
     entry.runtime_data = coordinator

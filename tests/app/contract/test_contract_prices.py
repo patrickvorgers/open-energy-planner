@@ -877,7 +877,7 @@ def test_truncated_tariffs_limit_real_worker_coverage_and_command_expiry(
         remaining_kwh
     )
     assert document["independent_costs"]["cash_cost"] == pytest.approx(expected_cost, abs=1e-6)
-    plan = Plan.parse(execution_document(document, explicit_battery_dispatch=True), config.revision)
+    plan = Plan.parse(execution_document(document), config.revision)
     assert plan.steps[0].start == now
     assert len(plan.steps) == len(prices)
     assert plan.steps[-1].end == NOW + timedelta(minutes=15 * len(prices))

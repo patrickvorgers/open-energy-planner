@@ -53,25 +53,21 @@ def _surplus_snapshot(*, needs_stock, multiple=False):
 
 
 @pytest.mark.parametrize("multiple", (False, True))
-def test_charge_only_surplus_keeps_residual_export_and_projects_a_legacy_fallback(multiple):
-    """Preserve the expected 200 W export with one follower and keep older HA on fixed power."""
+def test_charge_only_surplus_preserves_residual_export_and_omits_fixed_fallback(multiple):
+    """Preserve expected 200 W export and publish a single charge-only objective."""
     snapshot = _surplus_snapshot(needs_stock=False, multiple=multiple)
     result = solve(snapshot.problem)
     document = plan_document(snapshot, result, result.plan.costs, START)
     assert result.plan.flows[0].grid_export == pytest.approx(0.05)
     assert document["expected_flows"][0]["grid_export"] == pytest.approx(0.05)
 
-    modern = Plan.parse(execution_document(document, solar_surplus_following=True), "config")
-    legacy = Plan.parse(execution_document(document), "config")
-    assert modern.steps[0].command.grid_control_mode == "solar_surplus"
-    assert modern.steps[0].command.devices[0].mode == "follow_solar_surplus"
-    assert modern.steps[0].command.devices[0].fallback_power_w == -400
-    assert legacy.steps[0].command.grid_control_mode == "inactive"
-    assert legacy.steps[0].command.devices[0].power_w == -400
-    explicit = Plan.parse(execution_document(document, explicit_battery_dispatch=True), "config")
-    assert explicit.steps[0].command.devices[0].objective == "charge_from_surplus"
+    explicit = Plan.parse(execution_document(document), "config")
+    assert explicit.steps[0].command.grid_control_mode == "inactive"
+    follower = explicit.steps[0].command.devices[0]
+    assert follower.objective == "charge_from_surplus"
+    assert follower.power_w is None
+    assert "fallback_power_w" not in execution_document(document)["steps"][0]["devices"]["battery"]
     if multiple:
-        assert modern.steps[0].command.devices[1].mode == "fixed_power"
         fixed = explicit.steps[0].command.devices[1]
         assert fixed.power_w == 0
         assert fixed.dispatch.charge_source == fixed.dispatch.discharge_destination == "disabled"
@@ -87,8 +83,7 @@ def test_charge_only_surplus_requires_stock_for_the_costly_quarter():
     assert document["steps"][0]["grid_control_mode"] == "inactive"
 
 
-@pytest.mark.parametrize("explicit", (False, True), ids=("legacy", "explicit"))
-def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan(explicit):
+def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan():
     """Solve both grid modes and require a new command boundary on reconnection."""
     snapshot = _surplus_snapshot(needs_stock=False)
     grid_problem = snapshot.problem
@@ -123,15 +118,12 @@ def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan(
         )
         result = solve(inputs)
         document = plan_document(current, result, result.plan.costs, now)
-        packet = execution_document(
-            document, solar_surplus_following=True, explicit_battery_dispatch=explicit
-        )
+        packet = execution_document(document)
         assert bridge.admits_grid_mode(packet)
         return packet, result.plan.flows[0]
 
     original, _ = transition("off", START, grid_problem)
-    following_mode = "dynamic_power" if explicit else "follow_solar_surplus"
-    assert Plan.parse(original, "config").steps[0].command.devices[0].mode == following_mode
+    assert Plan.parse(original, "config").steps[0].command.devices[0].mode == "dynamic_power"
 
     island, flow = transition("on", START + timedelta(seconds=1), disconnected)
     assert not bridge.admits_grid_mode(original)
@@ -140,13 +132,12 @@ def test_island_transition_revokes_solar_surplus_charging_until_a_new_grid_plan(
     assert accepted.island_mode
     island_battery = accepted.steps[0].command.devices[0]
     assert island_battery.mode == "fixed_power"
-    if explicit:
-        assert not island_battery.dispatch.requires_grid
+    assert not island_battery.dispatch.requires_grid
 
     restored, _ = transition("off", START + timedelta(seconds=2), grid_problem)
     assert not bridge.admits_grid_mode(original)
     assert not bridge.admits_grid_mode(island)
-    assert Plan.parse(restored, "config").steps[0].command.devices[0].mode == following_mode
+    assert Plan.parse(restored, "config").steps[0].command.devices[0].mode == "dynamic_power"
 
 
 def test_newer_lower_soc_restores_the_fixed_power_before_publication():
@@ -185,22 +176,18 @@ def test_surplus_following_absorbs_only_realized_solar_during_a_cloud():
     following, _ = dispatch(
         snapshot.problem, weather, {"battery": 0.5}, document["steps"][0]["devices"]
     )
-    fixed, _ = dispatch(
-        snapshot.problem,
-        weather,
-        {"battery": 0.5},
-        execution_document(document)["steps"][0]["devices"],
-    )
+    fixed_target = {"battery": {"mode": "fixed_power", "power_w": -400}}
+    fixed, _ = dispatch(snapshot.problem, weather, {"battery": 0.5}, fixed_target)
     assert following.grid_import == pytest.approx(0)
     assert following.batteries[0].charge_kwh == pytest.approx(0.075)
     assert fixed.grid_import == pytest.approx(0.025)
 
 
-def test_http_plan_negotiates_charge_only_independently_for_each_client(monkeypatch):
-    """Fetch one real HiGHS plan in both wire formats while preserving its identity."""
+def test_http_plan_uses_one_charge_only_contract(monkeypatch):
+    """Fetch one real HiGHS plan without negotiating a legacy command format."""
 
     async def scenario(document):
-        """Read the real endpoint with and without the integration capability."""
+        """Verify the same current plan with or without a historical query parameter."""
         state = {
             "enabled": True,
             "command_suspended": False,
@@ -214,33 +201,28 @@ def test_http_plan_negotiates_charge_only_independently_for_each_client(monkeypa
             "/v1/ha/plan", plan_api.plan_handler(repository, live, asyncio.Lock(), dict)
         )
         async with TestClient(TestServer(app)) as client:
-            for capability, expected in (
-                ("battery_dispatch", "dynamic_power"),
-                ("solar_surplus_following", "follow_solar_surplus"),
-                (None, "fixed_power"),
+            for params in (
+                {"plan_id": document["plan_id"]},
+                {"plan_id": document["plan_id"], "solar_surplus_following": "1"},
             ):
-                params = {"plan_id": document["plan_id"]}
-                if capability is not None:
-                    params[capability] = "1"
                 async with client.get("/v1/ha/plan", params=params) as response:
                     assert response.status == 200
                     body = await response.json()
                 plan = Plan.parse(body["plan"], "config")
                 assert plan.plan_id == document["plan_id"]
-                assert plan.steps[0].command.devices[0].mode == expected
-                if capability == "battery_dispatch":
-                    command = plan.steps[0].command
-                    battery = command.devices[0]
-                    assert command.grid_control_mode == "inactive"
-                    assert battery.power_w is None
-                    assert battery.fallback_power_w is None
-                    assert battery.dispatch.record() == {
-                        "objective": "charge_from_surplus",
-                        "charge_source": "surplus_only",
-                        "discharge_destination": "disabled",
-                        "charge_limit_w": 400,
-                        "discharge_limit_w": 0,
-                    }
+                command = plan.steps[0].command
+                battery = command.devices[0]
+                assert command.grid_control_mode == "inactive"
+                assert battery.mode == "dynamic_power"
+                assert battery.power_w is None
+                assert "fallback_power_w" not in body["plan"]["steps"][0]["devices"]["battery"]
+                assert battery.dispatch.record() == {
+                    "objective": "charge_from_surplus",
+                    "charge_source": "surplus_only",
+                    "discharge_destination": "disabled",
+                    "charge_limit_w": 400,
+                    "discharge_limit_w": 0,
+                }
 
     snapshot = _surplus_snapshot(needs_stock=False)
     result = solve(snapshot.problem)
@@ -282,7 +264,7 @@ def test_solved_battery_flow_exposes_its_execution_permissions(
     )
     result = solve(inputs)
     stored = plan_document(snapshot, result, result.plan.costs, START)
-    wire = execution_document(stored, explicit_battery_dispatch=True)
+    wire = execution_document(stored)
     [instruction] = Plan.parse(wire, "config").steps[0].command.devices
     assert instruction.mode == mode
     assert instruction.power_w == target
@@ -310,7 +292,7 @@ def test_surplus_wire_rejects_broader_permissions_and_targets(changes):
     snapshot = _surplus_snapshot(needs_stock=False)
     result = solve(snapshot.problem)
     stored = plan_document(snapshot, result, result.plan.costs, START)
-    wire = execution_document(stored, explicit_battery_dispatch=True)
+    wire = execution_document(stored)
     wire["steps"][0]["devices"]["battery"].update(changes)
     with pytest.raises(ValueError):
         Plan.parse(wire, "config")
@@ -335,29 +317,21 @@ def test_solar_surplus_keeps_stock_with_a_proved_terminal_value():
     assert document["steps"][0]["grid_control_mode"] == "inactive"
 
 
-@pytest.mark.parametrize("fallback", (None, True, 0, 400, -1.5))
-def test_wire_rejects_an_invalid_charge_only_fallback(fallback):
-    """Reject missing, non-integer or nonnegative fallback commands during plan admission."""
-    snapshot = _surplus_snapshot(needs_stock=False)
-    result = solve(snapshot.problem)
-    document = plan_document(snapshot, result, result.plan.costs, START)
-    packet = execution_document(document, solar_surplus_following=True)
-    packet["steps"][0]["devices"]["battery"]["fallback_power_w"] = fallback
-    with pytest.raises(ValueError, match="requires a fixed charging fallback"):
-        Plan.parse(packet, "config")
-
-
-@pytest.mark.parametrize("additional_mode", ("follow_solar_surplus", "follow_grid_target"))
-def test_wire_rejects_an_additional_follower_in_a_solar_surplus_step(additional_mode):
+@pytest.mark.parametrize("objective", ("charge_from_surplus", "follow_grid_target"))
+def test_wire_rejects_an_additional_follower_in_a_solar_surplus_step(objective):
     """Require exclusive charge-only authority at the shared meter."""
     snapshot = _surplus_snapshot(needs_stock=False, multiple=True)
     result = solve(snapshot.problem)
     document = plan_document(snapshot, result, result.plan.costs, START)
-    packet = execution_document(document, solar_surplus_following=True)
+    packet = execution_document(document)
     second = packet["steps"][0]["devices"]["other"]
-    second.update(mode=additional_mode, power_w=None)
-    if additional_mode == "follow_solar_surplus":
-        second["fallback_power_w"] = -400
+    second.update(
+        mode="dynamic_power",
+        power_w=None,
+        objective=objective,
+        charge_source="surplus_only",
+        charge_limit_w=400,
+    )
     with pytest.raises(
         ValueError, match="Grid command and battery follower modes disagree|exactly one"
     ):
@@ -382,7 +356,7 @@ def test_explicit_fixed_dispatch_rejects_unsafe_wire_contract(
     snapshot = _surplus_snapshot(needs_stock=False)
     result = solve(snapshot.problem)
     stored = plan_document(snapshot, result, result.plan.costs, START)
-    packet = execution_document(stored, explicit_battery_dispatch=True)
+    packet = execution_document(stored)
     packet["island_mode"] = island_mode
     step = packet["steps"][0]
     step["grid_control_mode"] = grid_mode
@@ -411,7 +385,7 @@ def test_grid_arbitrage_publishes_fixed_grid_charge_then_home_only_discharge():
     assert result.plan.flows[0].grid_import == pytest.approx(1)
     assert result.plan.flows[1].grid_import == pytest.approx(0)
     stored = plan_document(snapshot, result, result.plan.costs, START)
-    packet = execution_document(stored, explicit_battery_dispatch=True)
+    packet = execution_document(stored)
     parsed = Plan.parse(packet, "config")
     charge, discharge = [step.command.devices[0] for step in parsed.steps]
     assert (charge.mode, charge.power_w) == ("fixed_power", -1000)
@@ -424,13 +398,11 @@ def test_grid_arbitrage_publishes_fixed_grid_charge_then_home_only_discharge():
 
 
 def test_pre_dispatch_archive_remains_readable_without_new_execution_permission():
-    """Keep legacy replay and clients usable while waiting for fresh permission evidence."""
+    """Retain historical evidence while waiting for a fresh executable plan."""
     snapshot = _surplus_snapshot(needs_stock=False)
     result = solve(snapshot.problem)
     stored = plan_document(snapshot, result, result.plan.costs, START)
     for step in stored["steps"]:
         step["devices"]["battery"].pop("dispatch")
-    assert execution_document(stored, explicit_battery_dispatch=True) is None
-    archived_view = execution_document(stored)
-    assert Plan.parse(archived_view, "config").steps[0].command.devices[0].power_w == -400
+    assert execution_document(stored) is None
     assert stored["steps"][0]["devices"]["battery"]["fallback_power_w"] == -400

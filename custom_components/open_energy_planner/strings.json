@@ -206,13 +206,7 @@
     "step": {
       "init": {
         "title": "Configure in the app",
-        "description": "[Open Open Energy Planner]({url}). Configure the installation in the app. Virtual devices update automatically. Home Assistant OS uses your existing Home Assistant sign-in.",
-        "data": {
-          "explicit_battery_dispatch": "Use explicit battery commands"
-        },
-        "data_description": {
-          "explicit_battery_dispatch": "Enable after updating existing battery automations to use the Battery command sensor."
-        }
+        "description": "[Open Open Energy Planner]({url}). Configure the installation in the app. Virtual devices update automatically. Home Assistant OS uses your existing Home Assistant sign-in."
       }
     }
   }

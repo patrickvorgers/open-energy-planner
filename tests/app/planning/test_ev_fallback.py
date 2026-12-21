@@ -247,9 +247,7 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
         assert chart["input_snapshot"]["ev_connections"] == list(snapshot().ev_connections)
         assert all(
             device.kind != "ev"
-            for step in Plan.parse(
-                execution_document(document, explicit_battery_dispatch=True), "demo-1"
-            ).steps
+            for step in Plan.parse(execution_document(document), "demo-1").steps
             for device in step.command.devices
         )
 
@@ -580,7 +578,7 @@ def test_new_session_arriving_during_warm_timeout_publishes_only_fresh_commands(
         [document] = documents
         assert document["input_snapshot_id"] == revised.snapshot_id
         assert not document.get("ev_control_deferred")
-        parsed = Plan.parse(execution_document(document, explicit_battery_dispatch=True), "demo-1")
+        parsed = Plan.parse(execution_document(document), "demo-1")
         sessions = {
             device.session_id
             for step in parsed.steps

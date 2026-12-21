@@ -25,7 +25,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .client import LocalClient
-from .const import CONF_EXPLICIT_BATTERY_DISPATCH, DOMAIN, RELEASE, projection_id
+from .const import DOMAIN, RELEASE, projection_id
 
 PAIRING_CREDENTIAL_ENTROPY_BYTES = 32
 PAIRING_VERIFICATION_CODE_LENGTH = 16
@@ -296,11 +296,7 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ):
                     return self.async_abort(reason="pairing_failed")
                 self.context["oep_creating_entry"] = True
-                return self.async_create_entry(
-                    title="Open Energy Planner",
-                    data=data,
-                    options={CONF_EXPLICIT_BATTERY_DISPATCH: True},
-                )
+                return self.async_create_entry(title="Open Energy Planner", data=data)
             entry = reconnect_entry or next(
                 (item for item in entries if item.unique_id == instance), entries[0]
             )
@@ -461,14 +457,12 @@ class PlanningGroupFlow(config_entries.ConfigSubentryFlow):
 
 
 class PlannerOptionsFlow(config_entries.OptionsFlow):
-    """Link to app-owned setup and let existing automations opt into the new command contract."""
+    """Link to app-owned setup. The integration has no installation configuration wizard."""
 
     async def async_step_init(self, user_input=None):
-        """Keep legacy automations active until the user explicitly changes their command contract."""
+        """Expose the app link without collecting sensor, physical or forecast settings in HA."""
         if user_input is not None:
-            return self.async_create_entry(
-                title="", data={**self.config_entry.options, **user_input}
-            )
+            return self.async_create_entry(title="", data={})
         return self.async_show_form(
             step_id="init",
             description_placeholders={
@@ -476,14 +470,5 @@ class PlannerOptionsFlow(config_entries.OptionsFlow):
                     "ui_url", self.config_entry.data["url"].rstrip("/") + "/setup"
                 )
             },
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_EXPLICIT_BATTERY_DISPATCH,
-                        default=self.config_entry.options.get(
-                            CONF_EXPLICIT_BATTERY_DISPATCH, False
-                        ),
-                    ): bool
-                }
-            ),
+            data_schema=vol.Schema({}),
         )

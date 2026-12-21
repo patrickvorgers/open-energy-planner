@@ -14,8 +14,6 @@ from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_EXPLICIT_BATTERY_DISPATCH
-
 GROUP_TITLES = {
     "solar": "Solar",
     "battery": "Batteries",
@@ -121,7 +119,7 @@ def retire_empty_groups(coordinator):
 
 @callback
 def register_group_recovery(coordinator):
-    """Reload for an explicit command-contract switch or a native group deletion.
+    """Reload once when HA deletes a group that the app still configures.
 
     Native deletion also removes its devices and entities. A normal integration
     reload recreates all platforms from the authoritative app instead of leaving
@@ -129,11 +127,10 @@ def register_group_recovery(coordinator):
     remains authoritative and never triggers recovery.
     """
     entry = coordinator.entry
-    explicit_at_setup = entry.options.get(CONF_EXPLICIT_BATTERY_DISPATCH) is True
     reloading = False
 
     async def updated(hass, changed_entry):
-        """Coalesce affected changes into one standard integration reload."""
+        """Coalesce native group deletions into one standard integration reload."""
         nonlocal known, reloading
         current = {
             item.subentry_id: item.unique_id
@@ -142,18 +139,13 @@ def register_group_recovery(coordinator):
         }
         withdrawn = {group for identity, group in known.items() if identity not in current}
         known = current
-        explicit = changed_entry.options.get(CONF_EXPLICIT_BATTERY_DISPATCH) is True
-        format_changed = explicit != explicit_at_setup
-        group_removed = withdrawn & configured_groups(coordinator)
-        if reloading or not (format_changed or group_removed):
-            return
-        reloading = True
-        if group_removed:
+        if not reloading and withdrawn & configured_groups(coordinator):
+            reloading = True
             _LOGGER.info(
                 "Home Assistant removed a planning group that is still configured in the app. "
                 "Reloading the connection to restore its virtual devices"
             )
-        await hass.config_entries.async_reload(entry.entry_id)
+            await hass.config_entries.async_reload(entry.entry_id)
 
     known = {
         item.subentry_id: item.unique_id

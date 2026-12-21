@@ -356,9 +356,8 @@ Schema-3 `steps[].devices` contains authoritative typed per-device commands.
 stored in both the full plan record and the detached historical context.
 A `solar_surplus` step identifies its one charge-only follower by the signed
 `fallback_power_w` on its `follow_grid_target` command. This is the original
-fixed charge and caps the follower's charging magnitude. The HA projection
-sends either a distinct charge-only command or the fixed charge, depending on
-client capability. Original billing flows
+fixed charge and caps the follower's charging magnitude. HA receives a
+charge-only command with that cap and without a fixed fallback. Original billing flows
 remain separate from merged control steps. Appliance schedules, EV session
 context and thermal context retain their execution safeguards.
 

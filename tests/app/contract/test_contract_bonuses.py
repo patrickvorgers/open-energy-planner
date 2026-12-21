@@ -1006,9 +1006,7 @@ def test_second_day_bonus_boundary_prices_one_indivisible_pv_command(tmp_path, r
     ]
     assert billed == [(slot_start, enabled), (edge, enabled)]
     document = CommandMapper().build(snapshot, result, costs, NOW)
-    parsed = Plan.parse(
-        execution_document(document, explicit_battery_dispatch=True), config.revision
-    )
+    parsed = Plan.parse(execution_document(document), config.revision)
     assert len(parsed.steps) == 192
     slot_end = slot_start + timedelta(minutes=15)
     [physical_step] = [

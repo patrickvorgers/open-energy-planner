@@ -502,11 +502,9 @@ def simulation_document(original, problem, plan, costs, *, status):
     }
 
 
-def execution_document(plan, *, solar_surplus_following=False, explicit_battery_dispatch=False):
+def execution_document(plan):
     """Keep native execution transport bounded, leaving original physical/financial evidence in the archive API."""
-    if plan is None:
-        return None
-    if explicit_battery_dispatch and not _has_battery_dispatch(plan):
+    if plan is None or not _has_battery_dispatch(plan):
         return None
     document = deepcopy(
         {
@@ -536,11 +534,7 @@ def execution_document(plan, *, solar_surplus_following=False, explicit_battery_
         }
     )
     for step in document.get("steps", ()):
-        project_battery_dispatch(
-            step,
-            explicit=explicit_battery_dispatch,
-            solar_surplus_following=solar_surplus_following,
-        )
+        project_battery_dispatch(step)
     if forecast := battery_soc_projection(plan):
         document["battery_soc"] = forecast
     if forecast := grid_power_projection(plan):

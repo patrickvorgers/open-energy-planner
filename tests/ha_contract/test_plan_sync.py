@@ -116,17 +116,11 @@ def test_pause_revokes_inflight_projection_and_status_before_response(tmp_path, 
         loop = asyncio.get_running_loop()
         save = SqlPlanRepository.save
 
-        def delayed_projection(
-            plan, *, solar_surplus_following=False, explicit_battery_dispatch=False
-        ):
+        def delayed_projection(plan):
             """Pause inside actual command document rendering outside the app lock."""
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(5)
-            return original(
-                plan,
-                solar_surplus_following=solar_surplus_following,
-                explicit_battery_dispatch=explicit_battery_dispatch,
-            )
+            return original(plan)
 
         def delayed_pause(repository):
             """Leave the previously active plan committed until the gated pause can persist."""
@@ -145,7 +139,7 @@ def test_pause_revokes_inflight_projection_and_status_before_response(tmp_path, 
             reading = asyncio.create_task(
                 client.get(
                     "/v1/ha/plan",
-                    params={"plan_id": plan_id, "battery_dispatch": "1"},
+                    params={"plan_id": plan_id},
                     headers=headers,
                 )
             )

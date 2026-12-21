@@ -69,7 +69,7 @@ limits and the terminal valuation. It uses no extra solver run or hypothetical
 cheap recharge. Newer lower stored energy restores the original fixed command
 before publication. Normal 20 W following remains separate.
 
-The HA plan request advertises `battery_dispatch=1`. The app projects a
+The HA plan endpoint projects a
 `dynamic_power` battery instruction with objective `charge_from_surplus`,
 `surplus_only` charging and zero allowed discharge. The Grid mode stays
 `inactive`. The local automation observes available PV surplus and the live
