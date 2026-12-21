@@ -10,9 +10,12 @@ consumer forecasts, cycle tasks, boilers and EVs, see the
 | --- | --- | --- |
 | Open Energy Planner | Enabled switch | Desired EMS enablement. Pause remains explicit until switched on. |
 | Open Energy Planner | Status sensor | Actual operational state. Separate from enable intent. |
-| Grid | Control mode | `inactive` or `zero_grid`. The optional `solar_surplus: true` attribute signals a charge-only proposal. |
+| Grid | Control mode | `inactive` or `zero_grid`. |
 | Grid | Power target | Active zero-grid means `0 W`. Otherwise the sensor shows forecast net AC watts for the current interval, positive for import and negative for export. `applicable` is true only for the zero-grid command. |
-| Each battery | Control mode | `fixed_power` or `follow_grid_target`. Only the battery selected for the charge-only proposal has the `solar_surplus: true` attribute. |
+| Each battery | Control mode and objective | `fixed_power` or `dynamic_power`. A dynamic instruction has a `follow_grid_target` or `charge_from_surplus` objective. |
+| Each battery | Charge source and Discharge destination | Direction-specific permissions for an active instruction. |
+| Each battery | Planned charge power limit and Planned discharge power limit | Whole DC watts authorized by the current instruction. Zero forbids that direction. |
+| Each battery | Battery command | Atomic mode, target, objective, permissions, directional limits and validity window for automations. |
 | Each battery | Power target | Signed whole DC watts in fixed mode: positive discharge, negative charge, zero real idle. Following means `unknown`, `applicable: false`. The entity stays enabled. |
 | Each configured battery | Effective charge power limit and Effective discharge power limit | Whole DC watts from the current measured SoC, configured ratings, operating window and directional limits. These values update independently of the plan. |
 | Controllable solar source | Enabled target | Read-only `on`/`off` enum, only when on/off permission is configured. Fixed production has no command entity. |
@@ -66,13 +69,25 @@ limits and the terminal valuation. It uses no extra solver run or hypothetical
 cheap recharge. Newer lower stored energy restores the original fixed command
 before publication. Normal 20 W following remains separate.
 
-The HA plan request advertises `solar_surplus_following=1`. The app projects
-`solar_surplus` and `follow_solar_surplus` on the wire to those clients. The
-integration projects the optional proposal as an attribute and preserves the
-inactive grid mode, fixed-power battery mode and original signed charge for
-existing automations. An automation that opts into the attribute applies 0 W
-grid regulation with discharge disabled and a charge ceiling equal to the lower
-of the measured SoC cap and the absolute value of the fixed target.
+The HA plan request advertises `battery_dispatch=1`. The app projects a
+`dynamic_power` battery instruction with objective `charge_from_surplus`,
+`surplus_only` charging and zero allowed discharge. The Grid mode stays
+`inactive`. The local automation observes available PV surplus and the live
+effective battery cap. No fixed charging fallback is granted for this objective.
+
+```mermaid
+sequenceDiagram
+    participant App as OEP app
+    participant HA as HA integration
+    participant Automation as Local automation
+    participant Inverter as Battery inverter
+    App->>HA: Publish valid device commands
+    HA->>HA: Validate revision, permissions and command window
+    HA->>Automation: Publish one complete Battery command
+    Automation->>Inverter: Apply within live and shared limits
+    HA->>Automation: Withdraw command on expiry or net-mode transition
+    Automation->>Inverter: Release existing setpoint
+```
 
 ## Settings and links
 

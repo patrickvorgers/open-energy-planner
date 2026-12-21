@@ -126,6 +126,54 @@ def _following_plan(now, surplus):
     return command, "fixed_power"
 
 
+def test_explicit_battery_instruction_is_published_atomically_and_withdrawn():
+    """Expose the same accepted permissions and target as scalars and one HA entity."""
+
+    async def scenario():
+        """Use a real HA entity registry and active schedule."""
+        async with running_chain() as (hass, entry, _app_url, _runtime_root):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            now = utcnow()
+            document = command_plan(now, powers=(500,))
+            document["steps"][0]["devices"]["battery"].update(
+                objective=None,
+                charge_source="disabled",
+                discharge_destination="export_allowed",
+                charge_limit_w=0,
+                discharge_limit_w=500,
+            )
+            coordinator.schedule.accept(document, now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+
+            def read(key):
+                """Resolve the actual integration entity for this battery."""
+                entity_id = er.async_get(hass).async_get_entity_id(
+                    "sensor", DOMAIN, f"{entry.entry_id}_unit_battery_{key}"
+                )
+                return hass.states.get(entity_id)
+
+            command = read("battery_command")
+            assert command.state == "fixed_power"
+            assert command.attributes["plan_id"] == document["plan_id"]
+            assert command.attributes["power_w"] == 500
+            assert command.attributes["discharge_destination"] == "export_allowed"
+            assert command.attributes["valid_until"] == document["valid_until"]
+            assert read("charge_source").state == "disabled"
+            assert read("discharge_destination").state == "export_allowed"
+            assert read("charge_limit_w").state == "0"
+            assert read("discharge_limit_w").state == "500"
+
+            coordinator.schedule.pause(now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+            assert read("battery_command").state == "unavailable"
+            assert read("discharge_destination").state == "unavailable"
+
+    asyncio.run(scenario())
+
+
 def _assert_following_authority(hass, entry, mode, surplus):
     """Keep the original automation inputs intact and expose an optional proposal."""
     registry = er.async_get(hass)

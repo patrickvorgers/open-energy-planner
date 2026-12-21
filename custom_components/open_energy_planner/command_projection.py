@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+from .battery_dispatch import body as battery_dispatch_body
+
 
 def _guard_targets(projection, kind, unavailable):
     """Withdraw only the unavailable permissions belonging to one device kind."""
@@ -76,6 +78,8 @@ def _device_event(target):
     }
     if target.solar_surplus:
         event["solar_surplus"] = True
+    if target.dispatch is not None:
+        event.update(battery_dispatch_body(target))
     if target.buffer_mode is not None:
         event["buffer_mode"] = target.buffer_mode
     if target.buffer_delivery_w is not None:

@@ -647,7 +647,7 @@ Grid owns the authoritative zero-grid command. A configured follower's mode is d
 |---|---|---|
 | Planned charge/discharge | `fixed_power` | Signed W |
 | Planned idle | `fixed_power` | 0 W |
-| Following active zero-grid goal | `follow_grid_target` | `None` → HA `unknown`, `applicable: false` |
+| Following active zero-grid goal | `dynamic_power`, objective `follow_grid_target` | `None` → HA `unknown`, `applicable: false` |
 | No usable plan/explicit pause | Reason on EMS status | `unavailable` |
 
 Keep the entity enabled and identity stable during mode changes. Registry `disabled` is configuration, not operating mode. A numeric sensor has no generic “not applicable” state, so mode/applicability explain empty numeric state. Valid fixed power has `applicable: true`. The UI may show `Not applicable - following grid target`. This is not unknown control. Zero would be real idle, an old number stale instruction, unavailable failure/pause. Measured power remains separate.

@@ -363,6 +363,11 @@ remain separate from merged control steps. Appliance schedules, EV session
 context and thermal context retain their execution safeguards.
 
 The archival read path preserves original JSON and its content hashes.
+New battery step records carry an optional `dispatch` JSON object with the
+execution mode, objective, charge source, discharge destination and planned
+charge and discharge limits in terminal DC watts. The plan can record a boolean
+`island_mode` for current execution. These are additions to the immutable plan
+document. Archive table columns and previously saved records keep their layout.
 Executable advice requires the current plan wire schema.
 
 ### `oep_archive_meta`

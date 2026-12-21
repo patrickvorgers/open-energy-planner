@@ -200,16 +200,33 @@ def test_http_plan_negotiates_charge_only_independently_for_each_client(monkeypa
             "/v1/ha/plan", plan_api.plan_handler(repository, live, asyncio.Lock(), dict)
         )
         async with TestClient(TestServer(app)) as client:
-            for capability, expected in (("1", "follow_solar_surplus"), (None, "fixed_power")):
+            for capability, expected in (
+                ("battery_dispatch", "dynamic_power"),
+                ("solar_surplus_following", "follow_solar_surplus"),
+                (None, "fixed_power"),
+            ):
                 params = {"plan_id": document["plan_id"]}
                 if capability is not None:
-                    params["solar_surplus_following"] = capability
+                    params[capability] = "1"
                 async with client.get("/v1/ha/plan", params=params) as response:
                     assert response.status == 200
                     body = await response.json()
                 plan = Plan.parse(body["plan"], "config")
                 assert plan.plan_id == document["plan_id"]
                 assert plan.steps[0].command.devices[0].mode == expected
+                if capability == "battery_dispatch":
+                    command = plan.steps[0].command
+                    battery = command.devices[0]
+                    assert command.grid_control_mode == "inactive"
+                    assert battery.power_w is None
+                    assert battery.fallback_power_w is None
+                    assert battery.dispatch.record() == {
+                        "objective": "charge_from_surplus",
+                        "charge_source": "surplus_only",
+                        "discharge_destination": "disabled",
+                        "charge_limit_w": 400,
+                        "discharge_limit_w": 0,
+                    }
 
     snapshot = _surplus_snapshot(needs_stock=False)
     result = solve(snapshot.problem)
@@ -220,6 +237,69 @@ def test_http_plan_negotiates_charge_only_independently_for_each_client(monkeypa
         SimpleNamespace(now=lambda _: START, fromisoformat=datetime.fromisoformat),
     )
     asyncio.run(scenario(document))
+
+
+@pytest.mark.parametrize(
+    ("demand", "sell", "following", "mode", "objective", "destination", "target"),
+    [
+        (0.5, 0, False, "fixed_power", None, "self_consumption_only", 500),
+        (0, 0.5, False, "fixed_power", None, "export_allowed", 1000),
+        (0.5, 0, True, "dynamic_power", "follow_grid_target", "self_consumption_only", None),
+        (0, 0, False, "fixed_power", None, "disabled", 0),
+    ],
+)
+def test_solved_battery_flow_exposes_its_execution_permissions(
+    demand, sell, following, mode, objective, destination, target
+):
+    """Distinguish planned sale, self-consumption, idle and dynamic regulation."""
+    inputs = problem(prices=(1,), loads=(demand,), pv=(0,), initial=1)
+    battery = replace(
+        inputs.batteries[0],
+        can_follow_grid=following,
+        battery=replace(inputs.batteries[0].battery, charge_limit_w=0)
+        if following
+        else inputs.batteries[0].battery,
+    )
+    inputs = replace(
+        inputs, intervals=(replace(inputs.intervals[0], sell_price=sell),), batteries=(battery,)
+    )
+    snapshot = InputSnapshot(
+        "permissions", "config", START, "measurement", "forecast", "prices", inputs
+    )
+    result = solve(inputs)
+    stored = plan_document(snapshot, result, result.plan.costs, START)
+    wire = execution_document(stored, explicit_battery_dispatch=True)
+    [instruction] = Plan.parse(wire, "config").steps[0].command.devices
+    assert instruction.mode == mode
+    assert instruction.power_w == target
+    assert instruction.dispatch.record() == {
+        "objective": objective,
+        "charge_source": "disabled",
+        "discharge_destination": destination,
+        "charge_limit_w": 0,
+        "discharge_limit_w": 1000 if following else target,
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"charge_source": "grid_allowed"},
+        {"discharge_destination": "self_consumption_only", "discharge_limit_w": 100},
+        {"charge_limit_w": 0},
+        {"power_w": -400},
+        {"fallback_power_w": -400},
+    ],
+)
+def test_surplus_wire_rejects_broader_permissions_and_targets(changes):
+    """Reject dynamics that can charge from the grid or discharge in a surplus window."""
+    snapshot = _surplus_snapshot(needs_stock=False)
+    result = solve(snapshot.problem)
+    stored = plan_document(snapshot, result, result.plan.costs, START)
+    wire = execution_document(stored, explicit_battery_dispatch=True)
+    wire["steps"][0]["devices"]["battery"].update(changes)
+    with pytest.raises(ValueError):
+        Plan.parse(wire, "config")
 
 
 def test_solar_surplus_keeps_stock_with_a_proved_terminal_value():

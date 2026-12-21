@@ -13,6 +13,8 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util.dt import utcnow
 
+from .battery_dispatch import CHARGE_SOURCES, DISCHARGE_DESTINATIONS, OBJECTIVES
+from .battery_dispatch import body as battery_dispatch_body
 from .configuration_sensors import DeviceProperty, property_values
 from .const import projection_id
 from .entity import PlannerEntity, source_device_name
@@ -85,8 +87,18 @@ class DeviceTarget(DeviceCommand, SensorEntity):
             self._attr_device_class = SensorDeviceClass.ENUM
             self._attr_translation_key = "battery_mode" if key == "mode" else "solar_enabled"
             self._attr_options = (
-                ["fixed_power", "follow_grid_target"] if key == "mode" else ["on", "off"]
+                ["fixed_power", "dynamic_power", "follow_grid_target"]
+                if key == "mode"
+                else ["on", "off"]
             )
+
+    @property
+    def options(self):
+        """Only show the public battery modes used by the current command format."""
+        command = self.command() if self.key == "mode" else None
+        if command is not None and command.dispatch is not None:
+            return ["fixed_power", "dynamic_power"]
+        return super().options
 
     @property
     def native_value(self):
@@ -120,10 +132,69 @@ class DeviceTarget(DeviceCommand, SensorEntity):
         return {
             "mode": mode,
             "applicable": command is not None and (self.key != "power" or mode == "fixed_power"),
-            "grid_device": "grid" if mode == "follow_grid_target" else None,
+            "grid_device": "grid"
+            if command and command.objective == "follow_grid_target"
+            else None,
             **({"solar_surplus": True} if command and command.solar_surplus else {}),
             "measurement_side": "battery_terminal_dc",
         }
+
+
+_BATTERY_DISPATCH_SENSORS = {
+    "objective": ("Control objective", OBJECTIVES),
+    "charge_source": ("Charge source", CHARGE_SOURCES),
+    "discharge_destination": ("Discharge destination", DISCHARGE_DESTINATIONS),
+    "charge_limit_w": ("Planned charge power limit", None),
+    "discharge_limit_w": ("Planned discharge power limit", None),
+    "battery_command": ("Battery command", None),
+}
+
+
+class BatteryDispatchSensor(DeviceCommand, SensorEntity):
+    """Expose scalar inspection entities and one atomic automation instruction."""
+
+    def __init__(self, coordinator, device, key):
+        """Bind the existing battery identity and choose the matching HA sensor type."""
+        name, options = _BATTERY_DISPATCH_SENSORS[key]
+        super().__init__(coordinator, device, key, name)
+        self._attr_translation_key = key
+        if options is not None:
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = list(options)
+        elif key != "battery_command":
+            self._attr_device_class = SensorDeviceClass.POWER
+            self._attr_native_unit_of_measurement = UnitOfPower.WATT
+            self._attr_suggested_display_precision = 0
+
+    def _instruction(self):
+        """Fence the displayed command against current schedule authority and time."""
+        command = self.command()
+        if command is None or command.dispatch is None:
+            return None
+        window = self.coordinator.schedule.command_window(utcnow(), command)
+        if window is None:
+            return None
+        return {**battery_dispatch_body(command), **window}
+
+    @property
+    def available(self):
+        """Withdraw every explicit command value when the admitted command expires."""
+        return super().available and self._instruction() is not None
+
+    @property
+    def native_value(self):
+        """Use mode as the atomic entity state and expose individual fields separately."""
+        instruction = self._instruction()
+        return (
+            instruction.get("mode" if self.key == "battery_command" else self.key)
+            if instruction
+            else None
+        )
+
+    @property
+    def extra_state_attributes(self):
+        """Give automations every permission and validity field from one entity snapshot."""
+        return self._instruction() if self.key == "battery_command" else None
 
 
 class PlannedBatterySoc(DeviceCommand, SensorEntity):
@@ -388,7 +459,7 @@ def _battery_sensor_keys(device):
     """Keep setup diagnostics and add commands and limits only for configured batteries."""
     if not device.get("configured", True):
         return ["reserve_status"]
-    keys = ["reserve_status", "power", "mode", "planned_soc"]
+    keys = ["reserve_status", "power", "mode", "planned_soc", *_BATTERY_DISPATCH_SENSORS]
     if "soc_power_limits" in device:
         keys.extend(_BATTERY_LIMIT_SENSORS)
     return keys
@@ -404,6 +475,8 @@ def _device_sensor(coordinator, device: dict, key: str) -> PlannerEntity:
         return PlannedBatterySoc(coordinator, device)
     if key in _BATTERY_LIMIT_SENSORS:
         return BatteryPowerLimit(coordinator, device, key)
+    if key in _BATTERY_DISPATCH_SENSORS:
+        return BatteryDispatchSensor(coordinator, device, key)
     return DeviceTarget(coordinator, device, key)
 
 

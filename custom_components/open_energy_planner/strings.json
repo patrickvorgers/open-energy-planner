@@ -41,8 +41,41 @@
       "battery_mode": {
         "state": {
           "fixed_power": "Fixed power",
-          "follow_grid_target": "Follow grid target"
+          "follow_grid_target": "Follow grid target",
+          "dynamic_power": "Dynamic power"
         }
+      },
+      "objective": {
+        "name": "Control objective",
+        "state": {
+          "follow_grid_target": "Follow grid target",
+          "charge_from_surplus": "Charge from solar surplus"
+        }
+      },
+      "charge_source": {
+        "name": "Charge source",
+        "state": {
+          "disabled": "Disabled",
+          "surplus_only": "Solar surplus only",
+          "grid_allowed": "Grid charging allowed"
+        }
+      },
+      "discharge_destination": {
+        "name": "Discharge destination",
+        "state": {
+          "disabled": "Disabled",
+          "self_consumption_only": "Self-consumption only",
+          "export_allowed": "Export allowed"
+        }
+      },
+      "charge_limit_w": {
+        "name": "Planned charge power limit"
+      },
+      "discharge_limit_w": {
+        "name": "Planned discharge power limit"
+      },
+      "battery_command": {
+        "name": "Battery command"
       },
       "effective_charge_limit": {
         "name": "Effective charge power limit"
