@@ -221,15 +221,15 @@ async function installationRequestFailure(response, path, method, signal) {
 
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
-    if (options.list) options.choices = sensorChoices(options.list, value);
-    const detected = options.list && value && sensorChoices(options.list).some(([id]) => id === value);
+    if (options.list) options.choices = sensorChoices(options.list, value, options.assigned);
+    const detected = options.list && value && sensorChoices(options.list, undefined, options.assigned).some(([id]) => id === value);
     return installationField(parent, {
         title: translate(title), key, value, options, detected, help: translate(help[key] || ""), helpId: identity("help"),
     });
 }
 
-function sensorChoices(kind, selected) {
-    return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected);
+function sensorChoices(kind, selected, assigned) {
+    return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected, assigned);
 }
 
 function row(container, collection, title, old = {}) {
@@ -331,7 +331,6 @@ function renderSolarGeometry(geometry, source, panels) {
     geometry.append(add);
 }
 
-/** Explain the accepted source of geometry, including an unavailable linked provider. */
 /** Translate compass direction names returned by the shared geometry helper. */
 function localizedAzimuthLabel(value) {
     const label = azimuthLabel(value);
@@ -339,14 +338,45 @@ function localizedAzimuthLabel(value) {
     return separator === -1 ? translate(label) : label.slice(0, separator) + ": " + translate(label.slice(separator + 2));
 }
 
-function solarOwnershipMessage(state, capacity) {
+/** Explain the repair for this meter using only the normalized Energy discovery result. */
+function solarPanelRecovery(entity) {
+    const catalogue = config.catalogue;
+    const suggestions = catalogue?.data?.suggestions;
+    if (catalogue?.stale || suggestions?.energy_status !== "ready") return "";
+    const issue = suggestions.solar_configurations?.find(group => group.entity_id === entity)?.issue;
+    if (issue === "solar_configuration_unsupported") {
+        return translate("OEP cannot import panel settings in the format used by the linked forecast. Check the link in Home Assistant Energy and update or reload the integration if supported.");
+    }
+    if (issue === "solar_configuration_incomplete") {
+        return translate("The linked forecast did not supply complete panel settings. Check the panel data and the forecast link in Home Assistant Energy.");
+    }
+    if (issue === "solar_configuration_ambiguous") {
+        return translate("The forecast association is ambiguous. Check that each forecast entry is assigned to only one production meter in Home Assistant Energy.");
+    }
+    return "";
+}
+
+/** Present accepted ownership alongside the repair suggested by current discovery. */
+function solarOwnershipMessage(state, capacity, recovery) {
     if (state.state === "manual_override") return translate("Manual panel settings are retained even if Home Assistant changes. Clear the override to follow Home Assistant again.");
-    if (state.state === "manual_fallback") return translate("Manual panel settings. Home Assistant could not provide complete panel geometry. Enter the panel groups here.");
+    if (state.state === "manual_fallback") {
+        return recovery
+            ? recovery + " " + translate("Enter the panel groups here.")
+            : translate("Manual panel settings. Home Assistant could not provide complete panel geometry. Enter the panel groups here.");
+    }
     if (!state.managed) return translate("Manual panel settings. No forecast configuration is linked in Home Assistant.");
-    if (state.state !== "unavailable") return translate("Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.");
-    return capacity
-        ? translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.")
-        : translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
+    if (state.state !== "unavailable") return translate("Managed by Home Assistant. Panel settings are followed automatically. Edit them in Home Assistant.");
+    return unavailableSolarPanelMessage(capacity, recovery);
+}
+
+/** Explain what to do when automatic following cannot obtain panel settings. */
+function unavailableSolarPanelMessage(capacity, recovery) {
+    if (capacity) {
+        return recovery
+            ? recovery + " " + translate("Last accepted settings are retained. Select Use manual panel settings to edit them.")
+            : translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.");
+    }
+    return recovery || translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
 }
 
 /** Admit provider updates only while the unsaved draft still follows Home Assistant. */
@@ -413,7 +443,7 @@ function bindSolarGeometryOwnership(geometry, editor, manualControl) {
         }
         changed ||= !savedSource && state.managed && !followDraftGeometry;
         geometry.disabled = state.managed;
-        const explanation = solarOwnershipMessage(state, editor.old.capacity_w);
+        const explanation = solarOwnershipMessage(state, editor.old.capacity_w, solarPanelRecovery(editor.old.entity_id));
         geometry.querySelector("[data-panel-ownership]").textContent = changed
             ? explanation + " " + translate("Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving.")
             : explanation;
@@ -581,6 +611,12 @@ function addSolarPanelSettings(node, editor, old) {
     bindSolarGeometryOwnership(geometry, editor, manualControl);
 }
 
+/** Match the read-only production meter to its accepted Energy balance assignment. */
+function solarEnergySensorChoices(entity) {
+    const assigned = config.catalogue.data.suggestions.terms.find(term => term.entity_id === entity)?.entity_id;
+    return sensorChoices("energy", entity, assigned).filter(([id]) => id === entity);
+}
+
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
 function addSolar(old = {}) {
     old = { ...old, source_id: old.source_id || config.devices.find((d) => d.kind === "solar" && d.energy_entity === old.entity_id).id };
@@ -590,7 +626,7 @@ function addSolar(old = {}) {
         ) || {};
     const node = row("solar-rows", solarRows, "Solar source", old);
     field(node, "Production energy sensor", "entity_id", old.entity_id, {
-        choices: sensorChoices("energy", old.entity_id).filter(([id]) => id === old.entity_id),
+        choices: solarEnergySensorChoices(old.entity_id),
         required: true,
     }).disabled = true;
     const editor = solarRows.at(-1);
@@ -644,8 +680,10 @@ function addBatteryReadings(node, old) {
     field(node, "Energy charged into the battery", "charge_energy_entity", old.charge_energy_entity, {
         choices: [[old.charge_energy_entity, batteryMeterLabel(old.charge_energy_entity)]], required: true,
     }).disabled = true;
+    const energyBattery = config.catalogue.data.suggestions.batteries.find(battery => battery.energy_entity === old.energy_entity);
     field(node, "State of charge sensor", "soc_entity", old.soc_entity, {
         list: "soc",
+        assigned: energyBattery?.soc_entity,
         managed: true,
         required: true,
     }).disabled = true;
@@ -654,7 +692,7 @@ function addBatteryReadings(node, old) {
         "Actual battery power sensor",
         "power_entity",
         old.power_entity,
-        { list: "power", required: true, managed: true },
+        { list: "power", required: true, managed: true, assigned: energyBattery?.power_entity },
     ).disabled = true;
     field(
         node,
@@ -1301,7 +1339,8 @@ function showInstallationFailure(error) {
         ? "Could not reach Open Energy Planner. Check the Home Assistant app connection and retry without leaving this page."
         : error.message);
     const label = blocker ? revealBlockedArea(blocker) : null;
-    setInstallationBlocker(label ? translate("Check {0}. {1}", label, message) : message, true);
+    const showLabel = label && !(blocker.code === "sensor_metadata" && label === blocker.reference);
+    setInstallationBlocker(showLabel ? translate("Check {0}. {1}", label, message) : message, true);
 }
 
 /** Open the owning step and identify the affected source or inverter by its label. */
@@ -1425,11 +1464,12 @@ function refreshSourceLabels(entities) {
 
 /** Apply the read-only grid sensor selections from the accepted Energy catalogue. */
 function loadGridSensorFields(hints) {
-    for (const [id, kind, selected] of [
+    for (const [id, kind, assigned, fallback] of [
         [
             "grid",
             "power",
-            hints.grid_power_entities?.[0] || hints.grid_power || config.installation?.grid_power_entity,
+            hints.grid_power_entities?.[0],
+            hints.grid_power || config.installation?.grid_power_entity,
         ],
         [
             "export-energy",
@@ -1437,8 +1477,9 @@ function loadGridSensorFields(hints) {
             hints.grid_export,
         ],
     ]) {
+        const selected = assigned || fallback;
         $(id).replaceChildren();
-        appendOptions($(id), sensorChoices(kind, selected));
+        appendOptions($(id), sensorChoices(kind, selected, assigned));
         $(id).value = selected || "";
         $(id).disabled = true;
     }

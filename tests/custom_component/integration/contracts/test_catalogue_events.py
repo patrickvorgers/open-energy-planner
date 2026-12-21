@@ -495,7 +495,7 @@ def test_energy_selected_forecast_entry_and_planes_refresh_without_full_capture(
                     source="user",
                     title="Synthetic roof",
                     unique_id=None,
-                    version=2,
+                    version=3,
                     state=ConfigEntryState.NOT_LOADED,
                     minor_version=1,
                     discovery_keys=MappingProxyType({}),

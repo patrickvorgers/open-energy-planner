@@ -16,6 +16,7 @@ _SOURCE_PROBLEMS = {
     "missing_entity": "The configured sensor does not exist in Home Assistant.",
     "unavailable": "Home Assistant reports unknown or unavailable instead of a usable value.",
     "unsupported_unit": "The sensor unit is not supported for its configured measurement role.",
+    "incompatible_device_class": "The sensor device class conflicts with its configured measurement role. Check the entity in Home Assistant Developer tools > States and correct its integration or template configuration.",
     "invalid_number": "The sensor value is not a finite number.",
     "invalid_attributes": "The sensor attributes cannot be read.",
     "invalid_timestamp": "The sensor timestamp is missing or invalid.",

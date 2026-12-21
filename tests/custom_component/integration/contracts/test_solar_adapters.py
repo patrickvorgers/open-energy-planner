@@ -1,6 +1,7 @@
 """Read real HA panel structures without provider requests, credentials or wiring assumptions."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import MappingProxyType, SimpleNamespace
 
@@ -135,6 +136,7 @@ def test_unload_drains_solar_work_without_reopening_listeners(monkeypatch, pause
                 hass, logging.getLogger(__name__), name="Fixture provider", config_entry=entry
             )
             provider_entry = SimpleNamespace(
+                domain="forecast_solar",
                 entry_id="fixture-provider",
                 modified_at=dt_util.utcnow(),
                 runtime_data=provider_coordinator,
@@ -334,7 +336,7 @@ async def _accepted_core_solar_provider(hass, oep_entry, url):
         source="user",
         title="Roof",
         unique_id=None,
-        version=2,
+        version=3,
         state=ConfigEntryState.LOADED,
         minor_version=1,
         discovery_keys=MappingProxyType({}),
@@ -502,10 +504,15 @@ def test_selected_core_planes_reach_the_app_catalogue():
     asyncio.run(scenario())
 
 
-def entry(identity, *, domain="forecast_solar", capacity=3410, tilt=45, azimuth=205):
+def entry(
+    identity, *, domain="forecast_solar", capacity=3410, tilt=45, azimuth=205, sensor_key=None
+):
     """Use the actual Core subentry shape with unrelated credentials that must never leave HA."""
+    data = {"modules_power": capacity, "declination": tilt, "azimuth": azimuth}
+    if sensor_key is not None:
+        data[sensor_key] = "sensor.panel_angle"
     plane = ConfigSubentry(
-        data=MappingProxyType({"modules_power": capacity, "declination": tilt, "azimuth": azimuth}),
+        data=MappingProxyType(data),
         subentry_id="plane_" + identity,
         subentry_type="plane",
         title="Not a geometry data source",
@@ -513,6 +520,8 @@ def entry(identity, *, domain="forecast_solar", capacity=3410, tilt=45, azimuth=
     )
     return SimpleNamespace(
         domain=domain,
+        version=3,
+        minor_version=1,
         entry_id=identity,
         title="Roof " + identity,
         modified_at=datetime(2026, 6, 20, tzinfo=UTC),
@@ -851,12 +860,14 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
             predicted_entries = []
             original_prediction = FORECAST_ADAPTERS["forecast_solar"]
 
-            async def prediction(_hass, provider):
+            async def prediction(_hass, provider, now):
                 """Record which provider's real end-labelled estimate is normalized."""
                 predicted_entries.append(provider.entry_id)
-                return await original_prediction(_hass, provider)
+                return await original_prediction.read(_hass, provider, now)
 
-            monkeypatch.setitem(FORECAST_ADAPTERS, "forecast_solar", prediction)
+            monkeypatch.setitem(
+                FORECAST_ADAPTERS, "forecast_solar", replace(original_prediction, read=prediction)
+            )
             captures, uploads, accepted_uploads = [], [], []
             accepted_devices = []
             wire_sizes = []
@@ -1084,12 +1095,20 @@ def test_maximum_length_panel_name_remains_available_for_import():
     assert result["providers"][0]["panels"][0]["name"] == "x" * 200
 
 
-def test_solcast_is_explicitly_not_a_supported_adapter():
-    """An installed custom integration cannot be mistaken for supported Forecast.Solar metadata."""
+def test_unregistered_provider_remains_unsupported():
+    """A provider outside the registry cannot be mistaken for supported metadata."""
     assert (
-        suggestion(entry("solcast", domain="solcast_solar"))["issue"]
+        suggestion(entry("other", domain="unknown_solar"))["issue"]
         == "solar_configuration_unsupported"
     )
+
+
+@pytest.mark.parametrize("sensor_key", ["azimuth_sensor", "declination_sensor"])
+def test_core_does_not_import_sensor_angles_as_fixed_geometry(sensor_key):
+    """The current plane schema permits an angle sensor that supersedes a fixed value."""
+    result = suggestion(entry("tracking", sensor_key=sensor_key))
+    assert result["issue"] == "solar_configuration_incomplete"
+    assert not result["providers"]
 
 
 @pytest.mark.parametrize(
@@ -1113,7 +1132,7 @@ def test_raw_provider_assignments_remain_ambiguous_when_one_group_is_incomplete(
         "shared": entry("shared"),
         "other": entry("other", capacity=None)
         if other_provider == "invalid"
-        else entry("other", domain="solcast_solar"),
+        else entry("other", domain="unknown_solar"),
     }
     hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=providers.get))
     manager = SimpleNamespace(
@@ -1248,6 +1267,7 @@ def test_another_adapter_can_reuse_the_same_catalogue_contract(monkeypatch):
 
     from custom_components.open_energy_planner.solar_forecasts import (
         FORECAST_ADAPTERS,
+        ForecastAdapter,
         SolarForecastBridge,
     )
     from open_energy_planner.solar.ha_forecasts import parse_ha_predictions
@@ -1259,18 +1279,18 @@ def test_another_adapter_can_reuse_the_same_catalogue_contract(monkeypatch):
         async_add_listener=lambda listener: lambda: None,
     )
 
-    async def read_prediction(hass, selected):
+    async def read_prediction(hass, selected, now):
         """A second adapter supplies the shared hourly kWh contract without a service-specific app branch."""
         assert selected is configured
         return [
             {
-                "start": dt_util.utcnow().replace(minute=0, second=0, microsecond=0).isoformat(),
+                "start": now.replace(minute=0, second=0, microsecond=0).isoformat(),
                 "duration_h": 1,
                 "kwh": 0.4,
             }
         ]
 
-    monkeypatch.setitem(FORECAST_ADAPTERS, "future_provider", read_prediction)
+    monkeypatch.setitem(FORECAST_ADAPTERS, "future_provider", ForecastAdapter(read_prediction))
     hass = SimpleNamespace(
         config_entries=SimpleNamespace(async_get_entry=lambda identity: configured)
     )
