@@ -8,10 +8,10 @@ from threading import Event
 
 from aiohttp import web
 
+from open_energy_planner.background_work import CheckpointStop, background_slot
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.demand.wire import parse_configuration as parse_demand_configuration
 from open_energy_planner.history.importer import HistoryContinuityError, parse_report
-from open_energy_planner.runtime.background_work import CheckpointStop, background_slot
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog, request_error_message
 from open_energy_planner.storage.writes import complete_write
 
@@ -95,6 +95,21 @@ def register(request):
                 live.background_work.report("Device model comparisons", 0, 0)
         return result
 
+    async def finish_replay(batch, result, control):
+        """Return interrupted work to its current binding or accept completed evidence."""
+        nonlocal pending
+        async with lock:
+            if control.interrupted and not stop.is_set():
+                if pending is None and batch[0] == demand.replay_binding():
+                    pending = batch
+                    ready.set()
+                return
+            demand.install_replays(*result)
+            if live and pending is None and batch[0] == demand.replay_binding():
+                live.background_work.report(
+                    "Device model comparisons", len(result[1]), len(batch[1])
+                )
+
     async def replay_lifecycle(_app):
         """Coalesce pending historical work and finish the active day on shutdown."""
 
@@ -116,17 +131,7 @@ def register(request):
                     control = CheckpointStop(stop, live.background_work.planning if live else None)
                     try:
                         result = await off_loop(demand.evaluate_replays, *batch, control)
-                        async with lock:
-                            if control.interrupted and not stop.is_set():
-                                if pending is None and batch[0] == demand.replay_binding():
-                                    pending = batch
-                                    ready.set()
-                            else:
-                                demand.install_replays(*result)
-                                if live and pending is None and batch[0] == demand.replay_binding():
-                                    live.background_work.report(
-                                        "Device model comparisons", len(result[1]), len(batch[1])
-                                    )
+                        await finish_replay(batch, result, control)
                         if logger.failure_key is not None:
                             logger.success("Device comparison evidence is available again.")
                     except Exception:

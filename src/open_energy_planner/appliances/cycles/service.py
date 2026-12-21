@@ -1462,7 +1462,8 @@ class ApplianceService:
             completed += (
                 2
                 if hourly == HistoryPhase.UNAVAILABLE
-                else int(hourly == HistoryPhase.COMPLETE) + int(fine == HistoryPhase.COMPLETE)
+                else int(hourly == HistoryPhase.COMPLETE)
+                + int(fine in (HistoryPhase.COMPLETE, HistoryPhase.UNAVAILABLE))
             )
         return completed, len(entities) * 2
 

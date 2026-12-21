@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.notifications.collection import NotificationCenter
-from open_energy_planner.runtime.background_work import BackgroundWork
 from open_energy_planner.solar import api as solar_api
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.solar.storage import SolarStore

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.demand.api import DemandApiRequest, register
 from open_energy_planner.demand.calculation.forecasting import RidgeDemandModel
 from open_energy_planner.demand.calculation.model import DemandConfiguration, DemandHour, EnergyTerm
@@ -615,3 +616,76 @@ def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkey
     _, recovered = build(40)
     assert recovered == corrected
     assert list(store.documents.iter_prefix("device-replay-")) == saved
+
+
+def test_interrupted_device_replay_resumes_without_publishing_a_partial_batch():
+    """A new plan interrupts historical replay at its checkpoint and a later idle slot finishes it."""
+
+    async def verify():
+        """Use the production replay lifecycle with a controlled interruption and acceptance."""
+        work = BackgroundWork()
+        started, release, checkpoint = Event(), Event(), Event()
+        installed = asyncio.Event()
+        attempts = 0
+
+        def build(job, jobs):
+            """Queue one historical device batch with an immediate live forecast."""
+            jobs.append("device")
+            return job[0]
+
+        def evaluate(binding, jobs, timezone, stop):
+            """Pause at the first natural boundary and return a full result when admitted again."""
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                started.set()
+                assert release.wait(5)
+                assert stop.is_set()
+                checkpoint.set()
+                return binding, {}
+            assert not stop.is_set()
+            return binding, {"device": "checked"}
+
+        def install(binding, evidence):
+            """Publish the completed comparison only; partial evidence remains in its archive."""
+            assert binding == ("current",) and evidence == {"device": "checked"}
+            installed.set()
+
+        demand = SimpleNamespace(
+            build=build,
+            evaluate_replays=evaluate,
+            install_replays=install,
+            replay_binding=lambda: ("current",),
+        )
+        app = web.Application()
+        build_live = register(
+            DemandApiRequest(
+                app,
+                demand,
+                SimpleNamespace(background_work=work),
+                None,
+                asyncio.Lock(),
+                None,
+                None,
+            )
+        )
+        lifecycle = app.cleanup_ctx[-1](app)
+        await anext(lifecycle)
+        try:
+            assert await build_live((1, SimpleNamespace(timezone="UTC"), ("current",))) == 1
+            assert await asyncio.to_thread(started.wait, 3)
+            work.planning.set()
+            release.set()
+            assert await asyncio.to_thread(checkpoint.wait, 3)
+            assert not installed.is_set()
+            assert work.progress_for("Device model comparisons").completed == 0
+            work.planning.clear()
+            await asyncio.wait_for(installed.wait(), 4)
+            assert attempts == 2
+            assert work.progress_for("Device model comparisons").complete
+        finally:
+            work.planning.clear()
+            release.set()
+            await lifecycle.aclose()
+
+    asyncio.run(verify())

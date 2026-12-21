@@ -203,6 +203,29 @@ def create_snapshot_handler(
                     settlement = cached_settlement_request()
                 projection = capture_projection(request, settlement, now(), ha_requests=ha_requests)
 
+    def capture_demand(request, now, ha_requests):
+        """Capture demand's peer history offer or operator forecast under the source owner."""
+        with phase(request, "snapshot_demand"):
+            if not ha_requests:
+                return demand.capture_document(now, include_consumer_request=True)
+            return partial(
+                dict,
+                _defer_history_request(
+                    demand.ha_history(now),
+                    live,
+                    demand_usable(demand.configuration, demand.forecast, now),
+                ),
+            )
+
+    def capture_solar(now, ha_requests):
+        """Defer optional solar learning only when its current forecast is usable."""
+        if not ha_requests:
+            return solar.document(now, include_learning=False)
+        usable = solar.configuration and solar_usable(
+            solar.configuration, solar.forecast, solar.location, now
+        )
+        return _defer_history_request(solar.ha_history(now), live, usable)
+
     def capture_projection(request, settlement, now, *, ha_requests):
         """Capture bounded state on its owner and borrow only immutable/replaced values."""
         settlement_offer, settlement_pending = settlement
@@ -212,19 +235,7 @@ def create_snapshot_handler(
             quality_request, quality_pending = (
                 forecast_history_request(now) if source == "home_assistant" else (None, False)
             )
-        with phase(request, "snapshot_demand"):
-            demand_document = (
-                partial(
-                    dict,
-                    _defer_history_request(
-                        demand.ha_history(now),
-                        live,
-                        demand_usable(demand.configuration, demand.forecast, now),
-                    ),
-                )
-                if ha_requests
-                else demand.capture_document(now, include_consumer_request=True)
-            )
+        demand_document = capture_demand(request, now, ha_requests)
         background_paused = bool(ha_requests and live and live.background_work.planning.is_set())
         if background_paused:
             settlement_offer = quality_request = None
@@ -254,16 +265,7 @@ def create_snapshot_handler(
                     setup_catalogue.value,
                     repository.state["plan"],
                 ),
-                "solar": _defer_history_request(
-                    solar.ha_history(now),
-                    live,
-                    bool(
-                        solar.configuration
-                        and solar_usable(solar.configuration, solar.forecast, solar.location, now)
-                    ),
-                )
-                if ha_requests
-                else solar.document(now, include_learning=False),
+                "solar": capture_solar(now, ha_requests),
                 "thermal": thermal.document(now, setup_catalogue.value, repository.state["plan"]),
                 "installation": capture_installation(devices, now, ha_requests=ha_requests),
                 "bonus_history": capture_bonus_history(pending_history),

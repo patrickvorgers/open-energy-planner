@@ -704,7 +704,7 @@ def test_live_response_from_previous_location_is_never_admitted():
 
     from aiohttp import web
 
-    from open_energy_planner.runtime.background_work import BackgroundWork
+    from open_energy_planner.background_work import BackgroundWork
     from tests.app.solar.support import weather
 
     async def scenario():
@@ -784,7 +784,7 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
 
     from aiohttp import web
 
-    from open_energy_planner.runtime.background_work import BackgroundWork
+    from open_energy_planner.background_work import BackgroundWork
 
     old_site_warnings = []
 

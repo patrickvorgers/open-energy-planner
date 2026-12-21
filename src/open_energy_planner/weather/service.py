@@ -12,9 +12,9 @@ from typing import NamedTuple
 
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Health, Outcome
+from open_energy_planner.background_work import background_slot
 from open_energy_planner.core.units import MINUTES_PER_HOUR, SECONDS_PER_MINUTE
 from open_energy_planner.installation.location import SiteLocation
-from open_energy_planner.runtime.background_work import background_slot
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 from open_energy_planner.storage.writes import complete_write
 

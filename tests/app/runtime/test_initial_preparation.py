@@ -7,8 +7,8 @@ from threading import Event
 from types import SimpleNamespace
 
 from open_energy_planner.appliances.forecasting import ConsumerForecasts
+from open_energy_planner.background_work import BackgroundWork, CheckpointStop
 from open_energy_planner.runtime import initial_preparation
-from open_energy_planner.runtime.background_work import BackgroundWork, CheckpointStop
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
 

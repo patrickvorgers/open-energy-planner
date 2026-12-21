@@ -43,6 +43,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 )
 from open_energy_planner.storage.counters import CounterStore
 
+from .background_work import background_slot
 from .build_info import RELEASE
 from .demand.api import DemandApiRequest
 from .demand.api import register as register_demand
@@ -77,7 +78,6 @@ from .optimization.storage import StrategyStore
 from .optimization.strategy_api import register as register_strategy
 from .prices.api import register as register_prices
 from .prices.daily import DailyPrices
-from .runtime.background_work import background_slot
 from .runtime.connection_check import register_connection_check
 from .runtime.diagnostics.planning_notifications import (
     PlanningStatus,

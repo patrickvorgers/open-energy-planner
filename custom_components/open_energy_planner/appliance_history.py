@@ -171,13 +171,12 @@ async def process(coordinator):
     state = await coordinator.client.request("GET", "/v1/appliances")
     if state.get("background_paused"):
         return
-    for key, device in _due_sources(coordinator, consumers, state, now):
+    for index, (key, device) in enumerate(_due_sources(coordinator, consumers, state, now)):
+        if index:
+            current = await coordinator.client.request("GET", "/v1/appliances")
+            if coordinator.closed or current.get("background_paused"):
+                return
         await _refresh_source(coordinator, key, device, now)
-        if coordinator.closed:
-            return
-        state = await coordinator.client.request("GET", "/v1/appliances")
-        if state.get("background_paused"):
-            return
 
 
 def _due_sources(coordinator, consumers, state, now):

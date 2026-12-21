@@ -22,7 +22,7 @@ from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigat
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_initial_preparation_notification_updates_and_clears(app_page):
     """Show exact per-domain progress with a first plan and clear it after the initial backlog."""
-    from open_energy_planner.runtime.background_work import WorkProgress
+    from open_energy_planner.background_work import WorkProgress
     from open_energy_planner.runtime.initial_preparation import preparation_notice
 
     page, url = app_page

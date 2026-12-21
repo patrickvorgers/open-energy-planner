@@ -26,6 +26,7 @@ from open_energy_planner.optimization.calculation.consumption import (
     evaluate_consumption,
 )
 
+from .background_work import BackgroundWork
 from .installation.model import InstallationProblem
 from .installation.soc_limits import soc_command_allowed
 from .installation.surplus_following import preserve_surplus_authority
@@ -39,7 +40,6 @@ from .optimization.domain import (
     Strategy,
 )
 from .optimization.performance import CalculationTiming
-from .runtime.background_work import BackgroundWork
 from .runtime.diagnostics.input_expiry import PlanningIntervalElapsed, expired_input_notice
 from .runtime.diagnostics.logging import failure_trace, owned_validation_message
 from .runtime.diagnostics.planning_notifications import (

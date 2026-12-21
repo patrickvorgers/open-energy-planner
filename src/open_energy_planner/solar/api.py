@@ -12,11 +12,11 @@ from aiohttp import web
 
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Health, Outcome
+from open_energy_planner.background_work import background_slot
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.home_assistant.names import source_names
 from open_energy_planner.installation.forecast_policy import next_update
 from open_energy_planner.notifications.api import NOTIFICATIONS
-from open_energy_planner.runtime.background_work import background_slot
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog, request_error_message
 from open_energy_planner.solar.storage.history import parse_report
 from open_energy_planner.storage.writes import complete_write

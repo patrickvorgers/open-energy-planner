@@ -5,9 +5,9 @@ import logging
 from contextlib import suppress
 from datetime import UTC, datetime
 
+from open_energy_planner.background_work import WorkProgress
 from open_energy_planner.demand.basis import forecast_usable as demand_usable
 from open_energy_planner.notifications.model import NoticeText, Notification
-from open_energy_planner.runtime.background_work import WorkProgress
 from open_energy_planner.solar.basis import forecast_usable as solar_usable
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.writes import complete_write

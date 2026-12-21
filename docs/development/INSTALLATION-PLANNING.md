@@ -35,8 +35,10 @@ flowchart TD
   PROGRESS --> NOTICE[Informational notification]
 ```
 
-Each domain owns its outstanding work, idempotency, accepted checkpoints and
-retry policy. A central scheduler does not duplicate payloads or store a second
+The platform-independent `background_work.py` module defines the shared admission
+and progress contract. The planning coordinator owns its instance, while each
+domain owns its outstanding work, idempotency, accepted checkpoints and retry
+policy. A central scheduler does not duplicate payloads or store a second
 queue of measurements. Existing yearly meter requests, individual weather runs
 and historical comparison days are natural bounded units. Native model fits
 that have already started are allowed to finish, and their immutable inputs and

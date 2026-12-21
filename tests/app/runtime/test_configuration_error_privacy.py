@@ -8,9 +8,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.demand import api as demand_api
 from open_energy_planner.runtime import maintenance
-from open_energy_planner.runtime.background_work import BackgroundWork
 from open_energy_planner.solar import api as solar_api
 from open_energy_planner.storage.adapters.lifecycle.maintenance import DestinationCheckError
 

@@ -582,3 +582,13 @@ def test_hourly_api_rejects_forged_progress_and_replans_only_on_effective_profil
         await events.close()
 
     asyncio.run(scenario())
+
+
+def test_initial_cycle_backlog_distinguishes_unavailable_from_retryable_history(service):
+    """Count both discovery passes, retaining retryable failures until terminal evidence is accepted."""
+    assert service.initial_history_progress(set()) == (0, 2)
+    assert service.initial_history_progress({ENTITY}) == (0, 0)
+    history.scan(service, history.ScanUpdate((ENTITY, POWER), "failed", (None, None)), NOW)
+    assert service.initial_history_progress(set()) == (0, 2)
+    history.scan(service, history.ScanUpdate((ENTITY, POWER), "unavailable", (None, None)), NOW)
+    assert service.initial_history_progress(set()) == (2, 2)

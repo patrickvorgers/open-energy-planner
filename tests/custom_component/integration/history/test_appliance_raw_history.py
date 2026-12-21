@@ -805,3 +805,42 @@ def test_timed_out_or_cancelled_raw_reader_keeps_underlying_recorder_work_admitt
                 assert len(calls) == 4
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("pause_after", [0, 1])
+def test_initial_history_scan_defers_pending_sources_while_planning(monkeypatch, pause_after):
+    """Allow an in-flight source to finish and resume the remaining source on the next pass."""
+
+    async def scenario():
+        """Exercise the normal HA scan owner with deterministic source admissions."""
+        other = "sensor.second_energy"
+        selected = (ENTITY, other)
+        processed = []
+        paused = True
+
+        async def request(method, path, body=None):
+            """Provide selected sources and the active planning gate without Recorder I/O."""
+            if path.startswith("/v1/consumers"):
+                return {
+                    "options": [{"entity_id": value, "power_entity": POWER} for value in selected],
+                    "selected": [{"entity_id": value} for value in selected],
+                }
+            assert path == "/v1/appliances"
+            return {"devices": [], "background_paused": paused and len(processed) >= pause_after}
+
+        async def refresh(coordinator, key, device, now):
+            """Complete precisely one source and set its normal next refresh deadline."""
+            processed.append(key[0])
+            coordinator.appliance_history_attempts[key] = now + timedelta(minutes=5)
+
+        monkeypatch.setattr(appliance_history, "_refresh_source", refresh)
+        coordinator = SimpleNamespace(
+            closed=False, client=SimpleNamespace(request=request), appliance_history_attempts={}
+        )
+        await appliance_history.process(coordinator)
+        assert processed == list(selected[:pause_after])
+        paused = False
+        await appliance_history.process(coordinator)
+        assert processed == list(selected)
+
+    asyncio.run(scenario())

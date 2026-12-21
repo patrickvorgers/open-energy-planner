@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from open_energy_planner.appliances.cycles import evidence, history
 from open_energy_planner.appliances.cycles.api import register
 from open_energy_planner.appliances.cycles.model import instant
-from open_energy_planner.runtime.background_work import BackgroundWork
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.runtime.settings_reads import ApplicationStateLock, mark_command_free
 
 NOW = datetime(2026, 10, 29, 12, tzinfo=UTC)
