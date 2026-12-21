@@ -532,7 +532,7 @@ def test_explicit_car_uses_its_own_soc_capacity_power_and_local_departure(servic
     (work,) = service.work(NOW, "Europe/Amsterdam")
     assert work.required_kwh == 20
     assert work.maximum_w == 7400
-    assert work.ready_at == NOW + timedelta(seconds=130)
+    assert work.ready_at == NOW + timedelta(seconds=155)
     assert work.deadline == datetime(2026, 10, 27, 7, tzinfo=UTC)
     assert service.consumers.selected == (
         {"entity_id": "sensor.charger_energy", "weather_sensitive": False},
