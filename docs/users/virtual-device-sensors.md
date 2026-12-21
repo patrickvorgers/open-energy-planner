@@ -27,7 +27,7 @@ into physical actions and retains electrical limits and equipment protections.
 | State or attribute | Meaning and automation use |
 |---|---|
 | Numeric `0` | A real numeric value, interpreted according to the sensor. A battery's fixed `0 W` target means idle. It does not mean a missing target. |
-| `unknown` | The entity exists but has no value, for example a battery power target while following the grid. Read its mode and `applicable` attribute. Never convert this automatically to zero. |
+| `unknown` | The entity exists but has no value, for example a missing grid exchange forecast. Read its mode and `applicable` attribute. Never convert this automatically to zero. |
 | `unavailable` | The entity cannot currently provide its value. Do not retain an old command as current authorization. Use your controller's defined fallback. |
 | `applicable: false` | This numeric target is not used in the current mode. It is not an instruction to apply zero. |
 
@@ -150,7 +150,7 @@ command** sensor before applying the setpoint. Track the sensor's validity
 attributes for renewals and stop at expiry. A plan with the same battery
 instruction may renew the sensor without emitting another command event.
 
-The individual inspection sensors are **Control mode**, **Control objective**, **Charge source**, **Discharge destination**, **Planned charge power limit**, **Planned discharge power limit** and **Power target**. The two planned limits and target are in whole DC watts at the battery terminals. The fixed target is positive for discharge, negative for charge and zero for idle. A dynamic command has no fixed target.
+The individual inspection sensors are **Control mode**, **Control objective**, **Charge source**, **Discharge destination**, **Planned charge power limit**, **Planned discharge power limit** and **Power target**. The two planned limits and target are in whole DC watts at the battery terminals. The fixed target is positive for discharge, negative for charge and zero for idle. For a valid fixed command, **Control objective** shows `not_applicable`. For a valid dynamic command, the standalone **Power target** shows 0 W with `applicable: false`. The atomic **Battery command** has no fixed setpoint in dynamic mode.
 
 ### Effective charge power limit and Effective discharge power limit
 
@@ -165,8 +165,8 @@ These sensors use live measured SoC and the configured limits. For normal operat
 | Fixed charging using the grid | `inactive`, `off`. | `fixed_power`, **Charge source** `grid_allowed`, **Discharge destination** `disabled`, for example **Power target** −3000 W and charge limit 3000 W. | Charge within both charge limits. The grid may supplement local generation. |
 | Fixed discharge for the house | `inactive`, `off`. | `fixed_power`, `disabled` charging, **Discharge destination** `self_consumption_only`, for example **Power target** +1500 W and discharge limit 1500 W. | Reduce discharge when uncovered household demand drops. |
 | Fixed discharge with planned battery export | `inactive`, `off`, negative **Power target** when net export is forecast. | `fixed_power`, `disabled` charging, `export_allowed`, for example **Power target** +4000 W and discharge limit 4000 W. | Allow surplus battery output to reach the grid within installation constraints. Use the actual meter for observed export. |
-| Zero on the meter | `zero_grid`, `on`, **Power target** 0 W. | `dynamic_power`, `follow_grid_target`, `surplus_only` for enabled charging, `self_consumption_only` for enabled discharge. A disabled direction has a 0 W planned limit. | Close the loop against the live meter. Only use allowed directions. |
-| Charge from solar surplus | `inactive`, `off`. | `dynamic_power`, `charge_from_surplus`, `surplus_only`, `disabled` discharge with a 0 W discharge limit. **Power target** is unknown. | Charge from actual surplus up to both charge limits. Stop charging when it is gone. Allow remaining PV to export only within installation constraints. |
+| Zero on the meter | `zero_grid`, `on`, **Power target** 0 W. | `dynamic_power`, `follow_grid_target`, `surplus_only` for enabled charging, `self_consumption_only` for enabled discharge. A disabled direction has a 0 W planned limit. **Power target** shows 0 W with `applicable: false`. | Close the loop against the live meter. Only use allowed directions. |
+| Charge from solar surplus | `inactive`, `off`. | `dynamic_power`, `charge_from_surplus`, `surplus_only`, `disabled` discharge with a 0 W discharge limit. **Power target** shows 0 W with `applicable: false`. | Charge from actual surplus up to both charge limits. Stop charging when it is gone. Allow remaining PV to export only within installation constraints. |
 | Reserve recovery or calibration charge | Read the grid's current forecast and mode. | Use the specific fixed charge, explicit charge source and 0 W discharge cap. | Apply the authorized charge within the physical protection and active operating limits. |
 | Island transition | The previous grid command expires immediately on a confirmed change. The new island plan has zero grid transfer capacity. | A previous grid permission no longer applies. New battery advice carries `island_mode`. | Withdraw the previous command and apply only a valid command for the confirmed mode. |
 

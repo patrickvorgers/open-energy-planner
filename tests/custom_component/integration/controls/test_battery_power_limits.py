@@ -181,6 +181,10 @@ def test_explicit_battery_instruction_is_published_atomically_and_withdrawn(
             assert command.attributes["plan_id"] == document["plan_id"]
             assert command.attributes["valid_until"] == document["valid_until"]
             assert {key: command.attributes[key] for key in instruction} == instruction
+            assert read("objective").state == (objective or "not_applicable")
+            target = read("power")
+            assert target.state == str(power if power is not None else 0)
+            assert target.attributes["applicable"] is (power is not None)
             assert read("charge_source").state == source
             assert read("discharge_destination").state == destination
             assert read("charge_limit_w").state == str(charge_cap)
@@ -192,6 +196,8 @@ def test_explicit_battery_instruction_is_published_atomically_and_withdrawn(
             coordinator.refresh(now)
             await hass.async_block_till_done()
             assert read("battery_command").state == "unavailable"
+            assert read("objective").state == "unavailable"
+            assert read("power").state == "unavailable"
             assert read("discharge_destination").state == "unavailable"
 
     asyncio.run(scenario())

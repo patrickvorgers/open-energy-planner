@@ -90,7 +90,7 @@ New requests and edits still require configured vehicles.
 
 See [EV charging](EV-CHARGING.md#request-lifecycle-and-automation-actions) for request lifecycle, HA actions and timezone contracts. Peer credentials allow request writes but cannot replace technical EV configuration.
 
-Battery positive W means discharge, negative W means charge. A non-applicable fixed target is `unknown`. Pause or expiry means `unavailable`. Zero watts is a real idle command.
+Battery positive W means discharge, negative W means charge. A dynamic battery command carries null for the fixed setpoint. Its standalone **Power target** sensor shows 0 W with `applicable: false`. A fixed command of 0 W with `applicable: true` is a real idle command. Pause or expiry means `unavailable`.
 
 The `open_energy_planner_command` event notifies listeners after an effective command change and after the integration writes its entities. It includes the plan ID, per-device projection and `grid_control_mode` (`zero_grid`, `inactive` or null). Filter it by `entry_id`. An accepted plan can extend the authority window without changing the effective command, so such a renewal updates the **Battery command** sensor without needing another event.
 

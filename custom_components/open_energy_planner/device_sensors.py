@@ -108,6 +108,12 @@ class DeviceTarget(DeviceCommand, SensorEntity):
             return None
         if self.key == "mode":
             return command.automation_mode
+        if (
+            self.key == "power"
+            and command.dispatch is not None
+            and command.automation_mode == "dynamic_power"
+        ):
+            return 0
         return (
             command.automation_power_w
             if self.kind == "battery"
@@ -145,7 +151,7 @@ class DeviceTarget(DeviceCommand, SensorEntity):
 
 
 _BATTERY_DISPATCH_SENSORS = {
-    "objective": OBJECTIVES,
+    "objective": (*OBJECTIVES, "not_applicable"),
     "charge_source": CHARGE_SOURCES,
     "discharge_destination": DISCHARGE_DESTINATIONS,
     "charge_limit_w": None,
@@ -190,6 +196,8 @@ class BatteryDispatchSensor(DeviceCommand, SensorEntity):
     def native_value(self):
         """Use mode as the atomic entity state and expose individual fields separately."""
         instruction = self._instruction()
+        if instruction is not None and self.key == "objective":
+            return instruction["objective"] or "not_applicable"
         return (
             instruction.get("mode" if self.key == "battery_command" else self.key)
             if instruction
