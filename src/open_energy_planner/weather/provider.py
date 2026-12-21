@@ -348,7 +348,7 @@ class OpenMeteoWeatherSource:
         return self.forecast_runs
 
     def initial_history_progress(self):
-        """Count original-run dates visited by the bounded initial scan, including recorded gaps."""
+        """Count completed originals while retaining deferred dates as outstanding work."""
         oldest = self.history_start() if self.history_start is not None else None
         if oldest is None:
             return 0, 0
@@ -356,8 +356,14 @@ class OpenMeteoWeatherSource:
             return 0, None
         first = max(aware(oldest).astimezone(UTC).date(), IFS_HISTORY_FIRST_DATE)
         total = max(0, (self._history_latest.date() - first).days + 1)
-        outstanding = max(0, (self._history_cursor.date() - first).days + 1)
-        outstanding += sum(initialized.date() >= first for initialized in self._history_updates)
+        cursor = self._history_cursor.date()
+        outstanding = max(0, (cursor - first).days + 1)
+        queued = set(self._history_updates).union(self._missing_run_retries)
+        first_queued = max(first, cursor + timedelta(days=1))
+        outstanding += sum(
+            first_queued <= initialized.date() <= self._history_latest.date()
+            for initialized in queued
+        )
         return max(0, total - outstanding), total
 
     async def _import_original_batch(self, location, site, now, first, stopping):

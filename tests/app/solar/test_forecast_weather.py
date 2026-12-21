@@ -1297,10 +1297,17 @@ def test_missing_run_retries_grow_to_one_day_without_stopping_other_originals(un
             sum(options["params"]["run"] == "2026-03-29T12:00" for _, options in session.calls)
             == attempts
         )
+        completed, total = source.initial_history_progress()
+        assert completed == total - 1
+        source._history_updates.append(missing)
+        assert source.initial_history_progress() == (completed, total)
+        source._history_updates.pop()
         instant = deadline
     assert source._missing_run_attempts[missing] == 8
     session.missing = False
     asyncio.run(source.import_runs(SITE, instant))
+    completed, total = source.initial_history_progress()
+    assert completed == total
     assert any(run.initialized_at == missing for run in source.forecast_runs)
     assert missing not in source._missing_run_retries
     assert missing not in source._missing_run_attempts

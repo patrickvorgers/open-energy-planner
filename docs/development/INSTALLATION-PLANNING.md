@@ -51,7 +51,9 @@ Initial preparation is separate from ongoing daily maintenance. Progress should
 come from domain-owned counts of completed and known outstanding work. During
 source discovery a denominator may be unknown, and the notice must say so. Work
 is complete only after acceptance or an explicitly recorded terminal outcome.
-Retries and paused work remain outstanding. Known counts can be shown by domain,
+Retries and paused work remain outstanding. The original-run count includes
+independently deferred retry dates once each, including after the descending
+scan has reached its history boundary. Known counts can be shown by domain,
 with the first validated publication as its own milestone. Do not average task
 counts across different units or infer elapsed-time percentages. A first plan can
 be published while initial background work continues. The informational notice

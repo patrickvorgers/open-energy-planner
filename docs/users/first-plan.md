@@ -94,8 +94,9 @@ temporarily slow calculations. Open Energy Planner prioritizes the current plan
 and continues background work when processing capacity is available.
 
 You can use the first validated plan while background preparation continues. The
-notice clears automatically when the initial tasks are complete. Daily forecast
-updates do not bring it back. A separate planning notification explains an actual
+notice clears automatically when the initial tasks are complete. A missing
+original weather run remains pending while its independent retry is scheduled.
+Daily forecast updates do not bring the notice back. A separate planning notification explains an actual
 calculation failure or missing input and links to the relevant diagnostics.
 
 
