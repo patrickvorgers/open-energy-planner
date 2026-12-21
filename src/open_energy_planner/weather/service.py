@@ -18,7 +18,7 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 from open_energy_planner.storage.writes import complete_write
 
-from .history import OpenMeteoTemperatureSource, TemperatureHistoryPaused
+from .history import OpenMeteoTemperatureSource, TemperatureHistoryPaused, temperature_archive_start
 from .history import weather_factory as default_history_factory
 from .model import TemperatureHour, WeatherHour, version
 from .provider import OpenMeteoWeatherSource, live_weather_factory
@@ -409,14 +409,33 @@ def register_history(
         """Fetch temperature independently from planning, with hourly success and 30-minute failure retries."""
         async with weather_factory() as weather_source:
             weather_logger = BackgroundLog(_LOGGER, "Historical temperature refresh")
+            accepted_scope = None
 
-            async def install_temperatures(location, temperatures):
+            def temperature_scope():
+                """Keep the initial backlog aware of newly discovered older Recorder history."""
+                location = live.report.location if live.report else None
+                if location is None or not recipient.needs_history():
+                    return None
+                oldest = polling.oldest_history() if polling.oldest_history else None
+                return location, temperature_archive_start(datetime.now(UTC), oldest)
+
+            def temperature_progress():
+                """Count only an accepted attempt covering the current site and history boundary."""
+                if not recipient.needs_history():
+                    return 0, 0
+                scope = temperature_scope()
+                return (0, None) if scope is None else (int(scope == accepted_scope), 1)
+
+            live.background_work.register_progress("Historical temperatures", temperature_progress)
+
+            async def install_temperatures(location, temperatures, scope):
                 """Publish completed hours only for the current site and demand configuration."""
+                nonlocal accepted_scope
                 async with lock:
                     if not (recipient.needs_history() and _location_matches(live, location)):
                         return False
                     recipient.receive_history(temperatures)
-                    live.background_work.report("Historical temperatures", 1, 1)
+                    accepted_scope = scope
                     if temperatures:
                         weather_logger.success(
                             f"Received {len(temperatures)} temperature hours. Next refresh in {WEATHER_REFRESH_SECONDS / SECONDS_PER_MINUTE:g} minutes."
@@ -460,6 +479,7 @@ def register_history(
                 )
                 try:
                     now = datetime.now(UTC)
+                    scope = temperature_scope()
                     temperatures = (
                         await weather_source.read(
                             location, now, stopping=live.background_work.planning.is_set
@@ -467,7 +487,7 @@ def register_history(
                         if isinstance(weather_source, OpenMeteoTemperatureSource)
                         else await weather_source.read(location, now)
                     )
-                    installed = await install_temperatures(location, temperatures)
+                    installed = await install_temperatures(location, temperatures, scope)
                     delay = WEATHER_REFRESH_SECONDS
                     await finish_temperatures(activity, installed, temperatures)
                 except TemperatureHistoryPaused:
@@ -515,6 +535,19 @@ def register_history(
                 else:
                     events.withdraw("temperature-weather")
 
+            async def wait_for_temperature_refresh(delay):
+                """Wake early on a changed accepted history boundary, preserving provider failure backoff."""
+                if delay != WEATHER_REFRESH_SECONDS:
+                    await asyncio.sleep(delay)
+                    return
+                loop = asyncio.get_running_loop()
+                due = loop.time() + delay
+                while temperature_scope() == accepted_scope:
+                    remaining = due - loop.time()
+                    if remaining <= 0:
+                        return
+                    await asyncio.sleep(min(remaining, polling.poll_seconds))
+
             async def update_weather():
                 """Use HA's current location. Missing weather leaves calendar models available."""
                 last_location = None
@@ -531,7 +564,7 @@ def register_history(
                             if admitted:
                                 delay = await refresh_temperatures(location)
                     await schedule_temperatures(delay)
-                    await asyncio.sleep(delay)
+                    await wait_for_temperature_refresh(delay)
 
             task = asyncio.create_task(update_weather())
             try:

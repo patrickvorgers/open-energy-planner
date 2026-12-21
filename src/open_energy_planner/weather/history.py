@@ -104,6 +104,12 @@ class TemperatureHistoryPaused(Exception):
     """Stop between saved historical ranges while foreground planning runs."""
 
 
+def temperature_archive_start(now, measured_start):
+    """Use at least the standard lookback and extend it to known earlier meter history."""
+    first = aware(now).date() - timedelta(days=ARCHIVE_LOOKBACK_DAYS)
+    return min(first, aware(measured_start).date()) if measured_start is not None else first
+
+
 class OpenMeteoTemperatureSource:
     """Fetch Celsius temperatures for HA's location with bounded requests and daily historical caching."""
 
@@ -129,10 +135,8 @@ class OpenMeteoTemperatureSource:
             "timezone": "UTC",
             "timeformat": "unixtime",
         }
-        first = now.date() - timedelta(days=ARCHIVE_LOOKBACK_DAYS)
         measured_start = self.history_start() if self.history_start else None
-        if measured_start is not None:
-            first = min(first, aware(measured_start).date())
+        first = temperature_archive_start(now, measured_start)
         key = location.latitude, location.longitude, now.date(), first
         if key != self.past_key:
             end = now.date() - timedelta(days=ARCHIVE_WEATHER_LAG_DAYS)
