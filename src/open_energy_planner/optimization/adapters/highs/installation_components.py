@@ -495,7 +495,7 @@ class BusInverter:
         )
 
     def _restrict_switches(self, context, variables):
-        """Remove redundant switches using an upper bound on the local DC supply."""
+        """Bound clipping and share the only storage direction when PV is absent."""
         inverter = self.inverter
         if (
             not inverter.hybrid
@@ -504,32 +504,44 @@ class BusInverter:
             or inverter.discharge_stages
         ):
             return
-        discharge_w = sum(
-            unit.battery.discharge_limit_w * unit.dc_efficiency for unit in self.batteries
-        )
         battery_switches = tuple(
             (unit, context.binding("bat:" + unit.device_id).variables) for unit in self.batteries
+        )
+        source_ids = {source.source_id for source in self.sources}
+        production = tuple(
+            sum(available for source_id, available in step.pv_sources if source_id in source_ids)
+            for step in context.intervals
+        )
+        self._fix_unreachable_clipping(context, variables, battery_switches, production)
+        if len(battery_switches) == 1:
+            battery_direction = battery_switches[0][1]["direction"]
+            for interval_index, pv_kwh in enumerate(production):
+                if pv_kwh == 0:
+                    context.native.addConstr(
+                        variables["direction"][interval_index] == battery_direction[interval_index]
+                    )
+
+    def _fix_unreachable_clipping(self, context, variables, battery_switches, production):
+        """Fix clipping only below the rating, keeping the full flag for calibration."""
+        discharge_w = sum(
+            unit.battery.discharge_limit_w * unit.dc_efficiency for unit in self.batteries
         )
         fixable_full = tuple(
             switches["full"] for unit, switches in battery_switches if not unit.calibration_charge
         )
-        source_ids = tuple(source.source_id for source in self.sources)
-        native = context.native
+        inverter = self.inverter
         impossible_columns = []
-        for interval_index, step in enumerate(context.intervals):
-            availability = dict(step.pv_sources)
-            pv_kwh = sum(availability[source_id] for source_id in source_ids)
+        for interval_index, (step, pv_kwh) in enumerate(
+            zip(context.intervals, production, strict=True)
+        ):
             hours_per_kw = step.duration_h / WATTS_PER_KW
             maximum_ac_kwh = (pv_kwh + discharge_w * hours_per_kw) * inverter.efficiency
             if maximum_ac_kwh < inverter.ac_limit_w * hours_per_kw - WHOLE_WATT_STEP_EPSILON_KWH:
                 impossible_columns.append(int(variables["clip"][interval_index]))
                 impossible_columns.extend(int(full[interval_index]) for full in fixable_full)
-            if len(battery_switches) == 1 and pv_kwh == 0:
-                battery_direction = battery_switches[0][1]["direction"][interval_index]
-                native.addConstr(variables["direction"][interval_index] == battery_direction)
         if impossible_columns:
             zero_bounds = [0.0] * len(impossible_columns)
-            status = native.changeColsBounds(
+            status = context.native.changeColsBounds(
                 len(impossible_columns), impossible_columns, zero_bounds, zero_bounds
             )
             if status != highspy.HighsStatus.kOk:
