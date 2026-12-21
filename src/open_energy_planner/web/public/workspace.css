@@ -28,7 +28,7 @@
 .brand { display:flex; gap:12px; align-items:center; color:white; text-decoration:none; font-size:16px; line-height:1.25; }
 .brand-mark { display:grid; place-items:center; width:42px; height:46px; border-radius:13px; background:#10b5a0; font-size:36px; color:#fff; }
 .sidebar .nav-label { margin:0 0 10px; line-height:1.5; font-size:12px; font-weight:700; letter-spacing:.18em; color:#8ba5ac; }
-.sidebar nav { border:0; margin:36px 0 20px; padding:0; display:grid; gap:28px; }
+.sidebar nav { border:0; margin:12px 0 20px; padding:0; display:grid; gap:28px; }
 .nav-group { display:grid; gap:4px; }
 .sidebar nav svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
 .sidebar nav a { display:flex; align-items:center; gap:12px; color:#c6d8dc; padding:13px 12px; border-radius:8px; text-decoration:none; font-size:14px; }
