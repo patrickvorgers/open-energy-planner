@@ -1627,18 +1627,27 @@ def test_charge_after_calibration_release_requires_a_whole_watt(choose_later_hol
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("initial_kwh", [1.9999, 1.9998])
-@pytest.mark.parametrize("hybrid", [False, True])
+@pytest.mark.parametrize(("hybrid", "staged"), [(False, False), (True, False), (True, True)])
 def test_fractional_last_charge_reaches_capacity_with_bounded_whole_watt_request(
-    split, initial_kwh, hybrid
+    split, initial_kwh, hybrid, staged
 ):
     """At a 1 W limit, a 0.0001 kWh deficit fills in the first half and 0.0002 kWh in the second, without changing requests."""
     from open_energy_planner.installation.commands import plan_document
     from open_energy_planner.synthetic import capture
 
     original = problem(interval_count=1)
+    stages = ({"power_w": 2000, "efficiency": 0.8}, {"power_w": 6000, "efficiency": 0.9})
     original = replace(
         original,
-        inverters=(replace(original.inverters[0], ac_limit_w=6000, hybrid=hybrid),),
+        inverters=(
+            replace(
+                original.inverters[0],
+                ac_limit_w=6000,
+                hybrid=hybrid,
+                charge_stages=stages if staged else (),
+                discharge_stages=stages if staged else (),
+            ),
+        ),
     )
     if split:
         original = replace(

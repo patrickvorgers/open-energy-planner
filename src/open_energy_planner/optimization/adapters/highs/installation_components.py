@@ -496,13 +496,7 @@ class BusInverter:
 
     def _restrict_switches(self, context, variables):
         """Bound clipping and share the only storage direction when PV is absent."""
-        inverter = self.inverter
-        if (
-            not inverter.hybrid
-            or not self.batteries
-            or inverter.charge_stages
-            or inverter.discharge_stages
-        ):
+        if not self.inverter.hybrid or not self.batteries:
             return
         battery_switches = tuple(
             (unit, context.binding("bat:" + unit.device_id).variables) for unit in self.batteries
@@ -537,14 +531,15 @@ class BusInverter:
         fixable_full = tuple(
             switches["full"] for unit, switches in battery_switches if not unit.calibration_charge
         )
-        inverter = self.inverter
+        ac_rating_w, dc_rating_w = self.inverter.conversion_points(charging=False)[-1]
+        dc_margin_kwh = WHOLE_WATT_STEP_EPSILON_KWH * (dc_rating_w / ac_rating_w)
         impossible_columns = []
         for interval_index, (step, pv_kwh) in enumerate(
             zip(context.intervals, production, strict=True)
         ):
             hours_per_kw = step.duration_h / WATTS_PER_KW
-            maximum_ac_kwh = (pv_kwh + discharge_w * hours_per_kw) * inverter.efficiency
-            if maximum_ac_kwh < inverter.ac_limit_w * hours_per_kw - WHOLE_WATT_STEP_EPSILON_KWH:
+            maximum_dc_kwh = pv_kwh + discharge_w * hours_per_kw
+            if maximum_dc_kwh < dc_rating_w * hours_per_kw - dc_margin_kwh:
                 impossible_columns.append(int(variables["clip"][interval_index]))
                 impossible_columns.extend(int(full[interval_index]) for full in fixable_full)
         if impossible_columns:
