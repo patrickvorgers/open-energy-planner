@@ -70,6 +70,7 @@ class _BaseDispatch:
         self.ready = asyncio.Event()
         self.stop = Event()
         self.timer = None
+        self.validation = None
         self.closed = False
 
     def observe(self, progress):
@@ -90,6 +91,8 @@ class _BaseDispatch:
         self.stop.set()
         self.ready.set()
         self._schedule(None)
+        if self.validation is not None:
+            self.validation.cancel()
 
 
 class _WorkerStop:
@@ -274,11 +277,11 @@ class ProcessSolver:
         )
         elapsed = monotonic() - started
         usable = (
-            not dispatch.stop.is_set()
-            and not self._shutdown.is_set()
-            and result.plan is not None
-            and (check is None or await check(result))
+            not dispatch.stop.is_set() and not self._shutdown.is_set() and result.plan is not None
         )
+        if usable and check is not None:
+            dispatch.validation = asyncio.ensure_future(check(result))
+            usable = await dispatch.validation
         return result, elapsed, usable
 
     def _run(

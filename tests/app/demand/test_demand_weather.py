@@ -461,6 +461,18 @@ def test_initial_temperature_progress_reopens_on_earlier_recorder_history(
         work = BackgroundWork()
         live = SimpleNamespace(report=SimpleNamespace(location=location), background_work=work)
         reads, received = [], asyncio.Queue()
+        polled = asyncio.Event()
+
+        async def poll_checkpoint(delay):
+            """Acknowledge the real weather loop reaching its next wait."""
+            polled.set()
+            await asyncio.sleep(delay)
+
+        monkeypatch.setattr(
+            weather_service,
+            "asyncio",
+            SimpleNamespace(**{**vars(asyncio), "sleep": poll_checkpoint}),
+        )
 
         async def read(site, now):
             """Return a completed temperature response for the requested site."""
@@ -493,20 +505,22 @@ def test_initial_temperature_progress_reopens_on_earlier_recorder_history(
         work.planning.set()
         await anext(lifecycle)
         try:
-            await asyncio.sleep(0.03)
+            await asyncio.wait_for(polled.wait(), 3)
             assert reads == []
             assert not work.progress_for("Historical temperatures").complete
             work.planning.clear()
             await asyncio.wait_for(received.get(), 3)
             assert work.progress_for("Historical temperatures").complete
+            polled.clear()
             clock[0] += timedelta(hours=1)
-            await asyncio.sleep(0.03)
+            await asyncio.wait_for(polled.wait(), 3)
             assert len(reads) == 1
             assert work.progress_for("Historical temperatures").complete
             work.planning.set()
+            polled.clear()
             oldest -= timedelta(days=700)
             assert not work.progress_for("Historical temperatures").complete
-            await asyncio.sleep(0.03)
+            await asyncio.wait_for(polled.wait(), 3)
             assert len(reads) == 1
             work.planning.clear()
             await asyncio.wait_for(received.get(), 3)

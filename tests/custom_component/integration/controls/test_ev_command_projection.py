@@ -212,7 +212,7 @@ def test_ev_soc_event_only_withdraws_its_previously_granted_command():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("lost_power", [0, "unavailable", 10500, 11500, "stale"])
+@pytest.mark.parametrize("lost_power", [0, "unavailable", 10500, 11500, "stale", "expires"])
 def test_early_ev_continuation_withdraws_on_power_loss_until_new_start_boundary(
     monkeypatch, lost_power
 ):
@@ -313,22 +313,55 @@ def test_early_ev_continuation_withdraws_on_power_loss_until_new_start_boundary(
                         hass.states.async_set(meter, str(value), {"unit_of_measurement": "W"})
                         await hass.async_block_till_done()
                         assert outputs() == (11000, True)
-                    if lost_power == "stale":
-                        measured = ev.power_reading(hass, point, real_now())
+                    if lost_power in ("stale", "expires"):
+                        original_read = ev.power_reading
+                        sample_now = real_now()
+                        measured = original_read(hass, point, sample_now)
+                        report_age = 299 if lost_power == "expires" else 301
                         patch.setattr(
                             ev,
                             "power_reading",
                             lambda *_args: replace(
-                                measured, reported_at=now - timedelta(seconds=301)
+                                measured, reported_at=sample_now - timedelta(seconds=report_age)
                             ),
                         )
+                        clock[0] = sample_now
+                        if lost_power == "expires":
+                            from custom_components.open_energy_planner import coordinator as owner
+
+                            scheduled = []
+
+                            def track(_hass, action, when):
+                                """Capture the actual scheduled refresh instead of waiting on the clock."""
+                                scheduled.append((action, when))
+                                return lambda: None
+
+                            patch.setattr(owner, "async_track_point_in_utc_time", track)
+                            coordinator.refresh(sample_now)
+                            assert outputs() == (11000, True)
+                            action, expiry = scheduled[-1]
+                            assert expiry == sample_now + timedelta(seconds=1)
+                            clock[0] = expiry
+                            action(expiry)
+                            assert scheduled[-1][1] == boundary
+                            assert (
+                                next(
+                                    target.power_w
+                                    for target in coordinator.projection.command.devices
+                                    if target.device_id == point["id"]
+                                )
+                                is None
+                            )
+                        else:
+                            coordinator.refresh(sample_now)
                         assert (
-                            ev.capture(coordinator, capture_context, real_now())["points"][0][
+                            ev.capture(coordinator, capture_context, clock[0])["points"][0][
                                 "power_w"
                             ]
                             is None
                         )
-                        coordinator.refresh(now)
+                        patch.setattr(ev, "power_reading", original_read)
+                        clock[0] = None
                     else:
                         hass.states.async_set(meter, str(lost_power), {"unit_of_measurement": "W"})
                         await hass.async_block_till_done()

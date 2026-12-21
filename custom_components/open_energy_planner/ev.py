@@ -1,6 +1,6 @@
 """HA-only EV readings, session identity and native virtual-device reconciliation."""
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from math import isfinite
 from uuid import uuid4
 
@@ -602,16 +602,32 @@ def _continuation_allowed(coordinator, point, target, now):
 
 
 def next_continuation_boundary(coordinator, now):
-    """Reproject the accepted EV command at the exact end of a continuation-only restriction."""
+    """Refresh early EV grants at the ordinary start boundary or meter-evidence expiry."""
     document = coordinator.schedule.document or {}
-    return min(
-        (
-            timestamp(row["continuation_until"])
-            for row in document.get("ev_context", {}).get("work", [])
-            if row.get("continuation_until") and timestamp(row["continuation_until"]) > now
-        ),
-        default=None,
-    )
+    points = {row["id"]: row for row in coordinator.ev.get("points", [])}
+    boundaries = []
+    for row in document.get("ev_context", {}).get("work", []):
+        until = row.get("continuation_until")
+        if not until or timestamp(until) <= now:
+            continue
+        boundaries.append(timestamp(until))
+        point = points.get(row["point_id"])
+        if point is not None:
+            expiry = _active_continuation_expiry(coordinator, point, now)
+            if expiry is not None:
+                boundaries.append(expiry)
+    return min(boundaries, default=None)
+
+
+def _active_continuation_expiry(coordinator, point, now):
+    """Only an active early grant needs its accepted local meter report expiry."""
+    target = _connected_target(coordinator, point, coordinator.projection)
+    if not target or not target.power_w or not point.get("power_entity"):
+        return None
+    measured = power_reading(coordinator.hass, point, now)
+    if _recent_power_evidence(measured, now):
+        return measured.reported_at + timedelta(seconds=MAX_READING_AGE_SECONDS)
+    return None
 
 
 def _recent_power_evidence(measured, now):
@@ -619,7 +635,7 @@ def _recent_power_evidence(measured, now):
     return bool(
         measured
         and measured.reported_at is not None
-        and 0 <= (now - measured.reported_at).total_seconds() <= MAX_READING_AGE_SECONDS
+        and 0 <= (now - measured.reported_at).total_seconds() < MAX_READING_AGE_SECONDS
     )
 
 

@@ -333,6 +333,45 @@ def test_successful_ev_ignores_and_stops_an_unfinished_base(monkeypatch):
     assert cancelled == [True]
 
 
+def test_successful_ev_cancels_unused_base_validation(monkeypatch):
+    """Stop only a reaped base's validation while returning the controlled result."""
+    primary, base = problem((work(),)), problem(())
+    controlled, alternative = HighsSolver().solve(primary), HighsSolver().solve(base)
+    checking, cancelled = Event(), []
+
+    def solve(inputs, strategy, **limits):
+        """Finish the base child before allowing the primary to win."""
+        assert strategy is Strategy.COST
+        if inputs is primary:
+            limits["observe"](SolveProgress(SolvePhase.EV))
+            assert checking.wait(5)
+            return controlled
+        return alternative
+
+    async def check(result):
+        """Demonstrate that unused asynchronous validation can be cancelled."""
+        assert result is alternative
+        checking.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    async def verify():
+        """Bound the winning primary independently of the unused check."""
+        solver = worker.ProcessSolver()
+        monkeypatch.setattr(solver, "_run", solve)
+        monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
+        return await asyncio.wait_for(
+            solver.solve_with_ev_fallback(primary, base, check_fallback=check), 5
+        )
+
+    result, attempt = asyncio.run(verify())
+    assert result is controlled
+    assert attempt is None
+    assert cancelled == [True]
+
+
 def test_expired_base_cannot_publish_after_ev_timeout(monkeypatch):
     """Recheck measurement validity after EV times out even though the base already passed physics."""
     from datetime import timedelta
