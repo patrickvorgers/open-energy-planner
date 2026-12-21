@@ -20,7 +20,8 @@ from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigat
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
-def test_initial_preparation_notification_updates_and_clears(app_page):
+@pytest.mark.parametrize("first_install", [True, False])
+def test_initial_preparation_notification_updates_and_clears(app_page, first_install):
     """Show exact per-domain progress with a first plan and clear it after the initial backlog."""
     from open_energy_planner.background_work import WorkProgress
     from open_energy_planner.runtime.initial_preparation import preparation_notice
@@ -30,31 +31,99 @@ def test_initial_preparation_notification_updates_and_clears(app_page):
     stages = {
         "Household meter history": WorkProgress(3, 5),
         "Solar meter history": WorkProgress(1, 2),
-        "Original weather runs": WorkProgress(21, 64),
         "Device model comparisons": WorkProgress(),
-        "First published plan": WorkProgress(1, 1),
     }
-    result = {"notifications": [preparation_notice(stages.items()).document("initial-preparation")]}
+    if first_install:
+        stages["Solar model weather data"] = WorkProgress(21, 64)
+        stages["First published plan"] = WorkProgress(1, 1)
+    else:
+        stages["Original weather downloads"] = WorkProgress()
+        stages["Original weather retries"] = WorkProgress(0, 0)
+    result = {
+        "notifications": [
+            preparation_notice(stages.items(), first_install=first_install).document(
+                "initial-preparation"
+            )
+        ]
+    }
     page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
     page.goto(url + "/quality")
     bell = page.get_by_role("button", name="Notifications: 1 active", exact=True)
     bell.click()
     popup = page.get_by_role("dialog", name="Notifications", exact=True)
-    expect(popup).to_contain_text("Preparing your installation")
-    expect(popup).to_contain_text("Planning may temporarily take longer")
+    title = "Preparing your installation" if first_install else "Checking history and forecasts"
+    expect(popup).to_contain_text(title)
+    expect(popup).to_contain_text("may temporarily take longer")
     expect(popup).to_contain_text("Household meter history: 3 of 5 complete.")
     expect(popup).to_contain_text("Device model comparisons: determining workload.")
-    expect(popup).to_contain_text("First published plan: 1 of 1 complete.")
-    popup.screenshot(path=f"results/ci/initial-preparation-{page.viewport_size['width']}.png")
+    if first_install:
+        expect(popup).to_contain_text("First published plan: 1 of 1 complete.")
+    else:
+        expect(popup).to_contain_text("reuses available data")
+        expect(popup).not_to_contain_text("First published plan")
+        expect(popup).not_to_contain_text("First usable forecasts")
+        expect(popup).to_contain_text("Solar model weather data: checking stored weather data.")
+    stage = "initial-preparation" if first_install else "startup-history-check"
+    popup.screenshot(path=f"results/ci/{stage}-{page.viewport_size['width']}.png")
 
-    stages["Original weather runs"] = WorkProgress(48, 64)
-    result["notifications"] = [preparation_notice(stages.items()).document("initial-preparation")]
+    if first_install:
+        stages["Solar model weather data"] = WorkProgress(48, 64)
+    else:
+        stages["Original weather downloads"] = WorkProgress(0, 3)
+    result["notifications"] = [
+        preparation_notice(stages.items(), first_install=first_install).document(
+            "initial-preparation"
+        )
+    ]
     page.clock.fast_forward(16000)
-    expect(popup).to_contain_text("Original weather runs: 48 of 64 complete.")
+    if first_install:
+        expect(popup).to_contain_text("Solar model weather data: 48 of 64 complete.")
+    else:
+        expect(popup).to_contain_text("Solar model weather data: 3 to retrieve.")
+        expect(popup).not_to_contain_text("1009")
+        popup.screenshot(
+            path=f"results/ci/startup-weather-missing-{page.viewport_size['width']}.png"
+        )
+        stages["Original weather downloads"] = WorkProgress(0, 0)
+        result["notifications"] = [
+            preparation_notice(stages.items(), first_install=False).document("initial-preparation")
+        ]
+        page.clock.fast_forward(16000)
+        expect(popup).not_to_contain_text("Solar model weather data")
     result["notifications"] = []
     page.clock.fast_forward(16000)
     expect(bell).to_be_hidden()
     expect(popup).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_dutch_startup_weather_counts_only_remaining_downloads_and_retries(app_page):
+    """Translate the existing-installation weather rows and keep retained dates out of the notice."""
+    from open_energy_planner.background_work import WorkProgress
+    from open_energy_planner.runtime.initial_preparation import preparation_notice
+
+    page, url = app_page
+    page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+    stages = {
+        "Original weather downloads": WorkProgress(0, 3),
+        "Original weather retries": WorkProgress(0, 2),
+    }
+    result = {
+        "notifications": [
+            preparation_notice(stages.items(), first_install=False).document("initial-preparation")
+        ]
+    }
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
+    page.goto(url + "/quality")
+    page.locator(".notification-toggle").click()
+    popup = page.locator("#notification-center-panel")
+    expect(popup).to_contain_text("Historie en prognoses controleren")
+    expect(popup).to_contain_text("Weerdata voor zonnemodel: nog 3 op te halen.")
+    expect(popup).to_contain_text("Weerdata voor zonnemodel: 2 in afwachting van herhaalpoging.")
+    expect(popup).not_to_contain_text("1009")
+    popup.screenshot(
+        path=f"results/ci/startup-weather-missing-nl-{page.viewport_size['width']}.png"
+    )
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)

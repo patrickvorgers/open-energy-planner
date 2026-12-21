@@ -39,6 +39,16 @@ class ForecastWeatherCache:
         """Bind a cache pointer to the entire normalized provider request and simulation origin."""
         return "forecast-weather-index-" + version(query) + ".json"
 
+    def present(self, queries):
+        """Find exact retained pointers in one bounded query before validating original values."""
+        names = {identity: self._index(query) for identity, query in queries.items()}
+        try:
+            retained = self.store.documents.read_many(names.values())
+        except (ValueError, KeyError, TypeError):
+            # Isolate a corrupt pointer so other originals can still be restored individually.
+            retained = {name for name in names.values() if self.store.documents.exists(name)}
+        return {identity for identity, name in names.items() if name in retained}
+
     @staticmethod
     def _values(run):
         """Keep immutable physical values separate from their one actual retrieval receipt."""

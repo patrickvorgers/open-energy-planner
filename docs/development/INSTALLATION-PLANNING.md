@@ -47,23 +47,31 @@ that have already started are allowed to finish, and their immutable inputs and
 acceptance checks remain unchanged. Current source and command expiry remain
 independent of background priority.
 
-Initial preparation is separate from ongoing daily maintenance. Progress should
-come from domain-owned counts of completed and known outstanding work. During
-source discovery a denominator may be unknown, and the notice must say so. Work
-is complete only after acceptance or an explicitly recorded terminal outcome.
-Retries and paused work remain outstanding. The original-run count includes
-independently deferred retry dates once each, including after the descending
-scan has reached its history boundary. Known counts can be shown by domain,
-with the first validated publication as its own milestone. Do not average task
-counts across different units or infer elapsed-time percentages. A first plan can
-be published while initial background work continues. The informational notice
-explains temporary resource contention and clears only when the tracked initial
-work is resolved. Actual planning failures remain separate notices with their
-original stop reason. Initial completion should survive an ordinary restart
-without reclassifying the next scheduled daily refresh as installation setup.
-If no marker exists, even an installation with an archived plan checks its actual
-backlogs before writing completion. Empty temperature responses leave initial
-work pending until usable history is accepted.
+Initial preparation is separate from ongoing daily maintenance. Progress
+comes from domain-owned counts of completed and known outstanding work. During
+source discovery a denominator may be unknown. Work is complete after acceptance
+or an explicitly recorded terminal outcome. Retries and paused work remain
+outstanding. Do not average counts across different units or infer elapsed-time
+percentages.
+
+Only a newly created unconfigured runtime with no preparation marker or archived
+plan uses first-installation copy. Existing archives, including those without a
+marker or first plan, use startup checking copy while meaningful work remains.
+The durable completion marker stays complete across subsequent restarts.
+Each process checks its actual backlog once and clears the notice when complete.
+The initial usable forecast milestone uses the same usability predicates as
+planning. It disappears after first successful publication and is never part of
+restart checking. Ordinary forecast refreshes and actual planning failures have
+their own operational paths.
+
+First-installation weather progress counts accepted normalized daily runs. On
+restart, the notice shows the cache check without a total while inventory is
+unfinished. Once checked, the download count includes only verified missing
+originals. Deferred and unusable originals have a separate retry count. A
+bounded local scan inventories up to 64 exact query identities and validates their payloads off the event loop, checking
+planning priority between reads. Cached runs are delivered before new provider
+requests. The existing limit of four remote runs per unit remains. Empty
+temperature responses leave initial work pending until usable history is accepted.
 
 The native optimization budget and the parent-process watchdog have separate
 purposes. A bounded transport allowance covers cold process startup, native

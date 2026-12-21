@@ -243,7 +243,8 @@ class SqlPlanRepository:
     def _initialize_runtime_state(self, recorded):
         """Load retained state or initialize a new archive before publishing its binding."""
         self._restore_archive_state(recorded)
-        if self.state is None:
+        self.created_on_open = self.state is None
+        if self.created_on_open:
             self.state = {
                 "instance_id": str(uuid4()),
                 "enabled": True,

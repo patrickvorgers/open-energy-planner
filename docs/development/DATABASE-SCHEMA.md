@@ -723,6 +723,13 @@ withdrawal advances the site revision. Partial live/history-reader batches merge
 admitted identities and do not treat not-yet-loaded runs as withdrawals. They
 preserve saved models during startup without bulk-restoring weather payloads.
 Routine additive inputs retain daily model reuse.
+
+Weather `forecast-weather-retries-<scope-hash>.json` retains per-original-run retry
+deadlines, bounded attempts and issue labels for the normalized site, model, query
+and normalization policy. Entries are limited to supported daily initialization
+dates and cleared when valid original payloads are accepted. This advisory schedule
+is separate from the immutable cache receipt and does not change original knowledge
+times or the SQL schema.
 Run admissions read and return the entity/site revision snapshot inside the same
 transaction as evidence updates. Snapshot failures roll back admission. Even an
 unchanged admission refreshes the runtime snapshot from the committed evidence.
@@ -804,8 +811,9 @@ Home Assistant preparation notice. It is written when the configured initial
 backlog is first observed and when all tracked initial background tasks are
 complete. The first published plan is an independent milestone. Committed work remains in its domain archives.
 Transient raw Recorder fitting windows may be read again after interruption.
-An installation with archived plans and no marker checks actual domain backlogs
-before recording completion. A prior plan only proves the publication milestone.
+A completed marker remains complete across restarts. A reopened installation
+checks actual domain backlogs with startup checking copy, even without an archived
+plan or marker. A prior plan proves the publication milestone.
 The document uses the existing shared document table and
 transfers with the active archive. No DDL or schema conversion is required.
 

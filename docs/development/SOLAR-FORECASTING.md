@@ -303,7 +303,7 @@ provider coverage gaps reduce that intersection. They remain unknown and are
 not filled from predictions or reanalysis. Existing paired history can meet
 training and forecast-admission requirements without waiting for new days.
 
-Original forecast runs use a durable cache in the solar namespace of the active
+Original forecast runs use a durable cache in the weather namespace of the active
 database. The cache binds provider endpoint, model/domain, site, run
 initialization, full query, normalization and units. Retraining and restart reuse
 accepted runs without refetching them. Changed model, site, initialization or
@@ -321,12 +321,19 @@ cache identity.
 
 Each missing or unusable original initialization has an independent retry delay.
 It starts at 15 minutes and doubles to a maximum of 24 hours, with a bounded
-attempt counter. Actual success or a site change clears that run's retry state.
+attempt counter. Actual acceptance clears that run's retry state. Each site has its own durable retry schedule.
 Other initializations continue importing, and cached/current forecasts remain
 independent. Open-Meteo's HTTP 400 response naming the exact missing ECMWF run
 uses the same per-run retry as HTTP 404. Transport failures and other provider
 errors retain the separate 15-minute global history backoff. A delayed old-site failure cannot install retry
-state for the new site. Restart resets these in-memory retry counters. If the
+state for the new site. Restart restores the matching site's retry counters. Valid
+retained originals clear superseded retry entries. A bounded local inventory and
+validation lane restores up to 64 cached originals per background unit, yielding
+between reads for planning. It checks exact query identities and detects holes.
+Only missing or due retry dates reach the existing four-run network lane. The app
+reuses an unchanged successfully admitted solar cohort for the same configuration
+and location. A changed context or unsuccessful admission receives the cohort again.
+If the
 earliest admitted measurement moves forward, pending older runs wait while
 newly eligible runs continue importing. Loading older measurements again
 makes those pending runs eligible to resume.

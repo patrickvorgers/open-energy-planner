@@ -562,6 +562,8 @@ def test_restarted_open_meteo_reader_admits_partial_cohorts_without_retraining(
         """A partially loaded unchanged archive must restore the saved native model without fitting."""
         raise AssertionError("Partial Open-Meteo cache loading must preserve the daily model")
 
+    # Force multiple partial local batches so each admission is independently tested.
+    monkeypatch.setattr("open_energy_planner.weather.provider.HISTORICAL_CACHE_BATCH_SIZE", 4)
     monkeypatch.setattr(ForecastWeatherCache, "read", observe_cache_read)
     monkeypatch.setattr("open_energy_planner.solar.runtime.fit_boosted_model", unexpected_training)
     weather = asyncio.run(reader.read(SITE, now))
