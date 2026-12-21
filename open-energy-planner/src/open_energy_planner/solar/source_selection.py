@@ -145,6 +145,7 @@ def family(configuration, source, location, *, learned_policy=None):
     inverter = next(row for row in configuration.inverters if row.inverter_id == source.inverter_id)
     source_definition = asdict(source)
     source_definition.pop("forecast_source")
+    source_definition.pop("manual_panel_settings")
     for field in ("unrestricted_history_start", "unrestricted_history_end"):
         source_definition.pop(field)
     if source_definition["learning_start"] is None:

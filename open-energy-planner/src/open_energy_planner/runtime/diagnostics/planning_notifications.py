@@ -394,6 +394,33 @@ _PLANNING_NOTICES = {
             "info",
         ),
     ),
+    "island_mode_unconfirmed": NoticeText(
+        "Waiting for the island mode sensor",
+        "No grid mode has been confirmed yet. Commands remain paused until Home Assistant reports on or off.",
+        "Check installation",
+        "/setup",
+    ),
+    "island_mode_changed": NoticeText(
+        "Grid connection changed",
+        "Previous commands were withdrawn. Planning is recalculating for the confirmed grid mode.",
+        "View planning",
+        "/overview",
+        "info",
+    ),
+    "island_permissions_changed": NoticeText(
+        "Island mode appliance permissions changed",
+        "Previous commands were withdrawn. Planning is recalculating with the saved permissions.",
+        "View planning",
+        "/overview",
+        "info",
+    ),
+    "island_plan_infeasible": NoticeText(
+        "No feasible island mode plan",
+        "Available solar and battery power cannot satisfy all installation constraints without grid transfer. "
+        "Check household demand, battery reserve and whether excess solar can be curtailed.",
+        "Review installation",
+        "/setup",
+    ),
     "worker_timeout": NoticeText(
         "Planning calculation timed out",
         "The calculation did not return a result within its time budget. "

@@ -17,6 +17,7 @@ _STOP_REASONS = frozenset(
         "ambiguous_or_native_error",
         "appliance_admission_error",
         "appliance_admission_time_limit",
+        "appliance_admission_infeasible",
         "appliance_admission_unproven",
         "battery_calibration_native_error",
         "battery_calibration_time_limit",

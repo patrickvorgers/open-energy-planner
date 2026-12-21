@@ -38,7 +38,7 @@ def energy(context, problem, interval_index):
     )
 
 
-def extract(context, problem):
+def extract(context, problem, values):
     """Detach the one chosen start per task. Independent validation checks feasibility and accounting."""
     result = []
     for work in problem.appliances:
@@ -48,7 +48,7 @@ def extract(context, problem):
             for start, selected in zip(
                 binding.ports["starts"], binding.variables["start"], strict=True
             )
-            if context.native.val(selected) > 0.5
+            if values[int(selected)] > 0.5
         ]
         if len(chosen) > 1 or not chosen and work.fixed_start is not None:
             raise ValueError("Missing appliance start choice")
@@ -82,7 +82,10 @@ def prioritize_tasks(model, problem, deadline):
         set_time_budget(native, remaining)
         if native.run() == highspy.HighsStatus.kError:
             return "appliance_admission_error"
-        if native.getModelStatus() != highspy.HighsModelStatus.kOptimal:
+        status = native.getModelStatus()
+        if status == highspy.HighsModelStatus.kInfeasible:
+            return "appliance_admission_infeasible"
+        if status != highspy.HighsModelStatus.kOptimal:
             return "appliance_admission_unproven"
         native.addConstr(sum(missed) == round(native.getObjectiveValue()))
     finally:

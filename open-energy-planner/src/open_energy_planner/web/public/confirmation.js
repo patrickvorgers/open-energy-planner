@@ -30,7 +30,7 @@ function dismissConfirmationBackdrop(event) {
 }
 
 /** Build the native dialog and bind its keyboard and backdrop dismissals. */
-function createConfirmationDialog({title, message, confirmLabel}) {
+function createConfirmationDialog({title, message, confirmLabel, destructive}) {
     const dialog = document.createElement("dialog");
     dialog.className = "confirmation-dialog";
     dialog.setAttribute("role", "alertdialog");
@@ -39,7 +39,9 @@ function createConfirmationDialog({title, message, confirmLabel}) {
     dialog.innerHTML = '<form method="dialog"><h2 id="confirmation-title"></h2><p id="confirmation-message"></p><footer class="confirmation-actions"><button type="submit" value="cancel" class="secondary" autofocus>Cancel</button><button type="submit" value="confirm" class="confirmation-accept"></button></footer></form>';
     dialog.querySelector("h2").textContent = translate(title);
     dialog.querySelector("p").textContent = translate(message);
-    dialog.querySelector(".confirmation-accept").textContent = translate(confirmLabel);
+    const accept = dialog.querySelector(".confirmation-accept");
+    accept.textContent = translate(confirmLabel);
+    accept.classList.toggle("danger", destructive);
     dialog.querySelector('[value="cancel"]').textContent = translate("Cancel");
     dialog.addEventListener("keydown", wrapConfirmationFocus);
     dialog.addEventListener("click", dismissConfirmationBackdrop);
@@ -57,11 +59,11 @@ function restoreConfirmationFocus(opener) {
 }
 
 /** Return explicit consent only. Concurrent requests and every dismissal cancel safely. */
-export async function confirmAction({title, message, confirmLabel, returnFocus = document.activeElement}) {
+export async function confirmAction({title, message, confirmLabel, destructive = true, returnFocus = document.activeElement}) {
     if (pending) return false;
     pending = true;
     const opener = returnFocus;
-    const dialog = createConfirmationDialog({title, message, confirmLabel});
+    const dialog = createConfirmationDialog({title, message, confirmLabel, destructive});
     document.body.append(dialog);
     try {
         return await new Promise(resolve => {

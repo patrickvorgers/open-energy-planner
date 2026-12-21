@@ -68,6 +68,26 @@ function translatedMeasurementRoles(sensors) {
 
 const DYNAMIC_MESSAGES = [
     {
+        pattern: /^Solar model weather data: (\d+) to retrieve\.$/,
+        template: "Solar model weather data: {0} to retrieve.",
+        values: match => [match[1]],
+    },
+    {
+        pattern: /^Solar model weather data: (\d+) awaiting retry\.$/,
+        template: "Solar model weather data: {0} awaiting retry.",
+        values: match => [match[1]],
+    },
+    {
+        pattern: /^(Household meter history|Device meter history|Solar meter history|Appliance cycle scans|Historical outdoor temperatures|Solar model weather data|Device model comparisons|First usable forecasts|First published plan): (\d+) of (\d+) complete\.$/,
+        template: "{0}: {1} of {2} complete.",
+        values: match => [directMessage(match[1]), match[2], match[3]],
+    },
+    {
+        pattern: /^(Household meter history|Device meter history|Solar meter history|Appliance cycle scans|Historical outdoor temperatures|Solar model weather data|Device model comparisons|First usable forecasts|First published plan): determining workload\.$/,
+        template: "{0}: determining workload.",
+        values: match => [directMessage(match[1])],
+    },
+    {
         pattern: /^The captured readings for (.+) expired before the plan could be published\. Planning retries automatically\. If this keeps happening, check these sensors and their bindings in Installation\.$/,
         template: "The captured readings for {0} expired before the plan could be published. Planning retries automatically. If this keeps happening, check these sensors and their bindings in Installation.",
         values: match => [translatedMeasurementRoles(match[1])],

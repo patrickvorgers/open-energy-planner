@@ -20,6 +20,7 @@ from open_energy_planner.home_assistant.names import source_names
 from open_energy_planner.home_assistant.solar_panels import (
     PanelSettings,
     PanelState,
+    automatic_panel_settings,
     follow_panels,
     panel_settings,
 )
@@ -148,6 +149,10 @@ class SetupDiscovery:
             if source and follow_panels(source, settings) != source:
                 settings = PanelSettings(PanelState.UNAVAILABLE, source.ha_imports)
             result[entity] = settings.document()
+            if settings.state == PanelState.MANUAL_OVERRIDE:
+                result[entity]["automatic"] = automatic_panel_settings(
+                    current, entity, source
+                ).document()
         return result
 
     def panel_notifications(self):
@@ -203,7 +208,7 @@ class SetupDiscovery:
                 code = "solar_panel_settings_following"
             else:
                 message = (
-                    "The Forecast.Solar link was removed in Home Assistant. "
+                    "The solar forecast link was removed in Home Assistant. "
                     "The last accepted panel settings are retained. You can now edit them manually."
                 )
                 code = "solar_panel_settings_manual"

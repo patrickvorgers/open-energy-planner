@@ -14,8 +14,11 @@ from uuid import uuid4
 
 from aiohttp import web
 
+from open_energy_planner.appliances.cycles.api import register as register_appliances
+from open_energy_planner.appliances.ev.api import register as register_ev
 from open_energy_planner.appliances.ev.ere import meter_evidence
 from open_energy_planner.appliances.thermal.api import ThermalApiRequest
+from open_energy_planner.appliances.thermal.api import register as register_thermal
 from open_energy_planner.contracts.api import ContractAPI
 from open_energy_planner.contracts.bonus_history import BonusBudgetPreview, BonusHistory
 from open_energy_planner.contracts.storage import ContractStore
@@ -40,6 +43,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 )
 from open_energy_planner.storage.counters import CounterStore
 
+from .background_work import background_slot
 from .build_info import RELEASE
 from .demand.api import DemandApiRequest
 from .demand.api import register as register_demand
@@ -67,6 +71,7 @@ from .live_inputs import LiveInputs
 from .mcp.access import MCP_PATH
 from .mcp.planning import PlanningTools
 from .mcp.protocol import register as register_mcp
+from .notifications.api import NOTIFICATIONS
 from .notifications.api import register as register_notifications
 from .notifications.collection import NotificationCenter
 from .optimization.storage import StrategyStore
@@ -78,6 +83,7 @@ from .runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
 )
+from .runtime.initial_preparation import register_initial_preparation
 from .runtime.input_activation import ContractInputBinding, InputActivation
 from .runtime.observation_ingress import ObservationIngress
 from .runtime.planning_lifecycle import PlanningLifecycle
@@ -132,6 +138,7 @@ async def _record_calibration_observation(installation, live, report):
 
 def _register_plan_archive(app, repository):
     """Expose immutable archive reads independently of live command state."""
+    from .installation.api.archive import read_archived_plan
     from .runtime.diagnostics.http import phase
 
     async def plan_history(request):
@@ -152,12 +159,7 @@ def _register_plan_archive(app, repository):
 
     async def archived_plan(request):
         """Read original content for inspection only. Never reinstall archived commands."""
-        try:
-            plan = await asyncio.to_thread(repository.get_plan, request.match_info["plan_id"])
-        except (OSError, ValueError):
-            raise web.HTTPServiceUnavailable(text="Plan archive unavailable or invalid") from None
-        if plan is None:
-            raise web.HTTPNotFound(text="Archived plan not found")
+        plan = await read_archived_plan(repository, request.match_info["plan_id"])
         return await asyncio.to_thread(lambda: web.json_response(public_reference_plan(plan)))
 
     app.router.add_get("/v1/plans", plan_history)
@@ -202,15 +204,6 @@ class _DemandAppInputs:
                 receive_history=self.demand.weather,
             ),
         )
-
-
-def _forecast_first_plan_pending(inputs, demand, current):
-    """Keep an already usable forecast while the first plan is prioritized."""
-    if not inputs.live or not inputs.live.prioritizing_first_plan or demand.store.issue:
-        return False
-    from .demand.basis import forecast_usable
-
-    return forecast_usable(demand.configuration, demand.forecast, current)
 
 
 def _register_demand_worker(app, inputs, build):
@@ -274,8 +267,6 @@ def _register_demand_worker(app, inputs, build):
                         raise cancellation
                 inputs.refresh_preferences()
                 current = datetime.now(UTC)
-                if _forecast_first_plan_pending(inputs, demand, current):
-                    return None
                 return demand.job(current)
 
         async def forecast_retry_seconds(job):
@@ -323,9 +314,14 @@ def _register_demand_worker(app, inputs, build):
             while True:
                 job = None
                 try:
-                    job = await capture_forecast_job()
-                    if job is not None:
-                        await install_forecast(job)
+                    required = not forecast_usable(
+                        demand.configuration, demand.forecast, datetime.now(UTC)
+                    ) or bool(demand.store.issue)
+                    with background_slot(inputs.live, required=required) as admitted:
+                        if admitted:
+                            job = await capture_forecast_job()
+                            if job is not None:
+                                await install_forecast(job)
                 except Exception:
                     retry_seconds = await forecast_retry_seconds(job)
                     forecast_logger.exception(
@@ -360,6 +356,7 @@ class _WeatherForecastInputs:
 def _register_weather_inputs(app, live, lock, sources):
     """Project shared weather into its independent solar and demand consumers."""
     demand, solar = sources.demand, sources.solar
+    accepted_solar_configuration = None
 
     def solar_configured():
         """Enable solar weather and original-run work when PV has at least one source."""
@@ -408,14 +405,26 @@ def _register_weather_inputs(app, live, lock, sources):
 
     async def receive_original_runs(location, runs):
         """Commit a partial cohort without withdrawing missing runs, even during cancellation."""
+        nonlocal accepted_solar_configuration
         if device_weather_configured():
             demand.set_original_weather_runs(runs)
-        if solar_configured():
-            cancellation = await complete_write(
-                partial(solar.set_forecast_runs, authoritative=False), location, runs
-            )
-            if cancellation:
-                raise cancellation
+        if not solar_configured():
+            accepted_solar_configuration = None
+            return
+        if (
+            accepted_solar_configuration is solar.configuration
+            and solar.location == location
+            and solar.run_evidence_revision is not None
+            and solar.forecast_runs == runs
+        ):
+            return
+        accepted_solar_configuration = None
+        cancellation = await complete_write(
+            partial(solar.set_forecast_runs, authoritative=False), location, runs
+        )
+        if cancellation:
+            raise cancellation
+        accepted_solar_configuration = solar.configuration
 
     register_live_weather(
         app,
@@ -1003,6 +1012,9 @@ def _register_configuration_endpoints(
     oldest_demand_history,
 ):
     """Wire setup, device settings and the installation-owned input APIs."""
+    register_initial_preparation(
+        app, app[NOTIFICATIONS], repository, live, demand, solar, appliances, lock
+    )
     setup_catalogue = register_setup(
         SetupApiRequest(
             app,
@@ -1025,15 +1037,12 @@ def _register_configuration_endpoints(
 
     lock.bind_settings(appliances, demand, ev, thermal)
     register_consumers(app, demand, lock, ev, thermal, mark_command_free=mark_command_free)
-    from open_energy_planner.appliances.cycles.api import register as register_appliances
 
     register_appliances(
         app, appliances, repository, live, lock, ev, thermal, mark_command_free=mark_command_free
     )
-    from open_energy_planner.appliances.ev.api import register as register_ev
 
     register_ev(app, ev, setup_catalogue, repository, live, lock, thermal, demand)
-    from open_energy_planner.appliances.thermal.api import register as register_thermal
 
     register_thermal(ThermalApiRequest(app, thermal, setup_catalogue, repository, live, lock))
     _bind_live_strategy(live, strategy)
@@ -1098,6 +1107,29 @@ def _synthetic_battery_catalogue(source, capture):
     return capture().problem.batteries if source == "synthetic" else ()
 
 
+def _island_start_entities(ev, thermal):
+    """Collect explicit permissions from the three appliance settings owners."""
+    allowed = ev.appliances.island_start_entities()
+    allowed.update(
+        point["energy_entity"]
+        for point in ev.state["points"]
+        if point.get("allow_island_start") is True and point["control"] != "read_only"
+    )
+    allowed.update(
+        row["energy_entity"]
+        for row in thermal.state["stores"]
+        if row.get("allow_island_start") is True and row["enabled"]
+    )
+    allowed.update(
+        source["energy_entity"]
+        for application in thermal.state.get("applications", ())
+        if application.get("allow_island_start") is True
+        for source in application["sources"]
+        if source["allow_scheduling"]
+    )
+    return tuple(sorted(allowed))
+
+
 def _restore_app_live_inputs(
     source,
     *,
@@ -1120,6 +1152,7 @@ def _restore_app_live_inputs(
     live = LiveInputs(planner, repository, basis_source, ev=ev)
     live.estimate_round_duration = planner.estimate_round_duration
     live.command_authority_changed = publish_plan_status
+    live.island_start_entities = lambda: _island_start_entities(ev, thermal)
     live.prepare_snapshot = lambda snapshot, now: _prepare_live_appliances(
         _LiveAppliancePreparation(
             snapshot=snapshot,
@@ -1215,9 +1248,14 @@ def _register_financial_and_forecast_apis(
     weather_documents,
 ):
     """Wire savings and the forecast APIs that share its retained planning evidence."""
+    from .installation.api.battery_simulation import register as register_battery_simulation
     from .savings.api import register as register_savings
 
-    settlement_request, savings_runtime = register_savings(
+    register_battery_simulation(
+        app, repository, setup_catalogue, mark_command_free=mark_command_free
+    )
+
+    settlement_request, cached_settlement_request, savings_runtime = register_savings(
         app,
         repository,
         contracts,
@@ -1262,7 +1300,12 @@ def _register_financial_and_forecast_apis(
         satellite_factory,
         weather_documents=weather_documents,
     )
-    return settlement_request, savings_runtime, refresh_preferences, forecast_history_request
+    return (
+        (settlement_request, cached_settlement_request),
+        savings_runtime,
+        refresh_preferences,
+        forecast_history_request,
+    )
 
 
 def _planning_notices(planning_status, ha_lifecycle, notification_center):
@@ -1684,7 +1727,7 @@ def create_app(
     )
 
     (
-        settlement_request,
+        settlement_requests,
         savings_runtime,
         refresh_preferences,
         forecast_history_request,
@@ -1710,7 +1753,7 @@ def create_app(
         now=lambda: datetime.now(UTC),
         source=source,
         repository=repository,
-        settlement_request=settlement_request,
+        settlement_requests=settlement_requests,
         savings_runtime=savings_runtime,
         live=live,
         current_prices=current_prices,

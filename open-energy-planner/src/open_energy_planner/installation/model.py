@@ -195,6 +195,15 @@ class InstalledBattery:
         )
 
 
+class MissingBatteryInverter(ValueError):
+    """Report the affected battery when its configured inverter is missing."""
+
+    def __init__(self, device_id):
+        """Keep the original validation message and the battery identity."""
+        super().__init__("Battery inverter reference missing")
+        self.device_id = device_id
+
+
 @dataclass(frozen=True)
 class Installation:
     """One grid with optional independent batteries. PV definitions remain owned by solar configuration."""
@@ -208,6 +217,7 @@ class Installation:
     grid_export_entity: str | None = None
     additional_grid_power_entities: tuple[str, ...] = ()
     additional_grid_export_entities: tuple[str, ...] = ()
+    island_mode_entity: str | None = None
 
     def __post_init__(self):
         """Reject ambiguous shared converters, duplicated sensors and invented connection limits."""
@@ -219,6 +229,7 @@ class Installation:
             "sensor."
         ):
             raise ValueError("Grid power sensor required")
+        self._validate_island_settings()
         if type(self.grid_power_inverted) is not bool:
             raise TypeError("Grid inversion must be boolean")
         if not isinstance(self.inverters, tuple) or not isinstance(self.batteries, tuple):
@@ -230,12 +241,20 @@ class Installation:
             raise ValueError("Duplicate installation identity")
         self._validate_measurement_roles(inverter_ids)
 
+    def _validate_island_settings(self):
+        """Require an explicit Home Assistant binary sensor when island mode is configured."""
+        entity = self.island_mode_entity
+        if entity is not None and (
+            not isinstance(entity, str) or not entity.startswith("binary_sensor.")
+        ):
+            raise ValueError("Island mode requires a binary sensor")
+
     def _validate_measurement_roles(self, inverter_ids):
         """Join grid and battery measurements after the topology identities are known."""
         entities = self._grid_measurement_entities()
         for battery in self.batteries:
             if battery.inverter_id not in inverter_ids:
-                raise ValueError("Battery inverter reference missing")
+                raise MissingBatteryInverter(battery.device_id)
             entities.extend((battery.soc_entity, battery.power_entity))
         if len(set(entities)) != len(entities):
             raise ValueError("Measurement roles must be disjoint")
@@ -279,12 +298,15 @@ class Installation:
         """Keep existing immutable configuration hashes unchanged when the new capability is absent."""
         data = asdict(self)
         data["inverters"] = tuple(inverter.record() for inverter in self.inverters)
-        data["additional_grid_power_entities"] = list(self.additional_grid_power_entities)
-        data["additional_grid_export_entities"] = list(self.additional_grid_export_entities)
-        if not data["additional_grid_export_entities"]:
-            data.pop("additional_grid_export_entities")
-        if not data["additional_grid_power_entities"]:
-            data.pop("additional_grid_power_entities")
+        if self.island_mode_entity is None:
+            data.pop("island_mode_entity")
+        for field in (
+            "additional_grid_power_entities",
+            "additional_grid_export_entities",
+        ):
+            values = data.pop(field)
+            if values:
+                data[field] = list(values)
         for battery in data["batteries"]:
             _omit_default_battery_settings(battery)
         return data
@@ -566,6 +588,16 @@ class InstallationProblem:
             raise ValueError(error_message)
         if tuple(sorted(set(self.reserve_checkpoints))) != self.reserve_checkpoints:
             raise ValueError(error_message)
+
+
+def island_problem(problem):
+    """Freeze zero grid transfer and fixed-power battery control for island operation."""
+    return replace(
+        problem,
+        grid_import_limit_w=0,
+        grid_export_limit_w=0,
+        batteries=tuple(replace(battery, can_follow_grid=False) for battery in problem.batteries),
+    )
 
 
 @dataclass(frozen=True)

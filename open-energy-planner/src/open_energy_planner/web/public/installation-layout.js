@@ -52,6 +52,7 @@ function localizedAzimuthLabel(value) {
 function summaryInputValue(input, feedInDisabled) {
     const {key} = input.dataset;
     if (key === "panel_azimuth") return localizedAzimuthLabel(input.value === "" ? null : Number(input.value));
+    if (key === "curtailment_entity_id") return input.selectedOptions?.[0]?.textContent || message("Not configured");
     if (input.type === "checkbox") return checkboxSummary(input, feedInDisabled);
     if (!input.value) return message("Not configured");
     if (Object.hasOwn(summaryFormatters, key)) return summaryFormatters[key](Number(input.value));
@@ -812,6 +813,8 @@ export class InstallationLayout {
     /** Record the provenance of grid inputs and read-only battery capacity. */
     #appendCapacitySourceFacts(list, root) {
         if (this.area === 0) {
+            const gridMode = find("island-mode-status");
+            if (!gridMode.hidden) summaryFact(list, "Grid operating mode", gridMode.textContent);
             for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
         } else if (this.area === 2 && root) {
             summaryFact(list, "Usable capacity source", message("Home Assistant Energy: Read-only"));

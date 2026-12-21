@@ -100,6 +100,16 @@ def _changed_temperature_days(first, last, rows, previous):
     return changed
 
 
+class TemperatureHistoryPaused(Exception):
+    """Stop between saved historical ranges while foreground planning runs."""
+
+
+def temperature_archive_start(now, measured_start):
+    """Use at least the standard lookback and extend it to known earlier meter history."""
+    first = aware(now).date() - timedelta(days=ARCHIVE_LOOKBACK_DAYS)
+    return min(first, aware(measured_start).date()) if measured_start is not None else first
+
+
 class OpenMeteoTemperatureSource:
     """Fetch Celsius temperatures for HA's location with bounded requests and daily historical caching."""
 
@@ -110,7 +120,7 @@ class OpenMeteoTemperatureSource:
         self.history_start = history_start
         self.past_key, self.past = None, ()
 
-    async def read(self, location, now):
+    async def read(self, location, now, *, stopping=lambda: False):
         """Return completed historical hours, retaining receipt as the knowledge time.
 
         Newly downloaded past weather was not necessarily available at an old
@@ -125,20 +135,21 @@ class OpenMeteoTemperatureSource:
             "timezone": "UTC",
             "timeformat": "unixtime",
         }
-        first = now.date() - timedelta(days=ARCHIVE_LOOKBACK_DAYS)
         measured_start = self.history_start() if self.history_start else None
-        if measured_start is not None:
-            first = min(first, aware(measured_start).date())
+        first = temperature_archive_start(now, measured_start)
         key = location.latitude, location.longitude, now.date(), first
         if key != self.past_key:
             end = now.date() - timedelta(days=ARCHIVE_WEATHER_LAG_DAYS)
             past = []
             for year in range(first.year, end.year + 1):
+                if stopping():
+                    raise TemperatureHistoryPaused
                 days = await self._archive_days(
                     params,
                     max(first, datetime(year, 1, 1).date()),
                     min(end, datetime(year, 12, 31).date()),
                     now,
+                    stopping=stopping,
                 )
                 past.extend(row for day in sorted(days) for row in days[day])
             self.past_key, self.past = key, tuple(past)
@@ -150,8 +161,8 @@ class OpenMeteoTemperatureSource:
             row for day in sorted(refreshed) for row in refreshed[day] if row.start + HOUR <= now
         )
 
-    async def _archive_days(self, params, first, last, now):
-        """Load cached days and request contiguous missing or incomplete archive dates together."""
+    async def _archive_days(self, params, first, last, now, *, stopping=lambda: False):
+        """Load cached days and check foreground priority between durable missing-date groups."""
         cache = TemperatureDays(self.documents, ARCHIVE_URL, params)
         days = await asyncio.to_thread(cache.read, first, last)
         missing = [
@@ -160,6 +171,8 @@ class OpenMeteoTemperatureSource:
             if len(days.get(day, ())) < HOURS_PER_DAY
         ]
         for _, group in groupby(enumerate(missing), lambda item: item[1].toordinal() - item[0]):
+            if stopping():
+                raise TemperatureHistoryPaused
             dates = tuple(day for _, day in group)
             days = await self._refresh(cache, (dates[0], dates[-1]), now, days)
         return days

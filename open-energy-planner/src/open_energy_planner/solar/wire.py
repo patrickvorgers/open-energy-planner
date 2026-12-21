@@ -4,6 +4,7 @@ import json
 from dataclasses import asdict, fields
 from datetime import datetime
 
+from open_energy_planner.core.wire import parse_setting_records
 from open_energy_planner.solar.calculation.model import (
     MAX_SOLAR_POWER_W,
     SolarConfiguration,
@@ -14,7 +15,7 @@ from open_energy_planner.solar.calculation.model import (
 )
 
 
-def parse_configuration(body):
+def parse_configuration(body, *, record_context=None):
     """Read explicit source and shared inverter lists, rejecting unknown configuration fields."""
     if not isinstance(body, dict) or set(body) - {
         "sources",
@@ -27,23 +28,32 @@ def parse_configuration(body):
     if not isinstance(sources, list) or not isinstance(inverters, list):
         raise TypeError("Expected solar source and inverter lists")
     return SolarConfiguration(
-        tuple(parse_source(source) for source in sources),
-        tuple(SolarInverter(**inverter) for inverter in inverters),
+        parse_setting_records(sources, "solar", parse_source, record_context=record_context),
+        parse_setting_records(
+            inverters, "solar_inverter", _parse_inverter, record_context=record_context
+        ),
     )
+
+
+def _parse_inverter(inverter):
+    """Construct an inverter and validate its rating and conversion stages."""
+    return SolarInverter(**inverter)
 
 
 def validate_configuration_dates(configuration, now):
     """Reject learning and historical production dates beyond the current instant."""
-    if any(
+    for source in configuration.sources:
+        validate_source_dates(source, now)
+
+
+def validate_source_dates(source, now):
+    """Validate the dates for one metered solar source."""
+    if (
         source.unrestricted_history_end is not None
         and datetime.fromisoformat(source.unrestricted_history_end) > now
-        for source in configuration.sources
     ):
         raise ValueError("Historical production confirmation cannot cover the future")
-    if any(
-        source.learning_start is not None and datetime.fromisoformat(source.learning_start) > now
-        for source in configuration.sources
-    ):
+    if source.learning_start is not None and datetime.fromisoformat(source.learning_start) > now:
         raise ValueError("Solar learning start cannot be in the future")
 
 
@@ -139,8 +149,13 @@ def _validate_suggestion_planes(imports):
 def document(value):
     """Detach dataclasses into JSON-compatible evidence, retaining explicit dates and versions."""
     body = value.record() if isinstance(value, SolarInverter) else asdict(value)
+    if isinstance(value, SolarSource) and not value.manual_panel_settings:
+        body.pop("manual_panel_settings")
     if isinstance(value, SolarConfiguration):
         body["inverters"] = [inverter.record() for inverter in value.inverters]
+        for source_definition in body["sources"]:
+            if not source_definition["manual_panel_settings"]:
+                source_definition.pop("manual_panel_settings")
     return json.loads(json.dumps(body, default=str, allow_nan=False))
 
 

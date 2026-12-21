@@ -1,13 +1,14 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
 import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
-import {settingsSummary} from "./appliance-settings-detail.js";
+import {appendIslandStartToggle, settingsSummary} from "./appliance-settings-detail.js";
 import {identity} from "./identity.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
 import {bindSettingsActions} from "./settings-actions.js";
 import {sourceRefresh, retainInputs} from "./source-refresh.js";
 import {assignedEnergySources, pickEnergySource} from "./energy-source-picker.js";
+import {createSensorTrigger} from "./sensor-picker.js";
 import {applianceSettingsApi} from "./appliance-settings-api.js";
 bindSettingsActions();
 const base = document.querySelector('meta[name="oep-api-base"]').content;
@@ -19,16 +20,12 @@ const VEHICLE_SECTIONS = [
     ["profile", "Charging profile"],
     ["preferences", "Charging preferences"],
 ];
-const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere"];
+const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start"];
 const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
-const NO_DEVICE = "sources-without-device";
 let token = "", current, energySources, draft, editing = false, selectedId = null, editOriginId = null;
 let configurationLoadVersion = 0;
 const api = applianceSettingsApi(base, () => token, ["Each stage must increase both AC and battery power"]);
-const integrationSelections = new Map();
-const integrationTypeSelections = new Map();
-const deviceSelections = new Map();
 const saveState = new SaveBar({form: "settings", bar: "ev-save-bar", save: "save", discard: "refresh", status: "dirty", read: () => draft, canSave: () => editing && !needsVehicleBasics()});
 find("refresh").textContent = message("Cancel");
 find("settings").hidden = true;
@@ -52,7 +49,8 @@ function needsVehicleBasics() {
     if (!draft.vehicles.includes(row)) return false;
     if (current.vehicles.some(car => car.id === row.id)) return false;
     const basics = find("vehicles").querySelector(":scope > section:not([hidden]) > details[data-ev-section=basics]");
-    return [...(basics?.querySelectorAll("[required]") ?? [])].some(field => !field.value || !field.validity.valid);
+    return [...(basics?.querySelectorAll("[required],[data-required]") ?? [])].some(field =>
+        field.dataset.required === "true" ? !field.dataset.value : (!field.value || !field.validity.valid));
 }
 /** Keep the same vehicle sections and compact summaries in view and edit mode. */
 function vehicleSections(parent, name, opened, row, editable = false) {
@@ -235,160 +233,10 @@ function chargingEfficiency(card, row) {
     drawStages();
 }
 function metadata(predicate, selection) { return (selection?.entities ?? current.catalogue.entities).filter(row => predicate(row) && (!selection?.device || row.device_id === selection.device) && (selection?.integration === undefined || (row.integration_id || "other") === selection.integration)).map((row) => { const name = sourceName(row, message("Sensor")); return [row.entity_id, `${name}${row.name === name ? "" : ": " + row.name} (${row.entity_id})`]; }); }
-/** Keep integration types distinct from configured account instances and physical device identities. */
-function vehicleIntegration(entity) { return entity.integration_domain || entity.integration_id || "other"; }
 /** A different car's SoC must not retain the previous car's recognition bindings. */
 function setSocSource(row, source) {
     if (row.soc_entity !== source) for (const field of ["connected_entity", "charging_entity", "location_entity"]) delete row[field];
     row.soc_entity = source;
-}
-/** Give identical visible names distinct choices without changing the underlying identities. */
-function pickerOptions(groups) {
-    const options = [...groups].sort((left, right) => left[1].localeCompare(right[1]) || left[0].localeCompare(right[0]));
-    const totals = new Map(), positions = new Map();
-    for (const [, label] of options) totals.set(label, (totals.get(label) || 0) + 1);
-    return options.map(([id, label]) => {
-        if (totals.get(label) === 1) return [id, label];
-        const position = (positions.get(label) || 0) + 1;
-        positions.set(label, position);
-        return [id, `${label}: ${position}`];
-    });
-}
-/**
- * Keep an unavailable integration type visible. An explicit type change clears
- * the account and device choices and discards an incompatible SoC selection.
- */
-function pickVehicleIntegrationType(card, row, candidates, source) {
-    const groups = new Map(candidates.map(entity => [vehicleIntegration(entity), entity.integration_display_name || entity.integration_name || message("Other Home Assistant sources")]));
-    const type = integrationTypeSelections.get(row.id) ?? (source ? vehicleIntegration(source) : "");
-    integrationTypeSelections.set(row.id, type);
-    if (type && !groups.has(type)) groups.set(type, message("Previously selected integration (unavailable)"));
-    const integrationControl = select(card, {type}, { key: "type", label: "Home Assistant integration", help: "Select the integration that reports this car's battery percentage.", options: pickerOptions(groups) });
-    integrationControl.required = false;
-    integrationControl.parentElement.style.gridColumn = "1 / -1";
-    integrationControl.onchange = () => {
-        integrationTypeSelections.set(row.id, integrationControl.value);
-        integrationSelections.delete(row.id); deviceSelections.delete(row.id);
-        const selectedSource = candidates.find(entity => entity.entity_id === row.soc_entity);
-        if (integrationControl.value && (!selectedSource || vehicleIntegration(selectedSource) !== integrationControl.value)) setSocSource(row, "");
-        render(); changed();
-    };
-    return type;
-}
-
-/** Retain the selected instance, or use the only eligible one when it is unambiguous. */
-function instanceForVehicle(row, entries, source) {
-    if (integrationSelections.has(row.id)) return integrationSelections.get(row.id);
-    if (source) return source.integration_id || "other";
-    return entries.size === 1 ? entries.keys().next().value : "";
-}
-
-/** An explicit account change keeps the SoC binding only when it belongs to that account. */
-function changeVehicleInstance(row, type, chosen, candidates) {
-    integrationTypeSelections.set(row.id, type);
-    integrationSelections.set(row.id, chosen);
-    deviceSelections.delete(row.id);
-    const selectedSource = candidates.find(entity => entity.entity_id === row.soc_entity);
-    if (!selectedSource || (selectedSource.integration_id || "other") !== chosen) setSocSource(row, "");
-    render();
-    changed();
-}
-
-/** Use the saved account choice and preserve unavailable instances until replaced. */
-function pickVehicleIntegrationInstance(card, row, typed, source, type) {
-    const {entries, integration, missing} = vehicleInstanceChoice(row, typed, source, type);
-    integrationSelections.set(row.id, integration);
-    if (missing) entries.set(integration, message("Previously selected instance (unavailable)"));
-    if (entries.size <= 1 && !missing) return integration;
-
-    const help = message(missing
-        ? "The previously selected instance is unavailable. Refresh sources or explicitly choose the account that owns this car. The existing sensor is retained until you choose a replacement."
-        : "Several accounts or instances supply this integration. Choose the one that owns the car.");
-    const control = select(card, {integration}, { key: "integration", label: "Home Assistant integration instance", help, options: pickerOptions(entries) });
-    control.required = false;
-    control.parentElement.style.gridColumn = "1 / -1";
-    control.onchange = () => changeVehicleInstance(row, type, control.value, typed);
-    return integration;
-}
-
-/** Resolve the available account set and preserve the original saved decision when absent. */
-function vehicleInstanceChoice(row, entities, source, type) {
-    const entries = new Map(entities.map(entity => [
-        entity.integration_id || "other",
-        entity.integration_name || message("Other Home Assistant sources"),
-    ]));
-    const selectedSource = source && vehicleIntegration(source) === type ? source : null;
-    const integration = instanceForVehicle(row, entries, selectedSource);
-    return {entries, integration, missing: integration && !entries.has(integration)};
-}
-
-/** Distinguish device-owned sources from HA helpers without a device. */
-function deviceIdentity(source) {
-    return source.device_id || NO_DEVICE;
-}
-
-/** Retain stale explicit choices and preselect only an unambiguous unbound device. */
-function deviceForVehicle(row, devices, source) {
-    if (deviceSelections.has(row.id)) return deviceSelections.get(row.id);
-    if (source) return deviceIdentity(source);
-    if (row.soc_entity || devices.size !== 1) return "";
-    return devices.keys().next().value;
-}
-
-/** A matching explicit device keeps the exact current SoC sensor. */
-function keepDeviceSoc(row, candidates, device) {
-    if (!device) return;
-    const selectedSource = candidates.find(source => source.entity_id === row.soc_entity);
-    if (!selectedSource || deviceIdentity(selectedSource) !== device) setSocSource(row, "");
-}
-
-/** Keep all three source choices from the explicit device selection. */
-function bindVehicleDevice(control, row, scoped, hierarchy) {
-    const {type, integration} = hierarchy;
-    control.onchange = () => {
-        integrationTypeSelections.set(row.id, type);
-        integrationSelections.set(row.id, integration);
-        deviceSelections.set(row.id, control.value);
-        keepDeviceSoc(row, scoped, control.value);
-        render();
-        changed();
-    };
-}
-
-/** A unique source becomes a draft only after its complete device choice is known. */
-function setUniqueDraftSoc(row, entities) {
-    if (!editing || row.soc_entity) return;
-    if (entities.length === 1) row.soc_entity = entities[0].entity_id;
-}
-
-/** Preserve selected devices and leave absent or incompatible measurements unbound. */
-function pickVehicleDevice(card, row, scoped, hierarchy) {
-    const {type, integration, source} = hierarchy;
-    const devices = new Map(scoped.map(entity => [
-        deviceIdentity(entity), entity.device_id ? entity.device_name || message("Home Assistant device") : message("Sources without a Home Assistant device"),
-    ]));
-    const device = deviceForVehicle(row, devices, scoped.includes(source) ? source : null);
-    deviceSelections.set(row.id, device);
-    if (device && !devices.has(device)) devices.set(device, message("Previously selected device (unavailable)"));
-    const noDevices = type && integration ? message("No compatible devices were found. Refresh Home Assistant sources to check again.") : "";
-    const control = select(card, {device}, { key: "device", label: "Home Assistant device", help: "A single compatible device is selected automatically.", options: pickerOptions(devices), emptyMessage: noDevices });
-    control.required = false;
-    control.parentElement.style.gridColumn = "1 / -1";
-    bindVehicleDevice(control, row, scoped, hierarchy);
-    const entities = scoped.filter(entity => deviceIdentity(entity) === device);
-    setUniqueDraftSoc(row, entities);
-    return {entities, device};
-}
-
-/** Select integration, optional account, device and SoC in order. Unique compatible choices remain drafts until Save. */
-function vehicleSourcePicker(card, row) {
-    const candidates = current.catalogue.entities.filter(isVehicleSoc);
-    const source = candidates.find(entity => entity.entity_id === row.soc_entity);
-    const type = pickVehicleIntegrationType(card, row, candidates, source);
-    const typed = candidates.filter(entity => vehicleIntegration(entity) === type);
-    const integration = pickVehicleIntegrationInstance(card, row, typed, source, type);
-    const scoped = typed.filter(entity => (entity.integration_id || "other") === integration);
-    return pickVehicleDevice(card, row, scoped, {type, integration, source});
 }
 /** Percentage SoC may omit HA's optional battery class, but incompatible classes remain excluded. */
 function isVehicleSoc(entity) { return entity.device_entry_type !== "service" && entity.entity_id.startsWith("sensor.") && entity.unit === "%" && ["battery", ""].includes(entity.device_class); }
@@ -415,37 +263,35 @@ function defaultRecognitionSource(row, field, options, deviceClass) {
 
 /** Keep optional recognition sources on the selected vehicle while preserving unavailable saved choices. */
 function recognitionSources(card, row) {
-    const source = current.catalogue.entities.find(entity => entity.entity_id === row.soc_entity);
-    const candidates = recognitionCandidates(source);
+    const socSource = current.catalogue.entities.find(entity => entity.entity_id === row.soc_entity);
+    const candidates = recognitionCandidates(socSource);
     for (const [field, label, domain, deviceClass, help] of RECOGNITION_FIELDS) {
         const options = candidates.filter(entity => entity.entity_id.startsWith(domain));
-        if (source) defaultRecognitionSource(row, field, options, deviceClass);
-        const choices = options.map(entity => [entity.entity_id, `${entity.name || entity.entity_id} (${entity.entity_id})`]);
-        const control = select(card, row, { key: field, label, help, options: choices, emptyMessage: "No compatible sources are available for this car. Recognition can use the other configured evidence." });
-        control.required = false;
-        control.options[0].textContent = message("Not provided");
-        control.onchange = () => { row[field] = control.value || null; changed(); };
+        if (socSource) defaultRecognitionSource(row, field, options, deviceClass);
+        createSensorTrigger(card, {
+            label: message(label), help: message(help), field, value: row[field] || "",
+            entities: options, note: message("Only sources for the selected vehicle are listed."),
+            allowNone: true, noneLabel: message("Not provided"), emptyLabel: message("Not provided"),
+            emptyMessage: message("No compatible sources are available for this car. Recognition can use the other configured evidence."),
+            className: "ev-field sensor-field", title: message(label),
+            onChange: next => { row[field] = next || null; changed(); },
+        });
     }
 }
 
-/** Filter connection candidates by visible names without guessing that any binary sensor means plugged in. */
+/** Search all binary sensors without guessing that any one of them means plugged in. */
 function connectedSource(card, row) {
     const group = node("fieldset"); group.className = "settings-fields"; group.append(node("legend", message("Physical connection"))); card.append(group);
-    const candidates = metadata(entity => entity.entity_id.startsWith("binary_sensor."));
-    const searchLabel = node("label"), search = node("input"); searchLabel.className = "ev-field"; searchLabel.append(node("span", message("Find connection sensor"))); search.type = "search";
-    search.setAttribute("aria-label", message("Find connection sensor"));
-    searchLabel.append(search, node("small", message("Optional search filter. Choose the actual sensor under Vehicle connected."))); group.append(searchLabel);
-    const control = select(group, row, { key: "connected_entity", label: "Vehicle connected", help: "Choose a sensor that stays On while plugged in, even when charging is paused. Charging, door and fault sensors do not establish a connection.", options: candidates });
-    const searchable = [...control.options].filter(option => option.value).map(option => [option.value, option.textContent]);
-    const result = node("small"); result.setAttribute("role", "status"); result.style.gridColumn = "1 / -1"; group.append(result);
-    search.oninput = () => {
-        const query = search.value.trim().toLocaleLowerCase();
-        control.replaceChildren(); const blank = node("option", message("Select a source")); blank.value = ""; control.append(blank);
-        let matches = 0;
-        for (const [value, text] of searchable) { const matched = text.toLocaleLowerCase().includes(query); if (matched) matches++; if (value === row.connected_entity || matched) { const option = node("option", text); option.value = value; control.append(option); } }
-        control.value = row.connected_entity || "";
-        result.textContent = matches ? message(matches === 1 ? "{0} matching connection sensor." : "{0} matching connection sensors.", matches) : message("No sensors match this search.");
-    };
+    const candidates = current.catalogue.entities.filter(entity => entity.entity_id.startsWith("binary_sensor."));
+    createSensorTrigger(group, {
+        label: message("Vehicle connected"),
+        help: message("Choose a sensor that stays On while plugged in, even when charging is paused. Charging, door and fault sensors do not establish a connection."),
+        field: "connected_entity", value: row.connected_entity || "", entities: candidates,
+        matches: entity => entity.entity_id.startsWith("binary_sensor."),
+        note: message("Only binary sensors are listed."), emptyLabel: message("Select a source"),
+        title: message("Vehicle connected"), className: "ev-field sensor-field",
+        onChange: next => { row.connected_entity = next; changed(); },
+    });
 }
 /** List the charge points whose final allowed vehicle this would remove. */
 function dependentChargePoints(row) {
@@ -514,14 +360,17 @@ function renderVehicleEditor(row, openByVehicle) {
     const opened = openByVehicle.has(row.id) ? openByVehicle.get(row.id)
         : current.vehicles.some(car => car.id === row.id) ? undefined : "basics";
     const {basics, recognition, profile, preferences} = vehicleSections(card, "edit-" + row.id, opened, row, true);
-    const selection = vehicleSourcePicker(basics, row);
-    const sources = selection.entities.map(entity => {
-        const label = entity.name || entity.entity_id;
-        const duplicate = selection.entities.some(other => other.entity_id !== entity.entity_id && (other.name || other.entity_id) === label);
-        return [entity.entity_id, duplicate ? `${label} (${entity.entity_id})` : label];
+    const socTrigger = createSensorTrigger(basics, {
+        label: message("Vehicle state of charge"),
+        help: message("Choose the sensor that reports this car's battery percentage."),
+        field: "soc_entity", value: row.soc_entity || "",
+        entities: current.catalogue.entities.filter(isVehicleSoc), matches: isVehicleSoc,
+        note: message("Only compatible battery percentage sensors are listed."),
+        emptyMessage: message("No compatible battery sensor was found. Refresh Home Assistant sources to check again."),
+        title: message("Vehicle state of charge"), className: "ev-field sensor-field",
+        onChange: next => { setSocSource(row, next); render(); changed(); },
     });
-    const socControl = select(basics, row, { key: "soc_entity", label: "Vehicle state of charge", help: "Choose the sensor that reports this car's battery percentage.", options: sources, emptyMessage: selection.device ? "No compatible battery sensor was found. Refresh Home Assistant sources to check again." : "" });
-    socControl.onchange = () => { setSocSource(row, socControl.value); render(); changed(); };
+    socTrigger.button.dataset.required = "true";
     recognitionSources(recognition, row);
     const advanced = node("details"); advanced.append(node("summary", message("Optional original sample timestamp")));
     const stamp = input(advanced, row, { key: "soc_timestamp_attribute", label: "SoC timestamp attribute", help: "Original sample timestamps are detected when supplied in common timestamp attributes. Optionally enter an exact attribute name to override detection. An old value remains a labelled last-known estimate.", type: "text" }); stamp.required = false; stamp.oninput = () => { row.soc_timestamp_attribute = stamp.value || null; changed(); }; recognition.append(advanced);
@@ -541,6 +390,7 @@ function renderChargePointEditor(row) {
     card.append(node("h3", message("Home Assistant sources")));
     appendChargePointSources(card, row);
     appendChargePointLimits(card, row);
+    if (current.island_mode_configured && row.control !== "read_only") appendIslandStartToggle(card, row, changed);
     appendAllowedVehicles(card, row);
     if (current.ere_available) renderEreEditor(card, row);
     find("points").append(card);
@@ -719,9 +569,6 @@ async function load(selection = selectedId) {
         if (failed) throw failed.reason;
         [current, energySources] = results.map(result => result.value); useHomeAssistantTimezone(current.timezone);
         current.energy_consumers = energySources.options;
-        integrationSelections.clear();
-        integrationTypeSelections.clear();
-        deviceSelections.clear();
         draft = {vehicles: current.vehicles.map((row) => Object.fromEntries(VEHICLE_FIELDS.map((key) => [key, structuredClone(row[key])]))), points: current.points.map((row) => Object.fromEntries(POINT_FIELDS.map((key) => [key, structuredClone(row[key])])))};
         find("vehicles").replaceChildren(); find("ev-summary").replaceChildren();
         selectedId = selection; editing = false; find("connect").hidden = true; find("settings").hidden = false; find("status").textContent = message(current.issue || ""); render(); saveState.loaded(); syncEditor();

@@ -6,7 +6,8 @@ import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
-import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
+import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
+import {fieldBlocker, readSetupBlocker} from "./setup-blockers.js";
 import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
@@ -145,7 +146,7 @@ const help = {
     maximum_soc:
         "Highest charge level in percent that planning may charge to. Periodic calibration may still charge to 100%. Physical battery protection remains local.",
     recover_reserve:
-        "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.",
+        "When measured energy is below the minimum, restore it as early as the planning intervals and physical limits allow and continue to 2.0 percentage points above the minimum, capped by the configured maximum, before optimizing costs. When off, the strategy chooses when to charge. Further discharge below reserve is always forbidden.",
     wear_cost_per_kwh:
         "Wear cost in your contract currency per kWh discharged from internal battery storage. Cell losses are included. Charging is not charged again. Zero excludes wear cost.",
 };
@@ -165,12 +166,12 @@ const requestFailureMessages = new Map([
     ["/v1/setup?refresh=1", "Could not refresh installation settings. Try again."],
 ]);
 
-/** Select owned recovery text from the request and status without reading a server error body. */
+/** Select owned recovery text for unstructured or unrecognized responses. */
 function installationRequestErrorMessage(path, status) {
     if (status === 401) return "The installation token was rejected.";
     if (status === 409) return "Settings changed on the server. Reload before saving again.";
-    if (status === 400 && path === "/v1/setup/preview") {
-        return "Check the equipment ratings, units, and shared inverter links before reviewing the installation.";
+    if (path === "/v1/setup/preview" || path === "/v1/setup") {
+        return "Open Energy Planner could not check the installation. Keep your edits and retry. If it fails again, check the Open Energy Planner App log.";
     }
     return requestFailureMessages.get(path) ?? "The installation request failed. Try again.";
 }
@@ -185,27 +186,50 @@ async function api(path, method = "GET", body, signal) {
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: "error",
         signal,
-    });
-    if (!response.ok && signal) throw new Error("Home Assistant source request failed.");
-    if (!response.ok) {
-        const message = installationRequestErrorMessage(path, response.status);
-        throw Object.assign(new Error(message), {status: response.status});
-    }
-    const value = await response.json();
+    }).catch(error => { throw installationTransportError(error, path, method); });
+    if (!response.ok) throw await installationRequestFailure(response, path, method, signal);
+    const value = await response.json().catch(error => { throw installationTransportError(error, path, method); });
     signal?.throwIfAborted();
     return value;
 }
+/** Recognize the write whose response confirms persistence of the setup draft. */
+function isInstallationSave(path, method) {
+    return path === "/v1/setup" && method === "PUT";
+}
+
+/** Give the operator a recovery step when the server may have committed the write. */
+function unconfirmedInstallationSave() {
+    return new Error("Open Energy Planner could not confirm what was saved. Open Installation in another tab to check the saved settings before retrying.");
+}
+
+/** Distinguish an uncertain setup write from a failed read or preview. */
+function installationTransportError(error, path, method) {
+    return isInstallationSave(path, method)
+        ? unconfirmedInstallationSave()
+        : error;
+}
+
+/** Convert a failed HTTP response into bounded installation recovery feedback. */
+async function installationRequestFailure(response, path, method, signal) {
+    if (signal) return new Error("Home Assistant source request failed.");
+    const isSave = isInstallationSave(path, method);
+    if (isSave && response.status >= 500) return unconfirmedInstallationSave();
+    const blocker = isSave || path === "/v1/setup/preview" ? await readSetupBlocker(response) : null;
+    const message = blocker?.message ?? installationRequestErrorMessage(path, response.status);
+    return Object.assign(new Error(message), {status: response.status, blocker});
+}
+
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
-    if (options.list) options.choices = sensorChoices(options.list, value);
-    const detected = options.list && value && sensorChoices(options.list).some(([id]) => id === value);
+    if (options.list) options.choices = sensorChoices(options.list, value, options.assigned);
+    const detected = options.list && value && sensorChoices(options.list, undefined, options.assigned).some(([id]) => id === value);
     return installationField(parent, {
         title: translate(title), key, value, options, detected, help: translate(help[key] || ""), helpId: identity("help"),
     });
 }
 
-function sensorChoices(kind, selected) {
-    return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected);
+function sensorChoices(kind, selected, assigned) {
+    return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected, assigned);
 }
 
 function row(container, collection, title, old = {}) {
@@ -307,7 +331,6 @@ function renderSolarGeometry(geometry, source, panels) {
     geometry.append(add);
 }
 
-/** Explain the accepted source of geometry, including an unavailable linked provider. */
 /** Translate compass direction names returned by the shared geometry helper. */
 function localizedAzimuthLabel(value) {
     const label = azimuthLabel(value);
@@ -315,12 +338,45 @@ function localizedAzimuthLabel(value) {
     return separator === -1 ? translate(label) : label.slice(0, separator) + ": " + translate(label.slice(separator + 2));
 }
 
-function solarOwnershipMessage(state, capacity) {
+/** Explain the repair for this meter using only the normalized Energy discovery result. */
+function solarPanelRecovery(entity) {
+    const catalogue = config.catalogue;
+    const suggestions = catalogue?.data?.suggestions;
+    if (catalogue?.stale || suggestions?.energy_status !== "ready") return "";
+    const issue = suggestions.solar_configurations?.find(group => group.entity_id === entity)?.issue;
+    if (issue === "solar_configuration_unsupported") {
+        return translate("OEP cannot import panel settings in the format used by the linked forecast. Check the link in Home Assistant Energy and update or reload the integration if supported.");
+    }
+    if (issue === "solar_configuration_incomplete") {
+        return translate("The linked forecast did not supply complete panel settings. Check the panel data and the forecast link in Home Assistant Energy.");
+    }
+    if (issue === "solar_configuration_ambiguous") {
+        return translate("The forecast association is ambiguous. Check that each forecast entry is assigned to only one production meter in Home Assistant Energy.");
+    }
+    return "";
+}
+
+/** Present accepted ownership alongside the repair suggested by current discovery. */
+function solarOwnershipMessage(state, capacity, recovery) {
+    if (state.state === "manual_override") return translate("Manual panel settings are retained even if Home Assistant changes. Clear the override to follow Home Assistant again.");
+    if (state.state === "manual_fallback") {
+        return recovery
+            ? recovery + " " + translate("Enter the panel groups here.")
+            : translate("Manual panel settings. Home Assistant could not provide complete panel geometry. Enter the panel groups here.");
+    }
     if (!state.managed) return translate("Manual panel settings. No forecast configuration is linked in Home Assistant.");
-    if (state.state !== "unavailable") return translate("Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.");
-    return capacity
-        ? translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.")
-        : translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
+    if (state.state !== "unavailable") return translate("Managed by Home Assistant. Panel settings are followed automatically. Edit them in Home Assistant.");
+    return unavailableSolarPanelMessage(capacity, recovery);
+}
+
+/** Explain what to do when automatic following cannot obtain panel settings. */
+function unavailableSolarPanelMessage(capacity, recovery) {
+    if (capacity) {
+        return recovery
+            ? recovery + " " + translate("Last accepted settings are retained. Select Use manual panel settings to edit them.")
+            : translate("Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant.");
+    }
+    return recovery || translate("Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.");
 }
 
 /** Admit provider updates only while the unsaved draft still follows Home Assistant. */
@@ -338,21 +394,48 @@ function changedSolarProposal(state, followDraftGeometry, savedSource, source, g
     return JSON.stringify(currentImports) === JSON.stringify(proposal.ha_imports) ? null : proposal;
 }
 
+/** Release an unsaved provider association while retaining its visible planes and any manual edits. */
+function releaseDraftPanelOwnership(state, editor, savedSource, followDraftGeometry) {
+    const imported = editor.old.ha_imports?.length;
+    if (!savedSource && imported) editor.old = {...editor.old, ha_imports: []};
+    return state.state === "manual_fallback" && !imported && followDraftGeometry;
+}
+
+/** Preserve explicit stored or imported planes and leave unreadable new geometry blank. */
+function initialSolarGeometry(source, requiresExplicitGeometry) {
+    if (requiresExplicitGeometry && !source.capacity_w && !source.panels?.length) {
+        return [{capacity_w: null, azimuth: null, tilt: null}];
+    }
+    return editableSolarPanels(source);
+}
+
+/** Restore the complete current automatic proposal when a user explicitly clears the override. */
+function restoreAutomaticGeometry(geometry, editor, state) {
+    if (state.state !== "following") return;
+    const proposal = suggestedSolarSource(editor.old.entity_id);
+    if (!proposal.panels?.length) return;
+    editor.old = {...editor.old, ...proposal};
+    renderSolarGeometry(geometry, editor.node, proposal.panels);
+}
+
 /** Keep eligible, unsaved HA-owned drafts in sync without replacing manual or saved geometry. */
-function bindSolarGeometryOwnership(geometry, editor) {
+function bindSolarGeometryOwnership(geometry, editor, manualControl) {
     const ownership = config.panel_settings?.[editor.old.entity_id] || {managed: true, state: "unavailable"};
     const {node, old} = editor;
-    let followDraftGeometry = ownership.managed;
-    renderSolarGeometry(geometry, node, ownership.managed && !old.capacity_w && !old.panels?.length
-        ? [{capacity_w: null, azimuth: null, tilt: null}]
-        : editableSolarPanels(old));
+    let followDraftGeometry = ownership.managed || ownership.state === "manual_fallback";
+    let automaticOwnership = ownership.automatic || ownership;
+    renderSolarGeometry(geometry, node, initialSolarGeometry(old, followDraftGeometry || manualControl.checked));
     /** Populate unsaved HA-owned geometry on recovery without replacing manual or physical drafts. */
     editor.updateOwnership = (state, changed = false) => {
-        const savedSource = config.solar?.sources.some(source => source.entity_id === editor.old.entity_id);
-        if (!state.managed) {
-            followDraftGeometry = false;
-            if (!savedSource && editor.old.ha_imports?.length) editor.old = {...editor.old, ha_imports: []};
+        automaticOwnership = state.automatic || state;
+        if (manualControl.checked) {
+            geometry.disabled = false;
+            geometry.querySelector("[data-panel-ownership]").textContent = solarOwnershipMessage({state: "manual_override"}, editor.old.capacity_w);
+            return;
         }
+        state = automaticOwnership;
+        const savedSource = config.solar?.sources.some(source => source.entity_id === editor.old.entity_id);
+        if (!state.managed) followDraftGeometry = releaseDraftPanelOwnership(state, editor, savedSource, followDraftGeometry);
         const proposal = changedSolarProposal(state, followDraftGeometry, savedSource, editor.old, geometry);
         if (proposal) {
             editor.old = {...editor.old, ...proposal};
@@ -360,11 +443,21 @@ function bindSolarGeometryOwnership(geometry, editor) {
         }
         changed ||= !savedSource && state.managed && !followDraftGeometry;
         geometry.disabled = state.managed;
-        const explanation = solarOwnershipMessage(state, editor.old.capacity_w);
+        const explanation = solarOwnershipMessage(state, editor.old.capacity_w, solarPanelRecovery(editor.old.entity_id));
         geometry.querySelector("[data-panel-ownership]").textContent = changed
             ? explanation + " " + translate("Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving.")
             : explanation;
     };
+    geometry.addEventListener("input", () => {
+        if (!geometry.disabled) followDraftGeometry = false;
+    });
+    manualControl.addEventListener("change", () => {
+        if (!manualControl.checked) {
+            restoreAutomaticGeometry(geometry, editor, automaticOwnership);
+            followDraftGeometry = true;
+        }
+        editor.updateOwnership(automaticOwnership);
+    });
     editor.updateOwnership(ownership);
 }
 
@@ -502,6 +595,28 @@ function syncSolarInverterEditors() {
     refreshSolarInverterChoices();
 }
 
+/** Compose the independent forecast preference and editable panel ownership controls. */
+function addSolarPanelSettings(node, editor, old) {
+    field(node, "Forecast source", "forecast_source", old.forecast_source || "automatic", {
+        choices: [["automatic", translate("Automatic")], ["pvwatts", "PVWatts"], ["ha", "Home Assistant"], ["ml", translate("Machine learning")]],
+    });
+    const forecastHelp = document.createElement("p");
+    forecastHelp.textContent = translate("Automatic uses historical forecast assessment and matched recorded comparisons. Machine learning activates only after its forecast accuracy improves enough. PVWatts remains available when evidence is insufficient. Home Assistant forecasts require a supported provider and compatible production metering.");
+    node.append(forecastHelp);
+    const manualControl = field(node, "Use manual panel settings", "manual_panel_settings", Boolean(old.manual_panel_settings), {type: "checkbox"});
+    const geometry = document.createElement("fieldset");
+    geometry.className = "solar-geometry";
+    geometry.setAttribute("aria-label", translate("Panel geometry"));
+    node.append(geometry);
+    bindSolarGeometryOwnership(geometry, editor, manualControl);
+}
+
+/** Match the read-only production meter to its accepted Energy balance assignment. */
+function solarEnergySensorChoices(entity) {
+    const assigned = config.catalogue.data.suggestions.terms.find(term => term.entity_id === entity)?.entity_id;
+    return sensorChoices("energy", entity, assigned).filter(([id]) => id === entity);
+}
+
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
 function addSolar(old = {}) {
     old = { ...old, source_id: old.source_id || config.devices.find((d) => d.kind === "solar" && d.energy_entity === old.entity_id).id };
@@ -511,21 +626,11 @@ function addSolar(old = {}) {
         ) || {};
     const node = row("solar-rows", solarRows, "Solar source", old);
     field(node, "Production energy sensor", "entity_id", old.entity_id, {
-        choices: sensorChoices("energy", old.entity_id).filter(([id]) => id === old.entity_id),
+        choices: solarEnergySensorChoices(old.entity_id),
         required: true,
     }).disabled = true;
     const editor = solarRows.at(-1);
-    field(node, "Forecast source", "forecast_source", old.forecast_source || "automatic", {
-        choices: [["automatic", translate("Automatic")], ["pvwatts", "PVWatts"], ["ha", "Home Assistant"], ["ml", translate("Machine learning")]],
-    });
-    const forecastHelp = document.createElement("p");
-    forecastHelp.textContent = translate("Automatic uses historical forecast assessment and matched recorded comparisons. Machine learning activates only after its forecast accuracy improves enough. PVWatts remains available when evidence is insufficient. Home Assistant forecasts require a supported provider and compatible production metering.");
-    node.append(forecastHelp);
-    const geometry = document.createElement("fieldset");
-    geometry.className = "solar-geometry";
-    geometry.setAttribute("aria-label", translate("Panel geometry"));
-    node.append(geometry);
-    bindSolarGeometryOwnership(geometry, editor);
+    addSolarPanelSettings(node, editor, old);
     const inverterSettings = addSolarInverterFields(node, old.inverter_id, inverter);
     field(
         inverterSettings,
@@ -534,7 +639,16 @@ function addSolar(old = {}) {
         old.can_curtail,
         { type: "checkbox" },
     );
-    field(inverterSettings, "Solar on/off feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
+    const feedbackEntities = config.catalogue?.data?.entities || [];
+    const feedbackMatches = entity => matchesSensor(entity, "curtailment");
+    installationSensorField(inverterSettings, {
+        title: translate("Solar on/off feedback sensor"), key: "curtailment_entity_id",
+        value: old.curtailment_entity_id || "", help: translate(help.curtailment_entity_id), helpId: identity("help"),
+        entities: feedbackEntities, matches: feedbackMatches,
+        detected: Boolean(old.curtailment_entity_id && feedbackEntities.some(entity =>
+            entity.entity_id === old.curtailment_entity_id && feedbackMatches(entity))),
+        allowNone: true, noneLabel: translate("No feedback sensor"),
+    });
     const learningStart = field(node, "Learning data from", "learning_start", old.learning_start ? localDate(old.learning_start) : "", {type: "date"});
     learningStart.closest("label").className = "solar-learning-start";
     learningStart.max = localDate();
@@ -566,8 +680,10 @@ function addBatteryReadings(node, old) {
     field(node, "Energy charged into the battery", "charge_energy_entity", old.charge_energy_entity, {
         choices: [[old.charge_energy_entity, batteryMeterLabel(old.charge_energy_entity)]], required: true,
     }).disabled = true;
+    const energyBattery = config.catalogue.data.suggestions.batteries.find(battery => battery.energy_entity === old.energy_entity);
     field(node, "State of charge sensor", "soc_entity", old.soc_entity, {
         list: "soc",
+        assigned: energyBattery?.soc_entity,
         managed: true,
         required: true,
     }).disabled = true;
@@ -576,7 +692,7 @@ function addBatteryReadings(node, old) {
         "Actual battery power sensor",
         "power_entity",
         old.power_entity,
-        { list: "power", required: true, managed: true },
+        { list: "power", required: true, managed: true, assigned: energyBattery?.power_entity },
     ).disabled = true;
     field(
         node,
@@ -915,7 +1031,8 @@ function watts(kilowatts, savedWatts) {
 function registerConverter(inverters, converter) {
     const {inverter_id} = converter;
     if (inverters.has(inverter_id) && JSON.stringify(inverters.get(inverter_id)) !== JSON.stringify(converter)) {
-        throw new Error("Sources sharing an inverter must use identical inverter settings.");
+        const message = translate("The sources connected to this inverter have conflicting ratings or conversion settings. Use the same inverter settings for every connected source.");
+        throw Object.assign(new Error(message), {blocker: {area: 1, code: "inverter_mismatch", reference: inverter_id}});
     }
     inverters.set(inverter_id, converter);
 }
@@ -968,6 +1085,8 @@ function solarDefinition({node, old}, inverters) {
         entity_id: draft.entity_id,
         inverter_id: draft.inverter_id,
         ...geometry,
+        manual_panel_settings: draft.manual_panel_settings,
+        ha_imports: draft.manual_panel_settings ? [] : old.ha_imports || [],
         can_curtail: draft.can_curtail,
         forecast_source: draft.forecast_source,
         learning_start: learningStart(draft.learning_start, old.learning_start),
@@ -1061,6 +1180,7 @@ function definitions() {
             additional_grid_power_entities: (config.catalogue.data.suggestions.grid_power_entities || []).slice(1),
             grid_power_inverted: $("grid-invert").checked,
             grid_export_entity: $("export-energy").value.trim() || null,
+            island_mode_entity: $("island-mode-sensor").querySelector("select")?.value || null,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,
@@ -1152,6 +1272,7 @@ $("run-connection-check").addEventListener("click", loadConnectionCheck);
 
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
+    setInstallationBlocker("");
     step = value;
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
@@ -1177,6 +1298,7 @@ function validateVisible(area = step, selector = "input,select") {
     if (area === 0) layout.revealConnectionSettings();
     else revealInvalidSource(area, invalid);
     revealStageInput(invalid);
+    setInstallationBlocker(fieldBlocker(invalid));
     invalid.reportValidity();
     return false;
 }
@@ -1188,7 +1310,50 @@ function revealInvalidSource(area, input) {
     const selector = area === 1 ? "installation-solar" : "installation-battery";
     $(selector).value = String([...$(container).children].findIndex(row => row.contains(input)));
     layout.selectDevice(selector, container);
+    return $(selector).selectedOptions[0]?.dataset.name;
 }
+
+/** Update and optionally focus the message alongside the wizard actions. */
+function setInstallationBlocker(message, focus = false) {
+    const alert = $("installation-blocker");
+    alert.textContent = message;
+    alert.hidden = !message;
+    if (focus && message) alert.focus();
+}
+
+/** Resolve a blocked source in the current draft. No server string becomes a selector. */
+function blockedEditor(blocker) {
+    const reference = blocker.reference;
+    if (!reference) return null;
+    if (blocker.area === 1) return solarRows.find(({old, node}) =>
+        old.entity_id === reference || node.querySelector('[data-key="inverter_id"]').value === reference);
+    if (blocker.area === 2) return batteryRows.find(({old, node}) =>
+        [old.device_id, old.soc_entity, old.power_entity, old.energy_entity, old.charge_energy_entity, node.dataset.standaloneInverter].includes(reference));
+    return null;
+}
+
+/** Reveal the relevant draft before announcing the validation or request failure. */
+function showInstallationFailure(error) {
+    const blocker = error.blocker;
+    const message = translate(error instanceof TypeError
+        ? "Could not reach Open Energy Planner. Check the Home Assistant app connection and retry without leaving this page."
+        : error.message);
+    const label = blocker ? revealBlockedArea(blocker) : null;
+    const showLabel = label && !(blocker.code === "sensor_metadata" && label === blocker.reference);
+    setInstallationBlocker(showLabel ? translate("Check {0}. {1}", label, message) : message, true);
+}
+
+/** Open the owning step and identify the affected source or inverter by its label. */
+function revealBlockedArea(blocker) {
+    const editor = blockedEditor(blocker);
+    if (blocker.area !== 3) showStep(blocker.area);
+    const name = editor && revealInvalidSource(blocker.area, editor.node);
+    if (blocker.area === 0) layout.revealConnectionSettings();
+    return blocker.code.startsWith("inverter")
+        ? inverterName(blocker.reference, name)
+        : name || blocker.reference;
+}
+
 const PRICE_STATUS_REFRESH_MS = 30000;
 const STRATEGY_RETRY_MS = 30000;
 const CENTS_PER_EURO = 100;
@@ -1254,10 +1419,14 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
     config.annual_estimate = state.annual_estimate;
+    if (state.installation?.island_mode_entity === config.installation?.island_mode_entity) {
+        config.island_mode_status = state.island_mode_status;
+    }
     refreshEditorOwnership(state.panel_settings, panelsChanged);
     refreshOptionNames(state.catalogue.data.entities);
     refreshSolarInverterChoices();
     refreshSourceLabels(state.catalogue.data.entities);
+    updateIslandModeFields();
     layout.refreshNames(config);
 }
 
@@ -1288,15 +1457,19 @@ function refreshSourceLabels(entities) {
         const metadata = entities.find(row => row.entity_id === label.dataset.sourceEntity);
         if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, translate("Sensor"))} (${label.dataset.sourceEntity}): `;
     }
+    for (const button of document.querySelectorAll(".sensor-trigger[data-sensor-kind]")) {
+        button._sensorTrigger?.update(entities, entity => matchesSensor(entity, button.dataset.sensorKind));
+    }
 }
 
 /** Apply the read-only grid sensor selections from the accepted Energy catalogue. */
 function loadGridSensorFields(hints) {
-    for (const [id, kind, selected] of [
+    for (const [id, kind, assigned, fallback] of [
         [
             "grid",
             "power",
-            hints.grid_power_entities?.[0] || hints.grid_power || config.installation?.grid_power_entity,
+            hints.grid_power_entities?.[0],
+            hints.grid_power || config.installation?.grid_power_entity,
         ],
         [
             "export-energy",
@@ -1304,8 +1477,9 @@ function loadGridSensorFields(hints) {
             hints.grid_export,
         ],
     ]) {
+        const selected = assigned || fallback;
         $(id).replaceChildren();
-        appendOptions($(id), sensorChoices(kind, selected));
+        appendOptions($(id), sensorChoices(kind, selected, assigned));
         $(id).value = selected || "";
         $(id).disabled = true;
     }
@@ -1314,9 +1488,45 @@ function loadGridSensorFields(hints) {
     $("grid-invert").disabled = true;
 }
 
+/** Present live status only for the sensor that currently owns island mode. */
+function updateIslandModeFields() {
+    const sensor = $("island-mode-sensor").querySelector("select")?.value;
+    const evidence = sensor === config.installation?.island_mode_entity ? config.island_mode_status : null;
+    const status = $("island-mode-status");
+    status.hidden = !evidence;
+    if (evidence) status.textContent = translate(islandModeStatusLabel(evidence));
+}
+
+/** Name the current mode, retaining the last confirmed state while unavailable. */
+function islandModeStatusLabel({available, confirmed}) {
+    if (available) return confirmed ? "Island mode active" : "Grid connected";
+    if (confirmed === null) return "Waiting for the island mode sensor";
+    return confirmed
+        ? "Island mode sensor unavailable. Still using island mode."
+        : "Island mode sensor unavailable. Still using grid operation.";
+}
+
+/** Rebuild the Grid editor from confirmed installation and Energy sources. */
+function loadIslandModeFields() {
+    const savedSensor = config.installation?.island_mode_entity;
+    const field = $("island-mode-sensor");
+    field.replaceChildren();
+    installationSensorField(field, {
+        title: translate("Island mode sensor"), key: "island_mode_entity", kind: "island",
+        value: savedSensor,
+        help: translate("Optional Home Assistant binary sensor. On means island mode. Off means grid connected."),
+        helpId: "island-mode-help", entities: config.catalogue.data.entities,
+        matches: entity => matchesSensor(entity, "island"),
+        allowNone: true, noneLabel: translate("No island mode sensor"),
+    });
+    field.onchange = updateIslandModeFields;
+    updateIslandModeFields();
+}
+
 /** Apply confirmed connection and household values to the editor. */
 function loadConnectionFields(catalogue, hints) {
     loadGridSensorFields(hints);
+    loadIslandModeFields();
     $("import").value = config.installation
         ? config.installation.import_limit_w / 1000
         : "";
@@ -1637,12 +1847,13 @@ $("back").onclick = () => {
 };
 /** Check the current stage and the connection details before asking the app for review. */
 function canAdvanceWizard() {
-    if (busy || !validateVisible()) return false;
-    return step !== 2 || validateVisible(0);
+    const areas = step === 2 ? [2, 0, 1] : [step];
+    return !busy && areas.every(area => validateVisible(area));
 }
 
 $("next").onclick = async () => {
     if (!canAdvanceWizard()) return;
+    setInstallationBlocker("");
     const from = step, generation = ++wizardAdvanceGeneration;
     try {
         if (from === 2) {
@@ -1657,7 +1868,7 @@ $("next").onclick = async () => {
         }
         showStep(from + 1);
     } catch (error) {
-        if (generation === wizardAdvanceGeneration) status(translate(error.message));
+        if (generation === wizardAdvanceGeneration) showInstallationFailure(error);
     }
 };
 $("wizard").onsubmit = (event) => event.preventDefault();
@@ -1799,7 +2010,7 @@ $("save").onclick = async () => {
     saveState.begin();
     layout.sync();
     status(translate("Saving installation…"));
-    let installationCommitted = false;
+    let installationCommitted = false, failure = null;
     try {
         if (step === 5) {
             await savePricePreferences();
@@ -1813,17 +2024,29 @@ $("save").onclick = async () => {
         if (hasEditedStrategy()) await saveEditedStrategy();
         showSavedSettings(message);
     } catch (error) {
-        const message = translate(error.message);
-        const detail = translate("Save could not be confirmed: {0}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.", message);
-        status(detail); saveState.update(detail);
+        failure = error;
     } finally {
-        busy = false;
-        saveState.end();
-        if (installationCommitted) restoreSavedSolarEditors();
-        setStrategyAvailability(requestedStrategy === null);
-        showStep(step);
+        finishInstallationSave(installationCommitted, failure);
     }
 };
+
+/** Restore draft controls before opening the editor named by any blocker. */
+function finishInstallationSave(installationCommitted, failure) {
+    busy = false;
+    saveState.end();
+    if (installationCommitted) restoreSavedSolarEditors();
+    setStrategyAvailability(requestedStrategy === null);
+    showStep(step);
+    if (failure) reportInstallationSaveFailure(failure);
+}
+
+/** Keep recovery text beside the save actions and in the active wizard step. */
+function reportInstallationSaveFailure(error) {
+    const detail = [translate("Save could not be confirmed."), translate(error.message), translate("Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.")].join(" ");
+    status(detail);
+    saveState.update(detail);
+    if (layout.wizard) showInstallationFailure(error);
+}
 
 async function initializeIngress() {
     try {

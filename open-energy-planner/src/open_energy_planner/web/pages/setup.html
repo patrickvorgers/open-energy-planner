@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="oep-api-base" content="__OEP_BASE__">
 <title>Open Energy Planner: Installation settings</title>
 <link rel="icon" type="image/svg+xml" href="/setup/icons/app.svg">
-<link rel="stylesheet" href="/setup/style.css"><link rel="stylesheet" href="/setup/workspace.css"><link rel="stylesheet" href="/setup/settings-layout.css"><link rel="stylesheet" href="/setup/installation-layout.css">
+<link rel="stylesheet" href="/setup/style.css"><link rel="stylesheet" href="/setup/workspace.css"><link rel="stylesheet" href="/setup/settings-layout.css"><link rel="stylesheet" href="/setup/installation-layout.css"><link rel="stylesheet" href="/setup/sensor-picker.css">
 <script type="module" src="/setup/setup.js"></script></head>
 <body class="workspace settings-workspace installation-workspace"><!-- OEP_NAVIGATION -->
 <main class="workspace-main"><header class="page-header"><div><h1 class="page-heading"><img class="page-icon" src="/setup/icons/settings.svg" alt="" width="32" height="32"><span id="installation-heading" data-i18n>Installation settings</span></h1></div></header>
@@ -84,6 +84,12 @@
 </div>
 <label hidden><input id="grid-invert" aria-label="Invert measured grid power" aria-describedby="grid-invert-help" type="checkbox" disabled data-i18n-label><span data-i18n>Invert measured grid power</span></label><small id="grid-invert-help" data-i18n>Power direction is managed in Home Assistant Energy.</small>
 <dl id="installation-grid-sources" class="settings-summary"></dl>
+<div id="island-mode-settings" class="settings-fields">
+<div>
+<div id="island-mode-sensor"></div>
+<p id="island-mode-status" class="muted" role="status" hidden></p>
+</div>
+</div>
 <input id="timezone" type="hidden">
 <p id="connection-examples" class="installation-note" data-i18n>At 230 V per phase: Three-phase 25 A is 3 × 230 × 25 ÷ 1000 = 17.25 kW. Single-phase 35 A is 230 × 35 ÷ 1000 = 8.05 kW. Use your actual permitted import and export limits, which may differ.</p>
 <p id="feed-in-warning" class="installation-note" role="note" hidden data-i18n>Feed-in is disabled. Surplus solar can be switched off only for sources with curtailment permission and working Home Assistant automations. If fixed solar exceeds consumption and available battery charging, there may be no feasible plan. You must arrange suitable physical export control. This setting does not prevent real-world export.</p>
@@ -173,6 +179,7 @@
 
 </section>
 <nav id="installation-wizard-actions" aria-label="Wizard actions" data-i18n-label><button id="back" type="button" class="secondary" data-i18n>Back</button><p id="progress"></p><button id="next" type="button" data-i18n>Continue</button></nav>
+<p id="installation-blocker" role="alert" tabindex="-1" hidden></p>
 </form></div>
 <aside><section class="chart-card"><h2 data-i18n>Your installation</h2><p data-i18n>Configured capacities and planning limits.</p><div id="installation-capacities"></div><small id="installation-capacity-note" data-i18n>These are configuration values, not live power or battery measurements.</small></section><section id="installation-after-setup" class="chart-card"><h2 data-i18n>After setup</h2><p><a href="/contract" data-i18n>Configure Contract</a></p><p><a href="/appliance-settings" data-i18n>Choose Appliances</a></p></section></aside></div></div>
 </main></body></html>

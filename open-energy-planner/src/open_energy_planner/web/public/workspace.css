@@ -28,7 +28,7 @@
 .brand { display:flex; gap:12px; align-items:center; color:white; text-decoration:none; font-size:16px; line-height:1.25; }
 .brand-mark { display:grid; place-items:center; width:42px; height:46px; border-radius:13px; background:#10b5a0; font-size:36px; color:#fff; }
 .sidebar .nav-label { margin:0 0 10px; line-height:1.5; font-size:12px; font-weight:700; letter-spacing:.18em; color:#8ba5ac; }
-.sidebar nav { border:0; margin:36px 0 20px; padding:0; display:grid; gap:28px; }
+.sidebar nav { border:0; margin:12px 0 20px; padding:0; display:grid; gap:28px; }
 .nav-group { display:grid; gap:4px; }
 .sidebar nav svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
 .sidebar nav a { display:flex; align-items:center; gap:12px; color:#c6d8dc; padding:13px 12px; border-radius:8px; text-decoration:none; font-size:14px; }
@@ -154,7 +154,7 @@
 .workspace .notification-toggle { display:flex; align-items:center; gap:8px; width:100%; min-height:44px; padding:10px; color:var(--oep-ink); background:white; border:1px solid #d4a04c; }
 .notification-bell { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
 .notification-count { display:inline-grid; place-items:center; min-width:22px; height:22px; margin-left:auto; border-radius:50%; background:#9a5710; color:white; font-size:12px; font-weight:700; }
-.notification-popup { position:fixed; margin:0; width:380px; max-width:calc(100vw - 32px); padding:18px; border:1px solid var(--oep-line); border-radius:14px; background:var(--oep-paper); color:var(--oep-ink); box-shadow:0 8px 32px #19263f30; overflow:auto; box-sizing:border-box; }
+.notification-popup { position:fixed; margin:0; width:460px; max-width:calc(100vw - 32px); padding:18px; border:1px solid var(--oep-line); border-radius:14px; background:var(--oep-paper); color:var(--oep-ink); box-shadow:0 8px 32px #19263f30; overflow:auto; box-sizing:border-box; }
 .notification-popup > header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .workspace .notification-popup h2 { margin:0; font-size:19px; }
 .notification-popup ul { list-style:none; margin:12px 0 0; padding:0; }
@@ -269,7 +269,7 @@
 .workspace .confirmation-dialog p { margin:0; color:var(--oep-muted); font-size:14px; line-height:1.6; white-space:pre-line; overflow-wrap:anywhere; }
 .confirmation-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:10px; margin-top:24px; }
 .workspace .confirmation-actions button { min-height:44px; margin:0; font-size:14px; }
-.workspace .confirmation-actions .confirmation-accept { background:var(--oep-danger); color:white; border:1px solid var(--oep-danger); }
+.workspace .confirmation-actions .confirmation-accept.danger { background:var(--oep-danger); color:white; border:1px solid var(--oep-danger); }
 .workspace .confirmation-actions button:focus-visible { outline:2px solid var(--oep-blue); outline-offset:3px; }
 @media(max-width:400px) { .workspace dialog.confirmation-dialog { padding:22px; }.confirmation-actions { flex-direction:column; }.confirmation-actions button { width:100%; } }
 .workspace .sidebar { background:var(--oep-sky); color:var(--oep-navy); }
@@ -546,3 +546,16 @@
 .workspace .language-dialog input[type="radio"] { width:auto; margin:0; accent-color:var(--oep-blue); }
 .language-dialog .confirmation-actions { margin-top:16px; }
 .language-dialog .language-error { color:var(--oep-danger); }
+
+.workspace dialog.battery-simulation { width:min(940px,calc(100vw - 32px)); }
+.battery-simulation-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr)); gap:8px; }
+.battery-simulation-fields :is(input, select) { display:block; min-width:0; width:100%; }
+#battery-simulation-submit { margin:12px 0; }
+#battery-simulation-progress { width:100%; accent-color:var(--oep-blue); }
+.battery-simulation-views { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+#optimizer-plot-host > .chart-wrap { height:270px; }
+#battery-simulation-charts #optimizer-plot-host > .chart-wrap { height:230px; }
+#battery-simulation-charts .linked-price .chart-wrap { height:155px; }
+#battery-simulation-costs { width:100%; text-align:left; }
+#battery-simulation-costs caption { text-align:left; font-weight:650; }
+@media(max-width:640px) { #optimizer-plot-host > .chart-wrap { height:220px; } }

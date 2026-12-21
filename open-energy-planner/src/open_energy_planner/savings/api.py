@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from aiohttp import web
@@ -31,10 +32,10 @@ from .daily import (
 from .evidence import evidence
 from .forecast import comparison
 from .repricing import PlanValuations
-from .runtime import SavingsRuntime, SettlementRequest, quarter
+from .runtime import SETTLEMENT_RECORDER_DELAY, SavingsRuntime, SettlementRequest, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
-from .windows import plan_ere_interval_credits, window_summary
+from .windows import window_summary, with_plan_ere_evidence
 
 DAILY_SAVINGS = web.AppKey("daily_savings", Callable)
 PLAN_WINDOW = web.AppKey("plan_window", Callable)
@@ -174,6 +175,7 @@ def _initial_tariff_evidence(snapshot):
 
 def initial_plan_view(plan):
     """Project first-chart inputs without changing or retransmitting the full archived evidence."""
+    plan = with_plan_ere_evidence(plan)
     result = {field: plan[field] for field in PLAN_VIEW_FIELDS if field in plan}
     if "input_snapshot" in plan:
         snapshot = plan["input_snapshot"]
@@ -191,8 +193,6 @@ def initial_plan_view(plan):
             )
         if snapshot.get("tariff_evidence") is not None:
             result["input_snapshot"]["tariff_evidence"] = _initial_tariff_evidence(snapshot)
-    if result.get("ere"):
-        result["ere"] = {**result["ere"], "interval_credits": plan_ere_interval_credits(plan)}
     return result
 
 
@@ -241,6 +241,7 @@ def simulation_view(result):
 
 
 SAVINGS_WORKER_SECONDS = 30
+CAPTURE_PICKUP_SECONDS = 300
 CAPTURE_REQUEST_FAILURE = "Settlement capture unavailable. Inspect application logs"
 _LOGGER = logging.getLogger(__name__)
 
@@ -360,6 +361,24 @@ async def _expected_window(plan, scenario_rows, window):
         ) from None
 
 
+def _capture_window_current(captured, current):
+    """Retire a cached read when its rolling Recorder availability boundary advances."""
+    return quarter(captured.now - SETTLEMENT_RECORDER_DELAY) == quarter(
+        current.now - SETTLEMENT_RECORDER_DELAY
+    )
+
+
+def _cached_capture_current(cache, arguments):
+    """Check a cached result against its bindings, Recorder cutoff and age."""
+    captured, (result, _confirmed), completed = cache
+    if captured.identity() != arguments.identity() or not _capture_window_current(
+        captured, arguments
+    ):
+        return False
+    max_age = SAVINGS_WORKER_SECONDS if result is None else CAPTURE_PICKUP_SECONDS
+    return monotonic() - completed < max_age
+
+
 def register(
     app,
     plans,
@@ -380,7 +399,7 @@ def register(
     serializes financial writes/publication with price-cache acceptance. Provider
     fetching never holds that mutation lock. It is separate from control state
     so slow settlement cannot hold plan publication or HA snapshot reads.
-    Return the capture-request callback and runtime for the composition root.
+    Return the capture-request callbacks and runtime for the composition root.
     """
     runtime = SavingsRuntime(
         SettlementStore(plans.engine), SqlDocuments(plans.engine, "savings"), plans
@@ -422,17 +441,58 @@ def register(
             runtime.issue = CAPTURE_REQUEST_FAILURE
             runtime.attention = True
             _LOGGER.exception("Settlement request failed. Planning remains independent")
-            result = None
+            result, confirmed = None, False
         else:
+            confirmed = True
             if runtime.issue == CAPTURE_REQUEST_FAILURE:
                 runtime.issue, runtime.attention = None, False
         if cancellation is not None:
             raise cancellation
-        return result
+        return result, confirmed
+
+    async def read_snapshot_request(arguments):
+        """Return the offer for a full app snapshot without changing its public shape."""
+        request, _confirmed = await read_request(arguments)
+        return request
 
     def capture_request():
         """Capture source ownership synchronously, then return an independently awaited archive read."""
-        return read_request(capture_bindings())
+        return read_snapshot_request(capture_bindings())
+
+    cached_request = None
+    refresh_task = None
+    capture_generation = 0
+    daily_write_in_progress = False
+
+    async def refresh_capture(arguments, generation):
+        """Publish only a bounded read of the current bindings and archive generation."""
+        nonlocal cached_request
+        result = await read_request(arguments)
+        async with lock:
+            if (
+                generation == capture_generation
+                and arguments.identity() == capture_bindings().identity()
+            ):
+                cached_request = arguments, result, monotonic()
+
+    def cached_capture():
+        """Return the current offer and whether any settlement work may remain."""
+        nonlocal refresh_task
+        arguments = capture_bindings()
+        if cached_request is not None and _cached_capture_current(cached_request, arguments):
+            if daily_write_in_progress:
+                return None, True
+            _, (result, confirmed), _ = cached_request
+            return result, result is not None or not confirmed
+        if refresh_task is None or refresh_task.done():
+            refresh_task = asyncio.create_task(refresh_capture(arguments, capture_generation))
+        return None, True
+
+    def invalidate_capture():
+        """Discard completed and in-flight reads after settlement storage advances."""
+        nonlocal cached_request, capture_generation
+        capture_generation += 1
+        cached_request = None
 
     async def receive(request):
         """Validate the current peer request before saving a bounded batch. Never control hardware."""
@@ -443,7 +503,7 @@ def register(
         async with mutation_lock:
             async with lock:
                 arguments = capture_bindings()
-            expected = await read_request(arguments)
+            expected, _confirmed = await read_request(arguments)
             async with lock:
                 if arguments.identity() != capture_bindings().identity():
                     raise web.HTTPConflict(text="Settlement request changed")
@@ -454,8 +514,6 @@ def register(
                 cancelled = await complete_write(
                     runtime.receive, expected, body, datetime.now(UTC), site
                 )
-                if cancelled:
-                    raise cancelled
             except (ValueError, TypeError, KeyError) as error:
                 raise web.HTTPBadRequest(
                     text=request_error_message(
@@ -466,6 +524,13 @@ def register(
                         fallback="Settlement history could not be accepted. Refresh the requested history and inspect application diagnostics.",
                     )
                 ) from None
+            except (Exception, asyncio.CancelledError):
+                invalidate_capture()
+                raise
+            else:
+                invalidate_capture()
+                if cancelled:
+                    raise cancelled
         return web.json_response({"accepted": True})
 
     async def daily_overview(start, end, now):
@@ -661,12 +726,36 @@ def register(
             last_document_failure = failure
         return last_document_failure
 
+    async def process_daily_capture(contract, site):
+        """Drain the day write and invalidate readers when the finalized boundary can move."""
+        nonlocal daily_write_in_progress
+        finalized = False
+
+        def process():
+            """Retain the finalized result for installation on the event loop."""
+            nonlocal finalized
+            report = daily.process(contract, datetime.now(UTC), site)
+            finalized = bool(report and report["finalized_at"])
+
+        daily_write_in_progress = True
+        try:
+            return await complete_write(process)
+        except (SavingsPrerequisiteMissing, SavingsTimezoneChanged):
+            raise
+        except Exception:
+            invalidate_capture()
+            raise
+        finally:
+            daily_write_in_progress = False
+            if finalized:
+                invalidate_capture()
+
     async def financial_round():
         """Capture configuration, then serialize one settlement day and its repricing."""
         async with lock:
             contract, book, site = contracts.current, counters.current, location()
         async with mutation_lock:
-            cancelled = await complete_write(daily.process, contract, datetime.now(UTC), site)
+            cancelled = await process_daily_capture(contract, site)
             if cancelled:
                 raise cancelled
             cancelled = await complete_write(valuations.process, contract, book, datetime.now(UTC))
@@ -761,13 +850,18 @@ def register(
         """Cancel only between drained off-loop operations before the shared engine is disposed."""
         task = asyncio.create_task(worker())
         yield
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        tasks = [task]
+        if refresh_task is not None:
+            tasks.append(refresh_task)
+        for pending in tasks:
+            pending.cancel()
+        for pending in tasks:
+            with suppress(asyncio.CancelledError):
+                await pending
 
     app.cleanup_ctx.append(lifecycle)
     app.router.add_post("/v1/settlement", receive)
     app.router.add_get("/v1/savings", overview)
     app.router.add_get("/v1/evaluations", evaluations)
     app.router.add_get("/v1/plans/{plan_id}/comparison", expected)
-    return capture_request, runtime
+    return capture_request, cached_capture, runtime

@@ -613,6 +613,19 @@ class SolarRuntime:
             )
         )
 
+    def initial_history_progress(self, now):
+        """Count production meters after their current fitting history is admitted."""
+        sources = self.configuration.sources if self.configuration else ()
+        day = now.astimezone(UTC).date()
+        completed = sum(
+            self.released_history.get(source.entity_id) == day
+            or self.history_import.initial_source_complete(
+                source.entity_id, lambda source=source: self._history_request(source.entity_id, now)
+            )
+            for source in sources
+        )
+        return completed, len(sources)
+
     def request(self, now):
         """Discover available months and resume one bounded source transfer at a time."""
         if self.configuration is None or self.store.issue:

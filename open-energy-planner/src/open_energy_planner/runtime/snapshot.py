@@ -1,6 +1,5 @@
 """Assemble the shared HTTP snapshot for app reads and installation save responses."""
 
-import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,6 +12,7 @@ from open_energy_planner.appliances.cycles.service import ApplianceView
 from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from open_energy_planner.appliances.forecasting import ConsumerView
 from open_energy_planner.build_info import RELEASE
+from open_energy_planner.demand.basis import forecast_usable as demand_usable
 from open_energy_planner.home_assistant.market_prices import price_request
 from open_energy_planner.home_assistant.observation_wire import (
     configuration_document,
@@ -22,7 +22,8 @@ from open_energy_planner.home_assistant.source_choices import configured_sources
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings as installation_warnings
 from open_energy_planner.installation.storage import document as installation_document
-from open_energy_planner.runtime.diagnostics.http import phase, timed_lock
+from open_energy_planner.runtime.diagnostics.http import phase, timed_lock, timed_thread
+from open_energy_planner.solar.basis import forecast_usable as solar_usable
 from open_energy_planner.solar.runtime import learning_document
 from open_energy_planner.storage.writes import complete_write
 
@@ -33,6 +34,13 @@ HA_GRID_FIELDS = (
     "import_limit_w",
     "export_limit_w",
 )
+
+
+def _defer_history_request(document, live, usable):
+    """Do not offer a new optional Recorder batch while the optimizer owns the foreground."""
+    if live and usable and live.background_work.planning.is_set():
+        return {**document, "request": None}
+    return document
 
 
 def device_catalogue(installation, solar, setup, installation_basis, synthetic_batteries, live):
@@ -126,7 +134,7 @@ def create_snapshot_handler(
     now,
     source,
     repository,
-    settlement_request,
+    settlement_requests,
     savings_runtime,
     live,
     current_prices,
@@ -150,18 +158,20 @@ def create_snapshot_handler(
     outside the app lock. Refresh and capture state under it before projecting and encoding.
     """
 
-    async def snapshot(request, *, ha_requests=False):
-        """Capture settlement inputs under the state lock and await their archive read outside it.
+    settlement_request, cached_settlement_request = settlement_requests
 
-        Reacquire the lock to refresh live validity and assemble current state, so
-        intervening controls are reflected rather than overwritten by captured state.
-        """
-        async with timed_lock(request, "snapshot_capture_wait", lock):
-            pending_settlement = settlement_request()
-        with phase(request, "snapshot_settlement"):
-            settlement = await pending_settlement
+    async def snapshot(request, *, ha_requests=False):
+        """Read cached settlement for HA, or await fresh settlement for the full snapshot."""
+        settlement = None, None
+        if not ha_requests:
+            async with timed_lock(request, "snapshot_capture_wait", lock):
+                pending_settlement = settlement_request()
+            with phase(request, "snapshot_settlement"):
+                settlement = await pending_settlement, None
         async with timed_lock(request, "snapshot_state_wait", lock):
-            if not ha_requests:
+            if ha_requests:
+                settlement = cached_settlement_request()
+            else:
                 with phase(request, "snapshot_appliance_tick"):
                     cancellation = await complete_write(
                         appliances.tick,
@@ -176,10 +186,12 @@ def create_snapshot_handler(
                         await live.refresh_async()
             projection = capture_projection(request, settlement, now(), ha_requests=ha_requests)
         while True:
-            with phase(request, "snapshot_document"):
-                document = await asyncio.to_thread(projection.project)
-            with phase(request, "snapshot_json"):
-                response = await asyncio.to_thread(web.json_response, document)
+            document = await timed_thread(
+                request, "snapshot_document_queue", "snapshot_document", projection.project
+            )
+            response = await timed_thread(
+                request, "snapshot_json_queue", "snapshot_json", web.json_response, document
+            )
             state = repository.state
             current_appliances = lock.settings.appliances
             state_locked = lock.locked()
@@ -187,27 +199,55 @@ def create_snapshot_handler(
             if projection.can_respond(authority, current_appliances, state_locked, document):
                 return response
             async with timed_lock(request, "snapshot_state_wait", lock):
+                if ha_requests:
+                    settlement = cached_settlement_request()
                 projection = capture_projection(request, settlement, now(), ha_requests=ha_requests)
+
+    def capture_demand(request, now, ha_requests):
+        """Capture demand's peer history offer or operator forecast under the source owner."""
+        with phase(request, "snapshot_demand"):
+            if not ha_requests:
+                return demand.capture_document(now, include_consumer_request=True)
+            return partial(
+                dict,
+                _defer_history_request(
+                    demand.ha_history(now),
+                    live,
+                    demand_usable(demand.configuration, demand.forecast, now),
+                ),
+            )
+
+    def capture_solar(now, ha_requests):
+        """Defer optional solar learning only when its current forecast is usable."""
+        if not ha_requests:
+            return solar.document(now, include_learning=False)
+        usable = solar.configuration and solar_usable(
+            solar.configuration, solar.forecast, solar.location, now
+        )
+        return _defer_history_request(solar.ha_history(now), live, usable)
 
     def capture_projection(request, settlement, now, *, ha_requests):
         """Capture bounded state on its owner and borrow only immutable/replaced values."""
+        settlement_offer, settlement_pending = settlement
         with phase(request, "snapshot_bonus_history"):
             pending_history = contract_api.history_request()
         with phase(request, "snapshot_forecast_history"):
-            quality_request = forecast_history_request(now) if source == "home_assistant" else None
-        with phase(request, "snapshot_demand"):
-            demand_document = (
-                partial(dict, demand.ha_history(now))
-                if ha_requests
-                else demand.capture_document(now, include_consumer_request=True)
+            quality_request, quality_pending = (
+                forecast_history_request(now) if source == "home_assistant" else (None, False)
             )
+        demand_document = capture_demand(request, now, ha_requests)
+        background_paused = bool(ha_requests and live and live.background_work.planning.is_set())
+        if background_paused:
+            settlement_offer = quality_request = None
         with phase(request, "snapshot_projection_capture"):
             devices = device_catalogue(
                 installation, solar, setup_catalogue, installation_basis, synthetic_batteries, live
             )
             document = {
                 "release": RELEASE,
-                "settlement_request": settlement,
+                **({"background_paused": True} if background_paused else {}),
+                "settlement_request": settlement_offer,
+                "settlement_history_pending": settlement_pending,
                 "savings_status": {
                     "issue": savings_runtime.issue,
                     "action_required": savings_runtime.attention,
@@ -218,15 +258,14 @@ def create_snapshot_handler(
                 if source == "home_assistant"
                 else None,
                 "forecast_quality_request": quality_request,
+                "forecast_quality_history_pending": quality_pending,
                 "ev": ev.document(
                     now,
                     (setup_catalogue.value or {}).get("timezone", "UTC"),
                     setup_catalogue.value,
                     repository.state["plan"],
                 ),
-                "solar": solar.ha_history(now)
-                if ha_requests
-                else solar.document(now, include_learning=False),
+                "solar": capture_solar(now, ha_requests),
                 "thermal": thermal.document(now, setup_catalogue.value, repository.state["plan"]),
                 "installation": capture_installation(devices, now, ha_requests=ha_requests),
                 "bonus_history": capture_bonus_history(pending_history),

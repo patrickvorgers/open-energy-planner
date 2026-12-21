@@ -107,7 +107,10 @@ def plan_handler(repository, live, lock, command_context):
             context = command_context()
         with phase(request, "plan_projection"):
             document = await asyncio.to_thread(
-                _render_plan_response, state["instance_id"], current, context
+                _render_plan_response,
+                state["instance_id"],
+                current,
+                context,
             )
         _require_current_plan(
             repository, live, requested_id, "The requested plan is no longer active"

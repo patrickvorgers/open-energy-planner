@@ -151,6 +151,22 @@ class DemandRuntime:
             self.replay_revision,
         )
 
+    def initial_history_progress(self, now):
+        """Count meters with complete initial discovery and accepted history."""
+        entities = self.configuration.entities if self.configuration else ()
+        day = now.astimezone(UTC).date()
+        completed = sum(
+            self.released_history_day == day
+            or self.history_import.initial_source_complete(
+                entity,
+                lambda entity=entity: self.history_import.request(
+                    entity, self.configuration.version, now
+                ),
+            )
+            for entity in entities
+        )
+        return completed, len(entities)
+
     def request(self, now):
         """Discover all available years and resume one bounded source-bound transfer at a time."""
         if self.configuration is None or self.store.issue:
@@ -311,7 +327,7 @@ class DemandRuntime:
         """Bind all model inputs to the quarter, weather and replay versions being built."""
         binding = self.replay_binding()
         replay = self._replay_evidence
-        return (
+        return DemandWork(
             key,
             self.configuration,
             tuple(self.histories.values()),

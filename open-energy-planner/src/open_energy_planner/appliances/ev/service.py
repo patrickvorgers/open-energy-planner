@@ -78,6 +78,19 @@ class _DispatchTiming:
     now: datetime
     earliest_dispatch: datetime
 
+    def available_from(
+        self, control: str, observed_power: float | None, maximum: float
+    ) -> datetime:
+        """Reserve the lead only when full-power on/off charging is not already observed."""
+        if (
+            control == "on_off"
+            and observed_power is not None
+            and observed_power > 0
+            and abs(observed_power - maximum) < EV_POWER_DEVIATION_W
+        ):
+            return self.now
+        return self.earliest_dispatch
+
 
 class EVService:
     """Retain intent and labelled SoC estimates while requiring fresh physical connection evidence."""
@@ -439,9 +452,9 @@ class EVService:
             return None
         if vehicle_observation[1].get("soc") is None:
             return None
-        return self._requested_work(point, actual["session_id"], vehicle_observation, timing)
+        return self._requested_work(point, actual, vehicle_observation, timing)
 
-    def _requested_work(self, point, session_id, vehicle_observation, timing):
+    def _requested_work(self, point, actual, vehicle_observation, timing):
         """Project one current request onto the admitted equipment and live session."""
         car, measured = vehicle_observation
         request = active_request(self.state, car["id"])
@@ -454,12 +467,13 @@ class EVService:
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
+        dispatch = timing.available_from(point["control"], actual.get("power_w"), maximum)
         ready = min(
-            max(timing.earliest_dispatch, instant(request["ready_at"])),
+            max(dispatch, instant(request["ready_at"])),
             deadline - timedelta(microseconds=1),
         )
         return EVWork(
-            session_id,
+            actual["session_id"],
             point["id"],
             car["id"],
             ready,
@@ -529,16 +543,24 @@ class EVService:
             if point["energy_entity"] not in available
         )
 
+    def _planning_points(self, snapshot):
+        """Keep unapproved EV consumption in the uncontrolled household baseline."""
+        points = self.state["points"]
+        if not snapshot.island_mode:
+            return points
+        allowed = set(snapshot.island_start_entities)
+        return [point for point in points if point["energy_entity"] in allowed]
+
     def prepare(
         self, snapshot, demand, now, timezone, *, excluded_entities=(), replacement_windows=()
     ):
         """Remove every configured charger forecast and add only explicit live SOC work."""
-        works = self.work(
-            now,
-            timezone,
-            dispatch_lead_seconds=EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s,
-        )
-        entities = {point["energy_entity"] for point in self.state["points"]}
+        dispatch_lead = EV_DISPATCH_LEAD_SECONDS + snapshot.additional_solver_time_s
+        works = self.work(now, timezone, dispatch_lead_seconds=dispatch_lead)
+        points = self._planning_points(snapshot)
+        point_ids = {point["id"] for point in points}
+        works = tuple(work for work in works if work.point_id in point_ids)
+        entities = {point["energy_entity"] for point in points}
         entities.update(excluded_entities)
         prepared = self.appliances.prepare(
             snapshot,
@@ -555,12 +577,10 @@ class EVService:
             prepared,
             problem=refine(prepared.problem, works) if works else prepared.problem,
             ev_revision=self.hard_revision(now, timezone),
-            ev_power_bounds=tuple(
-                (point["energy_entity"], point["maximum_w"]) for point in self.state["points"]
-            )
+            ev_power_bounds=tuple((point["energy_entity"], point["maximum_w"]) for point in points)
             if works
             else (),
-            ev_evidence=self._work_evidence(works, now) if works else (),
+            ev_evidence=self._work_evidence(works, now, dispatch_lead) if works else (),
             ev_connections=self._connection_evidence(now),
         )
 
@@ -587,7 +607,19 @@ class EVService:
         reading = readings.get(vehicle_id, {})
         return {"point_id": point["id"], "vehicle_id": vehicle_id, "soc": reading.get("soc")}
 
-    def _work_evidence(self, works, now):
+    @staticmethod
+    def _continuation_evidence(work, now, dispatch_lead):
+        """Freeze the new-start boundary when an observed on/off session admitted earlier work."""
+        start = min(
+            now + timedelta(seconds=dispatch_lead), work.deadline - timedelta(microseconds=1)
+        )
+        return (
+            {"continuation_until": start}
+            if work.control == "on_off" and work.ready_at < start
+            else {}
+        )
+
+    def _work_evidence(self, works, now, dispatch_lead):
         """Archive source and measurement evidence that supported the submitted work."""
         points = {point["id"]: point for point in self.state["points"]}
         vehicles = {car["id"]: car for car in self.state["vehicles"]}
@@ -595,6 +627,7 @@ class EVService:
         return tuple(
             {
                 "work": asdict(work),
+                **self._continuation_evidence(work, now, dispatch_lead),
                 "energy_entity": points[work.point_id]["energy_entity"],
                 "soc_reading": deepcopy(readings[work.vehicle_id]),
                 "recognition": recognition_evidence(self.state, self.report, work.point_id),
