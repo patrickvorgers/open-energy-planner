@@ -418,6 +418,7 @@ def _register_weather_inputs(app, live, lock, sources):
             and solar.forecast_runs == runs
         ):
             return
+        accepted_solar_configuration = None
         cancellation = await complete_write(
             partial(solar.set_forecast_runs, authoritative=False), location, runs
         )

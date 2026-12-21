@@ -425,4 +425,34 @@ def test_identical_weather_cohort_skips_repeated_admission_but_configuration_and
         await receive(SITE, (original,))
         assert len(admissions) == 3
 
+        # A failure after installing a different cohort must clear the prior acceptance.
+        earlier = await source.read_run(SITE, INITIALIZED - timedelta(days=1), None, now)
+        changed = (earlier, original)
+        original_set = solar.set_forecast_runs
+        fail_after = True
+
+        def partial_acceptance(*args, **kwargs):
+            """Simulate a callback failure after durable admission and projection."""
+            nonlocal fail_after
+            result = original_set(*args, **kwargs)
+            if fail_after:
+                fail_after = False
+                raise OSError("Synthetic failure after admission")
+            return result
+
+        monkeypatch.setattr(solar, "set_forecast_runs", partial_acceptance)
+        with pytest.raises(OSError, match="failure after admission"):
+            await receive(SITE, changed)
+        assert solar.forecast_runs == changed and len(admissions) == 4
+        await receive(SITE, changed)
+        assert len(admissions) == 5
+        await receive(SITE, changed)
+        assert len(admissions) == 5
+
+        other_site = replace(SITE, latitude=SITE.latitude + 1)
+        other = await source.read_run(other_site, INITIALIZED, None, now)
+        solar.set_weather(other_site, weather(now))
+        await receive(other_site, (other,))
+        assert len(admissions) == 6 and solar.forecast_runs == (other,)
+
     asyncio.run(verify())
