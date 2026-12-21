@@ -145,6 +145,11 @@ the command becomes unavailable.
 
 The **Battery command** sensor exposes the current `fixed_power` or `dynamic_power` instruction. Use its attributes from one state snapshot when driving an inverter. Those attributes give `plan_id`, `valid_from`, `valid_until`, `island_mode`, `objective`, `charge_source`, `discharge_destination`, `charge_limit_w`, `discharge_limit_w` and `power_w`. The command becomes unavailable when there is no eligible plan, it expires or OEP is paused. Release the previous setpoint on loss of authority.
 
+If an automation triggers on the OEP command event, read the current **Battery
+command** sensor before applying the setpoint. Track the sensor's validity
+attributes for renewals and stop at expiry. A plan with the same battery
+instruction may renew the sensor without emitting another command event.
+
 The individual inspection sensors are **Control mode**, **Control objective**, **Charge source**, **Discharge destination**, **Planned charge power limit**, **Planned discharge power limit** and **Power target**. The two planned limits and target are in whole DC watts at the battery terminals. The fixed target is positive for discharge, negative for charge and zero for idle. A dynamic command has no fixed target.
 
 ### Effective charge power limit and Effective discharge power limit
