@@ -383,6 +383,14 @@ SoC availability, target completion and control capability. Only eligible live
 inferred future arrival. Original component forecasts and actual meter histories
 remain immutable evidence. The existing separation proof is still required.
 
+A new charging start leaves time for calculation, worker overhead and Home
+Assistant handover. On an identified, connected on/off charge point, a fresh
+measurement near its configured charging power lets the new plan include the
+running charge from the opening interval. The saved ready time, departure,
+target and physical limits still apply. The planner can stop the charge when
+the new plan requires it.
+
+
 Once the charging forecasts are separated, OEP prepares the conservative
 base problem before dispatching the controlled solve. The base worker starts
 when EV remains the last reported phase for five seconds, or when an eligible
