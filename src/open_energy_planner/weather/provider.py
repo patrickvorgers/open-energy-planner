@@ -326,7 +326,7 @@ class OpenMeteoWeatherSource:
                     raise ValueError("Solar forecast metadata response too large")
         return raw
 
-    async def import_runs(self, location, now):
+    async def import_runs(self, location, now, *, stopping=lambda: False):
         """Load at most four daily original runs per batch, independently of current weather.
 
         Complete active-database caches are reused once per source lifetime.
@@ -344,13 +344,34 @@ class OpenMeteoWeatherSource:
         if oldest is None or self.history_retry_after and now < self.history_retry_after:
             return self.forecast_runs
         first = max(aware(oldest).astimezone(UTC).date(), IFS_HISTORY_FIRST_DATE)
-        await self._import_original_batch(location, site, now, first)
+        await self._import_original_batch(location, site, now, first, stopping)
         return self.forecast_runs
 
-    async def _import_original_batch(self, location, site, now, first):
+    def initial_history_progress(self):
+        """Count completed originals while retaining deferred dates as outstanding work."""
+        oldest = self.history_start() if self.history_start is not None else None
+        if oldest is None:
+            return 0, 0
+        if self._history_latest is None or self._history_cursor is None:
+            return 0, None
+        first = max(aware(oldest).astimezone(UTC).date(), IFS_HISTORY_FIRST_DATE)
+        total = max(0, (self._history_latest.date() - first).days + 1)
+        cursor = self._history_cursor.date()
+        outstanding = max(0, (cursor - first).days + 1)
+        queued = set(self._history_updates).union(self._missing_run_retries)
+        first_queued = max(first, cursor + timedelta(days=1))
+        outstanding += sum(
+            first_queued <= initialized.date() <= self._history_latest.date()
+            for initialized in queued
+        )
+        return max(0, total - outstanding), total
+
+    async def _import_original_batch(self, location, site, now, first, stopping):
         """Consume this site's due imported originals without changing a replacement site's cursor."""
         self._refresh_history_queue(now)
         for _ in range(HISTORICAL_RUN_BATCH_SIZE):
+            if stopping():
+                break
             initialized, queue = self._next_history_import(now, first)
             if initialized is None or initialized.date() < first:
                 break

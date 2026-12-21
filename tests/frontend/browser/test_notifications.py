@@ -20,6 +20,44 @@ from tests.frontend.browser.helpers import TOKEN, discover, open_primary_navigat
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_initial_preparation_notification_updates_and_clears(app_page):
+    """Show exact per-domain progress with a first plan and clear it after the initial backlog."""
+    from open_energy_planner.background_work import WorkProgress
+    from open_energy_planner.runtime.initial_preparation import preparation_notice
+
+    page, url = app_page
+    page.clock.install()
+    stages = {
+        "Household meter history": WorkProgress(3, 5),
+        "Solar meter history": WorkProgress(1, 2),
+        "Original weather runs": WorkProgress(21, 64),
+        "Device model comparisons": WorkProgress(),
+        "First published plan": WorkProgress(1, 1),
+    }
+    result = {"notifications": [preparation_notice(stages.items()).document("initial-preparation")]}
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
+    page.goto(url + "/quality")
+    bell = page.get_by_role("button", name="Notifications: 1 active", exact=True)
+    bell.click()
+    popup = page.get_by_role("dialog", name="Notifications", exact=True)
+    expect(popup).to_contain_text("Preparing your installation")
+    expect(popup).to_contain_text("Planning may temporarily take longer")
+    expect(popup).to_contain_text("Household meter history: 3 of 5 complete.")
+    expect(popup).to_contain_text("Device model comparisons: determining workload.")
+    expect(popup).to_contain_text("First published plan: 1 of 1 complete.")
+    popup.screenshot(path=f"results/ci/initial-preparation-{page.viewport_size['width']}.png")
+
+    stages["Original weather runs"] = WorkProgress(48, 64)
+    result["notifications"] = [preparation_notice(stages.items()).document("initial-preparation")]
+    page.clock.fast_forward(16000)
+    expect(popup).to_contain_text("Original weather runs: 48 of 64 complete.")
+    result["notifications"] = []
+    page.clock.fast_forward(16000)
+    expect(bell).to_be_hidden()
+    expect(popup).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_ev_wait_notice_shows_whether_the_energy_plan_is_active(app_page):
     """Keep the wait message actionable, with or without a currently authorized fallback."""
     page, url = app_page

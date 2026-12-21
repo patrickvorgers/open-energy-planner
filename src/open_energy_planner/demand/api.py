@@ -8,6 +8,7 @@ from threading import Event
 
 from aiohttp import web
 
+from open_energy_planner.background_work import CheckpointStop, background_slot
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.demand.wire import parse_configuration as parse_demand_configuration
 from open_energy_planner.history.importer import HistoryContinuityError, parse_report
@@ -60,6 +61,7 @@ def register(request):
 
     ready, stop = asyncio.Event(), Event()
     pending = None
+    replay_active = False
 
     async def off_loop(operation, *args):
         """Drain the worker's archive writes before propagating cancellation."""
@@ -80,13 +82,33 @@ def register(request):
     async def build_demand(job):
         """Publish the live result independently of the newest historical batch."""
         nonlocal pending
-        binding = job[-1]
+        binding = job.replay_binding
         jobs = []
         result = await off_loop(demand.build, job, jobs)
-        if jobs and binding == demand.replay_binding():
-            pending = binding, jobs, job[1].timezone, stop
-            ready.set()
+        if binding == demand.replay_binding():
+            if jobs:
+                pending = binding, jobs, job.configuration.timezone
+                if live:
+                    live.background_work.report("Device model comparisons", 0, len(jobs))
+                ready.set()
+            elif live and pending is None and not replay_active:
+                live.background_work.report("Device model comparisons", 0, 0)
         return result
+
+    async def finish_replay(batch, result, control):
+        """Return interrupted work to its current binding or accept completed evidence."""
+        nonlocal pending
+        async with lock:
+            if control.interrupted and not stop.is_set():
+                if pending is None and batch[0] == demand.replay_binding():
+                    pending = batch
+                    ready.set()
+                return
+            demand.install_replays(*result)
+            if live and pending is None and batch[0] == demand.replay_binding():
+                live.background_work.report(
+                    "Device model comparisons", len(result[1]), len(batch[1])
+                )
 
     async def replay_lifecycle(_app):
         """Coalesce pending historical work and finish the active day on shutdown."""
@@ -94,21 +116,28 @@ def register(request):
         async def replay_worker():
             """Install only checked evidence for the current site and device configuration."""
             logger = BackgroundLog(_LOGGER, "Device history evaluation")
-            nonlocal pending
+            nonlocal pending, replay_active
             while not stop.is_set():
                 await ready.wait()
                 if stop.is_set():
                     return
-                ready.clear()
-                batch, pending = pending, None
-                try:
-                    result = await off_loop(demand.evaluate_replays, *batch)
-                    async with lock:
-                        demand.install_replays(*result)
-                    if logger.failure_key is not None:
-                        logger.success("Device comparison evidence is available again.")
-                except Exception:
-                    logger.exception("Current device forecasts remain available.")
+                with background_slot(live) as admitted:
+                    if not admitted:
+                        await asyncio.sleep(1)
+                        continue
+                    ready.clear()
+                    batch, pending = pending, None
+                    replay_active = True
+                    control = CheckpointStop(stop, live.background_work.planning if live else None)
+                    try:
+                        result = await off_loop(demand.evaluate_replays, *batch, control)
+                        await finish_replay(batch, result, control)
+                        if logger.failure_key is not None:
+                            logger.success("Device comparison evidence is available again.")
+                    except Exception:
+                        logger.exception("Current device forecasts remain available.")
+                    finally:
+                        replay_active = False
 
         worker = asyncio.create_task(replay_worker())
         try:

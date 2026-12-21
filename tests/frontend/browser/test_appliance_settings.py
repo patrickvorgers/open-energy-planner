@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -176,9 +177,12 @@ def _publish_fine_cycle_and_active_history(page, url, headers, pair, rows, now):
                 "kwh": total,
             }
         )
-    assert page.request.post(
+    accepted = page.request.post(
         url + "/v1/appliances/history", headers=headers, data={**pair, "rows": active}
-    ).ok
+    )
+    assert accepted.ok, f"Appliance activity fixture upload failed with HTTP {accepted.status}"
+    [device] = accepted.json()["appliances"]["devices"]
+    assert device["observed_run"]["status"] == "observed"
     assert page.request.post(
         url + "/v1/appliances/history_scan",
         headers=headers,
@@ -196,7 +200,7 @@ def _publish_fine_cycle_and_active_history(page, url, headers, pair, rows, now):
 @pytest.mark.parametrize(
     "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
 )
-def test_first_cycle_exact_timing_and_measured_activity_are_visible(app_page):
+def test_first_cycle_exact_timing_and_measured_activity_are_visible(app_page, monkeypatch):
     """One synthetic 35-minute .58-kWh cycle is usable and ongoing measurements stay distinct from execution."""
     page, url = app_page
     headers, pair = _publish_refinement_washer_sources(page, url)
@@ -205,6 +209,12 @@ def test_first_cycle_exact_timing_and_measured_activity_are_visible(app_page):
     first = (now - timedelta(days=1)).replace(minute=0)
     rows = _measured_refinement_history(first)
     _assert_hourly_cycle_before_refinement(page, url, headers, pair, first)
+    from open_energy_planner.appliances.cycles import api as cycles_api
+
+    # Keep admission inside the sampled live-evidence window independently of UI/request latency.
+    monkeypatch.setattr(
+        cycles_api, "datetime", SimpleNamespace(now=lambda _zone: now + timedelta(seconds=1))
+    )
     _publish_fine_cycle_and_active_history(page, url, headers, pair, rows, now)
     open_appliance_view(page, url, "/appliance-cycles")
     expect(page.locator("#profile-evidence")).to_contain_text("Cycle time: 35 minutes")

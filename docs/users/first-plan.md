@@ -86,6 +86,20 @@ Following consumption or enabling weather-sensitive prediction does not grant co
 
 ## 8. Recognize your first plan
 
+Open **Notifications** and look for **Preparing your installation**. It shows
+which meter imports, weather runs, cycle scans and model comparisons have
+completed. When a domain is still discovering available history, it shows that
+it is determining the workload. Historical processing and model preparation can
+temporarily slow calculations. Open Energy Planner prioritizes the current plan
+and continues background work when processing capacity is available.
+
+You can use the first validated plan while background preparation continues. The
+notice clears automatically when the initial tasks are complete. A missing
+original weather run remains pending while its independent retry is scheduled.
+Daily forecast updates do not bring the notice back. A separate planning notification explains an actual
+calculation failure or missing input and links to the relevant diagnostics.
+
+
 Open **Energy > Planning** and wait for the original plan. Confirm its generated time, version, selected strategy and expected installation sources. Check current warnings before interpreting the chart. Providers and usable input coverage can shorten the target 48-hour horizon. Missing live inputs are not silently replaced with demo values.
 
 [![The Planning page showing a complete synthetic example day.](../assets/planning-example.png)](../assets/planning-example.png)

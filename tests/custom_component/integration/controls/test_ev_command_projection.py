@@ -210,3 +210,176 @@ def test_ev_soc_event_only_withdraws_its_previously_granted_command():
                 coordinator.boundary_cancel()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("lost_power", [0, "unavailable", 10500, 11500, "stale", "expires"])
+def test_early_ev_continuation_withdraws_on_power_loss_until_new_start_boundary(
+    monkeypatch, lost_power
+):
+    """An on/off grant below the normal start time cannot restart after a confirmed dropout."""
+    from custom_components.open_energy_planner.coordinator import PlanCoordinator
+    from tests.ha_contract.support.commands import command_plan
+
+    async def verify():
+        """Use a real accepted native plan, HA state notifications and both virtual outputs."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _, _):
+            coordinator = PlanCoordinator(hass, entry, None)
+            real_now = dt_util.utcnow
+            clock = [None]
+            now = real_now()
+            boundary = now + timedelta(seconds=155)
+            plan = command_plan(now, powers=(0, 0), seconds=300)
+            connected, soc, meter = (
+                "binary_sensor.ev_continuing",
+                "sensor.ev_charge_soc",
+                "sensor.ev_charge_power",
+            )
+            point = {
+                "id": "point",
+                "name": "EV fixture",
+                "vehicle_id": "car",
+                "connected_entity": connected,
+                "power_entity": meter,
+                "energy_entity": "sensor.ev_charge_energy",
+                "control": "on_off",
+                "maximum_w": 11000,
+            }
+            vehicle = {
+                "id": "car",
+                "soc_entity": soc,
+                "maximum_w": 11000,
+                "charging_request": {
+                    "status": "planned",
+                    "ready_at": now.isoformat(),
+                    "departure": plan["valid_until"],
+                    "target_soc": 85,
+                },
+            }
+            coordinator.ev = {"points": [point], "vehicles": [vehicle], "revision": "current"}
+            coordinator.ev_sessions["point"] = {"session_id": "nonce", "connected": True}
+            plan["ev_context"] = {
+                "revision": "current",
+                "work": [
+                    {
+                        "point_id": "point",
+                        "vehicle_id": "car",
+                        "session_id": "nonce",
+                        "minimum_w": 11000,
+                        "maximum_w": 11000,
+                        "control": "on_off",
+                        "ready_at": now.isoformat(),
+                        "deadline": plan["valid_until"],
+                        "continuation_until": boundary.isoformat(),
+                    }
+                ],
+            }
+            for step in plan["steps"]:
+                step["devices"]["point"] = {
+                    "kind": "ev",
+                    "power_w": 11000,
+                    "vehicle_id": "car",
+                    "session_id": "nonce",
+                }
+            sensor = EVSensor(coordinator, "points", point, "power")
+            permission = EVCharging(coordinator, "points", point, "charging")
+
+            def outputs():
+                """Read the same actual native EV sensor and permission as an automation."""
+                return sensor.native_value, permission.is_on
+
+            with monkeypatch.context() as patch:
+                patch.setattr(ev.dt_util, "utcnow", lambda: clock[0] or real_now())
+                hass.states.async_set(connected, "on")
+                hass.states.async_set(soc, "30", {"unit_of_measurement": "%"})
+                hass.states.async_set(meter, "10900", {"unit_of_measurement": "W"})
+                hass.states.async_set(point["energy_entity"], "10", {"unit_of_measurement": "kWh"})
+                capture_context = {
+                    "configuration_version": "current",
+                    "vehicles": [],
+                    "points": [point],
+                }
+                assert (
+                    ev.capture(coordinator, capture_context, real_now())["points"][0]["power_w"]
+                    == 10900
+                )
+                coordinator.schedule.accept(plan, now)
+                assert ev.power_reading(hass, point, real_now()) is not None
+                coordinator.refresh(now)
+                ev.watch_inputs(coordinator)
+                try:
+                    assert outputs() == (11000, True)
+                    assert ev.next_continuation_boundary(coordinator, now) == boundary
+                    for value in (10501, 11499):
+                        hass.states.async_set(meter, str(value), {"unit_of_measurement": "W"})
+                        await hass.async_block_till_done()
+                        assert outputs() == (11000, True)
+                    if lost_power in ("stale", "expires"):
+                        original_read = ev.power_reading
+                        sample_now = real_now()
+                        measured = original_read(hass, point, sample_now)
+                        report_age = 299 if lost_power == "expires" else 301
+                        patch.setattr(
+                            ev,
+                            "power_reading",
+                            lambda *_args: replace(
+                                measured, reported_at=sample_now - timedelta(seconds=report_age)
+                            ),
+                        )
+                        clock[0] = sample_now
+                        if lost_power == "expires":
+                            from custom_components.open_energy_planner import coordinator as owner
+
+                            scheduled = []
+
+                            def track(_hass, action, when):
+                                """Capture the actual scheduled refresh instead of waiting on the clock."""
+                                scheduled.append((action, when))
+                                return lambda: None
+
+                            patch.setattr(owner, "async_track_point_in_utc_time", track)
+                            coordinator.refresh(sample_now)
+                            assert outputs() == (11000, True)
+                            action, expiry = scheduled[-1]
+                            assert expiry == sample_now + timedelta(seconds=1)
+                            clock[0] = expiry
+                            action(expiry)
+                            assert scheduled[-1][1] == boundary
+                            assert (
+                                next(
+                                    target.power_w
+                                    for target in coordinator.projection.command.devices
+                                    if target.device_id == point["id"]
+                                )
+                                is None
+                            )
+                        else:
+                            coordinator.refresh(sample_now)
+                        assert (
+                            ev.capture(coordinator, capture_context, clock[0])["points"][0][
+                                "power_w"
+                            ]
+                            is None
+                        )
+                        patch.setattr(ev, "power_reading", original_read)
+                        clock[0] = None
+                    else:
+                        hass.states.async_set(meter, str(lost_power), {"unit_of_measurement": "W"})
+                        await hass.async_block_till_done()
+                    assert outputs() == (0, False)
+                    hass.states.async_set(meter, "10900", {"unit_of_measurement": "W"})
+                    await hass.async_block_till_done()
+                    coordinator.refresh(now)
+                    assert outputs() == (0, False)
+                    clock[0] = boundary
+                    coordinator.refresh(boundary)
+                    assert outputs() == (11000, True)
+                    hass.states.async_set(connected, "off")
+                    await hass.async_block_till_done()
+                    assert outputs() == (0, False)
+                finally:
+                    if coordinator.boundary_cancel:
+                        coordinator.boundary_cancel()
+                    if coordinator.ev_cancel:
+                        coordinator.ev_cancel()
+
+    asyncio.run(verify())

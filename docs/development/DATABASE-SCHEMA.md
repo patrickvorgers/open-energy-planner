@@ -799,6 +799,16 @@ the existing namespace and introduces no SQL schema change.
 
 The `installation` settings record includes per-battery `calibration_enabled` (boolean, default false), `calibration_interval_days` (integer elapsed days, default 14, configurable range 1–180) and `calibration_hold_hours` (finite hours, default 3, range 0.25–24). Only an enabled policy adds calibration requirements to planning. Disabled defaults are omitted to retain existing configuration hashes. These settings grant planning permission only. They are not BMS voltage or balancing settings.
 
+`planning/initial-preparation.json` stores `{complete: boolean}` for the initial
+Home Assistant preparation notice. It is written when the configured initial
+backlog is first observed and when all tracked initial background tasks are
+complete. The first published plan is an independent milestone. Committed work remains in its domain archives.
+Transient raw Recorder fitting windows may be read again after interruption.
+An installation with archived plans and no marker checks actual domain backlogs
+before recording completion. A prior plan only proves the publication milestone.
+The document uses the existing shared document table and
+transfers with the active archive. No DDL or schema conversion is required.
+
 `installation/battery-calibration.json` has `{schema: 1, batteries: {device_id: progress}}`. Each progress record contains `definition` (a JSON array of SoC sensor, power sensor, sign flag, capacity in kWh, interval days and hold hours), `enabled_at` (aware ISO instant), and nullable aware ISO `completed_at`, `hold_started_at` and `observed_at`. Timestamps describe measured evidence, not solver predictions. Measured completion defines the next elapsed-day calibration target. The optional same-namespace `battery-calibration-recovery.json` uses the same schema-1 envelope. Each battery entry contains `enabled_at`, `completed_at` and `recovery_window_started_at`. The anchor is an aware observation instant no earlier than the original window end and no later than `observed_at`. The first two fields bind it to the active policy and completion. Both documents are committed together. Older readers retain measured progress. Existing anchors remain readable for rollback and clear on measured completion. Current calculations use a fresh 24-hour search instead of creating recovery anchors. Captures during a hold allow at most 2.0 percentage points of SoC drift and no positive terminal discharge. Explicit device-sample evidence must be no more than 300 seconds old for both SoC and power. Stale samples invalidate an unfinished hold but preserve earlier completed evidence. Ordinary HA state/report timestamps remain provenance only. Transitions write immediately and unchanged captures checkpoint at most once per 60 seconds. The ledger and optional recovery document bound storage to configured enabled batteries. An installation save commits pending in-memory observations atomically with the active configuration pointer before marking them durable. Restored timestamps must permit representable policy deadlines. Unreadable progress remains an explicit calibration fault without rejecting unrelated live measurements. Ordinary shared-schema transfer includes it and requires no source connection after activation. No SQL table, column, index or DDL change is introduced. See [calibration ownership](INSTALLATION-PLANNING.md#periodic-battery-calibration) for interruption and explicit reset behavior.
 
 The optional companion document `installation/battery-calibration-natural.json` stores schema 1 with a batteries map. Its per-device records mirror `enabled_at`, `completed_at` and `observed_at` from the corresponding legacy record and add nullable `natural_hold_started_at`. An absent device is unarmed, a null start means an observed new charging cycle can start a passive hold, and a timestamp records its measured 100.0% start. The reader discards passive evidence whose three checkpoint fields cannot be matched to the legacy ledger. The core ledger and both companion documents are read in one snapshot and changes are written in one transaction. Older versions can still read measured completion from the unchanged legacy schema. A checkpoint written by an older version invalidates the stale passive evidence instead of joining unverified captures. The same namespace transfers all three documents without SQL schema changes.
@@ -1382,6 +1392,14 @@ has empty `problem.ev_work` and `ev_evidence`. Its `ev_context.work` and
 `ev_schedule` are empty and the plan contains no EV device commands. The
 stored input hash covers the actual fallback input. No SQL change or
 historical archive conversion is required.
+
+An identified on/off charging session that was already running can carry an
+optional aware `continuation_until` timestamp in its frozen `ev_evidence` row and
+corresponding `ev_context.work` row. It is the ordinary new-start boundary in that
+round. The integration uses it to withdraw continuation before that time after
+missing or mismatched measured power. The withdrawal latch is process-local,
+bound to the plan and session. The solver problem and existing archive schema are
+unchanged.
 
 Sustained execution-power deviation episodes and their acknowledged-replan state
 are process-local. They add no database fields and never restore physical

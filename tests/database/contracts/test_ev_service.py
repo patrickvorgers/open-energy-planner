@@ -518,6 +518,83 @@ def service(ev_service):
     return ev_service
 
 
+@pytest.mark.parametrize(
+    ("control", "power", "lead_seconds"),
+    [
+        ("on_off", 10501, 0),
+        ("on_off", 11499, 0),
+        ("on_off", 10500, 155),
+        ("on_off", 11500, 155),
+        ("on_off", 6, 155),
+        ("on_off", None, 155),
+        ("on_off", 10400, 155),
+        ("variable", 11000, 155),
+    ],
+)
+def test_dispatch_lead_distinguishes_continuing_on_off_charge_from_a_new_start(
+    service, control, power, lead_seconds
+):
+    """Only a matching observed 11 kW on/off session can continue through the 155-second allowance."""
+    configuration = settings()
+    configuration["points"][0]["control"] = control
+    service.configure(configuration, catalogue())
+    body = observations(service)
+    body["points"][0]["power_w"] = power
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+
+    (work,) = service.work(NOW, "Europe/Amsterdam")
+    assert work.ready_at == NOW + timedelta(seconds=lead_seconds)
+    (evidence,) = service._work_evidence((work,), NOW, 155)
+    assert evidence.get("continuation_until") == (
+        NOW + timedelta(seconds=155) if lead_seconds == 0 else None
+    )
+    assert service.work(NOW + timedelta(minutes=5), "Europe/Amsterdam") == ()
+
+
+def test_charging_at_replan_can_use_the_opening_interval(service):
+    """The first five cheap minutes take 11 kW continuously. A tighter grid cap still stops that dispatch."""
+    from open_energy_planner.appliances.ev.model import refine
+    from open_energy_planner.installation.model import InstallationProblem
+    from open_energy_planner.optimization.domain import Interval
+    from tests.app.ev.support.solver import solve
+
+    configuration = settings()
+    configuration["points"][0]["control"] = "on_off"
+    service.configure(configuration, catalogue())
+    body = observations(service)
+    body["points"][0]["power_w"] = 11000
+    service.receive(body, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    works = service.work(NOW, "Europe/Amsterdam")
+    next_price = NOW + timedelta(minutes=5)
+    intervals = (
+        Interval(NOW, 5 / 60, 0.05, 0),
+        Interval(next_price, 3, 0.35, 0),
+    )
+    inputs = InstallationProblem(intervals, (), (), (), 15000, 15000)
+    continuing_inputs = refine(inputs, works)
+    continued = solve(continuing_inputs)
+    waiting = solve(refine(inputs, (replace(works[0], ready_at=NOW + timedelta(seconds=130)),)))
+    constrained = solve(
+        refine(
+            replace(
+                inputs,
+                intervals=(replace(intervals[0], load_kwh=0.5), intervals[1]),
+            ),
+            works,
+        )
+    )
+    assert continued.flows[0].ev[0].power_w == 11000
+    assert sum(
+        flow.ev[0].ac_kwh
+        for interval, flow in zip(continuing_inputs.intervals, continued.flows, strict=True)
+        if interval.start < next_price
+    ) == pytest.approx(11 * 5 / 60)
+    assert waiting.flows[0].ev[0].power_w == 0
+    assert constrained.flows[0].ev[0].power_w == 0
+
+
 def test_unidentified_car_is_never_planned_even_if_only_one_is_allowed(service):
     """A connected sensor proves presence, not identity. No default car is inferred."""
     service.receive(observations(service), NOW)
@@ -532,7 +609,7 @@ def test_explicit_car_uses_its_own_soc_capacity_power_and_local_departure(servic
     (work,) = service.work(NOW, "Europe/Amsterdam")
     assert work.required_kwh == 20
     assert work.maximum_w == 7400
-    assert work.ready_at == NOW + timedelta(seconds=130)
+    assert work.ready_at == NOW + timedelta(seconds=155)
     assert work.deadline == datetime(2026, 10, 27, 7, tzinfo=UTC)
     assert service.consumers.selected == (
         {"entity_id": "sensor.charger_energy", "weather_sensitive": False},

@@ -231,6 +231,11 @@ def _validate_controlled_components(snapshot, starts):
 
 def _ev_context(snapshot):
     """Bind executable EV commands to their original sessions, power bounds and deadlines."""
+    continuation = {
+        row["work"]["point_id"]: row["continuation_until"].isoformat()
+        for row in snapshot.ev_evidence
+        if row.get("continuation_until") is not None
+    }
     return {
         "revision": snapshot.ev_revision,
         "work": [
@@ -248,6 +253,11 @@ def _ev_context(snapshot):
                 },
                 "ready_at": work.ready_at.isoformat(),
                 "deadline": work.deadline.isoformat(),
+                **(
+                    {"continuation_until": continuation[work.point_id]}
+                    if work.point_id in continuation
+                    else {}
+                ),
             }
             for work in snapshot.problem.ev_work
         ],

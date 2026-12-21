@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from aiohttp import web
 
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from open_energy_planner.storage.series import SeriesArchive
@@ -89,7 +90,7 @@ def test_metadata_retry_after_restart_reuses_original_provider_receipt(
 def register_recovery_lifecycle(provider, archive, offered, monkeypatch):
     """Register the production live weather worker with historical requests disabled."""
     app = web.Application()
-    live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+    live = SimpleNamespace(report=SimpleNamespace(location=SITE), background_work=BackgroundWork())
     live_task = None
     sleep = weather_service.asyncio.sleep
 

@@ -1008,17 +1008,18 @@ def test_stale_round_rechecks_latest_after_audit_changes_the_pending_snapshot():
 
 
 def test_default_worker_passes_two_minute_budget_with_process_overhead(monkeypatch):
-    """Forward 120 solver seconds under a 125-second process bound without waiting for either limit."""
+    """Forward 120 solver seconds under a 150-second process bound without waiting for either limit."""
     from open_energy_planner.optimization.adapters.process import worker
 
     expected_result = SolveResult(Status.NO_CANDIDATE, None, "time_limit", 0, 120, None)
 
-    def bounded_child(target, problem, timeout_s, options, *, on_progress):
+    def bounded_child(target, problem, timeout_s, options, *, on_progress, cancel):
         """Inspect the actual child invocation at the production process boundary."""
         assert target is worker.solve_in_child
-        assert timeout_s == 125
+        assert timeout_s == 150
         assert options.time_limit_s == 120
         assert callable(on_progress)
+        assert not cancel.is_set()
         return expected_result
 
     monkeypatch.setattr(worker, "run_child", bounded_child)
@@ -1069,3 +1070,34 @@ def test_production_worker_retains_known_cost_negative_price_and_terminal_cases(
         assert costs.objective == pytest.approx(float(case.objective))
 
     asyncio.run(scenario())
+
+
+def test_shutdown_signal_reaps_a_real_maximum_budget_native_child(monkeypatch):
+    """Cancel a truly spawned child paused in reserve search without waiting for its parent deadline."""
+    from threading import Event
+
+    from open_energy_planner.optimization.adapters.process import worker
+
+    async def verify():
+        """Observe an active child and confirm the coordinated stop returns promptly without a plan."""
+        reached = Event()
+
+        def observe(progress):
+            if progress.phase is SolvePhase.RESERVE:
+                reached.set()
+
+        solver = ProcessSolver(timeout_s=270, solver_time_limit_s=240)
+        running = asyncio.create_task(
+            asyncio.to_thread(
+                solver._run,
+                (capture(NOW).problem, SolvePhase.RESERVE),
+                observe=observe,
+            )
+        )
+        assert await asyncio.to_thread(reached.wait, 10)
+        solver.request_stop()
+        outcome = await asyncio.wait_for(running, 5)
+        assert outcome.plan is None and outcome.status is Status.ERROR
+
+    monkeypatch.setattr(worker, "solve_in_child", pause_at_solver_phase)
+    asyncio.run(verify())

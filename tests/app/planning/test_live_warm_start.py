@@ -223,16 +223,16 @@ def test_failure_replay_preserves_warm_primary_and_cold_ev_fallback(monkeypatch,
     assert replace(result, capture_id=None) == stop and attempt is not None
     primary_options = SolveOptions(120, Strategy.COST, hints)
     base_options = SolveOptions(30, Strategy.COST)
-    assert calls == [(True, 125, primary_options), (False, 35, base_options)]
+    assert calls == [(True, 150, primary_options), (False, 60, base_options)]
     recorded, base = read_capture(tmp_path / CAPTURE_FILE)
     assert result.capture_id
-    assert recorded == ReplayInput(primary, primary_options, 125)
-    assert base == ReplayInput(fallback, base_options, 35)
+    assert recorded == ReplayInput(primary, primary_options, 150)
+    assert base == ReplayInput(fallback, base_options, 60)
 
     def observe_replay(target, problem, timeout, options, **kwargs):
         """Check exact replay dispatch before invoking the real child process."""
         assert problem == primary
-        assert (timeout, options) == (125, primary_options)
+        assert (timeout, options) == (150, primary_options)
         return run_child(target, problem, timeout, options, **kwargs)
 
     monkeypatch.setattr(worker, "run_child", observe_replay)

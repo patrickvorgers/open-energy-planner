@@ -26,6 +26,7 @@ from open_energy_planner.optimization.calculation.consumption import (
     evaluate_consumption,
 )
 
+from .background_work import BackgroundWork
 from .installation.model import InstallationProblem
 from .installation.soc_limits import soc_command_allowed
 from .installation.surplus_following import preserve_surplus_authority
@@ -1018,7 +1019,8 @@ class PlanningCoordinator:
         self.active = None
         self.published = None
         self.task = None
-        self.first_round_finished = False
+        self.first_plan_published = False
+        self.background_work = BackgroundWork()
         self.timeout_phase = None
         self.closed = False
         self.status, self.reason = "not_ready", None
@@ -1156,6 +1158,7 @@ class PlanningCoordinator:
             raise RuntimeError("Planning coordinator is closed")
         self.latest = snapshot
         if not self.busy:
+            self.background_work.planning.set()
             self.task = asyncio.create_task(self._run())
 
     def invalidate(self, reason, *, block_text=None):
@@ -1200,9 +1203,12 @@ class PlanningCoordinator:
 
     async def _run(self):
         """Drain coalesced inputs until the active round settles or the coordinator closes."""
-        while not self.closed and self.latest is not None:
-            if await self._run_round(self.latest):
-                return
+        try:
+            while not self.closed and self.latest is not None:
+                if await self._run_round(self.latest):
+                    return
+        finally:
+            self.background_work.planning.clear()
 
     async def _run_round(self, snapshot):
         """Complete and audit one attempt. Return whether the coordinator should stop draining."""
@@ -1245,7 +1251,6 @@ class PlanningCoordinator:
             if not self.closed and snapshot is self.latest:
                 self._set_status("failed", "planning_error")
         finally:
-            self.first_round_finished = True
             self._remember_round_timing(snapshot, outcome, calculation_reason, calculation_started)
             result = _RoundActivityResult(outcome, calculation_reason, superseded, discard_detail)
             await self._finish_round_activity(activity, result)
@@ -1316,6 +1321,7 @@ class PlanningCoordinator:
             raise error
         await self.publish(outcome.document)
         self.published = (self.active, outcome.document)
+        self.first_plan_published = True
         _LOGGER.info(
             "Plan published in %.2f seconds. Strategy: %s. Validated forecast intervals: %d.",
             monotonic() - started,
@@ -1386,4 +1392,7 @@ class PlanningCoordinator:
     async def close(self):
         """Prevent further submission and await completion without publishing a closed result."""
         self.closed = True
+        stop = getattr(getattr(self.service, "solver", None), "request_stop", None)
+        if stop is not None:
+            stop()
         await self.wait()

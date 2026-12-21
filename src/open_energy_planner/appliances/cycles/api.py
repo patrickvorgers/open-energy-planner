@@ -502,6 +502,7 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
             repository.state["plan"] if not lock.locked() and repository.state["enabled"] else None
         )
 
+        background_paused = bool(live and live.background_work.planning.is_set())
         island_mode_configured = bool(live and live.island_mode_configured)
 
         def respond(authorized_plan):
@@ -512,6 +513,8 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 authorized_plan,
                 raw_entity=raw_entity,
             )
+            if background_paused:
+                document["background_paused"] = True
             first_expiry = min(
                 (
                     instant(row["request"]["expires_at"])

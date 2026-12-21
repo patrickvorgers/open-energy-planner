@@ -661,7 +661,7 @@ def test_http_lifecycle_publishes_current_forecast_while_history_waits_and_cance
                 }
                 return weather(now, days=4)
 
-            async def import_runs(self, location, now):
+            async def import_runs(self, location, now, *, stopping=lambda: False):
                 """Wait until application shutdown to verify independent task cancellation and cleanup."""
                 entered.set()
                 try:
@@ -704,13 +704,16 @@ def test_live_response_from_previous_location_is_never_admitted():
 
     from aiohttp import web
 
+    from open_energy_planner.background_work import BackgroundWork
     from tests.app.solar.support import weather
 
     async def scenario():
         """Change the site during the first read and wait for the next site's weather."""
         first = SITE
         second = replace(SITE, latitude=53)
-        live = SimpleNamespace(report=SimpleNamespace(location=first))
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=first), background_work=BackgroundWork()
+        )
         lock = asyncio.Lock()
         received = []
         archived = []
@@ -781,12 +784,16 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
 
     from aiohttp import web
 
+    from open_energy_planner.background_work import BackgroundWork
+
     old_site_warnings = []
 
     async def scenario():
         """Observe the history worker without enabling live forecast fetches."""
         current = replace(SITE, latitude=53)
-        live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=SITE), background_work=BackgroundWork()
+        )
         lock = asyncio.Lock()
         attempts, accepted = [], []
         published = asyncio.Event()
@@ -795,7 +802,7 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
         class ChangingSource(OpenMeteoWeatherSource):
             """Complete an old-site read, fail one current attempt, then recover."""
 
-            async def import_runs(self, location, now):
+            async def import_runs(self, location, now, *, stopping=lambda: False):
                 """Switch sites during the old import and fail the first current-site attempt."""
                 attempts.append(location)
                 if location == SITE:
@@ -1290,10 +1297,17 @@ def test_missing_run_retries_grow_to_one_day_without_stopping_other_originals(un
             sum(options["params"]["run"] == "2026-03-29T12:00" for _, options in session.calls)
             == attempts
         )
+        completed, total = source.initial_history_progress()
+        assert completed == total - 1
+        source._history_updates.append(missing)
+        assert source.initial_history_progress() == (completed, total)
+        source._history_updates.pop()
         instant = deadline
     assert source._missing_run_attempts[missing] == 8
     session.missing = False
     asyncio.run(source.import_runs(SITE, instant))
+    completed, total = source.initial_history_progress()
+    assert completed == total
     assert any(run.initialized_at == missing for run in source.forecast_runs)
     assert missing not in source._missing_run_retries
     assert missing not in source._missing_run_attempts

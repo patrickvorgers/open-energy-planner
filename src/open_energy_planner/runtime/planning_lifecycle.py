@@ -111,9 +111,9 @@ def _failed_message_with_plan(planner, plan, acknowledged):
 
 
 def _calculating_message(planner):
-    """Name the calculation phase according to whether a completed round exists."""
+    """Name the calculation phase according to whether a plan has been published."""
     title = (
-        "Calculating a new plan" if planner.first_round_finished else "Calculating the first plan"
+        "Calculating a new plan" if planner.first_plan_published else "Calculating the first plan"
     )
     return "calculating", title, "The plan will be checked before Home Assistant can use it."
 

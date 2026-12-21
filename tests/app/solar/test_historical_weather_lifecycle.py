@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from aiohttp import web
 
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.weather import service
@@ -27,7 +28,9 @@ def test_new_site_import_accepts_eligible_originals_after_measurement_boundary_c
         now = INITIALIZED + timedelta(hours=8)
         oldest_original = INITIALIZED - timedelta(days=3)
         new_site = replace(SITE, longitude=SITE.longitude + 1)
-        live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+        live = SimpleNamespace(
+            report=SimpleNamespace(location=SITE), background_work=BackgroundWork()
+        )
         first = [oldest_original]
         clock = [now]
         polls, advances = asyncio.Queue(), asyncio.Queue()

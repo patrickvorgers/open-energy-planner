@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 from threading import Event
+from time import monotonic, sleep
 
 import pytest
 
@@ -179,8 +180,8 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
 
     def run_child(target, primary, timeout, *options, on_progress, cancel=None):
         """Run both sides of the worker contract without crossing a process boundary."""
-        assert timeout == (125 if primary.ev_work else 35)
-        assert (cancel is None) is bool(primary.ev_work)
+        assert timeout == (150 if primary.ev_work else 60)
+        assert cancel is not None and not cancel.is_set()
         received = []
 
         class Sender:
@@ -283,11 +284,11 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
         """Inject each deadline independently and require the base to start first."""
         assert options.strategy == Strategy.COST
         if inputs is primary:
-            assert (timeout, options.time_limit_s) == ((budget or 120) + 5, budget or 120)
+            assert (timeout, options.time_limit_s) == ((budget or 120) + 30, budget or 120)
             on_progress(SolveProgress(SolvePhase.EV))
-            assert cancel is None and base_ran.wait(5)
+            assert cancel is not None and not cancel.is_set() and base_ran.wait(5)
             return primary_result
-        assert inputs is fallback and (timeout, options.time_limit_s) == (35, 30)
+        assert inputs is fallback and (timeout, options.time_limit_s) == (60, 30)
         assert not cancel.is_set()
         on_progress(SolveProgress(SolvePhase.FINANCIAL, True))
         base_ran.set()
@@ -327,6 +328,45 @@ def test_successful_ev_ignores_and_stops_an_unfinished_base(monkeypatch):
     monkeypatch.setattr(solver, "_run", solve)
     monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
     result, attempt = asyncio.run(solver.solve_with_ev_fallback(primary, base))
+    assert result is controlled
+    assert attempt is None
+    assert cancelled == [True]
+
+
+def test_successful_ev_cancels_unused_base_validation(monkeypatch):
+    """Stop only a reaped base's validation while returning the controlled result."""
+    primary, base = problem((work(),)), problem(())
+    controlled, alternative = HighsSolver().solve(primary), HighsSolver().solve(base)
+    checking, cancelled = Event(), []
+
+    def solve(inputs, strategy, **limits):
+        """Finish the base child before allowing the primary to win."""
+        assert strategy is Strategy.COST
+        if inputs is primary:
+            limits["observe"](SolveProgress(SolvePhase.EV))
+            assert checking.wait(5)
+            return controlled
+        return alternative
+
+    async def check(result):
+        """Demonstrate that unused asynchronous validation can be cancelled."""
+        assert result is alternative
+        checking.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    async def verify():
+        """Bound the winning primary independently of the unused check."""
+        solver = worker.ProcessSolver()
+        monkeypatch.setattr(solver, "_run", solve)
+        monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
+        return await asyncio.wait_for(
+            solver.solve_with_ev_fallback(primary, base, check_fallback=check), 5
+        )
+
+    result, attempt = asyncio.run(verify())
     assert result is controlled
     assert attempt is None
     assert cancelled == [True]
@@ -389,7 +429,7 @@ def test_late_ev_phase_still_gives_the_base_its_separate_budget(monkeypatch):
             options["observe"](SolveProgress(SolvePhase.EV))
             sequence.append("primary_stopped")
             return SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
-        assert options["timeout_s"] == 35
+        assert options["timeout_s"] == 60
         assert options["solver_time_limit_s"] == 30
         sequence.append("base_started")
         return HighsSolver().solve(inputs)
@@ -615,3 +655,50 @@ def _session_energy_evidence(car):
             "energy_entity": "sensor.charger",
         },
     )
+
+
+@pytest.mark.parametrize("speculative", [False, True])
+def test_coordinator_shutdown_stops_maximum_primary_and_any_active_base(monkeypatch, speculative):
+    """Drain both actual dispatch lanes promptly; a late eligible stop cannot start a second lane."""
+    primary_started, base_started = Event(), Event()
+    finished = []
+
+    def run_child(_target, inputs, timeout, options, *, on_progress, cancel):
+        """Observe the maximum lane budgets while waiting for the real shutdown signal."""
+        if inputs.ev_work:
+            assert (timeout, options.time_limit_s) == (270, 240)
+            if speculative:
+                on_progress(SolveProgress(SolvePhase.EV))
+            primary_started.set()
+            lane = "primary"
+        else:
+            assert (timeout, options.time_limit_s) == (60, 30)
+            base_started.set()
+            lane = "base"
+        deadline = monotonic() + 5
+        while not cancel.is_set() and monotonic() < deadline:
+            sleep(0.01)
+        assert cancel.is_set()
+        finished.append(lane)
+        return SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+
+    async def verify():
+        """Closing during a running native round prevents publication and waits for child cleanup."""
+
+        async def publish(_document):
+            pytest.fail("A closed planning coordinator cannot publish")
+
+        solver = worker.ProcessSolver()
+        coordinator = PlanningCoordinator(PlanningService(solver, clock=lambda: START), publish)
+        coordinator.submit(replace(snapshot(), solver_budget_s=240))
+        assert await asyncio.to_thread(primary_started.wait, 3)
+        if speculative:
+            assert await asyncio.to_thread(base_started.wait, 3)
+        await asyncio.wait_for(coordinator.close(), 3)
+        assert sorted(finished) == (["base", "primary"] if speculative else ["primary"])
+        assert not coordinator.busy and coordinator.closed
+        assert coordinator.published is None
+
+    monkeypatch.setattr(worker, "run_child", run_child)
+    monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
+    asyncio.run(verify())

@@ -2,15 +2,27 @@
 
 import asyncio
 import json
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
 
+from open_energy_planner.activities.api import EVENTS
+from open_energy_planner.activities.events import Events
+from open_energy_planner.background_work import BackgroundWork
 from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.storage.adapters.activities import ActivityStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
-from open_energy_planner.weather.history import OpenMeteoTemperatureSource
+from open_energy_planner.weather.history import OpenMeteoTemperatureSource, TemperatureHistoryPaused
+from open_energy_planner.weather.model import TemperatureHour
+from open_energy_planner.weather.service import (
+    TemperatureHistoryRecipient,
+    WeatherPolling,
+    register_history,
+)
 from tests.app.demand.test_demand import START
 
 
@@ -414,3 +426,137 @@ def test_corrected_temperature_receipts_feed_only_eligible_daily_models(weather_
             == updated
         )
         assert fit.call_count == 3
+
+
+def test_temperature_archive_pauses_between_years_and_reuses_saved_dates(weather_documents):
+    """Finish one durable year then defer the next one until planning has released capacity."""
+    site = SiteLocation(52, 5, "Europe/Amsterdam")
+    session = AnnualSession()
+    source = OpenMeteoTemperatureSource(
+        session, weather_documents, history_start=lambda: datetime(2024, 12, 30, tzinfo=UTC)
+    )
+    with pytest.raises(TemperatureHistoryPaused):
+        asyncio.run(source.read(site, START, stopping=lambda: bool(session.calls)))
+    assert len(session.calls) == 1
+    assert session.calls[0][1]["start_date"] == "2024-12-30"
+    assert asyncio.run(source.read(site, START))
+    assert sum(parameters.get("start_date") == "2024-12-30" for _, parameters in session.calls) == 1
+
+
+def test_initial_temperature_progress_reopens_on_earlier_recorder_history(
+    weather_documents, monkeypatch
+):
+    """A completed temperature window becomes pending when an older measurement range is discovered."""
+
+    async def verify():
+        """Exercise the shared scheduler using a real activity store and a synthetic provider."""
+        from open_energy_planner.weather import service as weather_service
+
+        clock = [datetime(2026, 12, 20, 23, 30, tzinfo=UTC)]
+        monkeypatch.setattr(
+            weather_service, "datetime", SimpleNamespace(now=lambda _zone: clock[0])
+        )
+        oldest = clock[0] - timedelta(days=100)
+        location = SiteLocation(52, 6, "Europe/Amsterdam")
+        work = BackgroundWork()
+        live = SimpleNamespace(report=SimpleNamespace(location=location), background_work=work)
+        reads, received = [], asyncio.Queue()
+        polled = asyncio.Event()
+
+        async def poll_checkpoint(delay):
+            """Acknowledge the real weather loop reaching its next wait."""
+            polled.set()
+            await asyncio.sleep(delay)
+
+        monkeypatch.setattr(
+            weather_service,
+            "asyncio",
+            SimpleNamespace(**{**vars(asyncio), "sleep": poll_checkpoint}),
+        )
+
+        async def read(site, now):
+            """Return a completed temperature response for the requested site."""
+            assert site == location
+            reads.append(oldest)
+            start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+            return (TemperatureHour(start, 5, now),)
+
+        @asynccontextmanager
+        async def factory():
+            """Supply only the controlled historical weather provider."""
+            yield SimpleNamespace(read=read)
+
+        def receive(rows):
+            """Signal actual accepted temperature evidence, ignoring the initial location reset."""
+            if rows:
+                received.put_nowait(rows)
+
+        app = web.Application()
+        app[EVENTS] = Events(ActivityStore(weather_documents.engine))
+        register_history(
+            app,
+            live,
+            asyncio.Lock(),
+            weather_documents,
+            WeatherPolling(factory=factory, oldest_history=lambda: oldest, poll_seconds=0.01),
+            TemperatureHistoryRecipient(needs_history=lambda: True, receive_history=receive),
+        )
+        lifecycle = app.cleanup_ctx[-1](app)
+        work.planning.set()
+        await anext(lifecycle)
+        try:
+            await asyncio.wait_for(polled.wait(), 3)
+            assert reads == []
+            assert not work.progress_for("Historical temperatures").complete
+            work.planning.clear()
+            await asyncio.wait_for(received.get(), 3)
+            assert work.progress_for("Historical temperatures").complete
+            polled.clear()
+            clock[0] += timedelta(hours=1)
+            await asyncio.wait_for(polled.wait(), 3)
+            assert len(reads) == 1
+            assert work.progress_for("Historical temperatures").complete
+            work.planning.set()
+            polled.clear()
+            oldest -= timedelta(days=700)
+            assert not work.progress_for("Historical temperatures").complete
+            await asyncio.wait_for(polled.wait(), 3)
+            assert len(reads) == 1
+            work.planning.clear()
+            await asyncio.wait_for(received.get(), 3)
+            assert len(reads) == 2 and reads[1] == oldest
+            assert work.progress_for("Historical temperatures").complete
+        finally:
+            await lifecycle.aclose()
+
+    asyncio.run(verify())
+
+
+def test_temperature_pauses_between_missing_date_groups_in_the_same_year(weather_documents):
+    """A gap request is persisted before a foreground plan prevents the next network request."""
+
+    async def verify():
+        """Seed one known date so the same annual archive read has two separate missing groups."""
+        site = SiteLocation(52, 5, "Europe/Amsterdam")
+        session = AnnualSession()
+        now = datetime(2026, 6, 1, tzinfo=UTC)
+        first = datetime(2025, 5, 30, tzinfo=UTC).date()
+        middle = first + timedelta(days=2)
+        source = OpenMeteoTemperatureSource(session, weather_documents)
+        params = {
+            "latitude": site.latitude,
+            "longitude": site.longitude,
+            "hourly": "temperature_2m",
+            "timezone": "UTC",
+            "timeformat": "unixtime",
+        }
+        await source._archive_days(params, middle, middle, now)
+        with pytest.raises(TemperatureHistoryPaused):
+            await source.read(site, now, stopping=lambda: len(session.calls) >= 2)
+        assert len(session.calls) == 2
+        assert session.calls[-1][1]["start_date"] == first.isoformat()
+        assert session.calls[-1][1]["end_date"] == (middle - timedelta(days=1)).isoformat()
+        assert await source.read(site, now)
+        assert sum(row["start_date"] == first.isoformat() for _, row in session.calls) == 1
+
+    asyncio.run(verify())

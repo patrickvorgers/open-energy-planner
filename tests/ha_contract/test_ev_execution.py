@@ -279,3 +279,31 @@ def test_stationary_reference_keeps_identical_ev_service_and_does_not_claim_ev_s
     assert sum(
         row["ac_kwh"] for flow in view["expected_flows"] for row in flow["ev"]
     ) == pytest.approx(2 / 3)
+
+
+def test_native_execution_preserves_and_validates_continuation_boundary():
+    """A frozen ongoing on/off session carries its specific new-start boundary to HA."""
+    inputs = problem((work(),))
+    checked = solve(inputs)
+    original = ev_snapshot(inputs, "ev-continuation")
+    boundary = START + timedelta(seconds=155)
+    evidence = ({**original.ev_evidence[0], "continuation_until": boundary},)
+    original = replace(original, ev_evidence=evidence)
+    plan = plan_document(
+        original,
+        SimpleNamespace(plan=checked, status=Status.OPTIMAL),
+        validate(inputs, checked),
+        START,
+    )
+    packet = execution_document(plan)
+    row = packet["ev_context"]["work"][0]
+    assert row["continuation_until"] == boundary.isoformat()
+    assert Plan.parse(packet, plan["config_revision"]).plan_id == plan["plan_id"]
+    for invalid in (row["ready_at"], row["deadline"]):
+        row["continuation_until"] = invalid
+        with pytest.raises(ValueError, match="Invalid EV continuation window"):
+            Plan.parse(packet, plan["config_revision"])
+    row["continuation_until"] = boundary.isoformat()
+    row["control"] = "variable"
+    with pytest.raises(ValueError, match="Invalid EV continuation window"):
+        Plan.parse(packet, plan["config_revision"])
