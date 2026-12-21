@@ -15,18 +15,16 @@ from open_energy_planner.storage.writes import complete_write
 _LOGGER = logging.getLogger(__name__)
 _INITIAL_DOCUMENT = "initial-preparation.json"
 _FIRST_PLAN = "First published plan"
+_WEATHER_TRAINING = "Solar model weather data"
+_HISTORICAL_TEMPERATURES = "Historical outdoor temperatures"
 
 
 def _forecast_progress(demand, solar, now):
-    """Count current forecasts that have consumed the latest admitted evidence."""
-    demand_ready = demand_usable(demand.configuration, demand.forecast, now) and (
-        demand.last_key == demand.key(now)
-    )
+    """Count usable predictions independently of a scheduled evidence refresh."""
+    demand_ready = demand_usable(demand.configuration, demand.forecast, now)
     solar_needed = bool(solar.configuration.sources)
-    solar_ready = (
-        solar_needed
-        and solar_usable(solar.configuration, solar.forecast, solar.location, now)
-        and solar.last_key == solar.key(now)
+    solar_ready = solar_needed and solar_usable(
+        solar.configuration, solar.forecast, solar.location, now
     )
     return WorkProgress(int(demand_ready) + int(solar_ready), 1 + int(solar_needed))
 
@@ -38,17 +36,29 @@ def _progress_text(label, progress):
     return f"{label}: {progress.completed} of {progress.total} complete."
 
 
-def preparation_notice(rows):
+def preparation_notice(rows, *, first_install=True):
     """Build the active notice from actual domain counters and skip empty domains."""
-    content = [
-        "Open Energy Planner is preparing historical data and forecast models. Planning may temporarily take longer. Background work resumes when planning has capacity.",
-        *(_progress_text(label, progress) for label, progress in rows if progress.total != 0),
-    ]
+    title, explanation = (
+        (
+            "Preparing your installation",
+            "Open Energy Planner is preparing historical data and forecast models. Planning may temporarily take longer. Background work resumes when planning has capacity.",
+        )
+        if first_install
+        else (
+            "Checking history and forecasts",
+            "Open Energy Planner checks retained measurements and forecasts and reuses available data. Missing or newer history is processed in the background. Planning is prioritized and may temporarily take longer.",
+        )
+    )
+    content = [explanation]
+    for label, progress in rows:
+        if progress.total == 0:
+            continue
+        content.append(_progress_text(label, progress))
     return Notification(
         "initial-preparation",
         "initial_preparation",
         NoticeText(
-            "Preparing your installation",
+            title,
             "\n\n".join(content),
             "View activity",
             "/activity",
@@ -69,11 +79,22 @@ class InitialPreparation:
         self.marked = self.documents.exists(_INITIAL_DOCUMENT)
         marker = self.documents.read(_INITIAL_DOCUMENT) if self.marked else None
         self.complete = marker == {"complete": True}
+        self.first_install = (
+            repository.created_on_open
+            and not self.marked
+            and not self.previous_plan
+            and not live.configuration
+        )
+        self.finished = False
         self.rows = ()
 
     def notices(self):
         """Read cached progress only. The notification collector performs no database work."""
-        return () if self.complete or not self.rows else (preparation_notice(self.rows),)
+        return (
+            ()
+            if self.finished or not self.rows
+            else (preparation_notice(self.rows, first_install=self.first_install),)
+        )
 
     def _capture(self, now):
         """Combine the existing domain checkpoints and current forecast readiness."""
@@ -94,18 +115,19 @@ class InitialPreparation:
         }
         stages.update(
             {
-                label: self.live.background_work.progress_for(label)
-                for label in (
-                    "Historical temperatures",
-                    "Original weather runs",
-                    "Device model comparisons",
+                display: self.live.background_work.progress_for(owner)
+                for owner, display in (
+                    ("Historical temperatures", _HISTORICAL_TEMPERATURES),
+                    ("Original weather runs", _WEATHER_TRAINING),
+                    ("Device model comparisons", "Device model comparisons"),
                 )
             }
         )
-        stages["Current forecasts"] = _forecast_progress(demand, solar, now)
-        stages[_FIRST_PLAN] = WorkProgress(
-            int(self.previous_plan or self.live.planner.first_plan_published), 1
-        )
+        if self.first_install:
+            published = self.live.planner.first_plan_published
+            if not published:
+                stages["First usable forecasts"] = _forecast_progress(demand, solar, now)
+            stages[_FIRST_PLAN] = WorkProgress(int(published), 1)
         return tuple(stages.items())
 
     async def refresh(self):
@@ -117,21 +139,22 @@ class InitialPreparation:
             complete = all(
                 progress.complete for label, progress in self.rows if label != _FIRST_PLAN
             )
-            if not self.marked or complete:
+            if not self.marked or (complete and not self.complete):
                 cancellation = await complete_write(
                     self.documents.write, _INITIAL_DOCUMENT, {"complete": complete}
                 )
                 self.marked = True
-                self.complete = complete
+                self.complete = self.complete or complete
                 if cancellation is not None:
                     raise cancellation
+            self.finished = complete
 
     async def lifecycle(self, _app):
         """Keep the initial notice current without starting a second set of domain tasks."""
 
         async def watch():
             """Poll every five seconds until durable completion, retrying transient status errors."""
-            while not self.complete:
+            while not self.finished:
                 try:
                     await self.refresh()
                 except (OSError, ValueError, KeyError, TypeError):

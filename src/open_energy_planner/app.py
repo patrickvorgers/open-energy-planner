@@ -356,6 +356,7 @@ class _WeatherForecastInputs:
 def _register_weather_inputs(app, live, lock, sources):
     """Project shared weather into its independent solar and demand consumers."""
     demand, solar = sources.demand, sources.solar
+    accepted_solar_configuration = None
 
     def solar_configured():
         """Enable solar weather and original-run work when PV has at least one source."""
@@ -404,14 +405,25 @@ def _register_weather_inputs(app, live, lock, sources):
 
     async def receive_original_runs(location, runs):
         """Commit a partial cohort without withdrawing missing runs, even during cancellation."""
+        nonlocal accepted_solar_configuration
         if device_weather_configured():
             demand.set_original_weather_runs(runs)
-        if solar_configured():
-            cancellation = await complete_write(
-                partial(solar.set_forecast_runs, authoritative=False), location, runs
-            )
-            if cancellation:
-                raise cancellation
+        if not solar_configured():
+            accepted_solar_configuration = None
+            return
+        if (
+            accepted_solar_configuration is solar.configuration
+            and solar.location == location
+            and solar.run_evidence_revision is not None
+            and solar.forecast_runs == runs
+        ):
+            return
+        cancellation = await complete_write(
+            partial(solar.set_forecast_runs, authoritative=False), location, runs
+        )
+        if cancellation:
+            raise cancellation
+        accepted_solar_configuration = solar.configuration
 
     register_live_weather(
         app,
