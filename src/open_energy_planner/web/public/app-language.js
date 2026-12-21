@@ -68,6 +68,16 @@ function translatedMeasurementRoles(sensors) {
 
 const DYNAMIC_MESSAGES = [
     {
+        pattern: /^Solar model weather data: (\d+) to retrieve\.$/,
+        template: "Solar model weather data: {0} to retrieve.",
+        values: match => [match[1]],
+    },
+    {
+        pattern: /^Solar model weather data: (\d+) awaiting retry\.$/,
+        template: "Solar model weather data: {0} awaiting retry.",
+        values: match => [match[1]],
+    },
+    {
         pattern: /^(Household meter history|Device meter history|Solar meter history|Appliance cycle scans|Historical outdoor temperatures|Solar model weather data|Device model comparisons|First usable forecasts|First published plan): (\d+) of (\d+) complete\.$/,
         template: "{0}: {1} of {2} complete.",
         values: match => [directMessage(match[1]), match[2], match[3]],

@@ -121,13 +121,17 @@ def test_restart_restores_all_matching_originals_and_requests_only_the_actual_ga
             session, make_store(tmp_path, SolarStore), history_start=lambda: first
         )
         later = now + timedelta(hours=1)
+        assert restarted.initial_download_progress() == (0, None)
         restored = await restarted.import_runs(SITE, later)
         assert tuple(original.values()) == restored
         assert session.calls == []
         assert restarted.initial_history_progress() == (8, 9)
+        assert restarted.initial_download_progress() == (0, 1)
+        assert restarted.initial_retry_progress() == (0, 0)
         completed = await restarted.import_runs(SITE, later)
         assert requested_runs(session) == [missing]
         assert restarted.initial_history_progress() == (9, 9)
+        assert restarted.initial_download_progress() == (0, 0)
         assert {
             run.initialized_at: run for run in completed if run.initialized_at != missing
         } == original
@@ -139,6 +143,8 @@ def test_restart_restores_all_matching_originals_and_requests_only_the_actual_ga
         )
         assert await reopened.import_runs(SITE, later) == completed
         assert reopened.initial_history_progress() == (9, 9)
+        assert reopened.initial_download_progress() == (0, 0)
+        assert reopened.initial_retry_progress() == (0, 0)
         assert await reopened.import_runs(SITE, later) == completed
         assert no_http.calls == []
 
@@ -186,6 +192,8 @@ def test_original_gap_retry_survives_restart_and_accepts_a_recovered_receipt(
         await restarted.import_runs(SITE, now + timedelta(minutes=5))
         assert not session.calls
         assert restarted.initial_history_progress() == ((4, 4) if recovered_in_cache else (3, 4))
+        assert restarted.initial_download_progress() == (0, 0)
+        assert restarted.initial_retry_progress() == (0, int(not recovered_in_cache))
         if not recovered_in_cache:
             assert restarted._missing_run_retries[missing] == now + timedelta(minutes=15)
             assert restarted._missing_run_attempts[missing] == 1
@@ -230,6 +238,8 @@ def test_restart_preserves_damaged_original_and_restores_other_dates(tmp_path, d
         assert await restarted.import_runs(SITE, later) == (previous,)
         assert restarted.initial_history_progress() == (1, 2)
         assert restarted.history_issues == {latest: "forecast_run_unusable"}
+        assert restarted.initial_download_progress() == (0, 0)
+        assert restarted.initial_retry_progress() == (0, 1)
         assert session.calls == []
         await restarted.import_runs(SITE, later + timedelta(minutes=15))
         assert session.calls == []
@@ -278,6 +288,7 @@ def test_cache_hydration_checkpoint_yields_before_another_original(tmp_path, mon
         await pending
         work.planning.clear()
         assert len(reads) == 1 and source.initial_history_progress() == (1, 5)
+        assert source.initial_download_progress() == (0, None)
         await source.import_runs(SITE, now)
         assert len(reads) == 4 and source.initial_history_progress() == (4, 5)
         await source.import_runs(SITE, now)

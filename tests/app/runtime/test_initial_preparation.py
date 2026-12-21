@@ -56,12 +56,15 @@ def test_initial_progress_stays_visible_after_first_plan_and_clears_after_restar
             (notice,) = lifecycle.notices()
             assert notice.text.level == "info" and not notice.blocks
             assert "Household meter history: 1 of 2 complete." in notice.text.message
-            assert "Solar model weather data: determining workload." in notice.text.message
             if previous_plan:
+                assert (
+                    "Solar model weather data: checking stored weather data." in notice.text.message
+                )
                 assert notice.text.title == "Checking history and forecasts"
                 assert "First usable forecasts" not in notice.text.message
                 assert "First published plan" not in notice.text.message
             else:
+                assert "Solar model weather data: determining workload." in notice.text.message
                 assert notice.text.title == "Preparing your installation"
                 assert "First usable forecasts: 1 of 1 complete." in notice.text.message
                 assert "First published plan: 0 of 1 complete." in notice.text.message
@@ -82,6 +85,8 @@ def test_initial_progress_stays_visible_after_first_plan_and_clears_after_restar
             progress["meters"] = 2, 2
             work.report("Historical temperatures", 1, 1)
             work.report("Original weather runs", 12, 12)
+            work.report("Original weather downloads", 0, 0)
+            work.report("Original weather retries", 0, 0)
             work.report("Device model comparisons", 1, 1)
             await restarted.refresh()
             assert restarted.notices() == ()
@@ -161,6 +166,8 @@ def test_reopened_archive_without_marker_is_checking_even_without_plan(tmp_path)
             for label in (
                 "Historical temperatures",
                 "Original weather runs",
+                "Original weather downloads",
+                "Original weather retries",
                 "Device model comparisons",
             ):
                 work.report(label, 0, 0)

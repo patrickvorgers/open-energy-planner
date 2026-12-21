@@ -16,6 +16,8 @@ _LOGGER = logging.getLogger(__name__)
 _INITIAL_DOCUMENT = "initial-preparation.json"
 _FIRST_PLAN = "First published plan"
 _WEATHER_TRAINING = "Solar model weather data"
+_WEATHER_DOWNLOADS = "Original weather downloads"
+_WEATHER_RETRIES = "Original weather retries"
 _HISTORICAL_TEMPERATURES = "Historical outdoor temperatures"
 
 
@@ -31,6 +33,14 @@ def _forecast_progress(demand, solar, now):
 
 def _progress_text(label, progress):
     """Describe measured counts without manufacturing a denominator during discovery."""
+    if label == _WEATHER_DOWNLOADS:
+        if progress.total is None:
+            return f"{_WEATHER_TRAINING}: checking stored weather data."
+        return f"{_WEATHER_TRAINING}: {progress.total} to retrieve."
+    if label == _WEATHER_RETRIES:
+        if progress.total is None:
+            return f"{_WEATHER_TRAINING}: checking retry status."
+        return f"{_WEATHER_TRAINING}: {progress.total} awaiting retry."
     if progress.total is None:
         return f"{label}: determining workload."
     return f"{label}: {progress.completed} of {progress.total} complete."
@@ -118,16 +128,21 @@ class InitialPreparation:
                 display: self.live.background_work.progress_for(owner)
                 for owner, display in (
                     ("Historical temperatures", _HISTORICAL_TEMPERATURES),
-                    ("Original weather runs", _WEATHER_TRAINING),
                     ("Device model comparisons", "Device model comparisons"),
                 )
             }
         )
         if self.first_install:
+            stages[_WEATHER_TRAINING] = self.live.background_work.progress_for(
+                "Original weather runs"
+            )
             published = self.live.planner.first_plan_published
             if not published:
                 stages["First usable forecasts"] = _forecast_progress(demand, solar, now)
             stages[_FIRST_PLAN] = WorkProgress(int(published), 1)
+        else:
+            for owner in (_WEATHER_DOWNLOADS, _WEATHER_RETRIES):
+                stages[owner] = self.live.background_work.progress_for(owner)
         return tuple(stages.items())
 
     async def refresh(self):

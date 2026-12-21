@@ -377,6 +377,32 @@ class OpenMeteoWeatherSource:
         )
         return completed, total
 
+    def initial_download_progress(self):
+        """Report only verified missing originals once the retained archive has been checked."""
+        oldest = self.history_start() if self.history_start is not None else None
+        if oldest is None:
+            return 0, 0
+        if self._history_latest is None:
+            return 0, None
+        first = max(aware(oldest).astimezone(UTC).date(), IFS_HISTORY_FIRST_DATE)
+        if self._cached_scan_window(first):
+            return 0, None
+        pending = sum(
+            initialized.date() >= first
+            and initialized not in self._missing_run_retries
+            and initialized not in self._runs
+            for initialized in self._pending_network
+        )
+        return 0, pending
+
+    def initial_retry_progress(self):
+        """Keep known unaccepted originals separate from verified download work."""
+        oldest = self.history_start() if self.history_start is not None else None
+        if oldest is None:
+            return 0, 0
+        first = max(aware(oldest).astimezone(UTC).date(), IFS_HISTORY_FIRST_DATE)
+        return 0, sum(initialized.date() >= first for initialized in self._missing_run_retries)
+
     async def _import_original_batch(self, location, site, now, first, stopping):
         """Hydrate local originals first, then consume bounded due provider work."""
         self._refresh_history_queue(now)
@@ -531,16 +557,12 @@ class OpenMeteoWeatherSource:
     @staticmethod
     def _retry_document(location):
         """Bind retry deadlines to the normalized original provider and exact location scope."""
+        reference = datetime.combine(IFS_HISTORY_FIRST_DATE, datetime.min.time(), UTC).replace(
+            hour=HISTORICAL_RUN_INITIALIZATION_HOUR
+        )
         return (
             "forecast-weather-retries-"
-            + version(
-                {
-                    "location": asdict(location),
-                    "model": FORECAST_WEATHER_MODEL,
-                    "policy": FORECAST_WEATHER_POLICY,
-                    "normalization": WEATHER_NORMALIZATION_REVISION,
-                }
-            )
+            + version(forecast_weather_query(location, reference))
             + ".json"
         )
 

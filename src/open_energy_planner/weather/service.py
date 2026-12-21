@@ -369,11 +369,24 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
                     else None
                 )
                 if history_task is None:
-                    live.background_work.report("Original weather runs", 0, 0)
+                    for owner in (
+                        "Original weather runs",
+                        "Original weather downloads",
+                        "Original weather retries",
+                    ):
+                        live.background_work.report(owner, 0, 0)
                 else:
-                    live.background_work.register_progress(
-                        "Original weather runs", source.initial_history_progress
-                    )
+                    for owner, reader in (
+                        ("Original weather runs", source.initial_history_progress),
+                        ("Original weather downloads", source.initial_download_progress),
+                        ("Original weather retries", source.initial_retry_progress),
+                    ):
+                        live.background_work.register_progress(
+                            owner,
+                            lambda reader=reader: (
+                                reader() if recipients.needs_original_runs() else (0, 0)
+                            ),
+                        )
                 try:
                     yield
                 finally:
@@ -388,7 +401,12 @@ def register(app, live, lock, store, polling: WeatherPolling, recipients: LiveWe
 
         app.cleanup_ctx.append(weather_lifecycle)
     elif live is not None:
-        live.background_work.report("Original weather runs", 0, 0)
+        for owner in (
+            "Original weather runs",
+            "Original weather downloads",
+            "Original weather retries",
+        ):
+            live.background_work.report(owner, 0, 0)
 
 
 def register_history(

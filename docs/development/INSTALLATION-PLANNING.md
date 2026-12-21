@@ -64,9 +64,11 @@ planning. It disappears after first successful publication and is never part of
 restart checking. Ordinary forecast refreshes and actual planning failures have
 their own operational paths.
 
-Original weather progress counts accepted normalized daily runs, including gaps
-and deferred retries as outstanding. A bounded local scan inventories up to 64
-exact query identities and validates their payloads off the event loop, checking
+First-installation weather progress counts accepted normalized daily runs. On
+restart, the notice shows the cache check without a total while inventory is
+unfinished. Once checked, the download count includes only verified missing
+originals. Deferred and unusable originals have a separate retry count. A
+bounded local scan inventories up to 64 exact query identities and validates their payloads off the event loop, checking
 planning priority between reads. Cached runs are delivered before new provider
 requests. The existing limit of four remote runs per unit remains. Empty
 temperature responses leave initial work pending until usable history is accepted.

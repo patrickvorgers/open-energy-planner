@@ -99,7 +99,10 @@ After restarting or updating an existing installation, **Checking history and
 forecasts** appears only while startup checks or unfinished historical work
 remain. OEP reuses retained measurements and weather forecasts and processes
 missing or newer data in the background. Planning is prioritized and may
-temporarily take longer.
+temporarily take longer. During the local weather archive check, the notice
+shows that stored weather data is being checked. Afterwards it shows only
+missing downloads or runs awaiting retry. The weather row disappears when
+all required originals are available.
 
 During first setup, **First usable forecasts** disappears when the first valid
 plan has been published. You can use this plan while the remaining historical
