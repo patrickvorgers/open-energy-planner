@@ -24,18 +24,18 @@
 .linked-price .price-daily-key { gap:4px 16px; }
 .workspace .linked-price .chart-wrap { height:220px; }
 .workspace { background:#f4f6f9; color:#1d2b42; }
-.sidebar { position:fixed; inset:0 auto 0 0; width:224px; padding:32px 20px; background:#102b33; color:#b8cbd0; display:flex; flex-direction:column; z-index:10; }
+.sidebar { position:fixed; inset:0 auto 0 0; width:224px; padding:16px 20px 12px; background:#102b33; color:#b8cbd0; display:flex; flex-direction:column; z-index:10; }
 .brand { display:flex; gap:12px; align-items:center; color:white; text-decoration:none; font-size:16px; line-height:1.25; }
 .brand-mark { display:grid; place-items:center; width:42px; height:46px; border-radius:13px; background:#10b5a0; font-size:36px; color:#fff; }
-.sidebar .nav-label { margin:0 0 10px; line-height:1.5; font-size:12px; font-weight:700; letter-spacing:.18em; color:#8ba5ac; }
-.sidebar nav { border:0; margin:36px 0 20px; padding:0; display:grid; gap:28px; }
-.nav-group { display:grid; gap:4px; }
+.sidebar .nav-label { margin:0 0 4px; line-height:1.4; font-size:12px; font-weight:700; letter-spacing:.18em; color:#8ba5ac; }
+.sidebar nav { border:0; margin:10px 0 6px; padding:0; display:grid; gap:10px; }
+.nav-group { display:grid; gap:2px; }
 .sidebar nav svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
 .sidebar nav a { display:flex; align-items:center; gap:12px; color:#c6d8dc; padding:13px 12px; border-radius:8px; text-decoration:none; font-size:14px; }
 .sidebar nav a[aria-current="page"],.sidebar nav a:hover { background:#21464e; color:white; }
 .sidebar-footer { margin-top:auto; }
-.sidebar-note { margin-top:12px; font-size:12px; line-height:1.8; color:#9bb5bb; }
-.release-info { font-size:12px; line-height:1.8; overflow-wrap:anywhere; }
+.sidebar-note { margin:6px 0 0; font-size:12px; line-height:1.5; color:#9bb5bb; }
+.release-info { font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
 .release-info [role="alert"] { color:#a92d38; font-weight:600; }
 .workspace .workspace-main { max-width:1500px; margin:0 0 0 224px; padding:34px clamp(20px,3vw,48px) 60px; background:transparent; border-radius:0; }
 .page-header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:20px; }
@@ -133,8 +133,8 @@
 .settings-workspace fieldset { background:white; border-color:#dee6ec; padding:24px; }
 .settings-workspace header > nav { display:none; }
 @media(min-width:1500px) { .workspace .workspace-main { margin-right:auto; } }
-@media(max-width:1000px) { .sidebar{width:190px;padding:24px 16px}.workspace .workspace-main{margin-left:190px;padding:24px}.chart-grid{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:640px) { .sidebar{position:static;width:auto;padding:16px}.brand{font-size:14px}.brand-mark{width:34px;height:36px;font-size:28px}.sidebar-note{display:none}.sidebar nav{display:flex;gap:18px;margin:20px 0 0;flex-wrap:wrap}.nav-group{display:flex;gap:4px;flex-wrap:wrap;align-content:start}.sidebar .nav-label{flex-basis:100%;margin-bottom:4px}.sidebar nav a{gap:8px}.sidebar nav a{padding:9px;font-size:12px}.workspace .workspace-main{margin:0;padding:20px 16px 36px}.page-header{align-items:start}.workspace h1{font-size:25px}.section-heading{align-items:start;flex-direction:column}.chart-card{padding:16px}.chart-wrap,.wide .chart-wrap{height:250px}.workspace .toolbar{display:block}.workspace .toolbar label{max-width:none}.pill{margin-bottom:12px} }
+@media(max-width:1000px) { .sidebar{width:190px;padding:18px 16px}.workspace .workspace-main{margin-left:190px;padding:24px}.chart-grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:640px) { .sidebar{position:static;width:auto;padding:16px}.brand{font-size:14px}.brand-mark{width:34px;height:36px;font-size:28px}.sidebar-note{display:none}.sidebar nav{display:flex;gap:10px;margin:12px 0 0;flex-wrap:wrap}.nav-group{display:flex;gap:2px;flex-wrap:wrap;align-content:start}.sidebar .nav-label{flex-basis:100%;margin-bottom:4px}.sidebar nav a{gap:8px}.sidebar nav a{padding:9px;font-size:12px}.workspace .workspace-main{margin:0;padding:20px 16px 36px}.page-header{align-items:start}.workspace h1{font-size:25px}.section-heading{align-items:start;flex-direction:column}.chart-card{padding:16px}.chart-wrap,.wide .chart-wrap{height:250px}.workspace .toolbar{display:block}.workspace .toolbar label{max-width:none}.pill{margin-bottom:12px} }
 @media(prefers-reduced-motion:reduce) { *{scroll-behavior:auto!important} }
 
 /* Keep the time graph prominent. Secondary cost tables remain available on demand. */
@@ -150,7 +150,7 @@
 .planning-notice .notification-since,.notification-stale { font-size:13px; }
 .workspace .planning-notice details { margin:8px 0 0; padding:8px 12px; background:transparent; }
 .planning-notice code { display:block; margin-top:8px; white-space:normal; overflow-wrap:anywhere; }
-.notification-center { margin-top:18px; }
+.notification-center { margin-top:8px; }
 .workspace .notification-toggle { display:flex; align-items:center; gap:8px; width:100%; min-height:44px; padding:10px; color:var(--oep-ink); background:white; border:1px solid #d4a04c; }
 .notification-bell { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
 .notification-count { display:inline-grid; place-items:center; min-width:22px; height:22px; margin-left:auto; border-radius:50%; background:#9a5710; color:white; font-size:12px; font-weight:700; }

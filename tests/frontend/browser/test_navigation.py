@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 
+from tests.app.notifications.support import notification_document
 from tests.frontend.browser.helpers import (
     TOKEN,
     connect,
@@ -656,6 +657,43 @@ def test_grouped_navigation_is_consistent_accessible_with_courtyard_theme(app_pa
         hover_link = assert_current_page(navigation, route, active)
         if page.viewport_size["width"] <= 640:
             assert_mobile_controls(navigation, hover_link, route, active)
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_compact_sidebar_spacing_keeps_desktop_navigation_visible(app_page):
+    """Compact group and item spacing keep the full sidebar visible with an active notification."""
+    page, url = app_page
+    width = page.viewport_size["width"]
+    if width > 640:
+        page.set_viewport_size({"width": 1280, "height": 1080})
+    notice = notification_document(
+        "ready",
+        "ev_control_deferred",
+        None,
+        ev_fallback_active=True,
+        ev_fallback_reason="ev_service_unproven",
+    )
+    page.route("**/v1/notifications", lambda route: route.fulfill(json=notice))
+    page.goto(url + "/overview")
+    open_primary_navigation(page)
+    expect(page.get_by_role("button", name="Notifications: 1 active", exact=True)).to_be_visible()
+    sidebar = page.locator(".sidebar")
+    metrics = sidebar.evaluate(
+        """element => ({
+            scrollHeight: element.scrollHeight,
+            clientHeight: element.clientHeight,
+            groupGap: getComputedStyle(element.querySelector('nav')).rowGap,
+            itemGap: getComputedStyle(element.querySelector('.nav-group')).rowGap,
+            linkHeights: [...element.querySelectorAll('nav a')].map(link => link.getBoundingClientRect().height),
+        })"""
+    )
+    assert metrics["groupGap"] == "10px"
+    assert metrics["itemGap"] == "2px"
+    assert min(metrics["linkHeights"]) >= 44
+    if width > 640:
+        assert metrics["scrollHeight"] <= metrics["clientHeight"]
+    Path("results/ci").mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=f"results/ci/sidebar-spacing-{width}.png", full_page=False)
 
 
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
