@@ -208,7 +208,7 @@ class SetupDiscovery:
                 code = "solar_panel_settings_following"
             else:
                 message = (
-                    "The Forecast.Solar link was removed in Home Assistant. "
+                    "The solar forecast link was removed in Home Assistant. "
                     "The last accepted panel settings are retained. You can now edit them manually."
                 )
                 code = "solar_panel_settings_manual"

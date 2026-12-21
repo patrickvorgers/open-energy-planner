@@ -430,6 +430,55 @@ def test_energy_power_modes_use_ha_normalization(source_kind, power_mode):
 
 
 @pytest.mark.parametrize("source_kind", ["grid", "battery"])
+def test_energy_classless_power_keeps_its_binding_and_live_reading(source_kind):
+    """Discover the explicitly selected power sensor and normalize its kW despite an unset class."""
+    from homeassistant.auth import auth_manager_from_config
+    from homeassistant.components.energy.data import async_get_manager
+
+    from custom_components.open_energy_planner.catalogue import setup_catalogue
+    from custom_components.open_energy_planner.measurement_sources import (
+        HomeAssistantMeasurementSource,
+    )
+    from custom_components.open_energy_planner.measurements import Quantity, SourceBinding
+
+    async def scenario():
+        """Use actual HA Energy preferences, state metadata and the live measurement reader."""
+        async with running_chain(recorder=True) as (hass, _entry, _url, _root):
+            hass.auth = await auth_manager_from_config(hass, [], [])
+            identity = "sensor.raw_power"
+            hass.states.async_set(
+                identity, "1.5", {"unit_of_measurement": "kW", "device_class": None}
+            )
+            manager = await async_get_manager(hass)
+            source = {
+                "type": source_kind,
+                "stat_energy_from": "sensor.import",
+                "stat_energy_to": "sensor.export",
+                "power_config": {"stat_rate": identity},
+            }
+            await manager.async_update({"energy_sources": [source], "device_consumption": []})
+            assert await setup_energy(hass)
+            await hass.async_block_till_done()
+            catalogue = await setup_catalogue(hass, include_history=False)
+            hints = catalogue["suggestions"]
+            if source_kind == "grid":
+                assert hints["grid_power_entities"] == [identity]
+            else:
+                assert hints["batteries"][0]["power_entity"] == identity
+            metadata = next(row for row in catalogue["entities"] if row["entity_id"] == identity)
+            assert metadata["device_class"] == ""
+            assert metadata["unit"] == "kW"
+            binding = SourceBinding(source_kind + ".power", identity, Quantity.POWER)
+            captured = max(dt_util.utcnow(), hass.states.get(identity).last_reported)
+            batch = HomeAssistantMeasurementSource(hass.states).read([binding], captured)
+            assert batch.ready, batch.issues
+            assert batch.readings[0].value == 1500
+            assert batch.readings[0].unit == "W"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source_kind", ["grid", "battery"])
 @pytest.mark.parametrize("missing_side", ["from", "to"])
 @pytest.mark.parametrize("failure", ["absent", "unknown", "unavailable", "removed"])
 def test_energy_two_power_sensors_require_both_and_recover(source_kind, missing_side, failure):

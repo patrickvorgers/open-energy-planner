@@ -23,7 +23,7 @@ from tests.frontend.browser.helpers import (
 )
 
 
-def _discovered_installation_devices(page, url, kind, count):
+def _discovered_installation_devices(page, url, kind, count, *, publish=True):
     """Provide distinct Energy-owned meters and complete battery metadata without physical hardware."""
     body = discover(page, url, publish=False)
     hints = body["suggestions"]
@@ -75,11 +75,17 @@ def _discovered_installation_devices(page, url, kind, count):
                 {"entity_id": battery[field], "sign": sign}
                 for field, sign in (("energy_entity", 1), ("charge_energy_entity", -1))
             )
+    if publish:
+        _publish_installation_catalogue(page, url, body)
+    return body
+
+
+def _publish_installation_catalogue(page, url, body):
+    """Publish a synthetic catalogue to the real setup service."""
     response = page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": "Bearer " + TOKEN}, data=body
     )
     assert response.ok, f"Synthetic catalogue request failed (HTTP {response.status})"
-    return body
 
 
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
@@ -1409,6 +1415,120 @@ def test_wizard_finds_invalid_battery_and_allows_recovery(app_page):
     assert read_settings(page, url)["installation"]["batteries"][1]["maximum_soc"] == 95
 
 
+@pytest.mark.parametrize(
+    "case", ["missing_classes", "wrong_grid_class", "wrong_battery_class", "wrong_battery_unit"]
+)
+def test_wizard_explains_energy_sensor_metadata(app_page, case):
+    """Real preview accepts assigned classless sensors and directs users to precise metadata fixes."""
+    page, url = app_page
+    dutch = case == "wrong_battery_unit"
+    if dutch:
+        page.add_init_script("localStorage.setItem('oep.app-language.standalone', 'nl')")
+        page.reload()
+    body = _discovered_installation_devices(page, url, "battery", 2, publish=False)
+    _set_wizard_sensor_metadata(body, case)
+    _publish_installation_catalogue(page, url, body)
+    _fill_sensor_metadata_wizard(page)
+    with page.expect_response(
+        lambda response: response.url.endswith("/v1/setup/preview")
+    ) as attempt:
+        page.locator("#next").click()
+    if case == "missing_classes":
+        assert attempt.value.ok
+        expect(page.locator('[data-step="3"]')).to_be_visible()
+        page.locator("#save").click()
+        expect(page.get_by_role("button", name="Edit installation", exact=True)).to_be_visible()
+        saved = read_settings(page, url)["installation"]
+        assert saved["batteries"][1]["soc_entity"] == "sensor.battery_01_soc_entity"
+        assert saved["batteries"][1]["power_entity"] == "sensor.battery_01_power_entity"
+    else:
+        assert attempt.value.status == 400
+        _assert_sensor_metadata_blocker(page, dutch, case)
+        assert read_settings(page, url)["installation"] is None
+
+
+def _set_wizard_sensor_metadata(body, case):
+    """Change only the relevant metadata on the otherwise valid Energy bindings."""
+    entities = {entity["entity_id"]: entity for entity in body["entities"]}
+    if case == "wrong_grid_class":
+        grid_entity = body["suggestions"]["grid_power_entities"][0]
+        entities[grid_entity]["device_class"] = "energy"
+    elif case == "wrong_battery_class":
+        entities["sensor.battery_01_power_entity"]["device_class"] = "battery"
+    elif case == "wrong_battery_unit":
+        entities["sensor.battery_01_power_entity"]["unit"] = "kWh"
+    else:
+        # HA Energy can mix a W sensor with a kW sensor on a separate battery.
+        entities["sensor.battery_01_power_entity"]["unit"] = "kW"
+        _omit_device_classes(
+            body, {"sensor.battery_01_soc_entity", "sensor.battery_01_power_entity"}
+        )
+
+
+def _omit_device_classes(catalogue, identities):
+    """Keep the supplied Energy bindings and remove only the chosen class labels."""
+    for entity in catalogue["entities"]:
+        if entity["entity_id"] in identities:
+            entity["device_class"] = ""
+
+
+def _fill_sensor_metadata_wizard(page):
+    """Advance the localized wizard through both battery drafts using real form controls."""
+    forward = page.locator("#next")
+    page.locator("#token").fill(TOKEN)
+    page.locator("#connect button").click()
+    forward.click()
+    page.locator("#import").fill("5")
+    page.locator("#export").fill("5")
+    if page.locator("#annual").is_visible():
+        page.locator("#annual").fill("3500")
+    forward.click()
+    forward.click()
+    for index in ("0", "1"):
+        page.locator("#installation-battery").select_option(index)
+        battery = page.locator("#battery-rows > fieldset:visible")
+        battery.locator('[data-key="charge"]').fill("2")
+        battery.locator('[data-key="discharge"]').fill("2")
+    page.locator("#installation-battery").select_option("0")
+
+
+def _assert_sensor_metadata_blocker(page, dutch, case):
+    """Check localized, actionable details, focus and navigation back to the affected editor."""
+    alert = page.locator("#installation-blocker")
+    if case == "wrong_battery_class":
+        expect(page.locator('[data-step="2"]')).to_be_visible()
+        expect(page.locator("#installation-battery")).to_have_value("1")
+        expect(alert).to_contain_text(
+            "Actual battery power sensor uses sensor.battery_01_power_entity"
+        )
+        expect(alert).to_contain_text("Expected device_class to be power. Found battery.")
+        expect(alert).to_contain_text(
+            "If the reading is already correct for this role, fix the metadata"
+        )
+        expect(alert).to_contain_text("or use customize in YAML")
+        expect(alert).to_contain_text("If the sensor measures something else")
+        expect(alert).to_contain_text("Settings > Dashboards > Energy")
+    elif dutch:
+        expect(page.locator('[data-step="2"]')).to_be_visible()
+        expect(page.locator("#installation-battery")).to_have_value("1")
+        expect(alert).to_contain_text("sensor.battery_01_power_entity")
+        expect(alert).to_contain_text("Verwacht voor unit_of_measurement: W of kW. Gevonden: kWh.")
+        expect(alert).to_contain_text("Ontwikkelaarstools > Statussen")
+        expect(alert).to_contain_text("Als de meetwaarde al klopt voor deze rol")
+        expect(alert).to_contain_text("of gebruik customize in YAML")
+        expect(alert).to_contain_text("Meet de sensor iets anders, kies dan een geschikte sensor")
+    else:
+        expect(page.locator('[data-step="0"]')).to_be_visible()
+        expect(alert).to_contain_text("Grid power uses sensor.grid")
+        expect(alert).to_contain_text("Expected device_class to be power. Found energy.")
+        expect(alert).to_contain_text("Developer tools > States")
+        expect(alert).to_contain_text("integration or template settings")
+    expect(alert).to_be_focused()
+    screenshots = Path("results/ci")
+    screenshots.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=screenshots / f"energy-sensor-{case}-{page.viewport_size['width']}.png")
+
+
 @pytest.mark.parametrize("failure", ["network", "catalogue"])
 def test_wizard_preview_explains_retry_and_source_refresh(app_page, failure):
     """Connection failure and obsolete Energy discovery offer their own recovery actions."""
@@ -1586,7 +1706,9 @@ def test_workspace_selects_legacy_overview_fragment_before_loading(app_page):
 
 def _finish_hybrid_wizard(page, url, wear_rate):
     """Save the detected roof, shed and two batteries through the first-run wizard."""
-    discover(page, url, devices=True)
+    body = discover(page, url, devices=True, publish=False)
+    _omit_device_classes(body, {"sensor.soc0", "sensor.soc1", "sensor.battery1", "sensor.roof"})
+    _publish_installation_catalogue(page, url, body)
     connect(page)
     grid(page)
     for index, (name, hybrid) in enumerate((("roof", True), ("shed", False))):
@@ -1608,7 +1730,9 @@ def _finish_hybrid_wizard(page, url, wear_rate):
             .locator("option")
             .evaluate_all("items => items.map(i => i.value)")
         )
-        assert "sensor.soc0" in options and "sensor.wrong_soc" not in options
+        assert f"sensor.soc{index}" in options
+        assert f"sensor.soc{1 - index}" not in options
+        assert "sensor.wrong_soc" not in options
         assert item.get_by_label("Usable capacity (kWh)").get_attribute("aria-describedby")
         expect(item.get_by_label("Actual battery power sensor", exact=True)).to_be_hidden()
         expect(item.get_by_label("Usable capacity (kWh)", exact=True)).to_be_disabled()

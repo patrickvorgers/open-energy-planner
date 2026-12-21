@@ -117,6 +117,9 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     finish(page)
     original = read_settings(page, url)
     assert original["solar"]["sources"] == []
+    next(entity for entity in body["entities"] if entity["entity_id"] == "sensor.roof")[
+        "device_class"
+    ] = ""
     _discover_prefilled_roof(page, url, body)
     page.reload()
     connect_solar_setup(page, url)
@@ -126,14 +129,29 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     installation_area(page, 1, edit=True)
     expect(state).to_contain_text("Unsaved changes")
     source = page.locator("#solar-rows > fieldset").first
+    meter = source.get_by_label("Production energy sensor", exact=True)
+    expect(meter).to_be_disabled()
+    expect(meter.locator("option:checked")).to_have_text("roof (sensor.roof)")
     expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_have_value("")
     source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
     expect(source.get_by_label("Panel capacity (kWp)", exact=True)).to_have_value("1")
     save = page.get_by_role("button", name="Save installation", exact=True)
     expect(save).to_be_enabled()
     _assert_unconfirmed_solar_save(page, url, failure)
+    pattern = "**/v1/setup"
+
+    def pause_background_refresh(route):
+        """Observe the rebuilt form before periodic metadata reads can relabel its fields."""
+        if route.request.method == "GET":
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route(pattern, pause_background_refresh)
     save.click()
     expect(state).to_contain_text("All changes saved")
+    expect(meter.locator("option:checked")).to_have_text("roof (sensor.roof)")
+    page.unroute(pattern, pause_background_refresh)
     saved = read_settings(page, url)
     assert saved["installation"]["grid_export_entity"] == "sensor.outgoing"
     assert len(saved["solar"]["sources"]) == 1
@@ -517,6 +535,19 @@ def test_unreadable_link_can_finish_wizard_with_manual_panels(app_page, issue):
     grid(page)
     source = page.locator("#solar-rows > fieldset").first
     _assert_unreadable_roof_has_no_assumed_geometry(page, url, source)
+    if issue == "solar_configuration_unsupported":
+        expect(source).to_contain_text("update or reload the integration if supported")
+        mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
+        source.locator("[data-panel-ownership]").evaluate(
+            "(message) => message.scrollIntoView({block: 'center'})"
+        )
+        page.screenshot(
+            path=f"results/ci/solar-unsupported-{page.viewport_size['width']}-{mode}.png"
+        )
+    else:
+        expect(source).to_contain_text(
+            "The linked forecast did not supply complete panel settings."
+        )
     source.get_by_label("Panel capacity (kWp)", exact=True).fill("2.8")
     source.get_by_label("Azimuth (° clockwise from north)", exact=True).fill("123")
     source.get_by_label("Tilt (°)", exact=True).fill("22")
@@ -527,6 +558,40 @@ def test_unreadable_link_can_finish_wizard_with_manual_panels(app_page, issue):
     assert saved["capacity_w"] == 2800
     assert saved["panels"][0]["azimuth"] == 123
     assert saved["panels"][0]["tilt"] == 22
+    assert saved["ha_imports"] == []
+
+
+def test_unsupported_schema_retains_saved_panels_and_offers_override(app_page):
+    """Keep accepted geometry when the linked format changes and expose manual editing."""
+    page, url = app_page
+    page.clock.install()
+    providers, linked, refresh = _publish_linked_roof(page, url)
+    accepted = _save_linked_and_manual_roofs(page, url, providers)
+    linked.update(issue="solar_configuration_unsupported", providers=[])
+    refresh()
+    assert read_settings(page, url)["solar"] == accepted
+    installation_area(page, 1, edit=True)
+    page.locator("#installation-solar").select_option("0")
+    source = page.locator("#solar-rows > fieldset").first
+    expect(source).to_contain_text("update or reload the integration if supported")
+    expect(source).to_contain_text("Last accepted settings are retained.")
+    angle = source.locator(".solar-panel").first.get_by_label(
+        "Azimuth (° clockwise from north)", exact=True
+    )
+    expect(angle).to_have_value("100")
+    expect(angle).to_be_disabled()
+    source.locator("[data-panel-ownership]").evaluate(
+        "(message) => message.scrollIntoView({block: 'center'})"
+    )
+    page.screenshot(path=f"results/ci/solar-retained-unsupported-{page.viewport_size['width']}.png")
+    source.get_by_label("Use manual panel settings", exact=True).check()
+    expect(angle).to_be_enabled()
+    angle.fill("123")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    saved = read_settings(page, url)["solar"]["sources"][0]
+    assert saved["manual_panel_settings"] is True
+    assert saved["panels"][0]["azimuth"] == 123
     assert saved["ha_imports"] == []
 
 

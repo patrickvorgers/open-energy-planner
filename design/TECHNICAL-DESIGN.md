@@ -1191,6 +1191,8 @@ The [virtual-device contract](../docs/development/VIRTUAL-DEVICES.md) adds per-b
 
 The Energy preferences are the source of configured device presence even before current states or statistics exist. Discovery must not equate missing measurement evidence with an absent grid/PV device. The existing metadata bridge retains all structurally valid Energy channels, publishes missing sensor identities without inventing units, and resolves the Energy-selected normalized power sensor before same-device inference. The app treats discovery, preview unit validation, current measurement readiness and historical forecast readiness as separate checks. Batteries absent from Energy are not invented. See the regression cases in the actual HA chain and responsive setup suite.
 
+An exact Energy assignment establishes the measurement role when the selected sensor has no device class. Setup still checks its supported unit and requires `total` or `total_increasing` for cumulative energy. A declared conflicting class is rejected in setup and in live measurement normalization. Recorder sum availability is a separate condition for using history. Setup exposes only controlled role and metadata labels in its structured validation responses. See the [installation guide](../docs/users/installation.md#sensor-metadata-in-home-assistant) for supported attributes and template examples.
+
 ### Application lifecycle logging
 
 Application lifecycle diagnostics are emitted by the app bootstrap at INFO level,

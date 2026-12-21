@@ -2,11 +2,119 @@
 
 import re
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from open_energy_planner.installation.model import MissingBatteryInverter
 
 _VALID_REFERENCE = re.compile(r"[A-Za-z0-9_.:-]{1,255}")
 _INVALID_SETTINGS = (ValueError, TypeError, KeyError, OverflowError)
+# Only known Home Assistant labels may be reflected in setup errors.
+_PUBLIC_METADATA = {
+    "device_class": frozenset(
+        [
+            "absolute_humidity",
+            "apparent_power",
+            "aqi",
+            "area",
+            "atmospheric_pressure",
+            "battery",
+            "blood_glucose_concentration",
+            "carbon_dioxide",
+            "carbon_monoxide",
+            "conductivity",
+            "current",
+            "data_rate",
+            "data_size",
+            "date",
+            "distance",
+            "duration",
+            "energy",
+            "energy_distance",
+            "energy_storage",
+            "enum",
+            "frequency",
+            "gas",
+            "humidity",
+            "illuminance",
+            "irradiance",
+            "moisture",
+            "monetary",
+            "nitrogen_dioxide",
+            "nitrogen_monoxide",
+            "nitrous_oxide",
+            "ozone",
+            "ph",
+            "pm1",
+            "pm10",
+            "pm25",
+            "pm4",
+            "power",
+            "power_factor",
+            "precipitation",
+            "precipitation_intensity",
+            "pressure",
+            "radon",
+            "reactive_energy",
+            "reactive_power",
+            "signal_strength",
+            "sound_pressure",
+            "speed",
+            "sulphur_dioxide",
+            "temperature",
+            "temperature_delta",
+            "timestamp",
+            "uptime",
+            "volatile_organic_compounds",
+            "volatile_organic_compounds_parts",
+            "voltage",
+            "volume",
+            "volume_flow_rate",
+            "volume_storage",
+            "water",
+            "weight",
+            "wind_direction",
+            "wind_speed",
+        ]
+    ),
+    "unit_of_measurement": frozenset(
+        (
+            "%",
+            "mW",
+            "W",
+            "kW",
+            "MW",
+            "Wh",
+            "kWh",
+            "MWh",
+            "J",
+            "kJ",
+            "MJ",
+            "GJ",
+            "W/h",
+            "kW/h",
+            "VA",
+            "kVA",
+            "var",
+            "kvar",
+            "V",
+            "mV",
+            "A",
+            "mA",
+            "Hz",
+            "°C",
+            "°F",
+            "K",
+            "s",
+            "min",
+            "h",
+            "L",
+            "m³",
+            "bar",
+            "kg",
+        )
+    ),
+    "state_class": frozenset(("measurement", "measurement_angle", "total", "total_increasing")),
+}
 _FIELDS = {
     "Maximum state of charge must not be below minimum state of charge": "battery_soc_order",
     "Calibration requires charging capability": "battery_calibration_power",
@@ -26,15 +134,37 @@ _FIELDS = {
 }
 
 
+@dataclass(frozen=True)
+class SensorMetadataIssue:
+    """Describe a mismatch using known public metadata labels, even for custom HA sensors."""
+
+    role: str
+    attribute: str
+    expected: tuple[str, ...]
+    found: str
+
+    def document(self):
+        """Return known HA values exactly. Give arbitrary custom text a fixed safe label."""
+        found = self.found if self.found in _PUBLIC_METADATA[self.attribute] else ""
+        return {
+            "role": self.role,
+            "attribute": self.attribute,
+            "expected": self.expected,
+            "found": found,
+            "unrecognized": bool(self.found and not found),
+        }
+
+
 class SetupBlocker(ValueError):
     """Describe a failed setup requirement without returning raw exception text."""
 
-    def __init__(self, code, area, reference=None, *, status=400):
+    def __init__(self, code, area, reference=None, *, status=400, metadata=None):
         """Keep stable reason and area codes with an optional bounded reference."""
         super().__init__(code)
         self.code = code
         self.area = area
         self.status = status
+        self.metadata = metadata
         self.reference = (
             reference
             if isinstance(reference, str) and _VALID_REFERENCE.fullmatch(reference)
@@ -43,7 +173,10 @@ class SetupBlocker(ValueError):
 
     def document(self):
         """Serialize public diagnostic fields without the underlying exception."""
-        return {"code": self.code, "area": self.area, "reference": self.reference}
+        document = {"code": self.code, "area": self.area, "reference": self.reference}
+        if self.metadata is not None:
+            document["metadata"] = self.metadata.document()
+        return document
 
 
 @contextmanager

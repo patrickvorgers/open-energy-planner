@@ -17,6 +17,62 @@ visible. There is no fixed configured-device maximum.
 See [hardware sizing and calculation time](planning-performance.md#size-hardware-for-your-installation)
 for the effect of a larger installation.
 
+### Sensor metadata in Home Assistant
+
+Open **Settings > Dashboards > Energy** in Home Assistant and assign each sensor to its measurement role. Check the entity's `device_class`, `unit_of_measurement` and `state_class` under **Developer tools > States**. Standard integration sensors normally provide these attributes. Use the same values when configuring template sensors.
+
+For each configured solar source, OEP needs the cumulative production meter selected in Energy (`stat_energy_from`). A separate live solar power sensor is optional in Home Assistant and is not required by OEP. For each configured battery, OEP needs separate cumulative charge and discharge meters, live power at the battery terminals, and live state of charge.
+
+| Energy role | Recommended `device_class` | `unit_of_measurement` | `state_class` |
+| --- | --- | --- | --- |
+| Battery state of charge | `battery` | `%` | `measurement` recommended |
+| Grid power or battery terminal power | `power` | `W` or `kW` | `measurement` recommended |
+| Grid import and export, solar production, and battery charge and discharge energy | `energy` | `Wh`, `kWh` or `MWh` | `total` or `total_increasing` required |
+
+OEP accepts an omitted `device_class` for a sensor explicitly assigned to that role in Energy when its unit and, for cumulative energy, its `state_class` match. A conflicting class still blocks setup. For example, a battery state-of-charge sensor with `%` and `device_class: humidity` must be corrected to `battery` or replaced with the correct sensor. A battery power sensor reporting kWh needs an actual power reading in W or kW. Changing its unit label alone does not convert an energy counter to power.
+
+Each sensor may use any supported unit for its own role. One battery can report power in W while another reports it in kW. Cumulative meters in the same installation can use Wh, kWh or MWh independently. A battery power sensor that already reports W but declares `device_class: battery` needs the `power` class. Keep `battery` for a separate state-of-charge sensor reporting `%`.
+
+For example, the following Home Assistant YAML template sensors pass through existing values and declare their units. Replace the example source entities with your own and keep their units and sign conventions. For signed power, use the direction settings in Energy.
+
+```yaml
+template:
+  - sensor:
+      - name: Example battery state of charge
+        state: "{{ states('sensor.example_battery_percent') }}"
+        availability: "{{ is_number(states('sensor.example_battery_percent')) }}"
+        device_class: battery
+        unit_of_measurement: "%"
+        state_class: measurement
+      - name: Example battery power
+        state: "{{ states('sensor.example_battery_watts') }}"
+        availability: "{{ is_number(states('sensor.example_battery_watts')) }}"
+        device_class: power
+        unit_of_measurement: W
+        state_class: measurement
+      - name: Example solar production total
+        state: "{{ states('sensor.example_solar_total_kwh') }}"
+        availability: "{{ is_number(states('sensor.example_solar_total_kwh')) }}"
+        device_class: energy
+        unit_of_measurement: kWh
+        state_class: total_increasing
+```
+
+Use `total_increasing` when a cumulative meter increases between resets, or `total` when the total can legitimately decrease. Keep cumulative sensors included in Recorder and check their sum statistics under **Developer tools > Statistics**. The app needs usable sum history for historical estimates and learning.
+
+If the wizard flags the class, unit or state class, check what the sensor actually measures. Correct the metadata in the integration or template settings if the reading already has the correct meaning and unit. Reload template entities after editing their YAML.
+
+If an integration sensor publishes the right reading and offers no setting for the incorrect attribute, use Home Assistant entity customization. Add the override under the existing `homeassistant` and `customize` keys in `configuration.yaml`, or create those keys if absent. The example corrects the class of an existing sensor that already reports actual battery terminal power in watts. [Home Assistant entity customization](https://www.home-assistant.io/docs/configuration/customizing-devices/)
+
+```yaml
+homeassistant:
+  customize:
+    sensor.example_battery_watts:
+      device_class: power
+```
+
+Replace the example entity ID with your own and override only the incorrect attribute. Reload the Home Assistant core configuration and confirm the published attributes in **Developer tools > States** after the sensor updates. An override changes attributes only. If the existing sensor reports cumulative kWh, select a separate live W or kW sensor for battery power. If you replace a sensor, select the replacement in Energy. Return to OEP and choose **Refresh Home Assistant data** before retrying.
+
 ## Review the installation overview
 
 Open **Settings > Installation** and choose **Overview** under **Installation area**. Use **Installation diagram** to see how solar, batteries and inverters connect to the home and grid. The **Your installation** summary shows configured capacity, reserve and power limits. Open **Connection and household settings** in the same area to check the grid limits and annual-use estimate. The **Home Assistant** area is where you check the detected meters and recent readings.
