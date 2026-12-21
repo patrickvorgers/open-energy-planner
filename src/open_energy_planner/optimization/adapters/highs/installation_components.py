@@ -513,13 +513,21 @@ class BusInverter:
             for step in context.intervals
         )
         self._fix_unreachable_clipping(context, variables, battery_switches, production)
-        if len(battery_switches) == 1:
-            battery_direction = battery_switches[0][1]["direction"]
-            for interval_index, pv_kwh in enumerate(production):
-                if pv_kwh == 0:
-                    context.native.addConstr(
-                        variables["direction"][interval_index] == battery_direction[interval_index]
-                    )
+        self._share_idle_pv_directions(
+            context, variables["direction"], battery_switches, production
+        )
+
+    @staticmethod
+    def _share_idle_pv_directions(context, inverter_direction, battery_switches, production):
+        """Use one direction where a single battery owns all local DC behavior."""
+        if len(battery_switches) != 1:
+            return
+        battery_direction = battery_switches[0][1]["direction"]
+        for inverter_switch, battery_switch, pv_kwh in zip(
+            inverter_direction, battery_direction, production, strict=True
+        ):
+            if pv_kwh == 0:
+                context.native.addConstr(inverter_switch == battery_switch)
 
     def _fix_unreachable_clipping(self, context, variables, battery_switches, production):
         """Fix clipping only below the rating, keeping the full flag for calibration."""
