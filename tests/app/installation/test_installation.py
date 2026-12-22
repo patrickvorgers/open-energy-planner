@@ -426,6 +426,90 @@ def test_staged_clipping_bounds_use_dc_at_the_ac_export_endpoint(
     assert flow.inverters[0].clipping is (pv_kwh > 1.25)
 
 
+@pytest.mark.parametrize(
+    ("pv_kwh", "curtail", "fixed_export", "expected_grid_export"),
+    [
+        (0.899, False, False, 0),
+        (0.9, False, False, 0),
+        (0.91, False, True, 0.0065),
+        (0.91, True, False, 0),
+    ],
+)
+def test_fixed_pv_only_forces_export_above_shared_dc_charging_capacity(
+    pv_kwh, curtail, fixed_export, expected_grid_export
+):
+    """Two 450 W batteries can absorb 900 W before the inverter has to export."""
+    inputs = problem(prices=(1,), loads=(0,), pv=(pv_kwh,), curtail=curtail)
+    inverter = replace(
+        inputs.inverters[0],
+        discharge_stages=(
+            {"power_w": 500, "efficiency": 0.65},
+            {"power_w": 1000, "efficiency": 0.8},
+        ),
+    )
+    battery = inputs.batteries[0]
+    primary = replace(
+        battery, battery=replace(battery.battery, charge_limit_w=450, discharge_limit_w=0)
+    )
+    inputs = replace(
+        inputs,
+        batteries=(primary, replace(primary, device_id="second")),
+        inverters=(inverter,),
+        intervals=(replace(inputs.intervals[0], sell_price=-1),),
+    )
+    model = InstallationModelFactory().build(inputs)
+    direction = model.context.binding("inv:inverter").variables["direction"][0]
+    assert model.context.native.getLp().col_upper_[int(direction)] == int(not fixed_export)
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    assert result.plan.flows[0].grid_export == pytest.approx(expected_grid_export, abs=1e-7)
+
+
+def test_local_pv_surplus_can_export_from_the_inverter_while_the_site_imports():
+    """The inverter direction and the grid direction describe different boundaries."""
+    inputs = problem(prices=(1,), loads=(0.8,), pv=(0.6,), initial=1)
+    battery = inputs.batteries[0]
+    inputs = replace(
+        inputs,
+        batteries=(
+            replace(
+                battery, battery=replace(battery.battery, charge_limit_w=500, discharge_limit_w=0)
+            ),
+        ),
+    )
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.inverters[0].export_kwh == pytest.approx(0.6)
+    assert flow.grid_import == pytest.approx(0.2)
+    assert flow.grid_export == pytest.approx(0)
+
+
+def test_optional_pv_does_not_count_towards_unavoidable_export():
+    """Optional PV does not force the direction while fixed PV fits in local storage."""
+    inputs = problem(prices=(1,), loads=(0,), pv=(0.91,))
+    battery = inputs.batteries[0]
+    primary = replace(battery, battery=replace(battery.battery, charge_limit_w=900))
+    inputs = replace(
+        inputs,
+        batteries=(primary,),
+        pv_sources=(inputs.pv_sources[0], PVUnit("optional", "inverter", True)),
+        intervals=(
+            replace(
+                inputs.intervals[0], pv_sources=(("pv", 0.85), ("optional", 0.06)), sell_price=-1
+            ),
+        ),
+    )
+    model = InstallationModelFactory().build(inputs)
+    direction = model.context.binding("inv:inverter").variables["direction"][0]
+    assert model.context.native.getLp().col_upper_[int(direction)] == 1
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_export == pytest.approx(0)
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.85)
+
+
 @pytest.mark.planner_scenario
 def test_total_connection_limit_makes_unserved_fixed_demand_infeasible():
     """A 1 kW connection cannot supply 2 kWh in an hour without PV/storage. No missing energy is fabricated."""

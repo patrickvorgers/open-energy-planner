@@ -96,9 +96,14 @@ capacity.
 
 An inverter with exactly one battery can share that battery's direction in
 intervals with zero forecast DC production. Both conversion directions start
-at zero on the fixed or staged curve. With production or multiple
-batteries, the inverter retains its separate direction. Calibration starts,
-protected holds and release rules continue to use their existing constraints.
+at zero on the fixed or staged curve. When forecast production from sources
+that cannot be actively curtailed exceeds the combined maximum DC charging
+input, the inverter must export to the AC bus. Import would exclude clipping
+and leave the fixed PV surplus with no sink. This does not imply export at the
+site's grid connection, where the energy can serve other demand. Other
+intervals retain the separate direction when PV produces or multiple batteries
+share the inverter. Calibration starts, protected holds and release rules
+continue to use their existing constraints.
 
 ## EV solver start
 
