@@ -11,13 +11,29 @@ from aiohttp import ClientSession
 from custom_components.open_energy_planner.client import AuthenticationError
 from tests.custom_component.support.chain import TOKEN, configure_energy, running_chain
 
+EV_REQUEST = {
+    "scope": "ev",
+    "id": "a" * 32,
+    "domains": ["sensor", "binary_sensor", "device_tracker"],
+}
+THERMAL_REQUEST = {
+    "scope": "thermal",
+    "id": "b" * 32,
+    "domains": ["sensor", "water_heater", "climate"],
+}
+
 
 @pytest.mark.parametrize(
     "second",
     [
-        {"scope": "thermal", "id": "short"},
-        {"scope": "ev", "id": "b" * 32},
-        {"scope": "thermal", "id": "a" * 32},
+        {"scope": "thermal", "id": "short", "domains": ["sensor"]},
+        {"scope": "ev", "id": "b" * 32, "domains": ["sensor"]},
+        {"scope": "thermal", "id": "a" * 32, "domains": ["sensor"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": []},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["sensor", "sensor"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["../sensor"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["light"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["sensor", 1]},
     ],
 )
 def test_malformed_chooser_batch_retains_request_attempts(second):
@@ -27,7 +43,7 @@ def test_malformed_chooser_batch_retains_request_attempts(second):
     from custom_components.open_energy_planner.source_choices import refresh_choices
 
     coordinator = SimpleNamespace(choice_requests={"previous-request"})
-    asyncio.run(refresh_choices(coordinator, [{"scope": "ev", "id": "a" * 32}, second]))
+    asyncio.run(refresh_choices(coordinator, [EV_REQUEST, second]))
 
     assert coordinator.choice_requests == {"previous-request"}
 
@@ -78,7 +94,7 @@ def test_invalid_chooser_requests_do_not_block_other_service_admission(monkeypat
             assert float(projected.state) == 125
 
             coordinator.choice_requests.add("previous-attempt")
-            requests = [{"scope": "ev", "id": "a" * 32}, {"scope": "thermal", "id": "a" * 32}]
+            requests = [{**EV_REQUEST, "id": "a" * 32}, {**THERMAL_REQUEST, "id": "a" * 32}]
             estimate_kwh = 0.25
             await coordinator.sync_services()
             await hass.async_block_till_done()
@@ -97,12 +113,12 @@ def test_choice_publication_preserves_page_order_and_stops_on_close(monkeypatch,
 
     async def scenario():
         """Exercise transport ordering with two independent synthetic pages."""
-        request = {"scope": "ev", "id": "a" * 32}
+        request = {**EV_REQUEST, "domains": ["sensor", "binary_sensor"]}
         sent = []
 
-        async def capture(_hass, scope):
-            """Return the catalogue for the requested chooser scope."""
-            assert scope == "ev"
+        async def capture(_hass, domains):
+            """Return the catalogue for the requested chooser domains."""
+            assert domains == request["domains"]
             return {"captured": True}
 
         async def prepare(function, captured):
@@ -127,7 +143,8 @@ def test_choice_publication_preserves_page_order_and_stops_on_close(monkeypatch,
         )
         monkeypatch.setattr(source_choices, "source_choices", capture)
         await source_choices.refresh_choices(coordinator, [request])
-        assert sent == [{**request, "page": {"index": index}} for index in range(1 if close else 2)]
+        base = {"scope": request["scope"], "id": request["id"]}
+        assert sent == [{**base, "page": {"index": index}} for index in range(1 if close else 2)]
         assert coordinator.choice_requests == {request["id"]}
 
     asyncio.run(scenario())
@@ -144,8 +161,8 @@ def test_failed_choice_notification_keeps_other_scope_and_logs_only_owned_guidan
 
     from custom_components.open_energy_planner import source_choices
 
-    ev = {"scope": "ev", "id": "a" * 32}
-    thermal = {"scope": "thermal", "id": "b" * 32}
+    ev = EV_REQUEST
+    thermal = THERMAL_REQUEST
     attempted = []
 
     async def publish(_coordinator, request):
@@ -156,7 +173,7 @@ def test_failed_choice_notification_keeps_other_scope_and_logs_only_owned_guidan
 
     async def notify(method, endpoint, body):
         assert (method, endpoint) == ("POST", "/v1/ha/source-choices")
-        assert body == {**ev, "failed": True}
+        assert body == {"scope": ev["scope"], "id": ev["id"], "failed": True}
         raise ClientConnectionError("Synthetic private transport detail")
 
     coordinator = SimpleNamespace(
@@ -171,9 +188,9 @@ def test_failed_choice_notification_keeps_other_scope_and_logs_only_owned_guidan
     assert "Synthetic private transport detail" not in caplog.text
 
 
-@pytest.mark.parametrize("scope", ["ev", "thermal"])
+@pytest.mark.parametrize("scope", ["ev", "thermal", "island"])
 def test_source_choices_survive_an_observation_upload_timeout(monkeypatch, scope):
-    """Vehicle and plug choices complete even when unrelated measurement upload fails."""
+    """Vehicle, boiler and island choices complete even when unrelated measurement upload fails."""
 
     async def scenario():
         """Use real HA discovery and app admission before a failing observation transport."""
@@ -242,11 +259,85 @@ def test_source_choices_survive_an_observation_upload_timeout(monkeypatch, scope
                     result = await response.json()
                 assert not result["pending"] and not result["failed"]
                 identities = {row["entity_id"] for row in result["catalogue"]["entities"]}
-                assert (
-                    {"sensor.car_soc", "binary_sensor.car_plug"}
-                    if scope == "ev"
-                    else {"sensor.tank_temperature"}
-                ) <= identities
+                expected = {
+                    "ev": {"sensor.car_soc", "binary_sensor.car_plug"},
+                    "thermal": {"sensor.tank_temperature"},
+                    "island": {"binary_sensor.car_plug"},
+                }
+                assert expected[scope] <= identities
+                if scope == "island":
+                    assert "sensor.car_soc" not in identities
+
+    asyncio.run(scenario())
+
+
+def test_island_scope_publishes_unconfigured_binary_sensors_for_the_picker():
+    """All Home Assistant binary sensors become setup choices without joining active sources."""
+
+    async def scenario():
+        """Use the real app route and integration publisher with unconfigured binary sensors."""
+        async with running_chain(live=True, recorder=True, peer_gateway=True) as (
+            hass,
+            entry,
+            url,
+            *_,
+        ):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            hass.states.async_set(
+                "sensor.grid", "100", {"device_class": "power", "unit_of_measurement": "W"}
+            )
+            hass.states.async_set(
+                "sensor.import",
+                "10",
+                {
+                    "device_class": "energy",
+                    "unit_of_measurement": "kWh",
+                    "state_class": "total_increasing",
+                },
+            )
+            hass.states.async_set(
+                "binary_sensor.mqtt_grid_connected",
+                "on",
+                {"device_class": "connectivity", "friendly_name": "Grid connected"},
+            )
+            hass.states.async_set(
+                "binary_sensor.template_plug",
+                "off",
+                {"friendly_name": "Charging station plug status"},
+            )
+            hass.states.async_set(
+                "sensor.unrelated_power", "5", {"device_class": "power", "unit_of_measurement": "W"}
+            )
+            await configure_energy(
+                hass,
+                entry,
+                [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
+            )
+            async with ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session:
+                async with session.get(url + "/v1/setup") as response:
+                    before = (await response.json())["catalogue"]["data"]
+                before_ids = {row["entity_id"] for row in before["entities"]}
+                assert all(
+                    not row["entity_id"].startswith("binary_sensor.") for row in before["entities"]
+                )
+                async with session.post(url + "/v1/ha/source-choices/island", json={}) as response:
+                    assert response.status == 200
+                    assert (await response.json())["pending"]
+                await coordinator.sync()
+                async with session.get(url + "/v1/ha/source-choices/island") as response:
+                    result = await response.json()
+                assert not result["pending"] and not result["failed"]
+                assert {
+                    row["entity_id"] for row in result["catalogue"]["entities"]
+                } == before_ids | {
+                    "binary_sensor.mqtt_grid_connected",
+                    "binary_sensor.template_plug",
+                }
+                async with session.get(url + "/v1/setup") as response:
+                    after = (await response.json())["catalogue"]["data"]
+                assert {row["entity_id"] for row in after["entities"]} == before_ids
+                assert "sensor.unrelated_power" not in before_ids
 
     asyncio.run(scenario())
 
@@ -368,13 +459,8 @@ def test_large_scoped_queries_do_not_replace_energy_and_saved_car_becomes_active
         }
         async with session.get(url + "/v1/ha/source-choices/thermal") as response:
             thermal = await response.json()
-        assert any(
-            row["entity_id"] == "water_heater.synthetic_boiler"
-            for row in thermal["catalogue"]["entities"]
-        )
-        assert all(
-            row["entity_id"] != "sensor.zzz_zeekr" for row in thermal["catalogue"]["entities"]
-        )
+        thermal_ids = {row["entity_id"] for row in thermal["catalogue"]["entities"]}
+        assert {"sensor.zzz_zeekr", "water_heater.synthetic_boiler"} <= thermal_ids
         async with session.get(url + "/v1/setup") as response:
             assert (await response.json())["catalogue"]["data"] == before
         assert sum(page["scope"] == "ev" for page in pages) > 1

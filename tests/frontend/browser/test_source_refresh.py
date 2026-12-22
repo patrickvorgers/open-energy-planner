@@ -101,6 +101,43 @@ def test_on_demand_vehicle_sources_retain_inputs_focus_and_cancel(app_page):
     assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == []
 
 
+@pytest.mark.parametrize("app_page", [{"width": 1280, "height": 900}], indirect=True)
+def test_failed_source_choice_load_explains_how_to_retry(app_page):
+    """A failed candidate read replaces the empty-search hint with fixed recovery advice."""
+    page, url = app_page
+    page.clock.install()
+    discover(page, url)
+    connect(page)
+    headers = {"Authorization": "Bearer " + TOKEN}
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ) as pending:
+        _, picker = open_sensor_picker(page, "Island mode sensor")
+    nonce = pending.value.json()["id"]
+    expect(picker.locator("#sensor-picker-refresh-status")).to_have_text(
+        "Loading sensors from Home Assistant…"
+    )
+    result = page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": "island", "id": nonce, "failed": True},
+    )
+    assert result.ok
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "GET"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ):
+        page.clock.fast_forward(1000)
+    expect(picker.locator("#sensor-picker-no-matches")).to_have_text(
+        "Could not load sensors from Home Assistant. Close and reopen the picker to retry."
+    )
+
+
 def test_open_picker_closes_when_background_refresh_replaces_its_trigger(app_page):
     """A source refresh that redraws the trigger invalidates the stale modal instead of committing to a detached control."""
     page, url = app_page
