@@ -144,7 +144,10 @@ class RoomHeatRequested(PlannerEntity, BinarySensorEntity):
     @property
     def icon(self):
         """Distinguish requested room heating from an explicit no-heat interval."""
-        return "mdi:radiator" if self.is_on else "mdi:radiator-off"
+        request = self.is_on
+        if request is None:
+            return "mdi:help-circle-outline"
+        return "mdi:radiator" if request else "mdi:radiator-off"
 
     @property
     def available(self):
@@ -361,7 +364,10 @@ class ThermalHeating(ThermalEntity, BinarySensorEntity):
         """Use element and radiator icons to distinguish measured heat from virtual permission."""
         if self.key == "requested_heating":
             return "mdi:radiator" if self.is_on else "mdi:radiator-off"
-        return "mdi:fire" if self.is_on else "mdi:radiator-off"
+        measured = self.is_on
+        if measured is None:
+            return "mdi:help-circle-outline"
+        return "mdi:fire" if measured else "mdi:radiator-off"
 
     @property
     def is_on(self):

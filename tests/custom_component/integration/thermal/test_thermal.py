@@ -212,7 +212,7 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             target = RoomPreheatTarget(data, app, "preheat_target")
             enabled = RoomHeatRequested(data, app, "room_heat_requested")
             assert target.icon is None
-            assert enabled.icon == "mdi:radiator"
+            assert enabled.icon == "mdi:help-circle-outline"
 
             def verify_room_withdrawal():
                 """Separate a valid off interval from missing thermostat and meter authority."""
@@ -242,12 +242,15 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
                 )
                 assert target.native_value is None
                 assert not enabled.available
+                assert enabled.is_on is None
+                assert enabled.icon == "mdi:help-circle-outline"
 
             hass.states.async_set(
                 "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
             )
             assert target.native_value == 20.6
             assert enabled.available and enabled.is_on
+            assert enabled.icon == "mdi:radiator"
             for invalid_power in (500, True):
                 power.power_w = invalid_power
                 assert target.native_value is None
@@ -538,6 +541,9 @@ def test_native_controls_forward_intent_without_optimistic_or_physical_writes(tm
             assert temperature.icon is None
             assert temperature.native_value == 40
             assert ThermalSensor(peer, row, "predicted_temperature").native_value == 55
+            hass.states.async_remove("sensor.boiler_power")
+            assert ThermalHeating(peer, row, "measured_heating").is_on is None
+            assert ThermalHeating(peer, row, "measured_heating").icon == "mdi:help-circle-outline"
             report(hass, power=2)
             assert ThermalHeating(peer, row, "measured_heating").icon == "mdi:fire"
             report(hass, power=0.01)
