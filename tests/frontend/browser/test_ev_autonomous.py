@@ -47,11 +47,11 @@ def test_autonomous_arrival_uses_old_soc_and_exposes_estimate_without_prompting(
     page.get_by_role("button", name="Connect", exact=True).click()
     session = page.locator("#sessions article").first
     expect(session).to_contain_text("Estimated SoC: 50.0%")
-    expect(session).to_contain_text("Only allowed vehicle")
-    expect(session).to_contain_text("Driving since that measurement is not known")
-    expect(page.locator("#vehicle-controls article").first).to_contain_text(
-        "Planned charging request"
-    )
+    expect(session).to_contain_text("Last measured SoC: 50.0%")
+    expect(session).not_to_contain_text("Driving since that measurement is not known")
+    vehicle = page.locator("#vehicle-controls article").first
+    expect(vehicle).to_contain_text("Planned charging request")
+    expect(vehicle).not_to_contain_text("Driving since that measurement is not known")
     assert page.get_by_role("combobox", name="Connected vehicle").count() == 0
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     Path("results/ci").mkdir(parents=True, exist_ok=True)
@@ -68,7 +68,6 @@ def test_autonomous_arrival_uses_old_soc_and_exposes_estimate_without_prompting(
     assert point["status"] == "disconnected"
     page.locator("#refresh-evidence").click()
     expect(session).to_contain_text("Disconnected")
-    expect(session).not_to_contain_text("Only allowed vehicle")
     expect(session).not_to_contain_text("Estimated SoC")
     expect(page.locator("#vehicle-controls article").first).to_contain_text(
         "Planned charging request"
