@@ -346,6 +346,16 @@ def receive(coordinator, value):
     coordinator.appliances = {**value, "devices": rows}
 
 
+_APPLIANCE_SENSOR_NAMES = {
+    "task_status": "Task status",
+    "planned_start": "Planned start",
+    "start_request": "Start request",
+    "cycle_energy": "Average cycle energy",
+    "cycle_duration": "Expected cycle duration",
+    "planned_completion": "Planned completion",
+}
+
+
 class ApplianceSensor(ConsumerSensor):
     """Publish task status, planned start and current start request on the existing virtual consumer."""
 
@@ -380,6 +390,11 @@ class ApplianceSensor(ConsumerSensor):
         self._attr_native_unit_of_measurement = (
             "kWh" if key == "cycle_energy" else "min" if key == "cycle_duration" else None
         )
+
+    @property
+    def suggested_object_id(self):
+        """Keep the English entity ID base stable while the display name is translated."""
+        return _APPLIANCE_SENSOR_NAMES[self.key]
 
     def row(self):
         """Read only this device's app-owned task projection."""
