@@ -1409,6 +1409,7 @@ def _forecast_runtimes(repository, source, demand_scorer):
 
 
 def _installation_and_ev(engine, consumers, appliances):
+    """Create the installation store and give EV planning its live connection definition."""
     from open_energy_planner.appliances.ev.service import EVService
 
     installation = InstallationStore(SqlDocuments(engine, "installation"))

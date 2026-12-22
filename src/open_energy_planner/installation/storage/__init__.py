@@ -184,6 +184,17 @@ def _calibration_binding_changed(battery, progress):
     return progress[battery.device_id]["definition"] != calibration_definition(battery)
 
 
+def _read_phase_settings_seen(documents):
+    """Treat an unreadable informational record as unacknowledged without blocking startup."""
+    try:
+        if documents.exists(PHASE_SETTINGS_SEEN):
+            value = documents.read(PHASE_SETTINGS_SEEN)
+            return value if type(value) is bool else None
+    except (ValueError, TypeError, KeyError, OSError):
+        return None
+    return None
+
+
 class InstallationStore:
     """Archive immutable definitions before updating one durable active reference."""
 
@@ -191,9 +202,7 @@ class InstallationStore:
         """Restore checked settings. Corruption is explicit and cannot become an empty installation."""
         self.documents = documents
         self.calibration = BatteryCalibration(documents)
-        self.phase_settings_seen = (
-            documents.read(PHASE_SETTINGS_SEEN) if documents.exists(PHASE_SETTINGS_SEEN) else None
-        )
+        self.phase_settings_seen = _read_phase_settings_seen(documents)
         self.current, self.issue = None, None
         try:
             self.current = _restore_active_installation(documents)

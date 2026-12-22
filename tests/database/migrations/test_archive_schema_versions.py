@@ -212,3 +212,58 @@ def test_phase_configuration_upgrade_preserves_prior_evidence(archive_location, 
     assert documents.read(f"{legacy.version}.json") == old_body
     with engine.connect() as connection:
         assert version(connection) == 3
+
+
+def test_interrupted_schema_two_transfer_can_restore_then_retry(archive_location):
+    """Keep both old copies intact until source restore and an explicitly consented retry."""
+    _backend, engine, root = archive_location
+    SqlPlanRepository(root, engine=engine)
+    documents = SqlDocuments(engine, "installation")
+    legacy = Installation("sensor.grid", 9300, 4000)
+    InstallationStore(documents).save(legacy)
+    target = SqlPlanRepository(root / "retained-copy")
+    try:
+        migrate_archive(engine, target.engine, overwrite_target=True)
+        for archive in (engine, target.engine):
+            with archive.begin() as writer:
+                writer.execute(META.update().where(META.c.id == 1).values(version=2))
+        with pytest.raises(ValueError, match="Restore the previous database so OEP can upgrade it"):
+            migrate_archive(engine, target.engine, overwrite_target=True)
+        for archive in (engine, target.engine):
+            with archive.connect() as reader:
+                assert version(reader) == 2
+
+        SqlPlanRepository(root, engine=engine)
+        with pytest.raises(ValueError, match="explicit target-overwrite permission"):
+            migrate_archive(engine, target.engine)
+        migrate_archive(engine, target.engine, overwrite_target=True)
+        reopened = InstallationStore(SqlDocuments(target.engine, "installation"))
+        assert reopened.current == legacy
+        assert reopened.phase_settings_notifications()[0].code == "grid_phase_settings"
+        with target.engine.connect() as reader:
+            assert version(reader) == 3
+    finally:
+        target.close()
+
+
+def test_unreadable_phase_acknowledgement_keeps_installation_usable(archive_location, monkeypatch):
+    """A failed informational read cannot hide settings or acknowledge a migration."""
+    _backend, engine, root = archive_location
+    SqlPlanRepository(root, engine=engine)
+    documents = SqlDocuments(engine, "installation")
+    legacy = Installation("sensor.grid", 9300, 4000)
+    InstallationStore(documents).save(legacy)
+    key = "grid-phase-settings-seen.json"
+    documents.write(key, False)
+    real_read = documents.read
+
+    def read(name):
+        """Simulate a decode failure isolated to the notice record."""
+        if name == key:
+            raise OSError("Unreadable phase acknowledgement")
+        return real_read(name)
+
+    monkeypatch.setattr(documents, "read", read)
+    reopened = InstallationStore(documents)
+    assert reopened.current == legacy
+    assert reopened.phase_settings_notifications()[0].code == "grid_phase_settings"

@@ -321,6 +321,36 @@ def test_installation_summary_keeps_unknown_goal_and_configuration_unavailable(a
     )
 
 
+def test_shared_solar_inverter_keeps_its_phase_after_the_first_source_leaves(app_page):
+    """Edit a shared converter phase and save it from the remaining source."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "solar", 2)
+    connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("3")
+    grid(page)
+    selector = page.locator("#installation-solar")
+    rows = page.locator("#solar-rows > fieldset")
+    first, second = rows.nth(0), rows.nth(1)
+    first.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
+    first.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
+    first.get_by_label("Inverter phase", exact=True).select_option("L2")
+    shared_id = first.locator("[data-inverter-connection]").input_value()
+    selector.select_option("1")
+    second.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
+    second.locator("[data-inverter-connection]").select_option(shared_id)
+    selector.select_option("0")
+    first.get_by_label("Inverter phase", exact=True).select_option("L3")
+    first.locator("[data-inverter-connection]").select_option(label="Use a separate inverter")
+    first.get_by_label("Inverter phase", exact=True).select_option("L1")
+    selector.select_option("1")
+    expect(second.get_by_label("Inverter phase", exact=True)).to_have_value("L3")
+
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    saved = read_settings(page, url)["solar"]["inverters"]
+    assert {row["inverter_id"]: row["phase"] for row in saved}[shared_id] == "L3"
+
+
 def test_solar_inverter_phase_is_saved_and_revalidated(app_page):
     """Persist real inverter wiring across a reload and a subsequent edit."""
     page, url = app_page

@@ -176,6 +176,16 @@ def _usable_meter_credit(delta, hours, maximum, stages):
     return delta * delivered_power(average_w, points) / average_w
 
 
+def _advance_meter(checkpoint, previous, evidence, reading, car, charger, connection):
+    """Credit a whole interval against its retained wiring and advance the baseline."""
+    baseline_connection = previous.get("meter_connection_phases", connection)
+    profile = charging_profile(car, charger, baseline_connection) if evidence else None
+    _apply_meter_delta(checkpoint, previous, evidence, profile)
+    _retain_unchanged_meter_time(checkpoint, previous, evidence, reading)
+    if charger.get("phase") and checkpoint["energy_at"] == previous["energy_at"]:
+        checkpoint["meter_connection_phases"] = baseline_connection
+
+
 def update_telemetry(previous, state, report, *, connection_phases=3):
     """Apply each real sample or meter delta once, never a plan's predicted energy.
 
@@ -201,14 +211,19 @@ def update_telemetry(previous, state, report, *, connection_phases=3):
             reading, previous_session, assignment, charger, report["at"]
         )
         _reconcile_session_credit(checkpoint, vehicles, new_samples)
+        if charger.get("phase"):
+            checkpoint["meter_connection_phases"] = connection_phases
         if continuous:
             vehicle_id = checkpoint["vehicle_id"]
-            evidence = vehicles.get(vehicle_id)
-            profile = (
-                charging_profile(cars[vehicle_id], charger, connection_phases) if evidence else None
+            _advance_meter(
+                checkpoint,
+                previous_session,
+                vehicles.get(vehicle_id),
+                reading,
+                cars.get(vehicle_id),
+                charger,
+                connection_phases,
             )
-            _apply_meter_delta(checkpoint, previous_session, evidence, profile)
-            _retain_unchanged_meter_time(checkpoint, previous_session, evidence, reading)
         sessions[point_id] = checkpoint
     updated["sessions"] = sessions
     return updated

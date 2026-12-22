@@ -11,6 +11,7 @@ from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
 from .schema_v2 import has_v1_archive_tables
 from .schema_versions import (
+    ENCODED_ARCHIVE_SCHEMA_VERSION,
     SCHEMA_VERSION,
     read_schema_version,
     validate_archive_columns,
@@ -148,7 +149,7 @@ def validate_transfer_destination(connection):
     tables = set(inspect(connection).get_table_names())
     version = read_schema_version(connection) if META.name in tables else None
     validate_archive_columns(connection, tables)
-    if version is not None and version != SCHEMA_VERSION:
+    if version not in (None, ENCODED_ARCHIVE_SCHEMA_VERSION, SCHEMA_VERSION):
         raise ValueError("Unsupported destination archive schema")
     return bool(tables & SCHEMA.tables.keys())
 
@@ -160,9 +161,11 @@ def _validate_transfer_source(connection, tables):
         raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
     if not SCHEMA.tables.keys() <= tables:
         raise ValueError("Source archive schema is incomplete")
-    if version != SCHEMA_VERSION:
+    if version not in (ENCODED_ARCHIVE_SCHEMA_VERSION, SCHEMA_VERSION):
         raise ValueError("Unsupported source archive schema")
     validate_archive_columns(connection, tables)
+    if version == ENCODED_ARCHIVE_SCHEMA_VERSION:
+        raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
 
 
 def migrate_archive(source, target, *, overwrite_target=False, progress=None):

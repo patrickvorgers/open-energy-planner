@@ -10,6 +10,7 @@ from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProf
 from open_energy_planner.appliances.ev.model import charging_profile, refine
 from open_energy_planner.core.electrical import (
     effective_charge_phases,
+    fixed_ev_phase_unavailable,
     nominal_phase_voltage,
     normalize_phase,
 )
@@ -44,14 +45,14 @@ def test_effective_ev_wiring(capability, point, connection):
     [
         (3, "L2", 3, 3680, ((2300, 82), (3680, 85)), "L2"),
         (3, "3", 3, 11040, ((11000, 90),), "3"),
-        (3, "3", 1, 3680, ((2300, 82), (3680, 85)), "L1"),
+        (3, "3", 1, 11040, ((2300, 82), (3680, 85)), "L1"),
         (1, "3", 3, 3680, ((3680, 85),), "L1"),
     ],
 )
 def test_configured_ev_rating_and_curve(
     capability, charger_phase, connection, power, efficiency, assignment
 ):
-    """Derate total configured ratings when only one phase is available and use its curve."""
+    """Keep the configured AC limit and select the curve for the effective phases."""
     ratings = {1: (3680, 85), 3: (11000, 90)}
     watts, percent = ratings[capability]
     car = {
@@ -115,6 +116,15 @@ def _phase_scenario(inverter_phase, ev_phase, ev_w=3680, *, house_kw=1.2):
         (interval,), (inverter,), (battery,), (), 17_250, 0, connection_phases=3
     )
     return refine(inputs, (ev,))
+
+
+def test_exact_ev_phase_headroom_and_fixed_power_admission():
+    """Admit an exact fit but reject larger AC draw on the constrained phase."""
+    exact = _phase_scenario("3", "3", 4100, house_kw=9.7)
+    interval = exact.intervals[0]
+    assert not fixed_ev_phase_unavailable(exact, interval, 4600)
+    larger = _phase_scenario("3", "3", 4101, house_kw=9.7)
+    assert fixed_ev_phase_unavailable(larger, interval, 4600)
 
 
 def test_unassigned_phases_produce_the_same_native_result():
@@ -217,7 +227,11 @@ def test_independent_validation_rejects_the_aggregate_only_plan():
 
 def test_battery_leaves_room_when_required_ev_power_does_not_fit():
     """A fixed L1 charger needs 6 kW against 5.35 kW of headroom. It cannot run, and battery AC charging remains off."""
-    inputs = _phase_scenario("L2", "L1", ev_w=6000)
+    car = {"charging_phases": 3, "maximum_w": 11000}
+    point = {"phase": "L1", "maximum_w": 6000}
+    power, _stages, phase = charging_profile(car, point, 3)
+    assert power == 6000
+    inputs = _phase_scenario("L2", phase, ev_w=power)
     plan = solve(inputs).plan
     assert sum(flow.ev[0].ac_kwh for flow in plan.flows) == 0
     assert sum(flow.inverters[0].import_kwh for flow in plan.flows) == 0

@@ -109,6 +109,10 @@ def test_seen_clears_the_legacy_phase_notice_across_reload(app_page):
         page.locator(".notification-toggle").click()
     popup = page.locator("#notification-center-panel")
     expect(popup.get_by_text("New grid connection setting", exact=True)).to_be_visible()
+    expect(popup).not_to_contain_text("undefined min")
+    expect(
+        popup.get_by_role("img", name="Information. Dismiss with Seen.", exact=True)
+    ).to_be_visible()
     popup.get_by_role("button", name="Seen", exact=True).click()
     expect(popup.get_by_text("New grid connection setting", exact=True)).to_have_count(0)
     page.reload()

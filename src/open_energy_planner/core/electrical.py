@@ -7,6 +7,7 @@ DEFAULT_PHASE_VOLTAGE_V = 230
 NOMINAL_PHASE_VOLTAGE_V = {"CA": 120, "JP": 100, "MX": 127, "TW": 110, "US": 120}
 PHASES = ("L1", "L2", "L3")
 ASSIGNMENTS = ("", *PHASES, "3")
+PHASE_POWER_ROUNDING_W = 1e-9
 
 
 def connection_phases(import_limit_w):
@@ -53,7 +54,7 @@ def _needs_more_phase_room(work, start, headroom_w):
         return False
     minimum = work.maximum_w if work.control == "on_off" else work.minimum_w
     count = 3 if work.phase == "3" else 1
-    return minimum / count > max(0, headroom_w) and minimum > 0
+    return minimum / count > max(0, headroom_w) + PHASE_POWER_ROUNDING_W
 
 
 def phase_share(assignment, phase):

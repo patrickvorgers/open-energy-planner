@@ -84,15 +84,13 @@ def charging_profile(vehicle, point, connection):
     capability = vehicle.get("charging_phases")
     point_phase = point.get("phase", "")
     phases, assignment = effective_charge_phases(capability, point_phase, connection)
-    vehicle_maximum, point_maximum = vehicle["maximum_w"], point["maximum_w"]
-    stages = vehicle_efficiency_stages(vehicle)
-    if phases == 1:
-        if capability == 3:
-            vehicle_maximum = max(1, vehicle_maximum // 3)
-            stages = AC_EFFICIENCY_DEFAULTS[1]
-        if point_phase == "3":
-            point_maximum = max(1, point_maximum // 3)
-    return min(vehicle_maximum, point_maximum), stages, assignment
+    maximum = min(vehicle["maximum_w"], point["maximum_w"])
+    stages = (
+        AC_EFFICIENCY_DEFAULTS[1]
+        if phases == 1 and capability == 3
+        else vehicle_efficiency_stages(vehicle)
+    )
+    return maximum, stages, assignment
 
 
 def delivered_power(power_w, points=DELIVERED_POWER_POINTS):

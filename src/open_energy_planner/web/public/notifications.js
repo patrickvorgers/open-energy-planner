@@ -296,7 +296,9 @@ function appendTemporaryIndicator(container, notice) {
         event.preventDefault();
         event.stopPropagation();
     });
-    badge.append(icon, document.createTextNode(`${notice.auto_clear_minutes} min`), tooltip);
+    badge.append(icon);
+    if (notice.auto_clear_minutes) badge.append(document.createTextNode(`${notice.auto_clear_minutes} min`));
+    badge.append(tooltip);
     container.append(badge);
 }
 

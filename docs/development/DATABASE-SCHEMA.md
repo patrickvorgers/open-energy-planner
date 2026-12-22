@@ -1292,10 +1292,13 @@ keyed by vehicle UUID and `sessions` keyed by point UUID. Vehicle evidence store
 `source_timestamp_attribute`, `measured_soc` in percent, estimated battery-side
 `stored_kwh` and `estimate_updated_at`. Session checkpoints store `session_id`,
 nullable current `vehicle_id`, nullable `attributed_at`, `energy_entity`, nullable cumulative AC `energy_kwh`,
-baseline observation `energy_at`, capture `at`, nullable historical
+baseline observation `energy_at`, optional `meter_connection_phases` (1 or 3 for
+phase-assigned charge points), capture `at`, nullable historical
 `credited_vehicle_id`, battery-side `credited_kwh`, vehicle-to-request UUID map
 `request_ids` and nullable `energy_issue`. Unchanged or missing meter readings
-preserve the baseline time/value independently of later capture times. Current
+preserve the baseline time, value and connection count independently of later
+capture times. The next valid interval closes using that count. Older records
+without a count use the current connection. Current
 recognition may become unknown without undoing proved historical credit or
 terminal-request protection. A confirmed different car withdraws the old car's
 session credit. Genuine SoC samples reset preceding credit. Only whole meter

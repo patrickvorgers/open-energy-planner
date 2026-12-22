@@ -1126,6 +1126,7 @@ def test_retry_of_legacy_source_preserves_restore_path(tmp_path, monkeypatch):
     from sqlalchemy import inspect
 
     from open_energy_planner.runtime import maintenance
+    from open_energy_planner.storage.adapters.lifecycle.schema_versions import SCHEMA_VERSION
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
     from tests.database.support.archive_schema_v1 import SCHEMA
 
@@ -1191,7 +1192,7 @@ def test_retry_of_legacy_source_preserves_restore_path(tmp_path, monkeypatch):
                         connection.scalar(
                             legacy_meta.select().with_only_columns(legacy_meta.c.version)
                         )
-                        == 2
+                        == SCHEMA_VERSION
                     )
 
         asyncio.run(scenario())

@@ -535,7 +535,7 @@ function addSolarInverterFields(node, inverterId, inverter) {
         { type: "checkbox" },
     );
     const phase = addInverterPhase(settings, inverter.phase);
-    phase.addEventListener("change", () => syncSolarInverterEditors());
+    phase.addEventListener("change", () => synchronizeInverterPhase(id.value.trim(), phase.value));
     const adoptCurve = bindSolarInverterCurve(settings, rating, inverter);
     const launcher = sharedStageButton("Edit conversion stages");
     launcher.onclick = () => {
@@ -569,6 +569,15 @@ function addSolarInverterFields(node, inverterId, inverter) {
     hybrid.addEventListener("change", syncConnection);
     syncSolarInverterEditors();
     return settings;
+}
+
+/** Keep a shared inverter's phase when a different source becomes its editor owner. */
+function synchronizeInverterPhase(inverterId, value) {
+    for (const {node} of solarRows) {
+        if (node.querySelector('[data-key="inverter_id"]').value.trim() === inverterId) {
+            node.querySelector('[data-key="phase"]').value = value;
+        }
+    }
 }
 
 /** Bind a PV source to an existing inverter using its type and rating, or start a new one. */

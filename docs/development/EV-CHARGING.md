@@ -8,8 +8,11 @@ vehicle uses its single-phase curve at a single-phase charge point or on a
 single-phase connection. A single-phase vehicle on a three-phase charger draws
 on L1. Only a three-phase vehicle on a three-phase point and connection draws
 equally across all three phases. The configured ratings bound the effective
-power. Where a three-phase rating is used on one phase, its available rated
-share is one third. When the phase is unknown the solver retains the original
+power. The configured vehicle and charge point limits must reflect the power
+that can actually be commanded. Fixed-power chargers are admitted only when
+that full power fits the installation limits. A meter interval not split by a
+new reading uses the connection phase count at its previous meter checkpoint.
+When the phase is unknown the solver retains the original
 aggregate behaviour and the editor shows no effective phase curve. The charge
 point editor previews effective phase counts as the wiring draft changes. The
 vehicle editor owns and displays the applicable efficiency curve. The charge
