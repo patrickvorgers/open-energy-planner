@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from datetime import timedelta
 
+from open_energy_planner.core.electrical import nominal_phase_voltage
 from open_energy_planner.core.units import SECONDS_PER_HOUR
 from open_energy_planner.home_assistant.observations import InputsUnavailable, PlanningBasis
 from open_energy_planner.installation.forecast_policy import FORECAST_MAX_AGE_MINUTES
@@ -268,6 +269,9 @@ class InstallationBasisSource:
             ),
             settings.import_limit_w,
             settings.export_limit_w,
+            connection_phases=settings.effective_connection_phases,
+            fuse_a=settings.fuse_a,
+            phase_voltage_v=settings.phase_voltage_v or nominal_phase_voltage(None),
         )
         solar_evidence = (
             (

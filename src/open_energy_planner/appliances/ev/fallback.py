@@ -101,6 +101,10 @@ def uncontrolled_snapshot(snapshot):
     problem = snapshot.problem
     if not problem.ev_work or not snapshot.ev_power_bounds:
         return None
+    if any(work.phase for work in problem.ev_work):
+        # The aggregate fallback cannot prove the redistributed unmanaged charge against
+        # its known phase bounds. Let the previous valid plan expire normally.
+        return None
     bounds = dict(snapshot.ev_power_bounds)
     evidence = _uncontrolled_charging(snapshot.load_components, bounds, problem.intervals)
     if evidence is None:

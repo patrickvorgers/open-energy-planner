@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+from open_energy_planner.core.electrical import nominal_phase_voltage
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 from ..installation.model import BatteryState, InstallationProblem, PVUnit
@@ -122,5 +123,9 @@ def physical_context(plan, *, immediate_appliances=False):
         pv_sources=tuple(PVUnit(**row) for row in data["pv_sources"]),
         grid_import_limit_w=data["grid_import_limit_w"],
         grid_export_limit_w=data["grid_export_limit_w"],
+        connection_phases=data.get("connection_phases"),
+        fuse_a=data.get("fuse_a"),
+        ev_phase_configured=data.get("ev_phase_configured", False),
+        phase_voltage_v=data.get("phase_voltage_v", nominal_phase_voltage(None)),
         terminal_valuations=curves,
     )

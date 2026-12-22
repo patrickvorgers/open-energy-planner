@@ -1,8 +1,14 @@
 """Exercise the shared database version through ordinary repository startup on each backend."""
 
+from dataclasses import replace
+
 import pytest
 from sqlalchemy import Column, MetaData, String, Table, Text, inspect, select
 
+from open_energy_planner.installation.model import Installation
+from open_energy_planner.installation.storage import InstallationStore
+from open_energy_planner.solar.calculation.model import SolarInverter
+from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle import schema_versions
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
@@ -172,3 +178,36 @@ def test_old_development_layout_with_the_same_marker_is_rejected_read_only(archi
             assert version(reader) == 1
     finally:
         current.close()
+
+
+@pytest.mark.parametrize(("import_w", "inferred"), [(9200, 1), (9300, 3)])
+def test_phase_configuration_upgrade_preserves_prior_evidence(archive_location, import_w, inferred):
+    """Upgrade schema 2 without rewriting immutable definitions and persist typed phase settings."""
+    _backend, engine, root = archive_location
+    SqlPlanRepository(root, engine=engine)
+    documents = SqlDocuments(engine, "installation")
+    legacy = Installation("sensor.grid", import_w, 4000, (SolarInverter("battery", 5000),))
+    InstallationStore(documents).save(legacy)
+    old_body = documents.read(f"{legacy.version}.json")
+    with engine.begin() as connection:
+        connection.execute(META.update().where(META.c.id == 1).values(version=2))
+
+    SqlPlanRepository(root, engine=engine)
+    store = InstallationStore(documents)
+    assert store.current.effective_connection_phases == inferred
+    assert documents.read(f"{legacy.version}.json") == old_body
+    assert store.phase_settings_notifications()[0].code == "grid_phase_settings"
+    store.acknowledge_phase_settings()
+    restarted = InstallationStore(documents)
+    assert restarted.phase_settings_notifications() == ()
+    assert restarted.current.version == legacy.version
+
+    inverter = replace(legacy.inverters[0], phase="L1")
+    changed = replace(
+        legacy, connection_phases=inferred, fuse_a=25, phase_voltage_v=230, inverters=(inverter,)
+    )
+    restarted.save(changed)
+    assert InstallationStore(documents).current == changed
+    assert documents.read(f"{legacy.version}.json") == old_body
+    with engine.connect() as connection:
+        assert version(connection) == 3

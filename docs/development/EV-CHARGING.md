@@ -1,5 +1,18 @@
 # EV charging
 
+## Vehicle capability and charge point wiring
+
+The vehicle defines whether single-phase or three-phase charging is supported.
+The charge point separately owns its optional installation phase. A three-phase
+vehicle uses its single-phase curve at a single-phase charge point or on a
+single-phase connection. A single-phase vehicle on a three-phase charger draws
+on L1. Only a three-phase vehicle on a three-phase point and connection draws
+equally across all three phases. The configured ratings bound the effective
+power. Where a three-phase rating is used on one phase, its available rated
+share is one third. When the phase is unknown the solver retains the original
+aggregate behaviour and the editor shows no effective phase curve.
+
+
 ## Ownership and setup
 
 The app owns settings, charging-loss assumptions, departure calculation, durable

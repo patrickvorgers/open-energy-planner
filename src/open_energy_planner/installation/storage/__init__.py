@@ -16,6 +16,7 @@ from open_energy_planner.installation.model import (
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 ARCHIVE_HASH_LENGTH = 64
+PHASE_SETTINGS_SEEN = "grid-phase-settings-seen.json"
 
 
 def parse(body, *, existing_batteries=None, record_context=None):
@@ -48,6 +49,8 @@ def parse(body, *, existing_batteries=None, record_context=None):
             if not isinstance(data[field], list):
                 raise ValueError("Grid sensors must be a list")
             data[field] = tuple(data[field])
+    if type(data.get("connection_phases")) is str and data["connection_phases"] in ("1", "3"):
+        data["connection_phases"] = int(data["connection_phases"])
     settings = Installation(**data)
     sources(settings)
     return settings
@@ -61,6 +64,13 @@ def _parse_inverter(inverter):
 def parse_edit(body, current, *, record_context=None):
     """Use creation defaults only for new batteries and retain existing coefficients on edits."""
     batteries = {battery.device_id: battery for battery in (current.batteries if current else ())}
+    if current and isinstance(body, dict):
+        retained = {
+            field: getattr(current, field)
+            for field in ("connection_phases", "fuse_a", "phase_voltage_v")
+            if field not in body
+        }
+        body = {**retained, **body}
     return parse(body, existing_batteries=batteries, record_context=record_context)
 
 
@@ -181,6 +191,9 @@ class InstallationStore:
         """Restore checked settings. Corruption is explicit and cannot become an empty installation."""
         self.documents = documents
         self.calibration = BatteryCalibration(documents)
+        self.phase_settings_seen = (
+            documents.exists(PHASE_SETTINGS_SEEN) and documents.read(PHASE_SETTINGS_SEEN) is True
+        )
         self.current, self.issue = None, None
         try:
             self.current = _restore_active_installation(documents)
@@ -191,6 +204,38 @@ class InstallationStore:
             for battery in self.current.batteries
         ):
             self.calibration.issue = "battery_calibration_unreadable"
+
+    def acknowledge_phase_settings(self):
+        """Dismiss the migration explanation durably without changing the installation revision."""
+        if not self.phase_settings_seen:
+            self.documents.write(PHASE_SETTINGS_SEEN, True)
+            self.phase_settings_seen = True
+
+    def phase_settings_notifications(self):
+        """Explain the connection inference until acknowledged or explicitly configured."""
+        from open_energy_planner.notifications.model import NoticeText, Notification, Severity
+
+        if (
+            not self.current
+            or self.current.connection_phases is not None
+            or self.phase_settings_seen
+        ):
+            return ()
+        return (
+            Notification(
+                "grid-phase-settings",
+                "grid_phase_settings",
+                NoticeText(
+                    "New grid connection setting",
+                    "The connection type was inferred from the maximum grid import. "
+                    "Above 9.2 kW, the default is three-phase. At or below 9.2 kW, "
+                    "the default is single-phase. Confirm the connection in Installation.",
+                    "Installation settings",
+                    "/setup",
+                    Severity.INFO,
+                ),
+            ),
+        )
 
     def save(self, settings):
         """Persist a whole revision without rewriting any previous plan/configuration evidence."""

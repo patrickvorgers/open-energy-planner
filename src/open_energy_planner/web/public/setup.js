@@ -4,6 +4,7 @@ import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantT
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
+import {inferredPhases, phaseLimitAmps, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
@@ -103,12 +104,17 @@ $("allow-feed-in").addEventListener("change", () => {
     if ($("allow-feed-in").checked) limit.value = limit.dataset.previousLimit || "";
     else { limit.dataset.previousLimit = limit.value; limit.value = "0"; }
 });
+for (const id of ["connection-phases", "connection-fuse", "import"]) {
+    $(id).addEventListener("input", updatePhaseSummary);
+    $(id).addEventListener("change", updateConnectionPhases);
+}
 $("edit-installation").addEventListener("click", () => { ++configurationGeneration; });
 for (const type of ["input", "change"]) $("wizard").addEventListener(type, event => {
     if (!event.target.hasAttribute("data-view-control")) ++configurationGeneration;
 });
 const priceSettings = new PriceSourceSettings(() => { saveState.update(); layout.sync(); });
 const help = {
+    phase: "The battery follows its inverter. With no phase assignment, only the total grid limit applies.",
     calibration_enabled: "Periodically reach 100.0% and hold without active discharge. Up to 2.0 percentage points of natural absorption drift is allowed. Your Home Assistant automation must execute the battery commands.",
     calibration_interval_days: "Choose an interval from 1 to 180 days. The default is 14 days. The first due date follows this interval after enabling. Later dates are based on the last measured completion.",
     calibration_hold_hours: "Continuous hours after a measured 100.0%. Discharge, a fall below 98.0% or a measurement gap longer than five minutes restarts the hold.",
@@ -237,6 +243,63 @@ function field(parent, title, key, value, options = {}) {
     });
 }
 
+/** Build a phase field within the existing inverter editor. */
+function addInverterPhase(settings, phase) {
+    const control = field(settings, "Inverter phase", "phase", phase || "", {
+        choices: phaseOptions($("connection-phases").value === "1"),
+    });
+    const badge = document.createElement("span");
+    badge.className = "settings-tag";
+    badge.textContent = translate("New");
+    badge.dataset.phaseBadge = "true";
+    control.closest("label").insertBefore(badge, control);
+    return control;
+}
+
+/** Rebuild inverter options after a connection type changes without silently saving invalid wiring. */
+function updateInverterPhaseOptions() {
+    for (const control of document.querySelectorAll('[data-key="phase"]')) {
+        const previous = control.value;
+        const choices = phaseOptions($("connection-phases").value === "1");
+        control.replaceChildren();
+        appendOptions(control, choices);
+        control.value = choices.some(([value]) => value === previous) ? previous : "";
+    }
+}
+
+/** Show the limit implied by the same nominal voltage and optional fuse used by the app. */
+function updatePhaseSummary() {
+    const count = Number($("connection-phases").value);
+    const input = $("import");
+    const fuse = Number($("connection-fuse").value);
+    const output = $("connection-phase-summary");
+    output.hidden = !count || !input.value || !input.validity.valid;
+    const voltage = config.phase_voltage_v || DEFAULT_PHASE_VOLTAGE_V;
+    const formula = $("phase-fuse-formula");
+    formula.hidden = !count || !(fuse > 0);
+    if (!formula.hidden) {
+        formula.textContent = translate("Fuse rating: {0} × {1} V × {2} A = {3} kW.",
+            count, voltage, fuse, (count * voltage * fuse / 1000).toLocaleString());
+    }
+    if (output.hidden) return;
+    const limit = phaseLimitAmps(Number(input.value) * 1000, count, voltage, fuse);
+    output.dataset.limit = limit.toLocaleString(undefined, {maximumFractionDigits: 2});
+    output.textContent = translate("Phase limit: {0} A per phase", output.dataset.limit);
+}
+
+/** Suggest total import from the fuse while keeping the total field independently editable. */
+function updateConnectionPhases(event) {
+    const count = Number($("connection-phases").value);
+    const fuse = Number($("connection-fuse").value);
+    if (event.target.id !== "import" && count && fuse > 0) {
+        const voltage = config.phase_voltage_v || DEFAULT_PHASE_VOLTAGE_V;
+        $("import").value = String(count * voltage * fuse / 1000);
+    }
+    if (event.target.id === "connection-phases") updateInverterPhaseOptions();
+    updatePhaseSummary();
+}
+
+/** Resolve current Home Assistant choices for one field role. */
 function sensorChoices(kind, selected, assigned) {
     return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected, assigned);
 }
@@ -499,6 +562,8 @@ function addSolarInverterFields(node, inverterId, inverter) {
         inverter.hybrid,
         { type: "checkbox" },
     );
+    const phase = addInverterPhase(settings, inverter.phase);
+    phase.addEventListener("change", () => syncSolarInverterEditors());
     const adoptCurve = bindSolarInverterCurve(settings, rating, inverter);
     const launcher = sharedStageButton("Edit conversion stages");
     launcher.onclick = () => {
@@ -543,6 +608,7 @@ function selectSolarInverter(node, id) {
     if (source && source !== node) {
         rating.value = fieldFor(source, "rating").value;
         fieldFor(node, "hybrid").checked = fieldFor(source, "hybrid").checked;
+        fieldFor(node, "phase").value = fieldFor(source, "phase").value;
     }
     const identityField = fieldFor(node, "inverter_id");
     identityField.value = id || identity("solar");
@@ -596,7 +662,10 @@ function syncSolarInverterEditors() {
     for (const row of rows) {
         const stages = row.querySelector("[data-inverter-stages]");
         setInverterChargeAvailable(stages, row.querySelector('[data-key="hybrid"]').checked);
-        stages.hidden = sharedSolarStagesRow(row, rows) !== row;
+        const owner = sharedSolarStagesRow(row, rows);
+        const phase = row.querySelector('[data-key="phase"]');
+        if (phase) phase.closest("label").hidden = owner !== row;
+        stages.hidden = owner !== row;
         for (const control of stages.querySelectorAll(".installation-stage-summary,.installation-stage-launch")) {
             control.hidden = true;
         }
@@ -849,6 +918,7 @@ function addBatteryConverterFields(node, inverterId, own, {charge, discharge}) {
         own.hybrid ? "" : own.ac_limit_w ? own.ac_limit_w / 1000 : "",
         { type: "number", min: "0.001" },
     );
+    addInverterPhase(settings, own.hybrid ? "" : own.phase);
     addBatteryInverterRename(link, connection, batteryRows.at(-1).old, node.dataset.standaloneInverter);
     const battery = batteryRows.at(-1).old;
     const powerLimits = {charge, discharge};
@@ -941,6 +1011,7 @@ function syncBatteryConverterStages(node, connection) {
     const rating = node.querySelector('[data-key="rating"]');
     rating.closest("label").hidden = !own;
     rating.disabled = !own;
+    node.querySelector('[data-key="phase"]').closest("label").hidden = !own;
     node.querySelector("[data-inverter-stages]").hidden = !own;
     node.querySelector("[data-shared-inverter-stages]").hidden = own;
 }
@@ -1086,6 +1157,7 @@ function solarDefinition({node, old}, inverters) {
         ac_limit_w: rating,
         efficiency: conversion.efficiency,
         hybrid: draft.hybrid,
+        ...(conversion.phase ? {phase: conversion.phase} : {}),
         ...inverterStages(conversion, saved, {charge:draft.hybrid, rating}),
     });
     return {
@@ -1130,6 +1202,7 @@ function batteryConverter(draft, old, inverters, standaloneInverter) {
         ac_limit_w: watts(draft.rating || Math.max(draft.charge, draft.discharge), saved?.ac_limit_w),
         efficiency: draft.efficiency,
         hybrid: false,
+        ...(draft.phase ? {phase: draft.phase} : {}),
         ...inverterStages(draft, saved),
     };
     registerConverter(inverters, converter);
@@ -1192,6 +1265,8 @@ function definitions() {
             island_mode_entity: $("island-mode-sensor").querySelector("select")?.value || null,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
+            connection_phases: Number($("connection-phases").value),
+            fuse_a: Number($("connection-fuse").value) || null,
             export_limit_w: $("allow-feed-in").checked ? watts(Number($("export").value), config.installation?.export_limit_w) : 0,
             batteries: savedOrder(batteries, config.installation?.batteries, "device_id"),
             inverters: savedOrder([...used.values()], config.installation?.inverters, "inverter_id"),
@@ -1570,6 +1645,12 @@ function loadConnectionFields(catalogue, hints) {
     $("import").value = config.installation
         ? config.installation.import_limit_w / 1000
         : "";
+    $("connection-phases").value = config.installation
+        ? String(config.installation.connection_phases || inferredPhases(config.installation.import_limit_w))
+        : "";
+    $("connection-fuse").value = config.installation?.fuse_a ?? "";
+    updateInverterPhaseOptions();
+    updatePhaseSummary();
     $("export").value = config.installation
         ? config.installation.export_limit_w / 1000
         : "";

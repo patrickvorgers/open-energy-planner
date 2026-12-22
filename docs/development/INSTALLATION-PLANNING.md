@@ -1,5 +1,31 @@
 # Installation configuration and live planning
 
+## Phase import
+
+Installation owns the phase count and optional per-phase fuse. A supplied
+fuse caps the same equal-share import allocation used without a fuse. Rated
+nominal voltage is selected from the installation country. The documented
+legacy inference uses 9,200 W aggregate import as the inclusive single-phase
+boundary and preserves archived settings and plans.
+
+During a grid-connected plan the common AC bus retains its original total
+import, export and exclusivity constraints. With mapped equipment, the phase
+constraints split household, cycle and thermal loads evenly across the
+connection. Mapped EV and inverter AC import use their assigned phases.
+A balanced three-phase device contributes one third to each phase. A
+charging battery's inverter reserves one ampere on each occupied phase.
+Mapped battery charging also stays within aggregate load headroom.
+Unmapped equipment remains in the total balance. PV production, discharge
+and export remain in the common AC balance and provide no phase headroom
+credit. Direct DC solar charging does not draw AC import. The independent
+validator recomputes phase budgets from the resulting AC flows.
+
+Phase estimates use interval forecasts and nominal voltage. Local equipment
+and Home Assistant automations retain physical protection. The aggregate
+uncontrolled-EV fallback is unavailable where mapped EV work would lose its
+phase identity. Island plans keep their independent zero exchange rule.
+
+
 The installation supplies the physical planning basis. A live app
 does not need an injected synthetic/test installation to join its independent
 prices, dated contract rules, demand forecast, PV forecast and measured storage

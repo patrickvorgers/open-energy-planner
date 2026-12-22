@@ -10,6 +10,7 @@ from enum import StrEnum
 from functools import cached_property
 from math import isfinite
 
+from open_energy_planner.core.electrical import normalize_phase
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.planning_policy import planning_grid
 from open_energy_planner.prices.model import aware
@@ -237,6 +238,7 @@ class SolarInverter:
     hybrid: bool = False
     charge_stages: tuple[InverterStage, ...] = ()
     discharge_stages: tuple[InverterStage, ...] = ()
+    phase: str = ""
 
     def __post_init__(self):
         """Keep shared AC limits hard and reject unsupported efficiency assumptions."""
@@ -247,6 +249,7 @@ class SolarInverter:
             raise ValueError("Invalid hybrid flag")
         object.__setattr__(self, "ac_limit_w", float(self.ac_limit_w))
         object.__setattr__(self, "efficiency", float(self.efficiency))
+        object.__setattr__(self, "phase", normalize_phase(self.phase))
         for name, charging in (("charge_stages", True), ("discharge_stages", False)):
             stages = normalize_stages(
                 getattr(self, name),
@@ -302,7 +305,7 @@ class SolarInverter:
     def record(self):
         """Omit unused curves from exact source identity and legacy settings records."""
         body = asdict(self)
-        for key in ("charge_stages", "discharge_stages"):
+        for key in ("charge_stages", "discharge_stages", "phase"):
             if not body[key]:
                 del body[key]
         return body

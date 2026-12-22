@@ -1,3 +1,4 @@
+import {phaseLabel} from "./grid-phases.js";
 import {batterySocBands} from "./installation-power-stages.js";
 import {InstallationDiagram} from "./installation-diagram.js";
 import {configuredRate, moneyWithCurrency, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
@@ -780,6 +781,7 @@ export class InstallationLayout {
         summaryFact(facts, "Inverter", this.#inverterTitle(root, inverter));
         summaryFact(facts, "Type", message(inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter"));
         summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
+        summaryFact(facts, "Inverter phase", phaseLabel(inverter.phase));
         for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {
             summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, false));
         }
@@ -813,6 +815,13 @@ export class InstallationLayout {
     /** Record the provenance of grid inputs and read-only battery capacity. */
     #appendCapacitySourceFacts(list, root) {
         if (this.area === 0) {
+            const phaseSummary = find("connection-phase-summary");
+            if (!phaseSummary.hidden) {
+                const count = Number(find("connection-phases").value);
+                const fuse = find("connection-fuse").value;
+                if (fuse && Number(fuse) > 0) summaryFact(list, "Grid connection", `${count}×${fuse} A`);
+                summaryFact(list, "Phase limit", message("{0} A per phase", phaseSummary.dataset.limit));
+            }
             const gridMode = find("island-mode-status");
             if (!gridMode.hidden) summaryFact(list, "Grid operating mode", gridMode.textContent);
             for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
@@ -845,6 +854,13 @@ export class InstallationLayout {
         const container = find("installation-capacities"); container.replaceChildren();
         const summary = summarizeCapacities();
         renderCapacityReview(summary);
+        const phaseSummary = find("connection-phase-summary");
+        if (!phaseSummary.hidden) {
+            const type = find("connection-phases").value;
+            const fuse = Number(find("connection-fuse").value);
+            const label = fuse > 0 ? `${type}×${capacityNumber(fuse)} A` : message(type === "3" ? "Three-phase" : "Single-phase");
+            appendCapacityCard(container, "home", "Grid connection", label, phaseSummary.textContent);
+        }
         const facts = [
             ["home", "Grid import limit", summary.gridImport, "kW"],
             ["home", "Grid export limit", summary.gridExport, "kW"],

@@ -13,6 +13,7 @@ from open_energy_planner.appliances.ev.model import (
     number,
     validated_efficiency_stages,
 )
+from open_energy_planner.core.electrical import normalize_phase
 from open_energy_planner.core.units import FULL_SOC_PERCENT
 
 
@@ -195,7 +196,7 @@ def _validate_allowed_vehicles(allowed, vehicle_ids):
 
 def _charge_point(row, sources, vehicle_ids, appliances):
     """Validate one Energy-owned charge point and its permitted vehicles."""
-    if not isinstance(row, dict) or set(row) - {"ere", "allow_island_start"} != {
+    if not isinstance(row, dict) or set(row) - {"ere", "allow_island_start", "phase"} != {
         "id",
         "energy_entity",
         "power_entity",
@@ -214,7 +215,10 @@ def _charge_point(row, sources, vehicle_ids, appliances):
     _validate_allowed_vehicles(row["vehicle_ids"], vehicle_ids)
     if appliances.state["devices"].get(row["energy_entity"], {}).get("shiftable"):
         raise ValueError("A charge point cannot also be a shiftable cycle appliance")
-    result = {key: value for key, value in row.items() if key != "ere"}
+    result = {key: value for key, value in row.items() if key not in ("ere", "phase")}
+    phase = normalize_phase(row.get("phase", ""))
+    if phase:
+        result["phase"] = phase
     if row.get("ere") is not None:
         result["ere"] = ere.settings(row["ere"])
     return result

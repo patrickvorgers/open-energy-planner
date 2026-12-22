@@ -13,6 +13,7 @@ from open_energy_planner.installation.api.setup_errors import SetupBlocker
 from open_energy_planner.installation.api.setup_workflow import SetupWorkflow
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
+from open_energy_planner.storage.writes import complete_write
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -91,6 +92,17 @@ def register(request):
         persist=persist,
     )
     app[NOTIFICATIONS].register("solar-panels", discovery_handler.panel_notifications)
+    app[NOTIFICATIONS].register("grid-phase-settings", installation.phase_settings_notifications)
+
+    async def acknowledge_phase_settings(_request):
+        """Persist the acknowledgement through the ordinary app state lock."""
+        async with lock:
+            cancellation = await complete_write(installation.acknowledge_phase_settings)
+            if cancellation is not None:
+                raise cancellation
+        return web.json_response({"acknowledged": True})
+
+    app.router.add_post("/v1/setup/phase-settings-seen", acknowledge_phase_settings)
 
     async def settings(request):
         """Return app definitions and mandatory Energy discovery, requesting a refresh only when needed or explicit."""

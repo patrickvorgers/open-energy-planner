@@ -12,6 +12,7 @@ from open_energy_planner.installation.model import BatteryState, InstallationPro
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 from .calibration import add_calibration_constraints
+from .phase_import import add_phase_import
 
 
 def allocate(context, identity, names, binaries=()):
@@ -111,6 +112,15 @@ class BusGrid:
         self._fix_mandatory_import(context, grid["direction"])
         for interval_index, step in enumerate(context.intervals):
             duration_hours = step.duration_h
+            appliance_load = energy(context, self.problem, interval_index)
+            thermal_load = thermal_energy(context, self.problem, interval_index)
+            if self.problem.phase_import_limit_w is not None:
+                add_phase_import(
+                    context,
+                    self.problem,
+                    interval_index,
+                    step.load_kwh + appliance_load + thermal_load,
+                )
             add_constraint(
                 grid["import"][interval_index]
                 <= self.problem.grid_import_limit_w
@@ -129,9 +139,9 @@ class BusGrid:
                 grid["import"][interval_index]
                 + sum(value["export"][interval_index] for value in converters)
                 == step.load_kwh
-                + energy(context, self.problem, interval_index)
+                + appliance_load
                 + ev_energy(context, self.problem, interval_index)
-                + thermal_energy(context, self.problem, interval_index)
+                + thermal_load
                 + grid["export"][interval_index]
                 + sum(value["import"][interval_index] for value in converters)
             )

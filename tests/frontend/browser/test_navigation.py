@@ -859,6 +859,7 @@ def test_first_run_auxiliary_views_retain_draft_and_keyboard_focus(app_page):
     page.clock.install()
     discover(page, url)
     connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("6")
     page.get_by_label("Maximum grid export (kW)", exact=True).fill("4")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")

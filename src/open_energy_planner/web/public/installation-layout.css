@@ -286,3 +286,6 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
     .installation-soc-panel td:first-child input { display:block; width:100%; }
     .installation-soc-panel td button { min-height:44px; }
 }
+
+.connection-phase-fields > h3 { grid-column:1/-1; margin:0; }
+.installation-note > p:last-child { margin-bottom:0; }

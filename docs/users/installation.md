@@ -1,5 +1,21 @@
 # Installation settings
 
+## Grid connection and phases
+
+Choose Single-phase or Three-phase in Installation. An optional fuse per phase
+sets a suggested maximum import. The maximum import remains editable. The
+summary shows the effective limit in amperes. On an existing installation the
+initial connection type is inferred from the previous maximum import.
+Select **Seen** in Notifications to dismiss the explanation across restarts.
+
+Set each inverter's phase where known. A battery uses its inverter's phase.
+Charge point phases are configured in Appliance settings. Unassigned devices
+remain subject to the total connection limits. Phase budgets use the planned
+household loads and do not assume that PV will offset load on a particular
+phase. The phase limits are planning estimates. Local equipment remains
+responsible for fuse and current protection.
+
+
 Use **Settings > Installation** to describe the physical system OEP may plan. Home Assistant Energy supplies source identities. OEP adds the physical limits, connections and planning choices that Energy does not define.
 
 ## Complete the first installation

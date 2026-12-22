@@ -409,6 +409,22 @@ these fields and the startup result. Runtime admission follows a successful
 schema transaction and startup. Progress belongs to the current process
 attempt and starts over if an interrupted conversion runs again.
 
+Version 3 adds phase configuration to existing JSON documents in
+`oep_documents.payload`. The table, binary payload encoding and namespace/name
+constraints are unchanged. The schema 2-to-3 conversion preserves historical
+documents and content hashes. Missing settings are interpreted by the domain
+readers and populated on a subsequent explicit save.
+
+| Stored document | JSON field | Type and meaning |
+| --- | --- | --- |
+| `installation/<version>.json` | `connection_phases` | Optional integer 1 or 3. Missing values infer 3 above 9,200 W aggregate import and 1 at or below it. |
+| `installation/<version>.json` | `fuse_a` | Optional nonnegative amperes per phase. Zero or absence uses only the aggregate import allocation. |
+| `installation/<version>.json` | `phase_voltage_v` | Optional nominal line-to-neutral voltage in V, derived from the installation country when saved. Absence means 230 V. |
+| Installation and solar inverter definitions | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. One-phase connections accept only `L1`. Omission leaves the inverter under the aggregate limit alone. |
+| Active and versioned EV charge point settings | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. Omission leaves the charge under the aggregate limit alone. On a one-phase connection known chargers are modelled on L1. |
+| `installation/grid-phase-settings-seen.json` | JSON scalar | `true` acknowledges the information notice across browsers and restarts. The active installation revision is independent of this preference. |
+| Original plan input snapshot | `problem.connection_phases`, `fuse_a`, `phase_voltage_v` and device `phase` | Immutable phase assumptions used by the published calculation. Older snapshots omit these fields. |
+
 The version 1 baseline stores numeric archive references. The version 2 converter
 moves SQL document, forecast, plan, Activity and settlement payloads to binary storage. Each converted field has a separate encoding
 column. Value 0 denotes original UTF-8 bytes and value 1 denotes a zlib member.

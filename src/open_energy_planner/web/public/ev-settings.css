@@ -32,3 +32,6 @@
 #ev-summary,#ev-editor { margin-bottom:16px; }
 #ev-editor .ev-group-body { gap:14px 20px; }
 #ev-editor .ev-group-body .ev-field > span { min-height:0; }
+
+.ev-phase-preview { grid-column:1/-1; min-width:0; }
+.ev-phase-preview:empty { display:none; }

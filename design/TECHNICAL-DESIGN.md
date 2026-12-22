@@ -1,5 +1,12 @@
 # Open Energy Planner: technical design
 
+The installation planning boundary carries optional phase wiring and nominal
+phase voltage, with effective EV phases derived before optimization. The
+native model and independent validator retain aggregate grid balance and
+enforce configured import budgets. Home Assistant continues to consume
+validated commands using the same execution contract.
+
+
 ## Activity and module event ownership
 
 `activities/` owns retained execution evidence, a current-state projection and

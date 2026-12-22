@@ -1054,9 +1054,6 @@ def _register_configuration_endpoints(
         currency=lambda: contracts.current.currency if contracts.current else None,
     )
 
-    register_solar(
-        SolarApi(app, solar, live, lock, persist_then_install, snapshot, setup_catalogue)
-    )
     _register_weather_inputs(
         app,
         live,
@@ -1069,12 +1066,29 @@ def _register_configuration_endpoints(
             oldest_demand_history=oldest_demand_history,
         ),
     )
-    register_installation(
+    _register_installation_and_solar(
         InstallationApiRequest(
             app, installation, solar, live, lock, persist_then_install, snapshot, setup_catalogue
         )
     )
     return setup_catalogue
+
+
+def _register_installation_and_solar(request):
+    """Share the installation topology with both configuration routes."""
+    register_solar(
+        SolarApi(
+            request.app,
+            request.solar,
+            request.live,
+            request.lock,
+            request.persist,
+            request.snapshot,
+            request.membership,
+            connection=lambda: request.store.current,
+        )
+    )
+    register_installation(request)
 
 
 def _open_app_repository(
@@ -1394,6 +1408,19 @@ def _forecast_runtimes(repository, source, demand_scorer):
     return demand, solar
 
 
+def _installation_and_ev(engine, consumers, appliances):
+    from open_energy_planner.appliances.ev.service import EVService
+
+    installation = InstallationStore(SqlDocuments(engine, "installation"))
+    ev = EVService(
+        SqlDocuments(engine, "planning"),
+        consumers,
+        appliances,
+        connection=lambda: installation.current,
+    )
+    return installation, ev
+
+
 def create_app(
     directory,
     token,
@@ -1437,9 +1464,7 @@ def create_app(
     from open_energy_planner.appliances.cycles.service import ApplianceService
 
     appliances = ApplianceService(SqlDocuments(repository.engine, "planning"), demand.consumers)
-    from open_energy_planner.appliances.ev.service import EVService
-
-    ev = EVService(SqlDocuments(repository.engine, "planning"), demand.consumers, appliances)
+    installation, ev = _installation_and_ev(repository.engine, demand.consumers, appliances)
     from open_energy_planner.appliances.thermal.service import ThermalService
 
     thermal = ThermalService(
@@ -1447,7 +1472,6 @@ def create_app(
     )
     weather_store = SeriesArchive(SqlDocuments(repository.engine, "weather"))
     solar.weather_archive = weather_store
-    installation = InstallationStore(SqlDocuments(repository.engine, "installation"))
     strategy = StrategyStore(SqlDocuments(repository.engine, "planning"))
     installation_basis = basis_source is None
     basis_source = _input_basis(basis_source, installation, demand, solar)

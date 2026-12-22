@@ -4,9 +4,9 @@ from copy import deepcopy
 
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.ev.model import (
+    charging_profile,
     delivered_power,
     delivery_points,
-    vehicle_efficiency_stages,
 )
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR, WATTS_PER_KW
 
@@ -71,7 +71,10 @@ def _reconcile_session_sources(session, point, old_point, unchanged_cars):
         session.update(vehicle_id=None, attributed_at=None)
     if session["credited_vehicle_id"] not in unchanged_cars:
         session.update(credited_vehicle_id=None, credited_kwh=0.0)
-    if any(point[field] != old_point[field] for field in ("energy_entity", "power_entity")):
+    if any(
+        point.get(field) != old_point.get(field)
+        for field in ("energy_entity", "power_entity", "phase")
+    ):
         session.update(
             energy_entity=point["energy_entity"],
             energy_kwh=None,
@@ -99,7 +102,7 @@ def _retain_unchanged_meter_time(checkpoint, previous_session, evidence, reading
     checkpoint["energy_at"] = baseline_at
 
 
-def _apply_meter_delta(checkpoint, previous_session, evidence, charger, vehicle):
+def _apply_meter_delta(checkpoint, previous_session, evidence, profile):
     """Advance a continuous meter checkpoint and credit only provable delivered energy.
 
     The checkpoint and vehicle evidence belong to the caller's detached copy.
@@ -117,18 +120,19 @@ def _apply_meter_delta(checkpoint, previous_session, evidence, charger, vehicle)
         return
     if previous_energy is None or not evidence:
         return
-    if not (interval := _validated_meter_interval(checkpoint, previous_session, charger, vehicle)):
+    maximum, stages, _ = profile
+    if not (interval := _validated_meter_interval(checkpoint, previous_session, maximum)):
         return
-    baseline, hours, delta, maximum = interval
+    baseline, hours, delta = interval
     if baseline < _credit_starts_at(checkpoint, evidence):
         return
-    useful = _usable_meter_credit(delta, hours, maximum, vehicle)
+    useful = _usable_meter_credit(delta, hours, maximum, stages)
     evidence["stored_kwh"] += useful
     evidence["estimate_updated_at"] = checkpoint["at"]
     checkpoint["credited_kwh"] += useful
 
 
-def _validated_meter_interval(checkpoint, previous_session, charger, vehicle):
+def _validated_meter_interval(checkpoint, previous_session, maximum):
     """Return a creditable interval and maintain the meter baseline.
 
     Older samples restore the previous baseline. Same-time and newer samples
@@ -139,7 +143,6 @@ def _validated_meter_interval(checkpoint, previous_session, charger, vehicle):
     baseline_at = previous_session["energy_at"]
     baseline = instant(baseline_at)
     hours = (instant(checkpoint["energy_at"]) - baseline).total_seconds() / SECONDS_PER_HOUR
-    maximum = min(charger["maximum_w"], vehicle["maximum_w"])
     if hours < 0:
         checkpoint.update(
             energy_kwh=previous_session["energy_kwh"],
@@ -153,7 +156,7 @@ def _validated_meter_interval(checkpoint, previous_session, charger, vehicle):
         checkpoint["energy_issue"] = issue
         return None
     if delta > 0 and hours > 0:
-        return baseline, hours, delta, maximum
+        return baseline, hours, delta
     return None
 
 
@@ -166,14 +169,14 @@ def _forward_meter_issue(delta, limit):
     return None
 
 
-def _usable_meter_credit(delta, hours, maximum, vehicle):
+def _usable_meter_credit(delta, hours, maximum, stages):
     """Apply the configured vehicle curve to actual AC energy at the measured average power."""
     average_w = min(maximum, delta * WATTS_PER_KW / hours)
-    points = delivery_points(vehicle_efficiency_stages(vehicle))
+    points = delivery_points(stages)
     return delta * delivered_power(average_w, points) / average_w
 
 
-def update_telemetry(previous, state, report):
+def update_telemetry(previous, state, report, *, connection_phases=3):
     """Apply each real sample or meter delta once, never a plan's predicted energy.
 
     New real SoC replaces the estimate. Only whole meter intervals after that sample count.
@@ -201,9 +204,10 @@ def update_telemetry(previous, state, report):
         if continuous:
             vehicle_id = checkpoint["vehicle_id"]
             evidence = vehicles.get(vehicle_id)
-            _apply_meter_delta(
-                checkpoint, previous_session, evidence, charger, cars.get(vehicle_id)
+            profile = (
+                charging_profile(cars[vehicle_id], charger, connection_phases) if evidence else None
             )
+            _apply_meter_delta(checkpoint, previous_session, evidence, profile)
             _retain_unchanged_meter_time(checkpoint, previous_session, evidence, reading)
         sessions[point_id] = checkpoint
     updated["sessions"] = sessions

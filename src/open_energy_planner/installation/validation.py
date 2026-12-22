@@ -4,6 +4,12 @@ from dataclasses import dataclass, fields
 from datetime import timedelta
 from math import ceil, isfinite
 
+from open_energy_planner.core.electrical import (
+    BATTERY_PHASE_MARGIN_A,
+    PHASES,
+    fixed_ev_phase_unavailable,
+    phase_share,
+)
 from open_energy_planner.core.units import WATTS_PER_KW, WHOLE_WATT_STEP_EPSILON_KWH
 
 from ..appliances.ev.ere import credit_income
@@ -389,6 +395,47 @@ def _ac_load(problem, step, flow, starts):
     )
 
 
+def _validate_phase_import(problem, step, flow, background, tolerance):
+    """Reconstruct phase loads from independently extracted AC flows and wiring evidence."""
+    limit_w = problem.phase_import_limit_w
+    if limit_w is None:
+        return
+    factor = step.duration_h / WATTS_PER_KW
+    ev_phases = {work.session_id: work.phase for work in problem.ev_work}
+    inverter_phases = {inverter.inverter_id: inverter.phase for inverter in problem.inverters}
+    vehicles = tuple((ev_phases[row.session_id], row.ac_kwh) for row in flow.ev)
+    converters = tuple((inverter_phases[row.inverter_id], row.import_kwh) for row in flow.inverters)
+    for phase in PHASES[: problem.connection_phases]:
+        _validate_phase_load(
+            problem, phase, limit_w * factor, factor, background, vehicles, converters, tolerance
+        )
+    if any(assignment and energy > tolerance for assignment, energy in converters):
+        _require(
+            not fixed_ev_phase_unavailable(problem, step, limit_w),
+            "Battery charging requires room for the minimum EV demand",
+        )
+        total = background + sum(energy for _, energy in (*vehicles, *converters))
+        _require(
+            total <= problem.grid_import_limit_w * factor + tolerance,
+            "Battery charging exceeds aggregate import headroom",
+        )
+
+
+def _validate_phase_load(
+    problem, phase, limit, factor, background, vehicles, converters, tolerance
+):
+    """Check one forecast phase, adding the charger margin once when needed."""
+    load = background / problem.connection_phases
+    load += sum(
+        phase_share(assignment, phase) * energy for assignment, energy in (*vehicles, *converters)
+    )
+    if any(
+        phase_share(assignment, phase) and energy > tolerance for assignment, energy in converters
+    ):
+        load += problem.phase_voltage_v * BATTERY_PHASE_MARGIN_A * factor
+    _require(load <= limit + tolerance, "Phase import limit")
+
+
 class _PlanValidation:
     """Bind the physical evidence and tolerance for one independent plan check."""
 
@@ -468,11 +515,15 @@ class _PlanValidation:
         flows = _interval_flows(problem, flow)
         _validate_grid_exchange(problem, flow, step.duration_h, tolerance)
         self._validate_protected_export(flow, interval_index)
+        ac_load = _ac_load(problem, step, flow, self.starts)
+        if problem.phase_import_limit_w is not None:
+            background = ac_load - sum(vehicle.ac_kwh for vehicle in flow.ev)
+            _validate_phase_import(problem, step, flow, background, tolerance)
         _require(
             self.close(
                 flow.grid_import
                 + sum(inverter_flow.export_kwh for inverter_flow in flows.inverters.values()),
-                _ac_load(problem, step, flow, self.starts)
+                ac_load
                 + flow.grid_export
                 + sum(inverter_flow.import_kwh for inverter_flow in flows.inverters.values()),
             ),

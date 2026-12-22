@@ -223,7 +223,7 @@ def connect(page):
 
 def installation_area(page, area, edit=False):
     """Select a maintenance area and explicitly unlock it when the scenario changes settings."""
-    page.get_by_role("combobox", name="Installation area", exact=True).select_option(str(area))
+    page.get_by_role("combobox", name="Installation section", exact=True).select_option(str(area))
     if edit:
         page.get_by_role("button", name="Edit installation", exact=True).click()
 
@@ -274,6 +274,9 @@ def edit_strategy(page):
 
 def grid(page):
     """Use detected power/time zone and Energy balance. Ask for physical limits and annual scale only without history."""
+    phase = page.get_by_label("Grid connection type", exact=True)
+    if not phase.input_value():
+        phase.select_option("1")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Maximum grid export (kW)", exact=True).fill("5")
     annual = page.get_by_label("Annual whole-home consumption (kWh)", exact=True)

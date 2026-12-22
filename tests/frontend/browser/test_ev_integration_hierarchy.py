@@ -3,6 +3,8 @@
 import pytest
 from playwright.sync_api import expect
 
+from tests.app.ev.support.devices import CAR, settings
+from tests.frontend.browser.ev_request_fixture import configure_ev
 from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, open_vehicle_section
 from tests.frontend.browser.helpers import TOKEN, discover
 from tests.frontend.browser.sensor_picker import (
@@ -412,26 +414,32 @@ def test_helper_without_device_retains_its_own_integration_and_sensor(app_page):
 def test_vehicle_charging_efficiency_can_be_customized_and_saved(app_page):
     """Select each phase preset, resize the stage list, and verify independent persistence."""
     page, url = app_page
-    headers = prepare_vehicle(page, url)
-    pick_sensor(
-        page,
-        "Vehicle state of charge",
-        "sensor.soc0",
-        integration="Other Home Assistant sources",
-        device="Sources without a Home Assistant device",
+    headers, current = configure_ev(page, url)
+    config = settings()
+    config["points"][0]["phase"] = "3"
+    config["vehicles"][0]["maximum_w"] = 3680
+    response = page.request.post(
+        url + "/v1/ev/configuration",
+        headers=headers,
+        data={"expected_version": current["configuration_version"], "configuration": config},
     )
-    page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
-    page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("3.68")
+    assert response.ok, response.text()
+    page.goto(url + "/appliance-settings/ev")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.locator("#ev-device-select").select_option(CAR)
+    page.get_by_role("button", name="Edit settings", exact=True).click()
+    vehicle = page.locator("#vehicles > section:visible")
     open_vehicle_section(page, "profile")
-    phases = page.get_by_label("AC charging phases", exact=True)
+    phases = vehicle.get_by_label("AC charging phases", exact=True)
     phases.select_option("3")
-    expect(page.get_by_label("Stage 3 efficiency (%)", exact=True)).to_have_value("90.0")
+    expect(vehicle.get_by_label("Stage 3 efficiency (%)", exact=True)).to_have_value("90.0")
     phases.select_option("1")
-    expect(page.get_by_label("Stage 2 AC power (kW)", exact=True)).to_have_value("3.68")
-    page.get_by_role("button", name="Remove stage 2", exact=True).click()
-    expect(page.get_by_role("button", name="Remove stage 1", exact=True)).to_be_disabled()
-    page.get_by_role("button", name="Add stage", exact=True).click()
-    second_power = page.get_by_label("Stage 2 AC power (kW)", exact=True)
+    expect(vehicle.get_by_label("Stage 2 AC power (kW)", exact=True)).to_have_value("3.68")
+    vehicle.get_by_role("button", name="Remove stage 2", exact=True).click()
+    expect(vehicle.get_by_role("button", name="Remove stage 1", exact=True)).to_be_disabled()
+    vehicle.get_by_role("button", name="Add stage", exact=True).click()
+    second_power = vehicle.get_by_label("Stage 2 AC power (kW)", exact=True)
     expect(second_power).to_be_focused()
     second_power.fill("2")
     with page.expect_response(
@@ -446,7 +454,7 @@ def test_vehicle_charging_efficiency_can_be_customized_and_saved(app_page):
     expect(page.locator("#dirty")).to_contain_text(message)
     expect(second_power).to_have_value("2")
     second_power.fill("3.68")
-    page.get_by_label("Stage 2 efficiency (%)", exact=True).fill("84.5")
+    vehicle.get_by_label("Stage 2 efficiency (%)", exact=True).fill("84.5")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(
@@ -464,9 +472,9 @@ def test_vehicle_charging_efficiency_can_be_customized_and_saved(app_page):
     expect(page.locator("#ev-summary")).to_contain_text("Single-phase")
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "profile")
-    expect(page.get_by_label("Stage 2 efficiency (%)", exact=True)).to_have_value("84.5")
-    page.get_by_role("button", name="Restore defaults", exact=True).click()
-    expect(page.get_by_label("Stage 2 efficiency (%)", exact=True)).to_have_value("85.0")
+    expect(vehicle.get_by_label("Stage 2 efficiency (%)", exact=True)).to_have_value("84.5")
+    vehicle.get_by_role("button", name="Restore defaults", exact=True).click()
+    expect(vehicle.get_by_label("Stage 2 efficiency (%)", exact=True)).to_have_value("85.0")
 
 
 def test_vehicle_basics_gate_and_collapsed_saved_overview(app_page):

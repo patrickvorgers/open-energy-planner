@@ -1,4 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
+import {effectiveChargingPhases, phaseLabel, phaseOptions} from "./grid-phases.js";
 import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
 import {appendIslandStartToggle, settingsSummary} from "./appliance-settings-detail.js";
@@ -20,7 +21,7 @@ const VEHICLE_SECTIONS = [
     ["profile", "Charging profile"],
     ["preferences", "Charging preferences"],
 ];
-const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start"];
+const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere", "allow_island_start", "phase"];
 const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
 let token = "", current, energySources, draft, editing = false, selectedId = null, editOriginId = null;
@@ -171,10 +172,25 @@ function appendUnavailableSource(control, key, selectedValue, options) {
     control.append(option);
 }
 
+/** Prefer the paired live charge point before a saved eligible point. */
+function vehicleChargingPhases(vehicle, points = draft.points) {
+    const active = current.points.find(point => point.vehicle_id === vehicle.id);
+    const point = points.find(item => item.id === active?.id && item.vehicle_ids.includes(vehicle.id))
+        || points.find(item => item.vehicle_ids.includes(vehicle.id));
+    return effectiveChargingPhases(vehicle.charging_phases, point?.phase, current.connection_phases);
+}
+
+/** Explain the single-phase template without overwriting the car's three-phase settings. */
+function singlePhaseCurveNote() {
+    return message("The connection or charge point limits this vehicle to single-phase charging. The single-phase charging curve applies.");
+}
+
 /** Edit AC-to-battery conversion on the car, using the same form and save boundary as its limits. */
 function chargingEfficiency(card, row) {
-    const phases = select(card, row, { key: "charging_phases", label: "AC charging phases", help: "Choose how this vehicle charges at your charge point. Changing phases loads the defaults for that mode.", options: [["1", message("Single-phase")], ["3", message("Three-phase")]] });
-    phases.options[0].textContent = message("Unspecified (original curve)");
+    const phases = select(card, row, {key: "charging_phases", label: "AC charging phases",
+        help: "Choose the vehicle capability. The connection and charge point determine the effective charging phases.",
+        options: [["1", message("Single-phase (single-phase charging only)")], ["3", message("Three-phase (also supports single-phase charging)")]]});
+    phases.options[0].textContent = message("Not set (total limit only)");
     phases.required = false;
     const group = node("fieldset");
     group.className = "settings-fields ev-efficiency-stages";
@@ -183,9 +199,16 @@ function chargingEfficiency(card, row) {
 
     const defaults = () => structuredClone(current.efficiency_defaults[row.charging_phases]);
     const drawStages = () => {
-        group.hidden = !row.charging_phases;
+        const effective = vehicleChargingPhases(row);
+        group.hidden = !effective;
         while (group.children.length > 1) group.lastElementChild.remove();
         if (group.hidden) return;
+        if (effective !== row.charging_phases) {
+            group.append(node("p", singlePhaseCurveNote()));
+            settingsSummary(group, [[null, current.efficiency_defaults[effective].map(stage =>
+                [power(stage.power_w), percentage(stage.efficiency_percent)])]]);
+            return;
+        }
         group.append(node("p", message("Order the stages from lowest to highest AC power.")));
         const headings = node("div"); headings.className = "ev-stage-row ev-stage-labels";
         headings.append(node("span", message("AC power (kW)")), node("span", message("Efficiency (%)")));
@@ -407,8 +430,36 @@ function appendChargePointSources(card, row) {
     connectedSource(card, row);
 }
 
+/** Show the effective curve for each allowed vehicle as the charger draft changes. */
+function renderChargePointPhasePreview(preview, point) {
+    preview.replaceChildren();
+    for (const car of draft.vehicles.filter(vehicle => point.vehicle_ids.includes(vehicle.id))) {
+        const phases = effectiveChargingPhases(car.charging_phases, point.phase, current.connection_phases);
+        if (!phases) continue;
+        const stages = phases === car.charging_phases ? car.efficiency_stages : current.efficiency_defaults[phases];
+        settingsSummary(preview, [[displayName(car, true), [
+            [message("Effective charging phases"), message(phases === 1 ? "Single-phase" : "Three-phase")],
+            ...stages.map(stage => [power(stage.power_w), percentage(stage.efficiency_percent)]),
+        ]]]);
+        if (phases !== car.charging_phases) preview.append(node("p", singlePhaseCurveNote()));
+    }
+}
+
 /** Show only the control limits applicable to the selected capability. */
 function appendChargePointLimits(card, row) {
+    const phase = select(card, row, {
+        key: "phase", label: "Charge point phase",
+        help: "Without a phase assignment, only the total import limit applies to this charge point.",
+        options: phaseOptions().filter(([value]) => value),
+    });
+    phase.options[0].textContent = phaseLabel("");
+    phase.required = false;
+    const preview = node("section");
+    preview.className = "ev-phase-preview";
+    preview.setAttribute("aria-live", "polite");
+    card.append(preview);
+    phase.addEventListener("change", () => renderChargePointPhasePreview(preview, row));
+    renderChargePointPhasePreview(preview, row);
     card.append(node("h3", message("Charging limits")));
     const control = select(card, row, { key: "control", label: "Control capability", help: "Physical actions remain in your HA automation. Measurement only never produces a charging request.", options: [["read_only", message("Measurement only")], ["on_off", message("On/off at fixed power")], ["variable", message("Variable power")]] });
     control.parentElement.style.gridColumn = "1 / -1";
@@ -493,10 +544,15 @@ function renderSavedVehicle(overview, row) {
         [message("Usable battery"), capacity],
         [message("Maximum AC power"), power(row.maximum_w)],
     ];
-    const efficiency = row.charging_phases
-        ? [[message("Phases"), message(row.charging_phases === 1 ? "Single-phase" : "Three-phase")],
-            ...row.efficiency_stages.map(stage => [power(stage.power_w), percentage(stage.efficiency_percent)])]
-        : [[message("Phases"), message("Unspecified")], [message("Efficiency"), message("Original curve")]];
+    const effective = vehicleChargingPhases(row, current.points);
+    const stages = effective === row.charging_phases ? row.efficiency_stages : current.efficiency_defaults[effective];
+    const capability = row.charging_phases ? message(row.charging_phases === 1 ? "Single-phase" : "Three-phase")
+        : message("Not set (total limit only)");
+    const efficiency = [[message("Vehicle capability"), capability]];
+    if (effective) efficiency.push(
+        [message("Effective charging phases"), message(effective === 1 ? "Single-phase" : "Three-phase")],
+        ...stages.map(stage => [power(stage.power_w), percentage(stage.efficiency_percent)]),
+    );
     const opened = overview.dataset.vehicleId === row.id
         ? overview.querySelector("details.ev-group[open]")?.dataset.evSection : undefined;
     overview.replaceChildren(); overview.dataset.vehicleId = row.id;
@@ -509,6 +565,7 @@ function renderSavedVehicle(overview, row) {
         [message("Original SoC sample timestamp"), row.soc_timestamp_attribute || message("Automatic")],
     ]]]);
     settingsSummary(profile, [[null, efficiency]]);
+    if (effective && effective !== row.charging_phases) profile.append(node("p", singlePhaseCurveNote()));
     settingsSummary(preferences, [[null, [[message("Target SoC"), percentage(row.target_soc)], [message("Departure time"), row.departure_time]]]]);
 }
 
@@ -527,6 +584,7 @@ function renderSavedChargePoint(overview, row) {
     ];
     if (row.control === "variable") limits.push([message("Minimum active power"), power(row.minimum_w)]);
     limits.push([message("Maximum charging power"), power(row.maximum_w)]);
+    limits.push([message("Charge point phase"), phaseLabel(row.phase)]);
     const vehicles = row.vehicle_ids.map(id => {
         const car = draft.vehicles.find(item => item.id === id);
         return car ? displayName(car, true) : id;

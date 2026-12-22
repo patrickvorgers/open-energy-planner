@@ -11,11 +11,20 @@ from .schema_progress import SchemaPhase, report_schema_progress
 from .schema_storage import prepare_storage_release
 from .schema_v2 import MARKER, convert_v1_archive, finish_compact_upgrade
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA_META_ID = 1
 
+
+def _retain_phase_compatible_archive(connection):
+    """Keep immutable settings bytes. Missing wiring is interpreted by the installation reader."""
+    validate_archive_columns(connection, set(inspect(connection).get_table_names()))
+
+
 # Keys are source versions. A function advances exactly one version.
-SCHEMA_CONVERSIONS: dict[int, Callable[[Connection], None]] = {1: convert_v1_archive}
+SCHEMA_CONVERSIONS: dict[int, Callable[[Connection], None]] = {
+    1: convert_v1_archive,
+    2: _retain_phase_compatible_archive,
+}
 
 
 def read_schema_version(connection):
@@ -52,7 +61,8 @@ def _apply_conversions(connection, version):
         and not connection.connection.driver_connection.in_transaction
     ):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-    prepare_storage_release(connection)
+    if version == 1:
+        prepare_storage_release(connection)
     for source in range(version, SCHEMA_VERSION):
         SCHEMA_CONVERSIONS[source](connection)
         connection.execute(

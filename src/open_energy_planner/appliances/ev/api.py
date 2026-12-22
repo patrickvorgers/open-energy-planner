@@ -68,6 +68,8 @@ PUBLIC_VALIDATION_MESSAGES = (
     "Invalid SoC sample timestamp attribute",
     "Invalid charge-point control mode",
     "Invalid charge-point fields",
+    "Invalid phase assignment",
+    "Invalid phase assignment for the grid connection",
     ere.CONFIGURATION_ERROR,
     ere.SHARED_CONFIGURATION_ERROR,
     ere.COUNTRY_ERROR,

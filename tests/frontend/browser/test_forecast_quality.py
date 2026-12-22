@@ -670,7 +670,7 @@ def _assert_installation_omits_forecast_models(page, url):
     page.clock.fast_forward(31000)
     assert model_requests == []
     expect(page.locator("#forecast-models")).to_have_count(0)
-    expect(page.get_by_label("Installation area")).to_contain_text("Price sources")
+    expect(page.get_by_label("Installation section")).to_contain_text("Price sources")
 
 
 @pytest.mark.parametrize("response_status", [200, 503])
