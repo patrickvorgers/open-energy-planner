@@ -1098,3 +1098,55 @@ def test_grid_import_fixed_only_above_total_converter_output(load, direction_low
     flow = result.plan.flows[0]
     assert flow.grid_import == pytest.approx(grid_import, abs=1e-8)
     assert flow.grid_export == 0
+
+
+@pytest.mark.planner_scenario
+def test_full_capacity_ceiling_needs_no_overflow_choice_in_ordinary_operation():
+    """Remove one choice per interval while keeping an equivalent nonbinding lower ceiling."""
+    inputs = problem(prices=(-1, 1), loads=(0, 0.5), initial=0.1)
+    unit = inputs.batteries[0]
+    unit = replace(
+        unit,
+        battery=replace(unit.battery, charge_limit_w=400, discharge_limit_w=400),
+    )
+    full_capacity = replace(inputs, batteries=(unit,))
+    reduced_ceiling = replace(
+        inputs, batteries=(replace(unit, battery=replace(unit.battery, maximum_kwh=0.9)),)
+    )
+    factory = InstallationModelFactory()
+    full_model = factory.build(full_capacity).context.native
+    reduced_model = factory.build(reduced_ceiling).context.native
+    assert reduced_model.getNumCol() - full_model.getNumCol() == 2
+
+    full_result = solve(full_capacity)
+    reduced_result = solve(reduced_ceiling)
+    assert full_result.status == reduced_result.status == Status.OPTIMAL
+    assert full_result.plan.costs.cash_cost == pytest.approx(reduced_result.plan.costs.cash_cost)
+    assert [row.batteries[0].end_kwh for row in full_result.plan.flows] == pytest.approx([0.5, 0.1])
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize("can_curtail", [False, True])
+def test_solar_only_converter_keeps_physical_clipping_and_optional_curtailment(can_curtail):
+    """Fixed PV clips at the AC limit, while controllable PV can avoid an export charge."""
+    inputs = problem(prices=(1,), loads=(0,), pv=(2,), curtail=can_curtail, efficiency=0.8)
+    inputs = replace(
+        inputs,
+        intervals=(replace(inputs.intervals[0], sell_price=-0.3),),
+        inverters=(replace(inputs.inverters[0], hybrid=False),),
+        batteries=(),
+    )
+    context = InstallationModelFactory().build(inputs).context
+    assert context.binding("inv:inverter").variables["direction"] == (0,)
+    if not can_curtail:
+        assert context.binding("pv:pv").variables["on"] == (1,)
+
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_import == 0
+    assert flow.grid_export == pytest.approx(0 if can_curtail else 1)
+    assert flow.solar[0].enabled is not can_curtail
+    assert flow.solar[0].used_kwh == pytest.approx(0 if can_curtail else 1.25)
+    if not can_curtail:
+        assert flow.inverters[0].clipping

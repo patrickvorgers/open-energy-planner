@@ -159,7 +159,12 @@ class BusPV:
 
     def declare_variables(self, context):
         """Declare one source's used DC energy and proposed enabled state."""
-        return allocate(context, "pv:" + self.source.source_id, ("used", "on"), ("on",))
+        identity = "pv:" + self.source.source_id
+        if self.source.can_curtail:
+            return allocate(context, identity, ("used", "on"), ("on",))
+        binding = allocate(context, identity, ("used",))
+        binding.variables["on"] = (1,) * len(context.intervals)
+        return binding
 
     def add_constraints(self, context, binding):
         """Allow reduced fixed-source production only when its actual converter/storage path saturates."""
@@ -186,26 +191,34 @@ class BusPV:
                 variables["used"][interval_index]
                 >= available * (variables["on"][interval_index] - clipping[interval_index])
             )
+            if not self.source.can_curtail:
+                continue
             if first != interval_index:
                 add_constraint(variables["on"][interval_index] == variables["on"][first])
-            elif not self.source.can_curtail or (
-                self.keep_idle_enabled and first not in producing_groups
-            ):
+            elif self.keep_idle_enabled and first not in producing_groups:
                 add_constraint(variables["on"][interval_index] == 1)
 
 
 def _add_storage_ceiling_constraints(context, variables, unit, step):
-    """Enforce the charge ceiling, allowing measured excess discharge and full calibration charge."""
+    """Enforce the charge ceiling in kWh, including measured excess and calibration.
+
+    Outside active calibration, a ceiling equal to capacity needs only an
+    endpoint bound. The validated initial state or the preceding endpoint
+    already bounds the starting energy, so overflow cannot relax either bound.
+    """
     battery = unit.battery
     ceiling_kwh = battery.charging_limit_kwh
     add_constraint = context.native.addConstr
+    endpoint = variables["energy"][step.interval_index]
+    if ceiling_kwh == battery.capacity_kwh and not unit.calibration_charge:
+        add_constraint(endpoint <= ceiling_kwh)
+        return
     if unit.calibration_charge:
         maximum_kwh = ceiling_kwh + (battery.capacity_kwh - ceiling_kwh) * (1 - step.released)
     else:
         maximum_kwh = ceiling_kwh
     excess = battery.capacity_kwh - ceiling_kwh
     overflow = context.native.addBinary()
-    endpoint = variables["energy"][step.interval_index]
     add_constraint(step.previous <= maximum_kwh + excess * overflow)
     add_constraint(endpoint <= maximum_kwh + excess * overflow)
     add_constraint(
@@ -551,12 +564,15 @@ class BusInverter:
 
     def declare_variables(self, context):
         """Declare physical AC ports, converter direction and saturation evidence."""
-        return allocate(
-            context,
-            "inv:" + self.inverter.inverter_id,
-            ("import", "export", "direction", "clip"),
-            ("direction", "clip"),
-        )
+        identity = "inv:" + self.inverter.inverter_id
+        if self.batteries:
+            return allocate(
+                context, identity, ("import", "export", "direction", "clip"), ("direction", "clip")
+            )
+        # PV supplies the local DC bus. Without storage, that bus has no sink for AC imports.
+        binding = allocate(context, identity, ("import", "export", "clip"), ("clip",))
+        binding.variables["direction"] = (0,) * len(context.intervals)
+        return binding
 
     def _restrict_switches(self, context, variables):
         """Bound inverter switches using forecast production and physical storage limits."""
