@@ -2513,6 +2513,13 @@ def test_appliance_schedule_sensors_use_the_accepted_profile_not_new_learning():
     )
     assert duration.native_value == 60
     assert completion.native_value == datetime(2026, 10, 24, 11, tzinfo=UTC)
+    for sensor, key, object_id in (
+        (duration, "appliance_cycle_duration", "Expected cycle duration"),
+        (completion, "appliance_planned_completion", "Planned completion"),
+    ):
+        assert sensor.translation_key == key
+        assert not hasattr(sensor, "_attr_name")
+        assert sensor.suggested_object_id == object_id
 
 
 @pytest.mark.parametrize("platform", ["date", "time", "button", "sensor"])
@@ -2603,6 +2610,47 @@ def test_appliance_controls_reconcile_after_pending_removal(monkeypatch, platfor
             for unique_id, entity_id in original_entity_ids_by_unique_id.items():
                 assert registry.async_get_entity_id(platform, DOMAIN, unique_id) == entity_id
                 assert hass.states.get(entity_id) is not None
+
+    asyncio.run(scenario())
+
+
+def test_dutch_appliance_sensor_names_keep_english_entity_ids_after_shift_toggle():
+    """A Dutch display name never changes the entity ID base when shift permission is withdrawn and restored."""
+
+    async def scenario():
+        """Reconcile real HA entities in Dutch and compare registry IDs across a shift toggle."""
+        from custom_components.open_energy_planner.appliances import consumer_identity
+
+        async with running_chain() as (hass, entry, _url, _root):
+            hass.config.language = "nl"
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            coordinator = entry.runtime_data
+            source = "sensor.dishwasher_energy"
+            coordinator.consumer_forecasts = {
+                "options": [{"entity_id": source, "name": "Dishwasher", "upstream": None}],
+                "selected": [{"entity_id": source, "weather_sensitive": False}],
+            }
+            row = {"entity_id": source, "shiftable": True}
+            coordinator.appliances = {"devices": [row]}
+            coordinator.refresh()
+            await hass.async_block_till_done()
+            registry = er.async_get(hass)
+            identity = consumer_identity(source)
+            unique_id = f"{entry.entry_id}_{identity}_planned_completion"
+            entity_id = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+            assert entity_id is not None
+            assert entity_id.endswith("_planned_completion")
+            assert hass.states.get(entity_id).name.endswith("Geplande voltooiing")
+            row["shiftable"] = False
+            coordinator.refresh()
+            await hass.async_block_till_done()
+            assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
+            row["shiftable"] = True
+            coordinator.refresh()
+            await hass.async_block_till_done()
+            assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) == entity_id
+            assert hass.states.get(entity_id).name.endswith("Geplande voltooiing")
 
     asyncio.run(scenario())
 

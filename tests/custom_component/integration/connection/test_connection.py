@@ -479,6 +479,14 @@ def test_dutch_translations_are_loaded_from_the_integration():
             assert entity[f"component.{DOMAIN}.entity.sensor.grid_mode.state.zero_grid"] == (
                 "Nul op de meter"
             )
+            assert (
+                entity[f"component.{DOMAIN}.entity.sensor.appliance_planned_completion.name"]
+                == "Geplande voltooiing"
+            )
+            assert (
+                entity[f"component.{DOMAIN}.entity.sensor.appliance_cycle_duration.name"]
+                == "Verwachte cyclusduur"
+            )
 
     asyncio.run(scenario())
 
