@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
-from open_energy_planner.core.electrical import DEFAULT_PHASE_VOLTAGE_V
 from open_energy_planner.forecast_quality.policy import FORECAST_MODELS
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
@@ -36,6 +35,13 @@ def _comparison_settings(record, optional_curves):
     for field in optional_curves:
         curve = record.get(field, ())
         normalized[field] = list(curve) if isinstance(curve, tuple) else curve
+    return normalized
+
+
+def _inverter_comparison_settings(record):
+    """Match an omitted inverter phase to the legacy unassigned setting."""
+    normalized = _comparison_settings(record, _INVERTER_CURVE_FIELDS)
+    normalized.setdefault("phase", "")
     return normalized
 
 
@@ -145,7 +151,7 @@ def register(app, runtime: ModelSelection, sources: ForecastModelSources, lock, 
         problem = snapshot["problem"]
         current = installation.current
         converters = {
-            row.inverter_id: _comparison_settings(row.record(), _INVERTER_CURVE_FIELDS)
+            row.inverter_id: _inverter_comparison_settings(row.record())
             for row in (*current.inverters, *solar.configuration.inverters)
         }
         return (
@@ -153,13 +159,8 @@ def register(app, runtime: ModelSelection, sources: ForecastModelSources, lock, 
             and problem["grid_export_limit_w"] == current.export_limit_w
             and problem.get("connection_phases", current.effective_connection_phases)
             == current.effective_connection_phases
-            and problem.get("fuse_a") == current.fuse_a
-            and problem.get("phase_voltage_v", DEFAULT_PHASE_VOLTAGE_V)
-            == (current.phase_voltage_v or DEFAULT_PHASE_VOLTAGE_V)
             and {
-                row.get("inverter_id"): _comparison_settings(
-                    row, (*_INVERTER_CURVE_FIELDS, "phase")
-                )
+                row.get("inverter_id"): _inverter_comparison_settings(row)
                 for row in problem["inverters"]
             }
             == converters

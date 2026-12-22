@@ -197,17 +197,18 @@ def test_phase_configuration_upgrade_preserves_prior_evidence(archive_location, 
     assert store.current.effective_connection_phases == inferred
     assert documents.read(f"{legacy.version}.json") == old_body
     assert store.phase_settings_notifications()[0].code == "grid_phase_settings"
-    store.acknowledge_phase_settings()
-    restarted = InstallationStore(documents)
-    assert restarted.phase_settings_notifications() == ()
-    assert restarted.current.version == legacy.version
-
     inverter = replace(legacy.inverters[0], phase="L1")
     changed = replace(
         legacy, connection_phases=inferred, fuse_a=25, phase_voltage_v=230, inverters=(inverter,)
     )
-    restarted.save(changed)
-    assert InstallationStore(documents).current == changed
+    store.save(changed)
+    restarted = InstallationStore(documents)
+    assert restarted.current == changed
+    assert restarted.phase_settings_notifications()[0].code == "grid_phase_settings"
+    restarted.acknowledge_phase_settings()
+    acknowledged = InstallationStore(documents)
+    assert acknowledged.phase_settings_notifications() == ()
+    assert acknowledged.current.version == changed.version
     assert documents.read(f"{legacy.version}.json") == old_body
     with engine.connect() as connection:
         assert version(connection) == 3

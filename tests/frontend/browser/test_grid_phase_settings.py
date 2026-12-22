@@ -72,7 +72,7 @@ def test_installation_phase_edit_persists_with_responsive_summary(app_page, tabl
 
 
 def test_seen_clears_the_legacy_phase_notice_across_reload(app_page):
-    """Acknowledge the real migration notice through the shared popover and reopen the installation."""
+    """Keep the notice after a settings save, then acknowledge it across a reload."""
     page, url = app_page
 
     def emulate_legacy_client(route):
@@ -92,6 +92,13 @@ def test_seen_clears_the_legacy_phase_notice_across_reload(app_page):
     page.get_by_role("button", name="Continue", exact=True).click()
     finish(page)
     page.unroute("**/v1/setup", emulate_legacy_client)
+    page.reload()
+    connect(page)
+    installation_area(page, 0, edit=True)
+    page.get_by_label("Grid connection type", exact=True).select_option("3")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#status")).to_contain_text("Installation saved.")
+    assert read_settings(page, url)["installation"]["connection_phases"] == 3
     page.reload()
     connect(page)
     link = page.get_by_role("button", name="Notifications: 1 active")
@@ -140,6 +147,12 @@ def test_effective_phases_update_and_the_curve_stays_with_the_vehicle(app_page, 
     selector.select_option(CAR)
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "profile")
+    capability = page.locator("#vehicles > section:visible").get_by_label(
+        "AC charging phases", exact=True
+    )
+    expect(capability.locator("option")).to_have_text(
+        ["Not set (total limit only)", "Single-phase", "Three-phase"]
+    )
     expect(page.get_by_label("Stage 3 AC power (kW)", exact=True)).to_have_value("11")
     page.get_by_role("button", name="Cancel", exact=True).click()
     selector.select_option(POINT)

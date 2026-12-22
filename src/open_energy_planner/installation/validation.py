@@ -5,7 +5,6 @@ from datetime import timedelta
 from math import ceil, isfinite
 
 from open_energy_planner.core.electrical import (
-    BATTERY_PHASE_MARGIN_A,
     PHASES,
     fixed_ev_phase_unavailable,
     phase_share,
@@ -405,35 +404,21 @@ def _validate_phase_import(problem, step, flow, background, tolerance):
     inverter_phases = {inverter.inverter_id: inverter.phase for inverter in problem.inverters}
     vehicles = tuple((ev_phases[row.session_id], row.ac_kwh) for row in flow.ev)
     converters = tuple((inverter_phases[row.inverter_id], row.import_kwh) for row in flow.inverters)
+    draws = (*vehicles, *converters)
     for phase in PHASES[: problem.connection_phases]:
-        _validate_phase_load(
-            problem, phase, limit_w * factor, factor, background, vehicles, converters, tolerance
-        )
+        load = background / problem.connection_phases
+        load += sum(phase_share(assignment, phase) * energy for assignment, energy in draws)
+        _require(load <= limit_w * factor + tolerance, "Phase import limit")
     if any(assignment and energy > tolerance for assignment, energy in converters):
         _require(
             not fixed_ev_phase_unavailable(problem, step, limit_w),
             "Battery charging requires room for the minimum EV demand",
         )
-        total = background + sum(energy for _, energy in (*vehicles, *converters))
+        total = background + sum(energy for _, energy in draws)
         _require(
             total <= problem.grid_import_limit_w * factor + tolerance,
             "Battery charging exceeds aggregate import headroom",
         )
-
-
-def _validate_phase_load(
-    problem, phase, limit, factor, background, vehicles, converters, tolerance
-):
-    """Check one forecast phase, adding the charger margin once when needed."""
-    load = background / problem.connection_phases
-    load += sum(
-        phase_share(assignment, phase) * energy for assignment, energy in (*vehicles, *converters)
-    )
-    if any(
-        phase_share(assignment, phase) and energy > tolerance for assignment, energy in converters
-    ):
-        load += problem.phase_voltage_v * BATTERY_PHASE_MARGIN_A * factor
-    _require(load <= limit + tolerance, "Phase import limit")
 
 
 class _PlanValidation:

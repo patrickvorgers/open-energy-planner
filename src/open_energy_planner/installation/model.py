@@ -11,10 +11,8 @@ from open_energy_planner.appliances.thermal.model import (
     ThermalWork,
 )
 from open_energy_planner.core.electrical import (
-    DEFAULT_PHASE_VOLTAGE_V,
     connection_phases,
     normalize_phase,
-    phase_limit_w,
 )
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR
 from open_energy_planner.solar.calculation.model import SolarInverter, identity, number, version
@@ -455,8 +453,6 @@ class InstallationProblem:
     thermal_work: tuple[ThermalWork, ...] = ()
     ere_credits: tuple[BookingCredit, ...] = ()
     connection_phases: int | None = None
-    fuse_a: float | None = None
-    phase_voltage_v: int = DEFAULT_PHASE_VOLTAGE_V
     ev_phase_configured: bool = False
 
     def __post_init__(self):
@@ -504,9 +500,7 @@ class InstallationProblem:
             or any(work.phase for work in self.ev_work)
         ):
             return None
-        return phase_limit_w(
-            self.grid_import_limit_w, self.connection_phases, self.phase_voltage_v, self.fuse_a
-        )
+        return self.grid_import_limit_w / self.connection_phases
 
     def _validate_connection_phases(self):
         """Bound immutable electrical inputs before constructing native constraints."""
@@ -516,9 +510,6 @@ class InstallationProblem:
             raise ValueError("Choose a single-phase or three-phase grid connection")
         if type(self.ev_phase_configured) is not bool:
             raise ValueError("Invalid EV phase assignment state")
-        number(self.phase_voltage_v, 1, 300)
-        if self.fuse_a is not None:
-            number(self.fuse_a, 0, MAX_DEVICE_POWER_W)
         for inverter in self.inverters:
             normalize_phase(inverter.phase, connection=self.connection_phases)
 
@@ -621,6 +612,8 @@ class InstallationProblem:
             ("session_id", "point_id", "vehicle_id"),
             "Invalid or multiply connected EV work",
         )
+        for work in self.ev_work:
+            normalize_phase(work.phase, connection=self.connection_phases)
         _validate_device_work(
             self.appliances,
             ApplianceWork,

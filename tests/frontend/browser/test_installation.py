@@ -347,8 +347,23 @@ def test_solar_inverter_phase_is_saved_and_revalidated(app_page):
     page.reload()
     connect(page)
     installation_area(page, 1, edit=True)
-    expect(page.get_by_label("Inverter phase", exact=True)).to_have_value("L2")
-    page.get_by_label("Inverter phase", exact=True).select_option("L3")
+    phase = page.get_by_label("Inverter phase", exact=True)
+    expect(phase).to_have_value("L2")
+    expect(phase.locator("option")).to_have_text(
+        [
+            "Not set (total limit only)",
+            "Three-phase (L1, L2 and L3)",
+            "Single-phase on L1",
+            "Single-phase on L2",
+            "Single-phase on L3",
+        ]
+    )
+    page.evaluate("window.scrollTo(0, 0)")
+    width = page.viewport_size["width"]
+    page.screenshot(path=f"results/ci/phase-inverter-l2-{width}.png", full_page=True)
+    phase.select_option("3")
+    page.screenshot(path=f"results/ci/phase-inverter-three-{width}.png", full_page=True)
+    phase.select_option("L3")
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#status")).to_contain_text("Installation saved.")
     assert read_settings(page, url)["solar"]["inverters"][0]["phase"] == "L3"

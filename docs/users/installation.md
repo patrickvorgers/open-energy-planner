@@ -4,18 +4,24 @@
 
 Choose Single-phase or Three-phase in Installation. An optional fuse per phase
 sets a suggested maximum import. The maximum import remains editable. The
-saved summary combines the connection type and configured fuse rating. On an
-existing installation the
-initial connection type is inferred from the previous maximum import.
-Select **Seen** in Notifications to dismiss the explanation across restarts.
+saved summary combines the connection type and configured fuse rating. For an
+existing installation, the previous maximum import determines the initial
+connection type.
+Check the inferred connection in Installation, then select **Seen** in
+Notifications to dismiss the explanation across restarts. Saving settings alone
+does not dismiss the notice.
 
-The per-phase import limit uses the lower of the fuse rating and the permitted
-total import divided by the number of phases and converted to amperes. Without a
-fuse, the permitted total import sets the limit. At 230 V, a three-phase 25 A
-connection suggests 17.25 kW. A single-phase 35 A connection suggests 8.05 kW.
-Use the permitted totals in the grid connection documentation when they differ.
+The planner divides the configured import limit equally across the connection.
+A three-phase connection with a 15 kW import limit allows 5 kW per phase.
+The fuse rating only helps choose the total import limit during setup. At 230 V,
+three phases at 25 A suggest 17.25 kW. One phase at 35 A suggests 8.05 kW.
+The suggestion uses the nominal voltage for the installation country. Enter the
+permitted import and export values from the connection documentation.
 Household and heating loads are modelled on L1 for a single-phase connection and
-split evenly across all three phases for a three-phase connection.
+split evenly across all three phases for a three-phase connection. With a
+17.25 kW import limit, a car drawing 3.68 kW on L1 leaves 2.07 kW on that phase
+before other loads. A battery charging evenly across three phases can then draw
+at most 6.21 kW, or 5.01 kW with 1.2 kW of evenly divided household demand.
 
 Set each inverter's phase where known. A battery uses its inverter's phase.
 Charge point phases are configured in Appliance settings. Unassigned devices

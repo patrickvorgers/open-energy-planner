@@ -1,5 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
-import {effectiveChargingPhases, phaseLabel, phaseOptions} from "./grid-phases.js";
+import {effectiveChargingPhases, phaseCountLabel, phaseLabel, phaseOptions} from "./grid-phases.js";
 import {message} from "./app-language.js";
 import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
 import {appendIslandStartToggle, settingsSummary} from "./appliance-settings-detail.js";
@@ -94,7 +94,7 @@ function chargingProfileSummary(row) {
     if (!phases) return message("No effective charging curve");
     const stages = phases === row.charging_phases ? row.efficiency_stages : current.efficiency_defaults[phases];
     const count = stages.length;
-    const mode = message(phases === 1 ? "Single-phase" : "Three-phase");
+    const mode = phaseCountLabel(phases);
     return message(count === 1 ? "{0}: {1} efficiency stage" : "{0}: {1} efficiency stages", mode, count);
 }
 
@@ -174,8 +174,8 @@ function singlePhaseCurveNote() {
 /** Edit AC-to-battery conversion on the car, using the same form and save boundary as its limits. */
 function chargingEfficiency(card, row) {
     const phases = select(card, row, {key: "charging_phases", label: "AC charging phases",
-        help: "Choose the vehicle capability. The connection and charge point determine the effective charging phases.",
-        options: [["1", message("Single-phase (single-phase charging only)")], ["3", message("Three-phase (also supports single-phase charging)")]]});
+        help: "A three-phase vehicle can also charge on one phase. The connection and charge point determine the effective charging phases.",
+        options: [["1", phaseCountLabel(1)], ["3", phaseCountLabel(3)]]});
     phases.options[0].textContent = message("Not set (total limit only)");
     phases.required = false;
     const group = node("fieldset");
@@ -445,7 +445,7 @@ function renderChargePointPhasePreview(preview, point) {
         if (!phases) continue;
         effectivePhases.push([
             displayName(car, true),
-            message(phases === 1 ? "Single-phase" : "Three-phase"),
+            phaseCountLabel(phases),
         ]);
     }
     if (effectivePhases.length) {
@@ -579,11 +579,11 @@ function renderSavedVehicle(overview, row) {
     ];
     const effective = vehicleChargingPhases(row, current.points);
     const stages = effective === row.charging_phases ? row.efficiency_stages : current.efficiency_defaults[effective];
-    const capability = row.charging_phases ? message(row.charging_phases === 1 ? "Single-phase" : "Three-phase")
+    const capability = row.charging_phases ? phaseCountLabel(row.charging_phases)
         : message("Not set (total limit only)");
     const efficiency = [[message("Vehicle capability"), capability]];
     if (effective) efficiency.push(
-        [message("Effective charging phases"), message(effective === 1 ? "Single-phase" : "Three-phase")],
+        [message("Effective charging phases"), phaseCountLabel(effective)],
         ...stages.map(stage => [power(stage.power_w), percentage(stage.efficiency_percent)]),
     );
     const opened = overview.dataset.vehicleId === row.id

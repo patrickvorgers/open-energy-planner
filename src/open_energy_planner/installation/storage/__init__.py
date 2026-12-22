@@ -192,7 +192,7 @@ class InstallationStore:
         self.documents = documents
         self.calibration = BatteryCalibration(documents)
         self.phase_settings_seen = (
-            documents.exists(PHASE_SETTINGS_SEEN) and documents.read(PHASE_SETTINGS_SEEN) is True
+            documents.read(PHASE_SETTINGS_SEEN) if documents.exists(PHASE_SETTINGS_SEEN) else None
         )
         self.current, self.issue = None, None
         try:
@@ -207,19 +207,22 @@ class InstallationStore:
 
     def acknowledge_phase_settings(self):
         """Dismiss the migration explanation durably without changing the installation revision."""
-        if not self.phase_settings_seen:
+        if self.phase_settings_seen is not True:
             self.documents.write(PHASE_SETTINGS_SEEN, True)
             self.phase_settings_seen = True
 
+    def _phase_notice_pending(self):
+        """Keep a migrated installation's notice until it is explicitly acknowledged."""
+        return self.current is not None and (
+            self.phase_settings_seen is False
+            or (self.phase_settings_seen is None and self.current.connection_phases is None)
+        )
+
     def phase_settings_notifications(self):
-        """Explain the connection inference until acknowledged or explicitly configured."""
+        """Explain the connection inference until acknowledged."""
         from open_energy_planner.notifications.model import NoticeText, Notification, Severity
 
-        if (
-            not self.current
-            or self.current.connection_phases is not None
-            or self.phase_settings_seen
-        ):
+        if not self._phase_notice_pending():
             return ()
         return (
             Notification(
@@ -229,7 +232,7 @@ class InstallationStore:
                     "New grid connection setting",
                     "The connection type was inferred from the maximum grid import. "
                     "Above 9.2 kW, the default is three-phase. At or below 9.2 kW, "
-                    "the default is single-phase. Confirm the connection in Installation.",
+                    "the default is single-phase. Check the connection in Installation, then select Seen.",
                     "Installation settings",
                     "/setup",
                     Severity.INFO,
@@ -257,6 +260,12 @@ class InstallationStore:
             else:
                 self.documents.write(target, body)
             self.documents.write("current.json", settings.version)
+            if (
+                settings.connection_phases is not None
+                and self.phase_settings_seen is None
+                and self._phase_notice_pending()
+            ):
+                self.documents.write(PHASE_SETTINGS_SEEN, False)
             if progress != self.calibration.persisted or self.calibration.issue:
                 self.calibration.write(progress)
 
@@ -264,6 +273,8 @@ class InstallationStore:
 
     def install_configuration(self, settings, progress):
         """Install settings and calibration state after their transaction commits."""
+        if settings.connection_phases is not None and self._phase_notice_pending():
+            self.phase_settings_seen = False
         self.current, self.issue = settings, None
         self.calibration.install(progress)
         self.calibration.issue = None

@@ -1,4 +1,4 @@
-import {phaseLabel} from "./grid-phases.js";
+import {phaseCountLabel, phaseLabel} from "./grid-phases.js";
 import {batterySocBands} from "./installation-power-stages.js";
 import {InstallationDiagram} from "./installation-diagram.js";
 import {configuredRate, moneyWithCurrency, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
@@ -270,7 +270,7 @@ function gridConnectionLabel() {
     const phases = find("connection-phases").value;
     if (!phases) return null;
     const fuse = Number(find("connection-fuse").value);
-    return fuse > 0 ? `${phases}×${capacityNumber(fuse)} A` : message(phases === "3" ? "Three-phase" : "Single-phase");
+    return fuse > 0 ? `${phases}×${capacityNumber(fuse)} A` : phaseCountLabel(Number(phases));
 }
 
 /** Only valid, finite draft values can contribute to a complete total. */

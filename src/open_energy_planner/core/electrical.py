@@ -7,7 +7,6 @@ DEFAULT_PHASE_VOLTAGE_V = 230
 NOMINAL_PHASE_VOLTAGE_V = {"CA": 120, "JP": 100, "MX": 127, "TW": 110, "US": 120}
 PHASES = ("L1", "L2", "L3")
 ASSIGNMENTS = ("", *PHASES, "3")
-BATTERY_PHASE_MARGIN_A = 1
 
 
 def connection_phases(import_limit_w):
@@ -28,12 +27,6 @@ def normalize_phase(value, *, connection=None):
     if phase not in ASSIGNMENTS or (connection == 1 and phase not in ("", "L1")):
         raise ValueError("Invalid phase assignment for the grid connection")
     return phase
-
-
-def phase_limit_w(import_limit_w, count, voltage_v, fuse_a):
-    """Return the lower of equal aggregate allocation and optional fuse capacity."""
-    allocation = import_limit_w / count
-    return min(allocation, fuse_a * voltage_v) if fuse_a else allocation
 
 
 def effective_charge_phases(capability, assignment, connection):

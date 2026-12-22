@@ -137,8 +137,7 @@ def encode(value):
 def _omit_unassigned_phase_evidence(problem):
     """Keep earlier plan evidence readable without inventing phase assignments or caps."""
     if problem["connection_phases"] is None:
-        for field in ("connection_phases", "fuse_a", "phase_voltage_v"):
-            problem.pop(field)
+        problem.pop("connection_phases")
     if not problem["ev_phase_configured"]:
         problem.pop("ev_phase_configured")
     for row in (*problem["inverters"], *problem["ev_work"]):

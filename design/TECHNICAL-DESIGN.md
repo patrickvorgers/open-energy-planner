@@ -1,10 +1,11 @@
 # Open Energy Planner: technical design
 
-The installation planning boundary carries optional phase wiring and nominal
-phase voltage, with effective EV phases derived before optimization. The
-native model and independent validator retain aggregate grid balance and
-enforce configured import budgets. Home Assistant continues to consume
-validated commands using the same execution contract.
+The installation planning boundary carries optional phase wiring, with
+effective EV phases derived before optimization. The native model and
+independent validator retain aggregate grid balance and divide the configured
+import limit across the connection. Fuse rating and nominal voltage only
+provide a setup suggestion. Home Assistant continues to consume validated
+commands using the same execution contract.
 
 
 ## Activity and module event ownership
