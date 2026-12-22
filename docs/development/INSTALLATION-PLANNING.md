@@ -123,6 +123,16 @@ Bands outside the reachable interval need no selection variable. At a shared
 boundary, both adjacent bands remain eligible. The same calculation includes
 shortened intervals and billing splits.
 
+### Mandatory site import
+
+At the common AC bus, each interval compares fixed load with the sum of all
+inverters' maximum AC output for that duration. Appliance, EV and thermal
+electrical consumption can only increase demand. The grid direction is fixed
+to import when fixed load exceeds that upper bound by more than the numerical
+margin. At equality or below, the model keeps both grid directions available.
+An inverter's local decision to export to the AC bus alone gives no basis
+for fixing the site's grid direction.
+
 ## EV solver start
 
 For a single EV with on/off charging, HiGHS can spend up to 10 seconds of the shared planning deadline looking for an early full-charge candidate. The auxiliary model proposes whole quarters and an exact final charging pulse, taking forecast load headroom and the import price into account. It first solves a continuous relaxation, then offers the already integral choices to HiGHS to complete the remaining discrete decisions. The original model keeps all of its choices. An early candidate must reach the requested useful energy and satisfy the original model and its current priority locks.

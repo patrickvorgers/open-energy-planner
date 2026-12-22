@@ -1000,15 +1000,21 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
     assert battery[release_index].discharge_kwh == pytest.approx(1)
 
 
-def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_release():
-    """An 80% ceiling yields to calibration, then forces expensive post-release imports.
+@pytest.mark.parametrize(
+    ("initial_kwh", "charge_limits", "first_charge_kwh", "cash_cost"),
+    [(0, (), 1, 2.1), (0.1, ({"soc_percent": 90, "power_w": 3600},), 0.9, 2.09)],
+)
+def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_release(
+    initial_kwh, charge_limits, first_charge_kwh, cash_cost
+):
+    """The 80% ceiling yields to calibration, which can reach the lower-power band at full.
 
-    Interval 0 buys 1 kWh at 0.10. Interval 2 costs 20, so the released battery
+    Interval 0 buys the remaining energy to reach full at 0.10. Interval 2 costs 20, so the released battery
     discharges 0.2 kWh instead of importing there. Interval 3 costs 0.01, but
     the battery is already at its 0.8 kWh ceiling, so post-release cheap charging
     cannot replace the 0.2 kWh that interval 4 imports at 10. The battery also
     discharges 0.8 kWh for interval 4, leaving no excess after the release.
-    Expected cost: 1*0.10 + 0.2*10 = 2.10.
+    The case with a 90% threshold must still be able to reach 100%.
     """
     steps = tuple(
         Interval(
@@ -1023,8 +1029,9 @@ def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_rel
     unit = BatteryState(
         "battery",
         "inv",
-        Battery(1, 0, charge_limit_w=4000, maximum_kwh=0.8),
+        Battery(1, initial_kwh, charge_limit_w=4000, maximum_kwh=0.8),
         calibration_charge=True,
+        charge_soc_limits=charge_limits,
         calibration_hold_hours=0.25,
         calibration_due_at=NOW + timedelta(minutes=30),
     )
@@ -1032,9 +1039,11 @@ def test_scheduled_calibration_may_exceed_maximum_soc_then_respects_it_after_rel
     result = HighsSolver().solve(inputs)
     assert result.status == Status.OPTIMAL, result
     costs = validate(inputs, result.plan)
-    assert costs.cash_cost == pytest.approx(2.1, abs=1e-6)
+    assert costs.cash_cost == pytest.approx(cash_cost, abs=1e-6)
     cells = [flow.batteries[0] for flow in result.plan.flows]
-    assert [cell.charge_kwh for cell in cells] == pytest.approx([1, 0, 0, 0, 0], abs=1e-6)
+    assert [cell.charge_kwh for cell in cells] == pytest.approx(
+        [first_charge_kwh, 0, 0, 0, 0], abs=1e-6
+    )
     assert [cell.end_kwh for cell in cells] == pytest.approx([1, 1, 0.8, 0.8, 0], abs=1e-6)
     assert result.plan.calibration_starts == (("battery", 1),)
 

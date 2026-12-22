@@ -1073,3 +1073,28 @@ def test_unreachable_soc_bands_preserve_the_choice_at_a_reachable_boundary(
     result = solve(limited)
     assert result.status == Status.OPTIMAL
     assert result.plan.flows[0].batteries[0].end_kwh == pytest.approx(0.5)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("load", "direction_lower", "grid_import"),
+    [(1.3, 0, 0), (1.3000005, 0, 0.0000005), (1.4, 1, 0.1)],
+)
+def test_grid_import_fixed_only_above_total_converter_output(load, direction_lower, grid_import):
+    """Use both inverters' usable AC endpoints, including a dedicated curve below its rating."""
+    base = problem(prices=(1,), loads=(load,), pv=(0,), initial=1)
+    dedicated = SolarInverter(
+        "dedicated", 1000, 1, False, discharge_stages=({"power_w": 300, "efficiency": 1},)
+    )
+    second_battery = replace(base.batteries[0], device_id="second", inverter_id="dedicated")
+    inputs = replace(
+        base, inverters=(*base.inverters, dedicated), batteries=(*base.batteries, second_battery)
+    )
+    context = InstallationModelFactory().build(inputs).context
+    direction = context.binding("grid").variables["direction"][0]
+    assert context.native.getLp().col_lower_[int(direction)] == direction_lower
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_import == pytest.approx(grid_import, abs=1e-8)
+    assert flow.grid_export == 0

@@ -108,6 +108,7 @@ class BusGrid:
             context.binding("inv:" + inverter_item.inverter_id).variables
             for inverter_item in self.problem.inverters
         ]
+        self._fix_mandatory_import(context, grid["direction"])
         for interval_index, step in enumerate(context.intervals):
             duration_hours = step.duration_h
             add_constraint(
@@ -134,6 +135,19 @@ class BusGrid:
                 + grid["export"][interval_index]
                 + sum(value["import"][interval_index] for value in converters)
             )
+
+    def _fix_mandatory_import(self, context, directions):
+        """Fix import when even simultaneous maximum inverter output cannot cover fixed AC load."""
+        maximum_ac_w = sum(
+            inverter.conversion_limit(charging=False) for inverter in self.problem.inverters
+        )
+        required_import = [
+            int(direction)
+            for step, direction in zip(context.intervals, directions, strict=True)
+            if step.load_kwh
+            > maximum_ac_w * step.duration_h / WATTS_PER_KW + WHOLE_WATT_STEP_EPSILON_KWH
+        ]
+        _fix_binary_columns(context.native, required_import, 1.0)
 
 
 @dataclass(frozen=True)
@@ -516,12 +530,15 @@ def _segment_power(points, increments, *, axis):
     )
 
 
-def _fix_zero_columns(native, columns):
+def _fix_binary_columns(native, columns, value):
     """Fix proven binary values before the native solver starts its search."""
     if columns:
-        zeros = [0.0] * len(columns)
-        if native.changeColsBounds(len(columns), columns, zeros, zeros) != highspy.HighsStatus.kOk:
-            raise ValueError("Could not fix redundant inverter switches")
+        bounds = [value] * len(columns)
+        if (
+            native.changeColsBounds(len(columns), columns, bounds, bounds)
+            != highspy.HighsStatus.kOk
+        ):
+            raise ValueError("Could not fix physical direction or clipping switches")
 
 
 @dataclass(frozen=True)
@@ -590,7 +607,7 @@ class BusInverter:
             if maximum_dc_kwh < dc_rating_w * hours_per_kw - dc_margin_kwh:
                 impossible_columns.append(int(variables["clip"][interval_index]))
                 impossible_columns.extend(int(full[interval_index]) for full in fixable_full)
-        _fix_zero_columns(context.native, impossible_columns)
+        _fix_binary_columns(context.native, impossible_columns, 0.0)
 
     def _fix_unavoidable_export(self, context, inverter_direction):
         """Even full-rate charging cannot absorb the fixed PV surplus on this DC bus."""
@@ -609,7 +626,7 @@ class BusInverter:
             # Import excludes clipping, so every fixed PV source would have to be used.
             if fixed_kwh > charging_kwh + WHOLE_WATT_STEP_EPSILON_KWH:
                 exporting.append(int(direction))
-        _fix_zero_columns(context.native, exporting)
+        _fix_binary_columns(context.native, exporting, 0.0)
 
     def add_constraints(self, context, binding):
         """Direct PV-to-battery DC stays local and never consumes shared AC throughput."""
