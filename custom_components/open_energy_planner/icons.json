@@ -137,6 +137,18 @@
           "start": "mdi:play-circle-outline"
         }
       },
+      "appliance_planned_start": {
+        "default": "mdi:calendar-clock"
+      },
+      "appliance_planned_completion": {
+        "default": "mdi:calendar-check"
+      },
+      "appliance_cycle_energy": {
+        "default": "mdi:meter-electric"
+      },
+      "appliance_cycle_duration": {
+        "default": "mdi:timer-sand"
+      },
       "ev_status": {
         "default": "mdi:ev-station",
         "state": {
@@ -153,7 +165,12 @@
         }
       },
       "ev_control": {
-        "default": "mdi:tune-variant"
+        "default": "mdi:tune-variant",
+        "state": {
+          "read_only": "mdi:information-outline",
+          "on_off": "mdi:toggle-switch",
+          "variable": "mdi:tune-variant"
+        }
       }
     }
   }

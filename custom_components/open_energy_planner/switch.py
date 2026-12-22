@@ -17,6 +17,11 @@ class PlannerSwitch(PlannerEntity, SwitchEntity):
     """Expose desired EMS enablement independently of actual planning/availability status."""
 
     @property
+    def icon(self):
+        """Match the EMS status icon to persisted enablement instead of a generic switch icon."""
+        return "mdi:home-lightning-bolt" if self.is_on else "mdi:home-lightning-bolt-outline"
+
+    @property
     def is_on(self):
         """Return persisted desired enablement rather than inferring it from active commands."""
         return self.coordinator.schedule.enabled

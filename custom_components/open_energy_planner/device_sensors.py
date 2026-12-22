@@ -97,6 +97,20 @@ class DeviceTarget(DeviceCommand, SensorEntity):
             )
 
     @property
+    def icon(self):
+        """Show battery target direction while translated mode and solar targets keep icon resources."""
+        if self.key != "power" or self.kind != "battery":
+            return None
+        value = self.native_value
+        if value is None:
+            return None
+        if value > 0:
+            return "mdi:battery-minus"
+        if value < 0:
+            return "mdi:battery-plus"
+        return "mdi:battery-outline"
+
+    @property
     def options(self):
         """Only show the public battery modes used by the current command format."""
         command = self.command() if self.key == "mode" else None
@@ -207,6 +221,7 @@ class PlannedBatterySoc(DeviceCommand, SensorEntity):
     """Expose the accepted battery forecast without adding equipment control."""
 
     _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_icon = "mdi:battery-sync"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_suggested_display_precision = 1
     _unrecorded_attributes = frozenset({"forecast"})
