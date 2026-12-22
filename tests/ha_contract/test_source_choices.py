@@ -35,7 +35,6 @@ def test_candidate_acceptance_never_changes_active_sources_and_expires():
             "scope": "ev",
             "id": nonce,
             "domains": ["sensor", "binary_sensor", "device_tracker"],
-            "sensor_kinds": ["power", "battery", "temperature", "cop"],
         }
     ]
     assert owner.choices.status("ev", active, now)["catalogue"] is None

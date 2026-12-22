@@ -15,8 +15,8 @@ from custom_components.open_energy_planner.const import DOMAIN
 from tests.custom_component.support.chain import TOKEN, configure_energy, running_chain
 
 
-def test_scoped_metadata_requests_receive_only_supported_sensor_descriptors():
-    """Apply the EV/thermal measurement gates before transmitting safe registry metadata."""
+def test_scoped_metadata_requests_receive_requested_domains_without_state_values():
+    """Transmit safe registry metadata for the domains the app requests."""
 
     async def configure_registry(hass, entry):
         """Create native registry descriptors and the configured Energy grid source."""
@@ -84,17 +84,14 @@ def test_scoped_metadata_requests_receive_only_supported_sensor_descriptors():
                         assert response.status == 200
                         assert (await response.json())["pending"]
                 await coordinator.sync()
-                for scope, candidate, excluded in (
-                    ("ev", soc, thermometer),
-                    ("thermal", thermometer, soc),
-                ):
+                for scope, candidate in (("ev", soc), ("thermal", thermometer)):
                     async with session.get(f"{url}/v1/ha/source-choices/{scope}") as response:
                         assert response.status == 200
                         result = await response.json()
                     assert not result["pending"] and not result["failed"]
                     rows = {row["entity_id"]: row for row in result["catalogue"]["entities"]}
-                    assert {candidate, "sensor.grid"} <= rows.keys()
-                    assert {excluded, unsupported, virtual}.isdisjoint(rows)
+                    assert {candidate, "sensor.grid", thermometer, soc, unsupported} <= rows.keys()
+                    assert virtual not in rows
                     assert {"state", "attributes", "private"}.isdisjoint(rows[candidate])
                     if scope == "thermal":
                         assert rows[candidate]["area_id"] == area_id

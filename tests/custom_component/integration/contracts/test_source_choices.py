@@ -15,30 +15,24 @@ EV_REQUEST = {
     "scope": "ev",
     "id": "a" * 32,
     "domains": ["sensor", "binary_sensor", "device_tracker"],
-    "sensor_kinds": ["power", "battery", "temperature", "cop"],
 }
 THERMAL_REQUEST = {
     "scope": "thermal",
     "id": "b" * 32,
     "domains": ["sensor", "water_heater", "climate"],
-    "sensor_kinds": ["power", "temperature", "cop"],
 }
 
 
 @pytest.mark.parametrize(
     "second",
     [
-        {"scope": "thermal", "id": "short", "domains": ["sensor"], "sensor_kinds": []},
-        {"scope": "ev", "id": "b" * 32, "domains": ["sensor"], "sensor_kinds": []},
-        {"scope": "thermal", "id": "a" * 32, "domains": ["sensor"], "sensor_kinds": []},
-        {"scope": "thermal", "id": "b" * 32, "domains": ["unknown"], "sensor_kinds": []},
-        {"scope": "thermal", "id": "b" * 32, "domains": ["sensor"], "sensor_kinds": ["unknown"]},
-        {
-            "scope": "thermal",
-            "id": "b" * 32,
-            "domains": ["binary_sensor"],
-            "sensor_kinds": ["power"],
-        },
+        {"scope": "thermal", "id": "short", "domains": ["sensor"]},
+        {"scope": "ev", "id": "b" * 32, "domains": ["sensor"]},
+        {"scope": "thermal", "id": "a" * 32, "domains": ["sensor"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": []},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["sensor", "sensor"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["../sensor"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["sensor", 1]},
     ],
 )
 def test_malformed_chooser_batch_retains_request_attempts(second):
@@ -118,13 +112,12 @@ def test_choice_publication_preserves_page_order_and_stops_on_close(monkeypatch,
 
     async def scenario():
         """Exercise transport ordering with two independent synthetic pages."""
-        request = {**EV_REQUEST, "domains": ["sensor", "binary_sensor"], "sensor_kinds": ["power"]}
+        request = {**EV_REQUEST, "domains": ["sensor", "binary_sensor"]}
         sent = []
 
-        async def capture(_hass, domains, sensor_kinds):
-            """Return the catalogue for the requested chooser selector."""
+        async def capture(_hass, domains):
+            """Return the catalogue for the requested chooser domains."""
             assert domains == request["domains"]
-            assert sensor_kinds == request["sensor_kinds"]
             return {"captured": True}
 
         async def prepare(function, captured):

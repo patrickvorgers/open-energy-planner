@@ -153,23 +153,25 @@ forecast refreshes. Forecast uploads retain the complete independent meter set.
 
 Opening Add or Edit in EV or electric-boiler settings requests the corresponding
 finite chooser scope. The refresh button repeats that explicit request without
-discarding inputs. EV candidates include compatible percentage and power sensors
-and binary sensors. Boiler candidates include compatible temperature and power
-sensors and water heaters. Energy-owned consumption choices remain authoritative.
-All matching sources are collected without a count or alphabetical cutoff.
+discarding inputs. EV requests sensor, binary_sensor and device_tracker domains.
+Boiler requests sensor, water_heater and climate domains. Energy-owned consumption
+choices remain authoritative. All matching sources are collected without a count
+or alphabetical cutoff, and the generic picker filters compatible sensors for the
+selected field.
 
 Opening the Island mode sensor picker requests the finite `island` scope. That
 scope collects every Home Assistant binary sensor from every integration, grouped
 by integration and device, without requiring an Energy assignment or prior app
 binding. The picker keeps these temporary candidates separate from the active
 setup catalogue, so ordinary monitoring reads and other sensor pickers never
-receive them. Power, energy and other sensor domains are excluded from this scope.
+receive them.
 
-The admin requests `/v1/ha/source-choices/{scope}`. The app defines each scope's
-allowed entity domains and sensor measurement kinds. The authenticated integration
-receives that finite selector and nonce in its snapshot and submits complete bounded
-pages to `/v1/ha/source-choices`. The peer cannot initiate chooser requests and can
-only select supported domains and sensor kinds.
+The admin requests `/v1/ha/source-choices/{scope}`. The app defines the Home
+Assistant entity domains for each scope. The authenticated integration receives
+that finite domain selector and nonce in its snapshot, validates the bounded domain
+list and submits complete bounded pages to `/v1/ha/source-choices`. The peer cannot
+initiate chooser requests or select arbitrary queries beyond Home Assistant domains.
+
 Each scope has one pending request, expires after sixty seconds and retains an
 accepted result for five minutes. A failed or expired request requires a new
 explicit request. Old nonces cannot publish into a newer request.

@@ -5,22 +5,20 @@ import re
 
 from aiohttp import ClientError
 
-from .catalogue import (
-    SOURCE_CHOICE_DOMAINS,
-    SOURCE_CHOICE_SENSOR_KINDS,
-    source_choices,
-)
+from .catalogue import source_choices
 from .catalogue_transfer import prepare_catalogue
 from .client import AuthenticationError, InstallationMismatchError, ReleaseMismatchError
 
 MAX_SOURCE_CHOICE_REQUESTS = 8
+MAX_CHOICE_DOMAINS = 16
 SCOPE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+DOMAIN_PATTERN = re.compile(r"[a-z_][a-z0-9_]{0,63}")
 _LOGGER = logging.getLogger(__name__)
 
 
 async def _publish_choice(coordinator, request):
     """Capture one scope and send all pages before accepting its final receipt."""
-    captured = await source_choices(coordinator.hass, request["domains"], request["sensor_kinds"])
+    captured = await source_choices(coordinator.hass, request["domains"])
     if coordinator.closed:
         return False
     prepared = await coordinator.hass.async_add_executor_job(prepare_catalogue, captured)
@@ -82,37 +80,26 @@ async def refresh_choices(coordinator, requests):
             return
 
 
-def _choice_values(values, allowed):
-    """Require a bounded list of unique supported selector values from the app."""
+def _choice_domains(domains):
+    """Require a bounded list of unique Home Assistant domain names from the app."""
     return (
-        isinstance(values, list)
-        and len(values) <= len(allowed)
-        and all(isinstance(value, str) for value in values)
-        and len(set(values)) == len(values)
-        and all(value in allowed for value in values)
+        isinstance(domains, list)
+        and 0 < len(domains) <= MAX_CHOICE_DOMAINS
+        and all(isinstance(domain, str) and DOMAIN_PATTERN.fullmatch(domain) for domain in domains)
+        and len(set(domains)) == len(domains)
     )
 
 
 def _choice_identity(request):
     """Validate the individual envelope before checking duplicates across the request batch."""
-    if not isinstance(request, dict) or set(request) != {
-        "id",
-        "scope",
-        "domains",
-        "sensor_kinds",
-    }:
+    if not isinstance(request, dict) or set(request) != {"id", "scope", "domains"}:
         raise ValueError("Invalid source choice requests")
     scope, identity = request["scope"], request["id"]
     if not isinstance(scope, str) or SCOPE_PATTERN.fullmatch(scope) is None:
         raise ValueError("Invalid source choice requests")
     if not isinstance(identity, str) or len(identity) != 32:
         raise ValueError("Invalid source choice requests")
-    domains, sensor_kinds = request["domains"], request["sensor_kinds"]
-    if not _choice_values(domains, SOURCE_CHOICE_DOMAINS) or not domains:
-        raise ValueError("Invalid source choice requests")
-    if not _choice_values(sensor_kinds, SOURCE_CHOICE_SENSOR_KINDS):
-        raise ValueError("Invalid source choice requests")
-    if sensor_kinds and "sensor" not in domains:
+    if not _choice_domains(request["domains"]):
         raise ValueError("Invalid source choice requests")
     return identity, scope
 

@@ -86,11 +86,7 @@ def test_source_identity_uses_manifest_name_and_preserves_account_and_device(ser
             assert metadata.get("device_entry_type") == ("service" if service else None)
             assert "state" not in metadata
             assert "synthetic-provider-secret" not in str(metadata)
-            body = await source_choices(
-                hass,
-                ("sensor", "binary_sensor", "device_tracker"),
-                ("power", "battery", "temperature", "cop"),
-            )
+            body = await source_choices(hass, ("sensor", "binary_sensor", "device_tracker"))
             row = next(
                 entity for entity in body["entities"] if entity["entity_id"] == registered.entity_id
             )
