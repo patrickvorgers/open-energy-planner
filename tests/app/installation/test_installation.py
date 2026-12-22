@@ -1002,10 +1002,99 @@ def test_collinear_inverter_stages_preserve_energy_without_extra_solver_columns(
     )
     native = Highs()
     import_energy = native.addVariable(lb=0, ub=0.6)
-    _converter_dc_energy(native, import_energy, inverter, 1, charging=True)
+    _converter_dc_energy(native, import_energy, inverter, 0.001, 1, charging=True)
     assert native.getNumCol() == 1
     result = solve(replace(inputs, inverters=(inverter,)))
     assert result.status == Status.OPTIMAL
     flow = result.plan.flows[0]
     assert flow.grid_import == pytest.approx(0.6)
     assert flow.batteries[0].charge_kwh == pytest.approx(0.48)
+
+
+@pytest.mark.planner_scenario
+def test_unreachable_conversion_segments_use_no_extra_columns():
+    """Limit both curves by the local terminal ratings after DC coupling loss."""
+    inputs = problem(prices=(-1, 1), loads=(0, 1.2), initial=0.3)
+    unit = inputs.batteries[0]
+    battery = replace(unit.battery, charge_limit_w=200, discharge_limit_w=200)
+    inputs = replace(inputs, batteries=(replace(unit, battery=battery, dc_efficiency=0.8),))
+    inverter = replace(
+        inputs.inverters[0],
+        charge_stages=(
+            {"power_w": 400, "efficiency": 0.8},
+            {"power_w": 800, "efficiency": 0.9},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+        discharge_stages=(
+            {"power_w": 400, "efficiency": 0.8},
+            {"power_w": 800, "efficiency": 0.9},
+            {"power_w": 1000, "efficiency": 0.95},
+        ),
+    )
+    curved = replace(inputs, inverters=(inverter,))
+    factory = InstallationModelFactory()
+    assert factory.build(curved).context.native.getNumCol() == (
+        factory.build(inputs).context.native.getNumCol()
+    )
+    result = solve(curved)
+    assert result.status == Status.OPTIMAL
+    charge, discharge = result.plan.flows
+    assert charge.grid_import == pytest.approx(0.3125)
+    assert discharge.grid_import == pytest.approx(1.072)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(("threshold", "extra_columns"), [(50, 1), (60, 0)])
+def test_unreachable_soc_bands_preserve_the_choice_at_a_reachable_boundary(
+    threshold, extra_columns
+):
+    """The higher power cap is still legal when full-rate charging reaches the threshold exactly."""
+    inputs = problem(prices=(-1,), loads=(0,), pv=(0,), initial=0.3)
+    unit = inputs.batteries[0]
+    unit = replace(unit, battery=replace(unit.battery, charge_limit_w=200, discharge_limit_w=200))
+    inputs = replace(inputs, batteries=(unit,))
+    limited = replace(
+        inputs,
+        batteries=(
+            replace(
+                unit,
+                charge_soc_limits=(
+                    {"soc_percent": threshold, "power_w": 150},
+                    {"soc_percent": 80, "power_w": 50},
+                ),
+                discharge_soc_limits=({"soc_percent": 5, "power_w": 100},),
+            ),
+        ),
+    )
+    factory = InstallationModelFactory()
+    assert factory.build(limited).context.native.getNumCol() == (
+        factory.build(inputs).context.native.getNumCol() + extra_columns
+    )
+    result = solve(limited)
+    assert result.status == Status.OPTIMAL
+    assert result.plan.flows[0].batteries[0].end_kwh == pytest.approx(0.5)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(
+    ("load", "direction_lower", "grid_import"),
+    [(1.3, 0, 0), (1.3000005, 0, 0.0000005), (1.4, 1, 0.1)],
+)
+def test_grid_import_fixed_only_above_total_converter_output(load, direction_lower, grid_import):
+    """Use both inverters' usable AC endpoints, including a dedicated curve below its rating."""
+    base = problem(prices=(1,), loads=(load,), pv=(0,), initial=1)
+    dedicated = SolarInverter(
+        "dedicated", 1000, 1, False, discharge_stages=({"power_w": 300, "efficiency": 1},)
+    )
+    second_battery = replace(base.batteries[0], device_id="second", inverter_id="dedicated")
+    inputs = replace(
+        base, inverters=(*base.inverters, dedicated), batteries=(*base.batteries, second_battery)
+    )
+    context = InstallationModelFactory().build(inputs).context
+    direction = context.binding("grid").variables["direction"][0]
+    assert context.native.getLp().col_lower_[int(direction)] == direction_lower
+    result = solve(inputs)
+    assert result.status == Status.OPTIMAL
+    flow = result.plan.flows[0]
+    assert flow.grid_import == pytest.approx(grid_import, abs=1e-8)
+    assert flow.grid_export == 0

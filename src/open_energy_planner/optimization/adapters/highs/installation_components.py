@@ -1,7 +1,8 @@
 """Focused model components for common AC conservation and independent local DC devices."""
 
+from bisect import bisect_left
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from math import isclose
 
 import highspy
@@ -48,6 +49,7 @@ class _StorageSegment:
     duration_hours: float
     clipping: object
     released: object
+    elapsed_hours: float
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,7 @@ class BusGrid:
             context.binding("inv:" + inverter_item.inverter_id).variables
             for inverter_item in self.problem.inverters
         ]
+        self._fix_mandatory_import(context, grid["direction"])
         for interval_index, step in enumerate(context.intervals):
             duration_hours = step.duration_h
             add_constraint(
@@ -132,6 +135,19 @@ class BusGrid:
                 + grid["export"][interval_index]
                 + sum(value["import"][interval_index] for value in converters)
             )
+
+    def _fix_mandatory_import(self, context, directions):
+        """Fix import when even simultaneous maximum inverter output cannot cover fixed AC load."""
+        maximum_ac_w = sum(
+            inverter.conversion_limit(charging=False) for inverter in self.problem.inverters
+        )
+        required_import = [
+            int(direction)
+            for step, direction in zip(context.intervals, directions, strict=True)
+            if step.load_kwh
+            > maximum_ac_w * step.duration_h / WATTS_PER_KW + WHOLE_WATT_STEP_EPSILON_KWH
+        ]
+        _fix_binary_columns(context.native, required_import, 1.0)
 
 
 @dataclass(frozen=True)
@@ -198,10 +214,36 @@ def _add_storage_ceiling_constraints(context, variables, unit, step):
     )
 
 
-def _power_limit_at_soc(native, energy, bands):
-    """Select the endpoint band, allowing either adjacent cap at a shared boundary."""
+def _reachable_storage_energy(battery, elapsed_hours):
+    """Bound stored energy using only elapsed time, terminal ratings and cell efficiencies."""
+    hours_per_kw = elapsed_hours / WATTS_PER_KW
+    discharged = battery.discharge_limit_w * hours_per_kw / battery.discharge_efficiency
+    charged = battery.charge_limit_w * hours_per_kw * battery.charge_efficiency
+    floor = min(battery.minimum_kwh, battery.initial_kwh)
+    return max(floor, battery.initial_kwh - discharged), battery.initial_kwh + charged
+
+
+def _power_limit_at_soc(native, energy, bands, reachable):
+    """Keep every reachable closed band, including both choices at a shared boundary."""
     if len(bands) == 1:
         return bands[0][2]
+    minimum, maximum = reachable
+    eligible = tuple(
+        band
+        for band in bands
+        if band[1] >= minimum - WHOLE_WATT_STEP_EPSILON_KWH
+        and band[0] <= maximum + WHOLE_WATT_STEP_EPSILON_KWH
+    )
+    if len(eligible) == 1:
+        lower, upper, watts = eligible[0]
+        native.addConstr(energy >= lower)
+        native.addConstr(energy <= upper)
+        return watts
+    return _select_soc_band(native, energy, eligible or bands)
+
+
+def _select_soc_band(native, energy, bands):
+    """Encode the ordered boundaries between the remaining SoC bands."""
     crossed = tuple(native.addBinary() for _ in bands[1:])
     for lower, higher in pairwise(crossed):
         native.addConstr(higher <= lower)
@@ -240,12 +282,14 @@ class BusBattery:
         if self.unit.calibration_charge or self.unit.calibration_hold_until is not None:
             releases = add_calibration_constraints(context, binding, self.unit, groups)
         requested_powers = {}
-        for interval_index, first in enumerate(groups):
+        elapsed = accumulate(step.duration_h for step in context.intervals)
+        for interval_index, (first, elapsed_hours) in enumerate(zip(groups, elapsed, strict=True)):
             segment = _StorageSegment(
                 interval_index,
                 context.intervals[interval_index].duration_h,
                 clipping[interval_index],
                 releases[interval_index],
+                elapsed_hours,
             )
             limits = self._add_storage_constraints(context, variables, segment)
             prior_group = None if first == interval_index else (first, requested_powers[first])
@@ -274,9 +318,7 @@ class BusBattery:
             variables,
             _StorageEnergyStep(interval_index, previous, duration_hours, segment.released),
         )
-        limits = self._add_storage_soc_constraints(
-            context, variables, interval_index, duration_hours
-        )
+        limits = self._add_storage_soc_constraints(context, variables, segment)
         self._add_storage_full_constraints(
             context,
             variables,
@@ -332,18 +374,21 @@ class BusBattery:
             )
         _add_storage_ceiling_constraints(context, variables, self.unit, step)
 
-    def _add_storage_soc_constraints(self, context, variables, interval_index, duration_hours):
+    def _add_storage_soc_constraints(self, context, variables, segment):
         """Apply the configured directional SoC band limits and return both limits."""
         battery = self.unit.battery
+        interval_index, duration_hours = segment.interval_index, segment.duration_hours
         add_constraint = context.native.addConstr
         endpoint = variables["energy"][interval_index]
+        lower, upper = _reachable_storage_energy(battery, segment.elapsed_hours)
         charge_limit = _power_limit_at_soc(
-            context.native, endpoint, self.unit.soc_bands(charging=True)
+            context.native, endpoint, self.unit.soc_bands(charging=True), (lower, upper)
         )
         discharge_limit = _power_limit_at_soc(
             context.native,
             battery.capacity_kwh - endpoint,
             self.unit.soc_bands(charging=False),
+            (battery.capacity_kwh - upper, battery.capacity_kwh - lower),
         )
         if self.unit.charge_soc_limits:
             add_constraint(
@@ -450,13 +495,21 @@ def _nonredundant_conversion_points(points):
     return result
 
 
-def _converter_dc_energy(native, ac_energy, inverter, duration_hours, *, charging):
+def _converter_dc_energy(native, ac_energy, inverter, scale, maximum_dc_kwh, *, charging):
     """Enforce an adjacent power segment so the solver cannot blend across conversion stages."""
     stages = inverter.charge_stages if charging else inverter.discharge_stages
     if not stages:
         return ac_energy * inverter.efficiency if charging else ac_energy / inverter.efficiency
     points = _nonredundant_conversion_points(inverter.conversion_points(charging=charging))
-    scale = duration_hours / WATTS_PER_KW
+    last_reachable = bisect_left(
+        points,
+        (maximum_dc_kwh + WHOLE_WATT_STEP_EPSILON_KWH) / scale,
+        lo=1,
+        key=lambda point: point[1],
+    )
+    if last_reachable == 1 and len(points) > 2:
+        native.addConstr(ac_energy <= points[1][0] * scale)
+    points = points[: last_reachable + 1]
     if len(points) == 2:
         ac_watts, dc_watts = points[-1]
         return ac_energy * (dc_watts / ac_watts)
@@ -477,12 +530,15 @@ def _segment_power(points, increments, *, axis):
     )
 
 
-def _fix_zero_columns(native, columns):
+def _fix_binary_columns(native, columns, value):
     """Fix proven binary values before the native solver starts its search."""
     if columns:
-        zeros = [0.0] * len(columns)
-        if native.changeColsBounds(len(columns), columns, zeros, zeros) != highspy.HighsStatus.kOk:
-            raise ValueError("Could not fix redundant inverter switches")
+        bounds = [value] * len(columns)
+        if (
+            native.changeColsBounds(len(columns), columns, bounds, bounds)
+            != highspy.HighsStatus.kOk
+        ):
+            raise ValueError("Could not fix physical direction or clipping switches")
 
 
 @dataclass(frozen=True)
@@ -551,7 +607,7 @@ class BusInverter:
             if maximum_dc_kwh < dc_rating_w * hours_per_kw - dc_margin_kwh:
                 impossible_columns.append(int(variables["clip"][interval_index]))
                 impossible_columns.extend(int(full[interval_index]) for full in fixable_full)
-        _fix_zero_columns(context.native, impossible_columns)
+        _fix_binary_columns(context.native, impossible_columns, 0.0)
 
     def _fix_unavoidable_export(self, context, inverter_direction):
         """Even full-rate charging cannot absorb the fixed PV surplus on this DC bus."""
@@ -570,7 +626,7 @@ class BusInverter:
             # Import excludes clipping, so every fixed PV source would have to be used.
             if fixed_kwh > charging_kwh + WHOLE_WATT_STEP_EPSILON_KWH:
                 exporting.append(int(direction))
-        _fix_zero_columns(context.native, exporting)
+        _fix_binary_columns(context.native, exporting, 0.0)
 
     def add_constraints(self, context, binding):
         """Direct PV-to-battery DC stays local and never consumes shared AC throughput."""
@@ -585,7 +641,10 @@ class BusInverter:
             (context.binding("bat:" + battery.device_id).variables, battery.dc_efficiency)
             for battery in self.batteries
         ]
-        for interval_index, step in enumerate(context.intervals):
+        bounds = self._conversion_dc_bounds(context.intervals)
+        for interval_index, (step, (import_dc_kwh, export_dc_kwh)) in enumerate(
+            zip(context.intervals, bounds, strict=True)
+        ):
             hours_per_kw = step.duration_h / WATTS_PER_KW
             ac_input = self.inverter.conversion_limit(charging=True) * hours_per_kw
             ac_output = self.inverter.conversion_limit(charging=False) * hours_per_kw
@@ -610,7 +669,8 @@ class BusInverter:
                     context.native,
                     variables["import"][interval_index],
                     self.inverter,
-                    step.duration_h,
+                    hours_per_kw,
+                    import_dc_kwh,
                     charging=True,
                 )
                 == sum(
@@ -621,7 +681,24 @@ class BusInverter:
                     context.native,
                     variables["export"][interval_index],
                     self.inverter,
-                    step.duration_h,
+                    hours_per_kw,
+                    export_dc_kwh,
                     charging=False,
                 )
             )
+
+    def _conversion_dc_bounds(self, intervals):
+        """Limit each curve by local DC sinks or sources under exclusive inverter direction."""
+        source_ids = {source.source_id for source in self.sources}
+        charge_dc_w = sum(
+            unit.battery.charge_limit_w / unit.dc_efficiency for unit in self.batteries
+        )
+        discharge_dc_w = sum(
+            unit.battery.discharge_limit_w * unit.dc_efficiency for unit in self.batteries
+        )
+        for step in intervals:
+            scale = step.duration_h / WATTS_PER_KW
+            available_pv_kwh = sum(
+                available for source_id, available in step.pv_sources if source_id in source_ids
+            )
+            yield charge_dc_w * scale, available_pv_kwh + discharge_dc_w * scale
