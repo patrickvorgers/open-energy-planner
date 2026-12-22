@@ -515,35 +515,37 @@ def _chooser_cop_matches(state, unit):
         return False
 
 
-def _chooser_sensor_matches(state, scope):
-    """Admit only the measurement sources supported by the selected editor."""
+SOURCE_CHOICE_DOMAINS = frozenset(
+    {"sensor", "binary_sensor", "water_heater", "device_tracker", "climate"}
+)
+SOURCE_CHOICE_SENSOR_KINDS = frozenset({"power", "battery", "temperature", "cop"})
+
+
+def _chooser_sensor_matches(state, sensor_kinds):
+    """Admit only the measurement sensor kinds selected by the app."""
     kind = state.attributes.get("device_class")
     unit = state.attributes.get("unit_of_measurement")
-    if kind == "power" and unit in ("W", "kW"):
+    if "power" in sensor_kinds and kind == "power" and unit in ("W", "kW"):
         return True
-    if scope == "ev":
-        return unit == "%" and kind in (None, "", "battery")
-    if kind == "temperature" and unit in ("°C", "°F"):
+    if "battery" in sensor_kinds and unit == "%" and kind in (None, "", "battery"):
         return True
-    return _chooser_cop_matches(state, unit)
+    if "temperature" in sensor_kinds and kind == "temperature" and unit in ("°C", "°F"):
+        return True
+    return "cop" in sensor_kinds and _chooser_cop_matches(state, unit)
 
 
-async def source_choices(hass, scope):
-    """Capture a complete finite chooser scope without retaining unrelated metadata or reading history."""
-    if scope not in ("ev", "thermal", "island"):
-        raise ValueError("Unsupported source choice scope")
-    if scope == "island":
-        domains = ("binary_sensor",)
-    else:
-        domains = (
-            ("sensor", "binary_sensor", "device_tracker")
-            if scope == "ev"
-            else ("sensor", "water_heater", "climate")
-        )
+async def source_choices(hass, domains, sensor_kinds=()):
+    """Capture the finite domains and sensor kinds selected by the app without reading history."""
+    if (
+        not domains
+        or any(domain not in SOURCE_CHOICE_DOMAINS for domain in domains)
+        or any(kind not in SOURCE_CHOICE_SENSOR_KINDS for kind in sensor_kinds)
+    ):
+        raise ValueError("Unsupported source choice selector")
     identities = {
         state.entity_id
         for domain in domains
         for state in hass.states.async_all(domain)
-        if domain != "sensor" or _chooser_sensor_matches(state, scope)
+        if domain != "sensor" or _chooser_sensor_matches(state, sensor_kinds)
     }
     return await setup_catalogue(hass, selected=identities, include_history=False)

@@ -11,13 +11,34 @@ from aiohttp import ClientSession
 from custom_components.open_energy_planner.client import AuthenticationError
 from tests.custom_component.support.chain import TOKEN, configure_energy, running_chain
 
+EV_REQUEST = {
+    "scope": "ev",
+    "id": "a" * 32,
+    "domains": ["sensor", "binary_sensor", "device_tracker"],
+    "sensor_kinds": ["power", "battery", "temperature", "cop"],
+}
+THERMAL_REQUEST = {
+    "scope": "thermal",
+    "id": "b" * 32,
+    "domains": ["sensor", "water_heater", "climate"],
+    "sensor_kinds": ["power", "temperature", "cop"],
+}
+
 
 @pytest.mark.parametrize(
     "second",
     [
-        {"scope": "thermal", "id": "short"},
-        {"scope": "ev", "id": "b" * 32},
-        {"scope": "thermal", "id": "a" * 32},
+        {"scope": "thermal", "id": "short", "domains": ["sensor"], "sensor_kinds": []},
+        {"scope": "ev", "id": "b" * 32, "domains": ["sensor"], "sensor_kinds": []},
+        {"scope": "thermal", "id": "a" * 32, "domains": ["sensor"], "sensor_kinds": []},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["unknown"], "sensor_kinds": []},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["sensor"], "sensor_kinds": ["unknown"]},
+        {
+            "scope": "thermal",
+            "id": "b" * 32,
+            "domains": ["binary_sensor"],
+            "sensor_kinds": ["power"],
+        },
     ],
 )
 def test_malformed_chooser_batch_retains_request_attempts(second):
@@ -27,7 +48,7 @@ def test_malformed_chooser_batch_retains_request_attempts(second):
     from custom_components.open_energy_planner.source_choices import refresh_choices
 
     coordinator = SimpleNamespace(choice_requests={"previous-request"})
-    asyncio.run(refresh_choices(coordinator, [{"scope": "ev", "id": "a" * 32}, second]))
+    asyncio.run(refresh_choices(coordinator, [EV_REQUEST, second]))
 
     assert coordinator.choice_requests == {"previous-request"}
 
@@ -78,7 +99,7 @@ def test_invalid_chooser_requests_do_not_block_other_service_admission(monkeypat
             assert float(projected.state) == 125
 
             coordinator.choice_requests.add("previous-attempt")
-            requests = [{"scope": "ev", "id": "a" * 32}, {"scope": "thermal", "id": "a" * 32}]
+            requests = [{**EV_REQUEST, "id": "a" * 32}, {**THERMAL_REQUEST, "id": "a" * 32}]
             estimate_kwh = 0.25
             await coordinator.sync_services()
             await hass.async_block_till_done()
@@ -97,12 +118,13 @@ def test_choice_publication_preserves_page_order_and_stops_on_close(monkeypatch,
 
     async def scenario():
         """Exercise transport ordering with two independent synthetic pages."""
-        request = {"scope": "ev", "id": "a" * 32}
+        request = {**EV_REQUEST, "domains": ["sensor", "binary_sensor"], "sensor_kinds": ["power"]}
         sent = []
 
-        async def capture(_hass, scope):
-            """Return the catalogue for the requested chooser scope."""
-            assert scope == "ev"
+        async def capture(_hass, domains, sensor_kinds):
+            """Return the catalogue for the requested chooser selector."""
+            assert domains == request["domains"]
+            assert sensor_kinds == request["sensor_kinds"]
             return {"captured": True}
 
         async def prepare(function, captured):
@@ -127,7 +149,8 @@ def test_choice_publication_preserves_page_order_and_stops_on_close(monkeypatch,
         )
         monkeypatch.setattr(source_choices, "source_choices", capture)
         await source_choices.refresh_choices(coordinator, [request])
-        assert sent == [{**request, "page": {"index": index}} for index in range(1 if close else 2)]
+        base = {"scope": request["scope"], "id": request["id"]}
+        assert sent == [{**base, "page": {"index": index}} for index in range(1 if close else 2)]
         assert coordinator.choice_requests == {request["id"]}
 
     asyncio.run(scenario())
@@ -144,8 +167,8 @@ def test_failed_choice_notification_keeps_other_scope_and_logs_only_owned_guidan
 
     from custom_components.open_energy_planner import source_choices
 
-    ev = {"scope": "ev", "id": "a" * 32}
-    thermal = {"scope": "thermal", "id": "b" * 32}
+    ev = EV_REQUEST
+    thermal = THERMAL_REQUEST
     attempted = []
 
     async def publish(_coordinator, request):
@@ -156,7 +179,7 @@ def test_failed_choice_notification_keeps_other_scope_and_logs_only_owned_guidan
 
     async def notify(method, endpoint, body):
         assert (method, endpoint) == ("POST", "/v1/ha/source-choices")
-        assert body == {**ev, "failed": True}
+        assert body == {"scope": ev["scope"], "id": ev["id"], "failed": True}
         raise ClientConnectionError("Synthetic private transport detail")
 
     coordinator = SimpleNamespace(

@@ -30,6 +30,14 @@ def test_candidate_acceptance_never_changes_active_sources_and_expires():
     )
     nonce = owner.choices.request("ev", now)
     assert owner.choices.request("ev", now) == nonce
+    assert owner.choices.pending(now) == [
+        {
+            "scope": "ev",
+            "id": nonce,
+            "domains": ["sensor", "binary_sensor", "device_tracker"],
+            "sensor_kinds": ["power", "battery", "temperature", "cop"],
+        }
+    ]
     assert owner.choices.status("ev", active, now)["catalogue"] is None
     received = now + timedelta(seconds=30)
     assert owner.choices.receive({"scope": "ev", "id": nonce, "page": candidates}, received)

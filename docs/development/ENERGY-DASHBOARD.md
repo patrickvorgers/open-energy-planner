@@ -165,9 +165,11 @@ binding. The picker keeps these temporary candidates separate from the active
 setup catalogue, so ordinary monitoring reads and other sensor pickers never
 receive them. Power, energy and other sensor domains are excluded from this scope.
 
-The admin requests `/v1/ha/source-choices/{scope}`. The authenticated integration
-receives only the finite scope and nonce in its snapshot and submits complete
-bounded pages to `/v1/ha/source-choices`. The peer cannot initiate chooser requests.
+The admin requests `/v1/ha/source-choices/{scope}`. The app defines each scope's
+allowed entity domains and sensor measurement kinds. The authenticated integration
+receives that finite selector and nonce in its snapshot and submits complete bounded
+pages to `/v1/ha/source-choices`. The peer cannot initiate chooser requests and can
+only select supported domains and sensor kinds.
 Each scope has one pending request, expires after sixty seconds and retains an
 accepted result for five minutes. A failed or expired request requires a new
 explicit request. Old nonces cannot publish into a newer request.

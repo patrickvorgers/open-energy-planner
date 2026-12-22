@@ -38,13 +38,21 @@ def test_thermal_chooser_projects_registry_areas_and_climate_metadata():
                     "unit_of_measurement": "°C",
                 },
             )
-            choices = await catalogue.source_choices(hass, "thermal")
+            choices = await catalogue.source_choices(
+                hass,
+                ("sensor", "water_heater", "climate"),
+                ("power", "temperature", "cop"),
+            )
             measured = {row["entity_id"]: row for row in choices["entities"]}
             assert measured["sensor.buffer_charge_cop"]["unit"] == ""
             assert measured["sensor.buffer_temperature"]["unit"] == "°C"
             assert "sensor.not_a_cop" not in measured
             assert "state" not in measured["sensor.buffer_charge_cop"]
-            ev_choices = await catalogue.source_choices(hass, "ev")
+            ev_choices = await catalogue.source_choices(
+                hass,
+                ("sensor", "binary_sensor", "device_tracker"),
+                ("power", "battery", "temperature", "cop"),
+            )
             assert all(
                 row["entity_id"] != "sensor.buffer_charge_cop" for row in ev_choices["entities"]
             )
@@ -80,7 +88,11 @@ def test_water_heater_source_uses_ha_temperature_metadata_without_state_values()
             snapshot = await catalogue.setup_catalogue(
                 hass, selected={heater}, include_history=False
             )
-            choices = await catalogue.source_choices(hass, "thermal")
+            choices = await catalogue.source_choices(
+                hass,
+                ("sensor", "water_heater", "climate"),
+                ("power", "temperature", "cop"),
+            )
             configured = next(row for row in snapshot["entities"] if row["entity_id"] == heater)
             offered = next(row for row in choices["entities"] if row["entity_id"] == heater)
 
@@ -101,7 +113,11 @@ def test_vehicle_tracker_chooser_and_events_exclude_private_location():
             identity = "device_tracker.synthetic_car"
             attributes = {"friendly_name": "Synthetic car", "latitude": 12.345, "longitude": 67.89}
             hass.states.async_set(identity, "home", attributes)
-            choices = await catalogue.source_choices(hass, "ev")
+            choices = await catalogue.source_choices(
+                hass,
+                ("sensor", "binary_sensor", "device_tracker"),
+                ("power", "battery", "temperature", "cop"),
+            )
             projected = next(row for row in choices["entities"] if row["entity_id"] == identity)
             assert projected["name"] == "Synthetic car"
             assert not {"latitude", "longitude", "state", "attributes"} & projected.keys()
