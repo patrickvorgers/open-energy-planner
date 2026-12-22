@@ -133,6 +133,23 @@ margin. At equality or below, the model keeps both grid directions available.
 An inverter's local decision to export to the AC bus alone gives no basis
 for fixing the site's grid direction.
 
+### Fixed battery ceiling and PV choices
+
+A battery outside active calibration whose routine charge ceiling equals its
+physical capacity needs only a capacity bound at each segment end. The
+validated initial state and each preceding segment already enforce that bound
+at the segment start. Batteries with a lower routine ceiling keep the overflow
+choice that permits discharge from an initially higher measured state. Active
+calibration keeps its existing constraints and priority search.
+
+A PV source without curtailment permission uses a constant enabled state.
+Its used DC energy still obeys forecast availability and the same physical
+clipping constraints. The model retains the on/off choice for sources that
+accept a curtailment command. An inverter with no attached battery has no
+local DC sink for AC imports, so its direction is fixed to export. The AC
+export limit and physical saturation rules still apply. The plan extractor
+and historical scenario constraints read the same fixed enabled state.
+
 ## EV solver start
 
 For a single EV with on/off charging, HiGHS can spend up to 10 seconds of the shared planning deadline looking for an early full-charge candidate. The auxiliary model proposes whole quarters and an exact final charging pulse, taking forecast load headroom and the import price into account. It first solves a continuous relaxation, then offers the already integral choices to HiGHS to complete the remaining discrete decisions. The original model keeps all of its choices. An early candidate must reach the requested useful energy and satisfy the original model and its current priority locks.

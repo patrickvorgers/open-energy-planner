@@ -40,9 +40,10 @@ class BuiltInstallationModel:
 
         def value(device, field, interval_index):
             """Resolve one native variable only within this model's owned binding."""
-            return float(
-                values[int(model_context.binding(device).variables[field][interval_index])]
-            )
+            variable = model_context.binding(device).variables[field][interval_index]
+            if isinstance(variable, (int, float)):
+                return float(variable)
+            return float(values[int(variable)])
 
         from .ev import extract as extract_ev
         from .thermal import extract as extract_thermal
