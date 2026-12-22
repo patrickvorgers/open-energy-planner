@@ -100,7 +100,7 @@ function showDetectedSource(parent, label, input, title, value, managed) {
 }
 
 /** Bind the editable sensor picker while keeping its value in the shared installation form. */
-export function installationSensorField(parent, {title, key, value, help, helpId, entities, matches, detected, allowNone, noneLabel, kind = "curtailment"}) {
+export function installationSensorField(parent, {title, key, value, help, helpId, entities, matches, detected, allowNone, noneLabel, kind = "curtailment", load = null}) {
     const hidden = document.createElement("select");
     hidden.hidden = true;
     hidden.dataset.key = key;
@@ -117,14 +117,14 @@ export function installationSensorField(parent, {title, key, value, help, helpId
     parent.append(hidden);
     const trigger = createSensorTrigger(parent, {
         label: title, help, field: key, value: value || "", entities, matches,
-        note: message("Only compatible sensors are listed."), allowNone,
+        note: message("Only compatible sensors are listed."), allowNone, load,
         noneLabel: noneLabel || "", emptyLabel: noneLabel || "Select a sensor…",
         onChange: next => {
             hidden.replaceChildren();
             const empty = new Option(message(noneLabel || "Select a sensor…"), "");
             hidden.append(empty);
             if (next) {
-                const metadata = entities.find(entity => entity.entity_id === next);
+                const metadata = trigger.entities.find(entity => entity.entity_id === next);
                 hidden.append(new Option(metadata
                     ? `${sourceName(metadata, message("Sensor"))} (${next})`
                     : message("Configured in Home Assistant. Missing or incompatible sensor: {0}", next), next));

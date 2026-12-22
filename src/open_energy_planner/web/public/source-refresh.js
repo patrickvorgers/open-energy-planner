@@ -100,6 +100,18 @@ async function requestSourceRefresh(api, path, signal) {
     return result;
 }
 
+/** Request one explicit chooser scope and return complete accepted candidates. */
+export async function fetchSourceChoice(api, scope, signal, apply) {
+    changeActiveRefreshes(1);
+    try {
+        const result = await requestSourceRefresh(api, `v1/ha/source-choices/${scope}`, signal);
+        if (result.failed || !result.catalogue) throw new Error();
+        return await apply(result.catalogue, signal);
+    } finally {
+        changeActiveRefreshes(-1);
+    }
+}
+
 /** Wait for one deliberate HA read, retaining the last accepted choices on failure. */
 export function sourceRefresh(api, scope, button, status, apply) {
     let busy = false;

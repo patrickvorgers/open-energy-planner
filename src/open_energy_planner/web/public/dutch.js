@@ -2843,6 +2843,7 @@ export const dutch = {
     "All integrations": "Alle integraties",
     "Loading sensors from Home Assistant…": "Sensoren ophalen uit Home Assistant…",
     "No matching sensors. Adjust your search.": "Geen passende sensoren. Pas je zoekterm aan.",
+    "Could not load sensors from Home Assistant. Close and reopen the picker to retry.": "Sensoren uit Home Assistant konden niet worden geladen. Sluit en open de keuzelijst opnieuw om het nog een keer te proberen.",
     "No devices found.": "Geen apparaten gevonden.",
     "Select an integration first.": "Kies eerst een integratie.",
     "No sensors found.": "Geen sensoren gevonden.",

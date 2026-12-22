@@ -30,6 +30,13 @@ def test_candidate_acceptance_never_changes_active_sources_and_expires():
     )
     nonce = owner.choices.request("ev", now)
     assert owner.choices.request("ev", now) == nonce
+    assert owner.choices.pending(now) == [
+        {
+            "scope": "ev",
+            "id": nonce,
+            "domains": ["sensor", "binary_sensor", "device_tracker"],
+        }
+    ]
     assert owner.choices.status("ev", active, now)["catalogue"] is None
     received = now + timedelta(seconds=30)
     assert owner.choices.receive({"scope": "ev", "id": nonce, "page": candidates}, received)
@@ -59,7 +66,7 @@ def test_expired_failed_and_superseded_requests_cannot_publish():
     assert owner.choices.status("ev", None, later)["failed"]
 
 
-@pytest.mark.parametrize("scope", ["ev", "thermal"])
+@pytest.mark.parametrize("scope", ["ev", "thermal", "island"])
 @pytest.mark.parametrize("unit", ["", "incompatible"])
 def test_current_active_metadata_wins_over_older_chooser_records(scope, unit):
     """An accepted temporary choice must never resurrect an unavailable or incompatible active source."""
