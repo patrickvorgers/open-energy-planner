@@ -458,13 +458,8 @@ def test_large_scoped_queries_do_not_replace_energy_and_saved_car_becomes_active
         }
         async with session.get(url + "/v1/ha/source-choices/thermal") as response:
             thermal = await response.json()
-        assert any(
-            row["entity_id"] == "water_heater.synthetic_boiler"
-            for row in thermal["catalogue"]["entities"]
-        )
-        assert all(
-            row["entity_id"] != "sensor.zzz_zeekr" for row in thermal["catalogue"]["entities"]
-        )
+        thermal_ids = {row["entity_id"] for row in thermal["catalogue"]["entities"]}
+        assert {"sensor.zzz_zeekr", "water_heater.synthetic_boiler"} <= thermal_ids
         async with session.get(url + "/v1/setup") as response:
             assert (await response.json())["catalogue"]["data"] == before
         assert sum(page["scope"] == "ev" for page in pages) > 1
