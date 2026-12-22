@@ -1,2 +1,2 @@
 playwright==1.66.0
-pytest==9.1.1
+pytest==9.2.0
