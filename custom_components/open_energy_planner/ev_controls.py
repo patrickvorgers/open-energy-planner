@@ -39,6 +39,15 @@ LABELS = {
     "next_departure": "Next departure",
     "control": "Control capability",
 }
+EV_SENSOR_ICONS = {
+    "actual_soc": "mdi:battery-charging",
+    "capacity_kwh": "mdi:battery-high",
+    "next_departure": "mdi:calendar-clock",
+    "power": "mdi:ev-station",
+    "actual_power": "mdi:meter-electric",
+    "shortfall": "mdi:battery-alert",
+    "predicted_soc": "mdi:battery-sync",
+}
 EV_STATUSES = (
     "energy_source_unavailable",
     "telemetry_unavailable",
@@ -290,6 +299,9 @@ class EVSensor(EVEntity, SensorEntity):
                 list(EV_STATUSES) if key == "status" else ["read_only", "on_off", "variable"]
             )
             self._attr_translation_key = "ev_status" if key == "status" else "ev_control"
+        icon = EV_SENSOR_ICONS.get(key)
+        if icon is not None:
+            self._attr_icon = icon
 
     @property
     def native_value(self):

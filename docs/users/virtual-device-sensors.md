@@ -17,11 +17,12 @@ and you can rename devices or entities. The values in backticks are the underlyi
 states used by automations. Select the actual entity from your installation
 rather than assuming an entity ID from its display name.
 
-Home Assistant shows device-class icons for power, energy, time, duration, battery
-and temperature entities. Readiness, mode and forecast sensors also use state
-icons so the device card reflects the current state at a glance. You can override
-an icon in HA's entity settings. Icons are presentation only and do not change the
-states or commands used by automations.
+Home Assistant shows device-class icons for plain power, energy, time, duration,
+battery and temperature measurements. Target, forecast, readiness, mode and
+control sensors use explicit or state-dependent icons so the device card shows
+direction, purpose or state at a glance. You can override an icon in HA's entity
+settings. Icons are presentation only and do not change the states or commands
+used by automations.
 
 ## Read advice before controlling equipment
 

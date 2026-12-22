@@ -211,7 +211,7 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             )
             target = RoomPreheatTarget(data, app, "preheat_target")
             enabled = RoomHeatRequested(data, app, "room_heat_requested")
-            assert target.icon is None
+            assert target.icon == "mdi:home-thermometer-outline"
             assert enabled.icon == "mdi:help-circle-outline"
 
             def verify_room_withdrawal():
@@ -538,9 +538,13 @@ def test_native_controls_forward_intent_without_optimistic_or_physical_writes(tm
             assert requested.icon == "mdi:radiator"
             assert measured.icon == "mdi:radiator-off"
             temperature = ThermalSensor(peer, row, "temperature")
-            assert temperature.icon is None
+            assert temperature.icon == "mdi:water-thermometer"
             assert temperature.native_value == 40
-            assert ThermalSensor(peer, row, "predicted_temperature").native_value == 55
+            predicted = ThermalSensor(peer, row, "predicted_temperature")
+            assert predicted.native_value == 55
+            assert predicted.icon == "mdi:chart-timeline-variant"
+            assert ThermalSensor(peer, row, "planned_power").icon == "mdi:heat-pump"
+            assert ThermalSensor(peer, row, "comfort_shortfall").icon == "mdi:alert-circle-outline"
             hass.states.async_remove("sensor.boiler_power")
             assert ThermalHeating(peer, row, "measured_heating").is_on is None
             assert ThermalHeating(peer, row, "measured_heating").icon == "mdi:help-circle-outline"
@@ -1342,7 +1346,10 @@ async def _verify_buffer_watch_and_expiry(hass, fixture, now, boundary):
     from custom_components.open_energy_planner.thermal import next_buffer_boundary
 
     data, mode = fixture.data, fixture.mode
-    assert fixture.maximum.icon is None
+    assert fixture.maximum.icon == "mdi:water-thermometer"
+    assert fixture.expiry.icon == "mdi:calendar-clock"
+    assert fixture.power.icon == "mdi:heat-pump"
+    assert fixture.delivery.icon == "mdi:radiator"
     _set_buffer_water(hass, 42, now - timedelta(minutes=6))
     assert not mode.available
     assert mode.icon == "mdi:heat-pump-outline"

@@ -88,6 +88,25 @@ class PlannerSensor(PlannerEntity, SensorEntity):
             self._attr_options = ["zero_grid", "inactive"]
 
     @property
+    def icon(self):
+        """Show grid target direction or the zero-grid goal while translated statuses keep icon resources."""
+        if self.key != "target":
+            return None
+        command = self.coordinator.projection.command
+        if command is None:
+            return None
+        if command.grid_control_mode == "zero_grid":
+            return "mdi:meter-electric"
+        value = self.coordinator.projection.grid_power_w
+        if value is None:
+            return None
+        if value > 0:
+            return "mdi:transmission-tower-import"
+        if value < 0:
+            return "mdi:transmission-tower-export"
+        return "mdi:transmission-tower"
+
+    @property
     def available(self):
         """Keep status readable. Expose plan time and commands only while a valid command exists."""
         return self.key == "status" or self.coordinator.projection.command is not None

@@ -25,6 +25,7 @@ def test_published_plan_exposes_its_battery_points():
             coordinator = entry.runtime_data
             sensor = find(hass, "battery_planned_state_of_charge")
             assert float(sensor.state) == 25
+            assert sensor.attributes["icon"] == "mdi:battery-sync"
             assert sensor.attributes["unit_of_measurement"] == "%"
             assert sensor.attributes["zero_on_meter_requested"] is False
             first, second = sensor.attributes["forecast"][:2]
@@ -102,6 +103,7 @@ def test_expected_grid_power_advances_without_a_new_command():
             await hass.async_block_till_done()
             entity_id = find(hass, "grid_power_target").entity_id
             assert hass.states.get(entity_id).state == "300"
+            assert hass.states.get(entity_id).attributes["icon"] == "mdi:transmission-tower-import"
             assert hass.states.get(entity_id).attributes["applicable"] is False
             events = []
             hass.bus.async_listen(f"{DOMAIN}_command", events.append)
@@ -109,11 +111,13 @@ def test_expected_grid_power_advances_without_a_new_command():
             coordinator.refresh(now + timedelta(seconds=30))
             await hass.async_block_till_done()
             assert hass.states.get(entity_id).state == "-150"
+            assert hass.states.get(entity_id).attributes["icon"] == "mdi:transmission-tower-export"
             assert not events
 
             coordinator.refresh(now + timedelta(seconds=60))
             await hass.async_block_till_done()
             assert hass.states.get(entity_id).state == "0"
+            assert hass.states.get(entity_id).attributes["icon"] == "mdi:meter-electric"
             assert hass.states.get(entity_id).attributes["applicable"] is True
             assert len(events) == 1
 
