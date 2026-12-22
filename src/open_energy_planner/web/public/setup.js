@@ -8,12 +8,13 @@ import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
 import {fieldBlocker, readSetupBlocker} from "./setup-blockers.js";
-import {SOURCE_WAIT_MS, sourceRefresh} from "./source-refresh.js";
+import {SOURCE_WAIT_MS, fetchSourceChoice, sourceRefresh} from "./source-refresh.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 import {showEnergySetupHelp} from "./energy-setup.js";
 import {message as translate} from "./app-language.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
 const $ = (id) => document.getElementById(id);
+const ISLAND_CANDIDATE_REUSE_MS = 60000;
 const MAX_PANEL_NAME_LENGTH = 200;
 const DEFAULT_CALIBRATION_INTERVAL_DAYS = 14;
 const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
@@ -21,6 +22,10 @@ const PAIRING_STATUS_TIMEOUT_MILLISECONDS = 5000;
 const MAX_INVERTER_ID_LENGTH = 128;
 let token = "", ingressSession = false,
     config,
+    islandSensorTrigger = null,
+    islandCandidates = null,
+    islandCandidatesLoadedAt = 0,
+    islandLoadVersion = 0,
     step = 0,
     wizardAdvanceGeneration = 0,
     busy = false,
@@ -191,6 +196,10 @@ async function api(path, method = "GET", body, signal) {
     const value = await response.json().catch(error => { throw installationTransportError(error, path, method); });
     signal?.throwIfAborted();
     return value;
+}
+/** Adapt the setup API to source chooser paths with an optional request body. */
+function sourceChoiceApi(path, body, signal) {
+    return api(path, body === undefined ? "GET" : "POST", body, signal);
 }
 /** Recognize the write whose response confirms persistence of the setup draft. */
 function isInstallationSave(path, method) {
@@ -1458,7 +1467,8 @@ function refreshSourceLabels(entities) {
         if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, translate("Sensor"))} (${label.dataset.sourceEntity}): `;
     }
     for (const button of document.querySelectorAll(".sensor-trigger[data-sensor-kind]")) {
-        button._sensorTrigger?.update(entities, entity => matchesSensor(entity, button.dataset.sensorKind));
+        const available = button.dataset.sensorKind === "island" ? islandPickerEntities(entities) : entities;
+        button._sensorTrigger?.update(available, entity => matchesSensor(entity, button.dataset.sensorKind));
     }
 }
 
@@ -1506,19 +1516,49 @@ function islandModeStatusLabel({available, confirmed}) {
         : "Island mode sensor unavailable. Still using grid operation.";
 }
 
+/** Combine active metadata with picker-only island candidates, keeping active records authoritative. */
+function islandPickerEntities(active = config.catalogue?.data?.entities || []) {
+    const entities = new Map(active.map(entity => [entity.entity_id, entity]));
+    for (const entity of islandCandidates || []) {
+        if (!entities.has(entity.entity_id)) entities.set(entity.entity_id, entity);
+    }
+    return [...entities.values()];
+}
+
 /** Rebuild the Grid editor from confirmed installation and Energy sources. */
 function loadIslandModeFields() {
     const savedSensor = config.installation?.island_mode_entity;
     const field = $("island-mode-sensor");
     field.replaceChildren();
-    installationSensorField(field, {
+    const version = ++islandLoadVersion;
+    islandCandidates = null;
+    islandCandidatesLoadedAt = 0;
+    const trigger = installationSensorField(field, {
         title: translate("Island mode sensor"), key: "island_mode_entity", kind: "island",
         value: savedSensor,
         help: translate("Optional Home Assistant binary sensor. On means island mode. Off means grid connected."),
-        helpId: "island-mode-help", entities: config.catalogue.data.entities,
+        helpId: "island-mode-help", entities: islandPickerEntities(),
         matches: entity => matchesSensor(entity, "island"),
         allowNone: true, noneLabel: translate("No island mode sensor"),
+        load: () => {
+            if (islandCandidates && Date.now() - islandCandidatesLoadedAt < ISLAND_CANDIDATE_REUSE_MS) {
+                return islandPickerEntities();
+            }
+            return fetchSourceChoice(
+                sourceChoiceApi, "island", AbortSignal.timeout(SOURCE_WAIT_MS),
+                async (catalogue, signal) => {
+                    signal.throwIfAborted();
+                    if (version !== islandLoadVersion || trigger.button !== islandSensorTrigger?.button) return null;
+                    islandCandidates = catalogue.entities;
+                    islandCandidatesLoadedAt = Date.now();
+                    const entities = islandPickerEntities();
+                    trigger.update(entities, entity => matchesSensor(entity, "island"));
+                    return entities;
+                },
+            );
+        },
     });
+    islandSensorTrigger = trigger;
     field.onchange = updateIslandModeFields;
     updateIslandModeFields();
 }
@@ -1773,7 +1813,7 @@ async function refreshPairing() {
 setInterval(refreshPairing, 3000);
 /** Refresh read-only data or explicitly discard a draft. Failed reads retain the existing editor. */
 const refreshDraftSources = sourceRefresh(
-    (path, body, signal) => api(path, body === undefined ? "GET" : "POST", body, signal), null,
+    sourceChoiceApi, null,
     $("reload"), $("status"), async (_catalogue, signal) => refreshSourceNames(signal)
 );
 /** Reload a conflicted strategy before discarding its draft. Preserve unrelated editors. */

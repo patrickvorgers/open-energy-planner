@@ -1,5 +1,6 @@
 """Verify Energy setup recovery through the real wizard and catalogue API."""
 
+from copy import deepcopy
 from datetime import UTC, datetime
 
 import pytest
@@ -19,6 +20,7 @@ from tests.frontend.browser.helpers import (
 from tests.frontend.browser.sensor_picker import (
     choose_sensor_in_dialog,
     clear_sensor,
+    click_choice,
     expect_sensor,
     open_sensor_picker,
     pick_sensor,
@@ -56,7 +58,26 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
     connect(page)
     expect_sensor(page, "Island mode sensor", "")
-    _, dialog = open_sensor_picker(page, "Island mode sensor")
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ) as island_request:
+        _, dialog = open_sensor_picker(page, "Island mode sensor")
+    assert page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": "island", "id": island_request.value.json()["id"], "page": catalogue},
+    ).ok
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "GET"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ):
+        page.clock.fast_forward(1000)
+    expect(dialog.locator("#sensor-picker-refresh-status")).to_be_empty()
     search = dialog.get_by_role("searchbox")
     search.fill("sensor.grid")
     expect(dialog.get_by_text("No matching sensors. Adjust your search.")).to_be_visible()
@@ -83,6 +104,58 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     expect(saved.get_by_text("Waiting for the island mode sensor", exact=True)).to_be_visible()
     _assert_island_sensor_status(page, url, headers, installation["version"])
     _save_island_appliance_permission(page, url, headers)
+
+
+def test_island_picker_loads_unconfigured_binary_sensors_on_demand(app_page):
+    """Opening the island picker requests every binary sensor, including an MQTT inverter status."""
+    page, url = app_page
+    active = discover(page, url)
+    candidates = deepcopy(active)
+    candidates["entities"].append(
+        {
+            "entity_id": "binary_sensor.mqtt_grid_connected",
+            "name": "Grid connected",
+            "unit": "",
+            "device_class": "connectivity",
+            "state_class": "",
+            "device_id": "deye-inverter",
+            "device_name": "Deye",
+            "integration_domain": "mqtt",
+            "integration_display_name": "MQTT",
+            "integration_id": "mqtt-deye",
+            "integration_name": "Deye",
+        }
+    )
+    headers = {"Authorization": "Bearer " + TOKEN}
+    connect(page)
+    expect_sensor(page, "Island mode sensor", "")
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ) as pending:
+        _, dialog = open_sensor_picker(page, "Island mode sensor")
+    nonce = pending.value.json()["id"]
+    expect(dialog.locator("#sensor-picker-refresh-status")).to_have_text(
+        "Loading sensors from Home Assistant…"
+    )
+    result = page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": "island", "id": nonce, "page": candidates},
+    )
+    assert result.ok and result.json()["accepted"]
+    expect(dialog.locator("#sensor-picker-refresh-status")).to_be_empty()
+    dialog.locator("#sensor-picker-search").fill("Grid connected")
+    click_choice(dialog, "integration", "MQTT")
+    expect(
+        dialog.locator('button[data-sensor="binary_sensor.mqtt_grid_connected"]')
+    ).to_be_visible()
+    page.screenshot(path=f"results/ci/island-picker-mqtt-{page.viewport_size['width']}.png")
+    choose_sensor_in_dialog(dialog, "binary_sensor.mqtt_grid_connected")
+    expect_sensor(page, "Island mode sensor", "binary_sensor.mqtt_grid_connected")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
 
 
 def _assert_island_sensor_status(page, url, headers, revision):
