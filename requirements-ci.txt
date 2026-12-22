@@ -1,5 +1,5 @@
 iniconfig==2.3.1
-lizard==1.26.1
+lizard==1.26.2
 packaging==26.4
 pathspec==1.1.1
 pluggy==1.7.0
