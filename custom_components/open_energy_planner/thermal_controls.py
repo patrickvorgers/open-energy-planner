@@ -35,6 +35,18 @@ BUFFER_MODE_ICONS = {
     "use_buffer": "mdi:home-thermometer-outline",
 }
 BUFFER_MODE_DEFAULT_ICON = "mdi:heat-pump-outline"
+THERMAL_SENSOR_ICONS = {
+    "temperature": "mdi:water-thermometer",
+    "planned_power": "mdi:heat-pump",
+    "predicted_temperature": "mdi:chart-timeline-variant",
+    "comfort_shortfall": "mdi:alert-circle-outline",
+}
+BUFFER_VALUE_ICONS = {
+    "buffer_target": "mdi:water-thermometer",
+    "buffer_power": "mdi:heat-pump",
+    "buffer_delivery": "mdi:radiator",
+    "buffer_valid_until": "mdi:calendar-clock",
+}
 
 
 class BufferTarget(PlannerEntity, SensorEntity):
@@ -65,9 +77,9 @@ class BufferTarget(PlannerEntity, SensorEntity):
 
     @property
     def icon(self):
-        """Select an icon for the buffer mode and leave other values to their device class."""
+        """Select an icon for the buffer mode and distinguish its target, power, delivery and expiry values."""
         if self.key != "buffer_mode":
-            return None
+            return BUFFER_VALUE_ICONS.get(self.key)
         return BUFFER_MODE_ICONS.get(self.native_value, BUFFER_MODE_DEFAULT_ICON)
 
     @property
@@ -98,6 +110,7 @@ class RoomPreheatTarget(PlannerEntity, SensorEntity):
 
     planning_group = "thermal"
     _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_icon = "mdi:home-thermometer-outline"
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
     _attr_suggested_display_precision = 2
 
@@ -315,8 +328,9 @@ class ThermalSensor(ThermalEntity, SensorEntity):
     """Keep measured temperature, proposed power and forecast state visibly distinct."""
 
     def __init__(self, coordinator, row, key):
-        """Set physical units and precision without rounding the underlying evidence."""
+        """Set physical units, purpose icon and precision without rounding the underlying evidence."""
         super().__init__(coordinator, row, key)
+        self._attr_icon = THERMAL_SENSOR_ICONS[key]
         self._attr_suggested_display_precision = 1
         if key in ("temperature", "predicted_temperature"):
             self._attr_device_class = SensorDeviceClass.TEMPERATURE

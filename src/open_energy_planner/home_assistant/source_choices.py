@@ -6,7 +6,11 @@ from uuid import uuid4
 from open_energy_planner.appliances.thermal.buffer import BUFFER_COP_ENTITIES
 from open_energy_planner.home_assistant.catalogue_transfer import CatalogueTransfer
 
-CHOICE_SCOPES = ("ev", "thermal")
+CHOICE_SCOPES = {
+    "ev": ("sensor", "binary_sensor", "device_tracker"),
+    "thermal": ("sensor", "water_heater", "climate"),
+    "island": ("binary_sensor",),
+}
 CHOICE_REQUEST_SECONDS = 60
 CHOICE_RESULT_MINUTES = 5
 
@@ -71,9 +75,12 @@ class SourceChoices:
         return self.requests[scope]["id"]
 
     def pending(self, now):
-        """Expose only current finite scopes and nonces to the authenticated integration."""
+        """Expose finite scope selectors and nonces to the authenticated integration."""
         self._expire(now)
-        return [{"scope": scope, "id": request["id"]} for scope, request in self.requests.items()]
+        return [
+            {"scope": scope, "id": request["id"], "domains": list(CHOICE_SCOPES[scope])}
+            for scope, request in self.requests.items()
+        ]
 
     def receive(self, body, now):
         """Accept chooser pages without changing active source membership or freshness.

@@ -154,8 +154,14 @@
       "appliance_planned_start": {
         "name": "Geplande start"
       },
+      "appliance_planned_completion": {
+        "name": "Geplande voltooiing"
+      },
       "appliance_cycle_energy": {
         "name": "Gemiddelde energie per cyclus"
+      },
+      "appliance_cycle_duration": {
+        "name": "Verwachte cyclusduur"
       }
     }
   },

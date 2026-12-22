@@ -10,7 +10,6 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.loader import IntegrationNotLoaded, async_get_loaded_integration
 
-from .protocol import BUFFER_COP_BOUNDS
 from .solar_adapters import solar_configuration_suggestion
 
 MAX_CATALOGUE_TEXT_LENGTH = 160
@@ -504,43 +503,9 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
     return body
 
 
-def _chooser_cop_matches(state, unit):
-    """Accept unitless numeric states inside the supported buffer COP range."""
-    if unit not in (None, ""):
-        return False
-    try:
-        low, high = BUFFER_COP_BOUNDS
-        return low <= float(state.state) <= high
-    except (TypeError, ValueError, OverflowError):
-        return False
-
-
-def _chooser_sensor_matches(state, scope):
-    """Admit only the measurement sources supported by the selected editor."""
-    kind = state.attributes.get("device_class")
-    unit = state.attributes.get("unit_of_measurement")
-    if kind == "power" and unit in ("W", "kW"):
-        return True
-    if scope == "ev":
-        return unit == "%" and kind in (None, "", "battery")
-    if kind == "temperature" and unit in ("°C", "°F"):
-        return True
-    return _chooser_cop_matches(state, unit)
-
-
-async def source_choices(hass, scope):
-    """Capture a complete finite chooser scope without retaining unrelated metadata or reading history."""
-    if scope not in ("ev", "thermal"):
-        raise ValueError("Unsupported source choice scope")
-    domains = (
-        ("sensor", "binary_sensor", "device_tracker")
-        if scope == "ev"
-        else ("sensor", "water_heater", "climate")
-    )
-    identities = {
-        state.entity_id
-        for domain in domains
-        for state in hass.states.async_all(domain)
-        if domain != "sensor" or _chooser_sensor_matches(state, scope)
-    }
+async def source_choices(hass, domains):
+    """Capture selected Home Assistant entity domains without reading history."""
+    if not domains:
+        raise ValueError("Unsupported source choice domains")
+    identities = {state.entity_id for domain in domains for state in hass.states.async_all(domain)}
     return await setup_catalogue(hass, selected=identities, include_history=False)
