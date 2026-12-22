@@ -105,6 +105,24 @@ intervals retain the separate direction when PV produces or multiple batteries
 share the inverter. Calibration starts, protected holds and release rules
 continue to use their existing constraints.
 
+### Reachable converter and SoC segments
+
+For a staged AC-to-DC curve, the combined battery terminal charge ratings,
+adjusted for DC coupling losses, bound the inverter's DC output. For DC-to-AC
+conversion, local forecast PV and the combined adjusted battery discharge
+ratings bound its DC input. The model retains the segment containing that
+bound, with a numerical margin at its endpoint. The clipping test still uses
+the original converter endpoint.
+
+Directional SoC limits use the stored energy at each billing segment end.
+The model bounds that energy from the measured initial state, the elapsed
+duration, terminal ratings and cell efficiencies. It respects the physical
+floor even when the initial state is below the configured reserve. The upper
+estimate allows a calibration charge to exceed the routine charge ceiling.
+Bands outside the reachable interval need no selection variable. At a shared
+boundary, both adjacent bands remain eligible. The same calculation includes
+shortened intervals and billing splits.
+
 ## EV solver start
 
 For a single EV with on/off charging, HiGHS can spend up to 10 seconds of the shared planning deadline looking for an early full-charge candidate. The auxiliary model proposes whole quarters and an exact final charging pulse, taking forecast load headroom and the import price into account. It first solves a continuous relaxation, then offers the already integral choices to HiGHS to complete the remaining discrete decisions. The original model keeps all of its choices. An early candidate must reach the requested useful energy and satisfy the original model and its current priority locks.
