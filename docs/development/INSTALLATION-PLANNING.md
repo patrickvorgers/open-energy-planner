@@ -150,6 +150,15 @@ local DC sink for AC imports, so its direction is fixed to export. The AC
 export limit and physical saturation rules still apply. The plan extractor
 and historical scenario constraints read the same fixed enabled state.
 
+### Direction during protected calibration
+
+When the calibration model already prohibits discharge at the start of an
+interval, model construction fixes that battery's direction to the
+charge-capable side and bounds discharge at zero. Zero power remains feasible.
+The existing control group release rules still apply. The model retains
+the direction choices for released intervals, other batteries and scheduled
+holds whose timing the solver has yet to select.
+
 ## EV solver start
 
 For a single EV with on/off charging, HiGHS can spend up to 10 seconds of the shared planning deadline looking for an early full-charge candidate. The auxiliary model proposes whole quarters and an exact final charging pulse, taking forecast load headroom and the import price into account. It first solves a continuous relaxation, then offers the already integral choices to HiGHS to complete the remaining discrete decisions. The original model keeps all of its choices. An early candidate must reach the requested useful energy and satisfy the original model and its current priority locks.

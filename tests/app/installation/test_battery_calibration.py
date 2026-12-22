@@ -1580,6 +1580,13 @@ def test_release_waits_for_the_next_complete_control_group():
         calibration_hold_until=hold_end,
     )
     inputs = replace(original, intervals=intervals, batteries=(unit,))
+    context = InstallationModelFactory().build(inputs).context
+    variables = context.binding("bat:battery").variables
+    directions = variables["direction"]
+    lp = context.native.getLp()
+    assert [lp.col_lower_[int(direction)] for direction in directions] == [1, 1, 0, 0]
+    assert [lp.col_upper_[int(direction)] for direction in directions] == [1, 1, 1, 1]
+    assert all(lp.col_upper_[int(discharge)] == 0 for discharge in variables["discharge"][:2])
     result = HighsSolver().solve(inputs)
     assert result.status == Status.OPTIMAL, result
     snapshot = replace(capture(NOW), problem=inputs)
@@ -1590,6 +1597,54 @@ def test_release_waits_for_the_next_complete_control_group():
     assert next_step["start"] == following.start.isoformat()
     assert next_step["grid_control_mode"] == "zero_grid"
     assert document["valid_until"] == following.start.isoformat()
+
+
+@pytest.mark.planner_scenario
+def test_protected_calibration_does_not_fix_another_batterys_scheduled_hold():
+    """Only the protected battery loses direction choices on a shared hybrid inverter."""
+    baseline = problem(interval_count=16)
+    battery = baseline.batteries[0]
+    held = replace(
+        battery,
+        battery=replace(
+            battery.battery, initial_kwh=2, charge_limit_w=1500, discharge_limit_w=1000
+        ),
+        calibration_hold_until=NOW + timedelta(minutes=52.5),
+        calibration_hold_hours=3,
+    )
+    scheduled = replace(
+        battery,
+        device_id="scheduled",
+        battery=replace(
+            battery.battery, initial_kwh=1.5, charge_limit_w=1800, discharge_limit_w=1200
+        ),
+        calibration_charge=True,
+        calibration_hold_hours=0.5,
+        calibration_due_at=NOW + timedelta(hours=4),
+    )
+    inputs = replace(
+        baseline,
+        batteries=(held, scheduled),
+        inverters=(replace(baseline.inverters[0], hybrid=True),),
+    )
+    context = InstallationModelFactory().build(inputs).context
+    lp = context.native.getLp()
+    protected = context.binding("bat:battery").variables["direction"]
+    assert [lp.col_lower_[int(direction)] for direction in protected] == [1] * 4 + [0] * 12
+    other = context.binding("bat:scheduled")
+    assert all(lp.col_lower_[int(direction)] == 0 for direction in other.variables["direction"])
+    assert all(lp.col_upper_[int(direction)] == 1 for direction in other.variables["direction"])
+    starts = other.ports["calibration_starts"]
+    assert len(starts) == 13
+    assert all(
+        lp.col_lower_[int(choice)] == 0 and lp.col_upper_[int(choice)] == 1 for _, choice in starts
+    )
+
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    validate(inputs, result.plan)
+    assert all(flow.batteries[0].discharge_kwh == 0 for flow in result.plan.flows[:4])
+    assert forecast_hold_end(scheduled, inputs.intervals, result.plan.flows) is not None
 
 
 @pytest.mark.planner_scenario

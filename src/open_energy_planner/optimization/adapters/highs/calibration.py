@@ -127,7 +127,6 @@ def add_calibration_constraints(context, binding, unit, groups):
     on the calibration port consumed by prioritize_calibration.
     """
     variables = binding.variables
-    discharge = variables["discharge"]
     if unit.calibration_due_at is not None:
         group_starts = tuple(dict.fromkeys(groups))
         elapsed = tuple(accumulate((step.duration_h for step in context.intervals), initial=0.0))
@@ -139,7 +138,7 @@ def add_calibration_constraints(context, binding, unit, groups):
         context.native.addConstr(scheduled == sum(flag for _, _, flag in options))
         binding.ports["calibration_starts"] = tuple((start, choice) for start, _, choice in options)
         _hold_energy_bounds(schedule, options)
-        releases = _hold_discharge_limits(schedule, discharge, options, scheduled)
+        releases = _hold_discharge_limits(schedule, variables["discharge"], options, scheduled)
         ends = tuple(step.start + timedelta(hours=step.duration_h) for step in context.intervals)
         boundary = bisect_right(ends, unit.calibration_due_at)
         stored = variables["energy"][boundary - 1] if boundary else unit.battery.initial_kwh
@@ -147,6 +146,18 @@ def add_calibration_constraints(context, binding, unit, groups):
         context.native.addConstr(remaining >= 1 - stored / unit.battery.capacity_kwh - scheduled)
         binding.ports["calibration"] = (1 - scheduled, remaining)
         return releases
+    _fix_protected_direction(context, variables, unit, groups)
+    return (0,) * len(context.intervals)
+
+
+def _fix_protected_direction(context, variables, unit, groups):
+    """Keep the charge-capable direction wherever existing calibration prohibits discharge.
+
+    A zero discharge bound preserves the existing restriction. The direction
+    still permits zero battery power. Scheduled holds retain their own start
+    and release expressions.
+    """
+    protected = []
     for interval_index, step in enumerate(context.intervals):
         if (
             unit.calibration_hold_hours is None
@@ -154,8 +165,13 @@ def add_calibration_constraints(context, binding, unit, groups):
             or groups[interval_index] == groups[0]
             or step.start < unit.calibration_hold_until
         ):
-            context.native.addConstr(discharge[interval_index] == 0)
-    return (0,) * len(context.intervals)
+            protected.append(interval_index)
+    discharge = [int(variables["discharge"][interval_index]) for interval_index in protected]
+    directions = [int(variables["direction"][interval_index]) for interval_index in protected]
+    bounds = [0.0] * len(discharge) + [1.0] * len(directions)
+    status = context.native.changeColsBounds(len(bounds), discharge + directions, bounds, bounds)
+    if status != highspy.HighsStatus.kOk:
+        raise ValueError("Could not fix the protected calibration battery direction")
 
 
 def extract_starts(context, batteries, values):
