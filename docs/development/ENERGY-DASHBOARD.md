@@ -158,6 +158,12 @@ and binary sensors. Boiler candidates include compatible temperature and power
 sensors and water heaters. Energy-owned consumption choices remain authoritative.
 All matching sources are collected without a count or alphabetical cutoff.
 
+Opening the Island mode sensor picker requests the finite `island` scope. That
+scope collects every Home Assistant binary sensor from every integration, grouped
+by integration and device, without requiring an Energy assignment or prior app
+binding. The setup catalogue merges these temporary candidates for the picker.
+Power, energy and other sensor domains are excluded from this scope.
+
 The admin requests `/v1/ha/source-choices/{scope}`. The authenticated integration
 receives only the finite scope and nonce in its snapshot and submits complete
 bounded pages to `/v1/ha/source-choices`. The peer cannot initiate chooser requests.

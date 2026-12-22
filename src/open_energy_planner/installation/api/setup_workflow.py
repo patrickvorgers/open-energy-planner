@@ -124,12 +124,18 @@ class SetupWorkflow:
         data = self.catalogue.value
         now = datetime.now(UTC)
         country = data.get("country") if data else None
+        current = self.catalogue.current(now)
+        if current["data"]:
+            current = {
+                **current,
+                "data": self.catalogue.choices.catalogue("island", current["data"], now),
+            }
         return {
             "mode": "home_assistant" if self.live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
             "island_mode_status": self.live.grid_mode_status() if self.live else None,
             **self.setup_definitions(),
-            "catalogue": self.catalogue.current(now),
+            "catalogue": current,
             "market_area_options": COUNTRY_BIDDING_AREA_OPTIONS.get(country, ()),
             "market_area_hint": COUNTRY_BIDDING_AREA_HINTS.get(country),
             "devices": self.catalogue.devices(

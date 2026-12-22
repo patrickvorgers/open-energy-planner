@@ -500,14 +500,8 @@ function apply() {
     close(picker.sensorId);
 }
 
-/**
- * Open the shared sensor chooser. Resolve a sensor ID, null for an explicit
- * empty optional binding, or undefined when the user cancels or its trigger is replaced.
- */
-export function pickSensor({
-    label, note = "", entities = [], matches = () => true, current = "",
-    allowNone = false, noneLabel = "", trigger = null,
-}) {
+/** Keep compatible entities plus an explicit placeholder for an unavailable current binding. */
+function compatibleEntities(entities, matches, current) {
     const compatible = entities.filter(matches);
     if (current && !compatible.some(entity => entity.entity_id === current)) {
         compatible.push({
@@ -521,6 +515,18 @@ export function pickSensor({
             integration_name: "",
         });
     }
+    return compatible;
+}
+
+/**
+ * Open the shared sensor chooser. Resolve a sensor ID, null for an explicit
+ * empty optional binding, or undefined when the user cancels or its trigger is replaced.
+ */
+export function pickSensor({
+    label, note = "", entities = [], matches = () => true, current = "",
+    allowNone = false, noneLabel = "", trigger = null, load = null,
+}) {
+    const compatible = compatibleEntities(entities, matches, current);
     if (picker) close(undefined);
     returnFocus = trigger || document.activeElement;
     picker = {
@@ -540,6 +546,15 @@ export function pickSensor({
     const search = element.querySelector("#sensor-picker-search");
     search.value = "";
     render();
+    if (load) {
+        const active = picker;
+        Promise.resolve(load()).then(nextEntities => {
+            if (picker !== active || !Array.isArray(nextEntities)) return;
+            active.all = active.entities = compatibleEntities(nextEntities, matches, current);
+            normalize();
+            render();
+        }).catch(() => {});
+    }
     return new Promise(resolve => {
         resolvePicker = resolve;
         if (!element.open) element.showModal();
@@ -552,6 +567,7 @@ export function createSensorTrigger(parent, {
     label, help = "", field, value = "", entities = [], matches = () => true,
     note = "", allowNone = false, noneLabel = "", emptyLabel = "Select a sensor…",
     emptyMessage = "", className = "sensor-field", title = label, onChange = null,
+    load = null,
 }) {
     const wrapper = document.createElement("div");
     wrapper.className = className;
@@ -608,7 +624,7 @@ export function createSensorTrigger(parent, {
         if (button.disabled) return;
         const chosen = await pickSensor({
             label: title, note, entities: currentEntities, matches: currentMatches,
-            current, allowNone, noneLabel, trigger: button,
+            current, allowNone, noneLabel, trigger: button, load,
         });
         if (chosen === undefined) return;
         current = chosen || "";

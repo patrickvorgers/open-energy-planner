@@ -59,7 +59,7 @@ def test_expired_failed_and_superseded_requests_cannot_publish():
     assert owner.choices.status("ev", None, later)["failed"]
 
 
-@pytest.mark.parametrize("scope", ["ev", "thermal"])
+@pytest.mark.parametrize("scope", ["ev", "thermal", "island"])
 @pytest.mark.parametrize("unit", ["", "incompatible"])
 def test_current_active_metadata_wins_over_older_chooser_records(scope, unit):
     """An accepted temporary choice must never resurrect an unavailable or incompatible active source."""

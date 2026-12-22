@@ -8,7 +8,7 @@ from .catalogue import source_choices
 from .catalogue_transfer import prepare_catalogue
 from .client import AuthenticationError, InstallationMismatchError, ReleaseMismatchError
 
-SOURCE_CHOICE_SCOPES = ("ev", "thermal")
+SOURCE_CHOICE_SCOPES = ("ev", "thermal", "island")
 _LOGGER = logging.getLogger(__name__)
 
 

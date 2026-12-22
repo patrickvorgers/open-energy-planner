@@ -530,13 +530,16 @@ def _chooser_sensor_matches(state, scope):
 
 async def source_choices(hass, scope):
     """Capture a complete finite chooser scope without retaining unrelated metadata or reading history."""
-    if scope not in ("ev", "thermal"):
+    if scope not in ("ev", "thermal", "island"):
         raise ValueError("Unsupported source choice scope")
-    domains = (
-        ("sensor", "binary_sensor", "device_tracker")
-        if scope == "ev"
-        else ("sensor", "water_heater", "climate")
-    )
+    if scope == "island":
+        domains = ("binary_sensor",)
+    else:
+        domains = (
+            ("sensor", "binary_sensor", "device_tracker")
+            if scope == "ev"
+            else ("sensor", "water_heater", "climate")
+        )
     identities = {
         state.entity_id
         for domain in domains

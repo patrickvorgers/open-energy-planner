@@ -171,9 +171,9 @@ def test_failed_choice_notification_keeps_other_scope_and_logs_only_owned_guidan
     assert "Synthetic private transport detail" not in caplog.text
 
 
-@pytest.mark.parametrize("scope", ["ev", "thermal"])
+@pytest.mark.parametrize("scope", ["ev", "thermal", "island"])
 def test_source_choices_survive_an_observation_upload_timeout(monkeypatch, scope):
-    """Vehicle and plug choices complete even when unrelated measurement upload fails."""
+    """Vehicle, boiler and island choices complete even when unrelated measurement upload fails."""
 
     async def scenario():
         """Use real HA discovery and app admission before a failing observation transport."""
@@ -242,11 +242,86 @@ def test_source_choices_survive_an_observation_upload_timeout(monkeypatch, scope
                     result = await response.json()
                 assert not result["pending"] and not result["failed"]
                 identities = {row["entity_id"] for row in result["catalogue"]["entities"]}
-                assert (
-                    {"sensor.car_soc", "binary_sensor.car_plug"}
-                    if scope == "ev"
-                    else {"sensor.tank_temperature"}
-                ) <= identities
+                expected = {
+                    "ev": {"sensor.car_soc", "binary_sensor.car_plug"},
+                    "thermal": {"sensor.tank_temperature"},
+                    "island": {"binary_sensor.car_plug"},
+                }
+                assert expected[scope] <= identities
+                if scope == "island":
+                    assert "sensor.car_soc" not in identities
+
+    asyncio.run(scenario())
+
+
+def test_island_scope_publishes_unconfigured_binary_sensors_for_the_picker():
+    """All Home Assistant binary sensors become setup choices without joining active sources."""
+
+    async def scenario():
+        """Use the real app route and integration publisher with unconfigured binary sensors."""
+        async with running_chain(live=True, recorder=True, peer_gateway=True) as (
+            hass,
+            entry,
+            url,
+            *_,
+        ):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            hass.states.async_set(
+                "sensor.grid", "100", {"device_class": "power", "unit_of_measurement": "W"}
+            )
+            hass.states.async_set(
+                "sensor.import",
+                "10",
+                {
+                    "device_class": "energy",
+                    "unit_of_measurement": "kWh",
+                    "state_class": "total_increasing",
+                },
+            )
+            hass.states.async_set(
+                "binary_sensor.mqtt_grid_connected",
+                "on",
+                {"device_class": "connectivity", "friendly_name": "Grid connected"},
+            )
+            hass.states.async_set(
+                "binary_sensor.template_plug",
+                "off",
+                {"friendly_name": "Charging station plug status"},
+            )
+            hass.states.async_set(
+                "sensor.unrelated_power", "5", {"device_class": "power", "unit_of_measurement": "W"}
+            )
+            await configure_energy(
+                hass,
+                entry,
+                [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
+            )
+            async with ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session:
+                async with session.get(url + "/v1/setup") as response:
+                    before = (await response.json())["catalogue"]["data"]
+                assert all(
+                    not row["entity_id"].startswith("binary_sensor.") for row in before["entities"]
+                )
+                async with session.post(url + "/v1/ha/source-choices/island", json={}) as response:
+                    assert response.status == 200
+                    assert (await response.json())["pending"]
+                await coordinator.sync()
+                async with session.get(url + "/v1/ha/source-choices/island") as response:
+                    result = await response.json()
+                assert not result["pending"] and not result["failed"]
+                assert {row["entity_id"] for row in result["catalogue"]["entities"]} == {
+                    "binary_sensor.mqtt_grid_connected",
+                    "binary_sensor.template_plug",
+                }
+                async with session.get(url + "/v1/setup") as response:
+                    merged = (await response.json())["catalogue"]["data"]
+                assert {
+                    "sensor.grid",
+                    "sensor.import",
+                    "binary_sensor.mqtt_grid_connected",
+                    "binary_sensor.template_plug",
+                } <= {row["entity_id"] for row in merged["entities"]}
 
     asyncio.run(scenario())
 

@@ -6,7 +6,7 @@ from uuid import uuid4
 from open_energy_planner.appliances.thermal.buffer import BUFFER_COP_ENTITIES
 from open_energy_planner.home_assistant.catalogue_transfer import CatalogueTransfer
 
-CHOICE_SCOPES = ("ev", "thermal")
+CHOICE_SCOPES = ("ev", "thermal", "island")
 CHOICE_REQUEST_SECONDS = 60
 CHOICE_RESULT_MINUTES = 5
 
