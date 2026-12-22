@@ -43,7 +43,6 @@ def test_installation_phase_edit_persists_with_responsive_summary(app_page, tabl
     total.fill("13.8")
     page.get_by_label("Maximum grid export (kW)", exact=True).fill("8")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
-    expect(page.locator("#connection-phase-summary")).to_have_text("Phase limit: 20 A per phase")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.screenshot(
         path=f"results/ci/phase-installation-edit-{page.viewport_size['width']}.png", full_page=True
@@ -60,7 +59,8 @@ def test_installation_phase_edit_persists_with_responsive_summary(app_page, tabl
     page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     summary = page.locator("#installation-summary")
     expect(summary).to_contain_text("3×25 A")
-    expect(summary).to_contain_text("20 A per phase")
+    for separate_label in ("Grid connection type", "Fuse per phase (A)", "Phase limit"):
+        expect(summary.get_by_text(separate_label, exact=True)).to_have_count(0)
     cards = page.locator("#installation-capacities").get_by_role("group")
     expect(cards.nth(0)).to_have_accessible_name("Grid import limit summary")
     expect(cards.nth(1)).to_have_accessible_name("Grid export limit summary")

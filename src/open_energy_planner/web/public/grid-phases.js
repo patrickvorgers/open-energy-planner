@@ -23,8 +23,3 @@ export function effectiveChargingPhases(capability, assignment, connection) {
     if (![1, 3].includes(capability) || !["3", ...PHASES].includes(assignment)) return null;
     return connection === 3 && assignment === "3" && capability === 3 ? 3 : 1;
 }
-
-export function phaseLimitAmps(importLimitW, count, voltage, fuse) {
-    const allocation = importLimitW / (count * voltage);
-    return fuse > 0 ? Math.min(fuse, allocation) : allocation;
-}

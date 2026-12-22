@@ -4,7 +4,8 @@
 
 Choose Single-phase or Three-phase in Installation. An optional fuse per phase
 sets a suggested maximum import. The maximum import remains editable. The
-summary shows the effective limit in amperes. On an existing installation the
+saved summary combines the connection type and configured fuse rating. On an
+existing installation the
 initial connection type is inferred from the previous maximum import.
 Select **Seen** in Notifications to dismiss the explanation across restarts.
 

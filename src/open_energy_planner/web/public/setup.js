@@ -4,7 +4,7 @@ import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantT
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {renderConnectionCheck} from "./connection-check.js";
-import {inferredPhases, phaseLimitAmps, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
+import {inferredPhases, phaseOptions, DEFAULT_PHASE_VOLTAGE_V} from "./grid-phases.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, installationSensorField, matchesSensor, setupSensorChoices} from "./setup-fields.js";
@@ -104,8 +104,7 @@ $("allow-feed-in").addEventListener("change", () => {
     if ($("allow-feed-in").checked) limit.value = limit.dataset.previousLimit || "";
     else { limit.dataset.previousLimit = limit.value; limit.value = "0"; }
 });
-for (const id of ["connection-phases", "connection-fuse", "import"]) {
-    $(id).addEventListener("input", updatePhaseSummary);
+for (const id of ["connection-phases", "connection-fuse"]) {
     $(id).addEventListener("change", updateConnectionPhases);
 }
 $("edit-installation").addEventListener("click", () => { ++configurationGeneration; });
@@ -261,36 +260,15 @@ function updateInverterPhaseOptions() {
     }
 }
 
-/** Show the limit implied by the same nominal voltage and optional fuse used by the app. */
-function updatePhaseSummary() {
-    const count = Number($("connection-phases").value);
-    const input = $("import");
-    const fuse = Number($("connection-fuse").value);
-    const output = $("connection-phase-summary");
-    output.hidden = !count || !input.value || !input.validity.valid;
-    const voltage = config.phase_voltage_v || DEFAULT_PHASE_VOLTAGE_V;
-    const formula = $("phase-fuse-formula");
-    formula.hidden = !count || !(fuse > 0);
-    if (!formula.hidden) {
-        formula.textContent = translate("Fuse rating: {0} × {1} V × {2} A = {3} kW.",
-            count, voltage, fuse, (count * voltage * fuse / 1000).toLocaleString());
-    }
-    if (output.hidden) return;
-    const limit = phaseLimitAmps(Number(input.value) * 1000, count, voltage, fuse);
-    output.dataset.limit = limit.toLocaleString(undefined, {maximumFractionDigits: 2});
-    output.textContent = translate("Phase limit: {0} A per phase", output.dataset.limit);
-}
-
 /** Suggest total import from the fuse while keeping the total field independently editable. */
 function updateConnectionPhases(event) {
     const count = Number($("connection-phases").value);
     const fuse = Number($("connection-fuse").value);
-    if (event.target.id !== "import" && count && fuse > 0) {
+    if (count && fuse > 0) {
         const voltage = config.phase_voltage_v || DEFAULT_PHASE_VOLTAGE_V;
         $("import").value = String(count * voltage * fuse / 1000);
     }
     if (event.target.id === "connection-phases") updateInverterPhaseOptions();
-    updatePhaseSummary();
 }
 
 /** Resolve current Home Assistant choices for one field role. */
@@ -1644,7 +1622,6 @@ function loadConnectionFields(catalogue, hints) {
         : "";
     $("connection-fuse").value = config.installation?.fuse_a ?? "";
     updateInverterPhaseOptions();
-    updatePhaseSummary();
     $("export").value = config.installation
         ? config.installation.export_limit_w / 1000
         : "";
