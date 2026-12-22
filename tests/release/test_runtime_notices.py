@@ -87,3 +87,25 @@ def test_wheel_notices_include_bundled_gcc_terms(tmp_path, monkeypatch, bundled_
         for filename in ("libgomp-NOTICE.txt", "COPYING3", "COPYING.RUNTIME"):
             original = Path("script/release/licenses", filename).read_text(encoding="utf-8")
             assert original in text
+
+
+def test_wheel_notices_include_licence_files_outside_dist_info(tmp_path, monkeypatch):
+    """Wheels such as numpy 2.5.5 can ship a LICENSE inside the package tree."""
+    licence = tmp_path / "numpy" / "ma" / "LICENSE"
+    licence.parent.mkdir(parents=True)
+    licence_text = "Original package licence: \N{COPYRIGHT SIGN} Example.\n"
+    licence.write_text(licence_text, encoding="utf-8")
+    package = SimpleNamespace(
+        metadata={"Name": "numpy", "License-Expression": "BSD-3-Clause"},
+        version="2.5.5",
+        files=[PurePosixPath("numpy/ma/LICENSE")],
+        locate_file=lambda file: tmp_path / file,
+    )
+    monkeypatch.setattr(importlib.metadata, "distributions", lambda: [package])
+    output = tmp_path / "notices.md"
+    monkeypatch.setattr(sys, "argv", ["runtime_notices", str(output)])
+    runpy.run_module("script.release.runtime_notices", run_name="__main__")
+    text = output.read_text(encoding="utf-8")
+    assert "## numpy 2.5.5\n\nMetadata: BSD-3-Clause" in text
+    assert "### numpy/ma/LICENSE" in text
+    assert licence_text in text
