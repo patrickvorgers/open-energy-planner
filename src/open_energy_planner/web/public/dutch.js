@@ -32,6 +32,7 @@ export const dutch = {
     "Single-phase (single-phase charging only)": "1-fase (kan alleen 1-fase laden)",
     "Three-phase (also supports single-phase charging)": "3-fase (kan ook 1-fase laden)",
     "Vehicle capability": "Laadmogelijkheid van de auto",
+    "No effective charging curve": "Geen geldende laadcurve",
     "Effective charging phases": "Effectieve laadfasen",
     "The connection or charge point limits this vehicle to single-phase charging. The single-phase charging curve applies.": "Door de aansluiting of laadpaal laadt de auto 1-fase. De laadcurve voor 1 fase geldt.",
     "New grid connection setting": "Nieuwe instelling voor de netaansluiting",

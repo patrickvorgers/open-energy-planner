@@ -4,12 +4,20 @@
 #ev-editor .ev-field > small { margin-top:0; }
 #ev-editor .ev-field > p { margin:0; }
 #ev-editor fieldset.settings-fields { align-items:start; }
+#ev-editor .ev-energy-sources { grid-column:1/-1; min-width:0; }
+#ev-editor .ev-energy-sources h4 { font-size:16px; margin:24px 0 8px; }
+#ev-editor .ev-energy-sources h4:first-child { margin-top:0; }
+#ev-editor .ev-energy-sources code { overflow-wrap:anywhere; }
+#ev-editor .ev-charge-point-fields { border:0; margin:0; min-width:0; padding:0; }
+#ev-editor .ev-charge-point-fields > legend { margin-bottom:12px; padding:0; font-weight:600; }
+#ev-editor .ev-charge-point-section { grid-column:1/-1; min-width:0; border-top:1px solid var(--oep-line); padding-top:20px; }
 @media(max-width:700px) {
     #ev-editor .ev-field > span { min-height:0; }
 }
 
 #ev-editor .ev-efficiency-stages { margin:0; min-width:0; padding:16px; gap:12px 16px; }
 #ev-editor .ev-efficiency-stages[hidden] { display:none; }
+#ev-editor .ev-effective-curve { grid-column:1/-1; min-width:0; }
 #ev-editor .ev-efficiency-stages .ev-field > span { display:none; }
 #ev-editor .ev-stage-actions { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 #ev-editor .ev-stage-row {

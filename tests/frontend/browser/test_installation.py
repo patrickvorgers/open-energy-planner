@@ -2282,7 +2282,7 @@ def test_installation_design_first_run_review_and_readonly_maintenance(app_page)
     expect(page.locator("#review-solar")).to_have_text("0 sources: Not configured")
     expect(page.locator("#review-batteries")).to_have_text("0 batteries: Not configured")
     expect(page.locator("#installation-capacities strong")).to_have_text(
-        ["Single-phase", "5 kW", "4 kW", "Not configured", "Not configured", "Minimize cost"]
+        ["5 kW", "4 kW", "Single-phase", "Not configured", "Not configured", "Minimize cost"]
     )
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")

@@ -245,15 +245,9 @@ function field(parent, title, key, value, options = {}) {
 
 /** Build a phase field within the existing inverter editor. */
 function addInverterPhase(settings, phase) {
-    const control = field(settings, "Inverter phase", "phase", phase || "", {
+    return field(settings, "Inverter phase", "phase", phase || "", {
         choices: phaseOptions($("connection-phases").value === "1"),
     });
-    const badge = document.createElement("span");
-    badge.className = "settings-tag";
-    badge.textContent = translate("New");
-    badge.dataset.phaseBadge = "true";
-    control.closest("label").insertBefore(badge, control);
-    return control;
 }
 
 /** Rebuild inverter options after a connection type changes without silently saving invalid wiring. */

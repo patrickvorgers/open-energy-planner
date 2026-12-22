@@ -61,6 +61,10 @@ def test_installation_phase_edit_persists_with_responsive_summary(app_page, tabl
     summary = page.locator("#installation-summary")
     expect(summary).to_contain_text("3×25 A")
     expect(summary).to_contain_text("20 A per phase")
+    cards = page.locator("#installation-capacities").get_by_role("group")
+    expect(cards.nth(0)).to_have_accessible_name("Grid import limit summary")
+    expect(cards.nth(1)).to_have_accessible_name("Grid export limit summary")
+    expect(cards.nth(2)).to_have_accessible_name("Grid connection summary")
     page.screenshot(
         path=f"results/ci/phase-installation-saved-{page.viewport_size['width']}.png",
         full_page=True,
@@ -112,8 +116,8 @@ def test_seen_clears_the_legacy_phase_notice_across_reload(app_page):
 
 
 @pytest.mark.parametrize("tablet", [False, True])
-def test_effective_curve_updates_when_the_draft_charge_point_changes(app_page, tablet):
-    """Switch a three-phase car to the L2 charger curve before saving either editor."""
+def test_effective_phases_update_and_the_curve_stays_with_the_vehicle(app_page, tablet):
+    """Show an unsaved L2 phase change and keep the efficiency curve in the vehicle editor."""
     page, url = app_page
     if tablet:
         if page.viewport_size["width"] < 500:
@@ -140,16 +144,20 @@ def test_effective_curve_updates_when_the_draft_charge_point_changes(app_page, t
     page.get_by_role("button", name="Cancel", exact=True).click()
     selector.select_option(POINT)
     page.get_by_role("button", name="Edit settings", exact=True).click()
+    connection = page.get_by_role("group", name="Physical connection", exact=True)
+    expect(connection.get_by_text("Vehicle connected", exact=True)).to_be_visible()
     page.get_by_label("Charge point phase", exact=True).select_option("L2")
-    expect(
-        page.get_by_text(
-            "The connection or charge point limits this vehicle to single-phase charging. The single-phase charging curve applies.",
-            exact=True,
-        )
-    ).to_be_visible()
     preview = page.locator(".ev-phase-preview:visible")
-    expect(preview).to_contain_text("3.68 kW")
-    expect(preview).not_to_contain_text("11.0 kW")
+    expect(preview.get_by_text("Car A", exact=True)).to_be_visible()
+    expect(preview.get_by_text("Single-phase", exact=True)).to_be_visible()
+    expect(preview).not_to_contain_text("3.68 kW")
+    allowed = page.get_by_role("group", name="Allowed vehicles", exact=True)
+    car = allowed.get_by_role("checkbox", name="Car A", exact=True)
+    car.uncheck()
+    expect(preview.get_by_text("Car A", exact=True)).to_have_count(0)
+    car.check()
+    expect(preview.get_by_text("Car A", exact=True)).to_be_visible()
+    assert page.request.get(url + "/v1/ev", headers=headers).json()["points"][0]["phase"] == "3"
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.screenshot(
         path=f"results/ci/phase-ev-edit-{page.viewport_size['width']}.png", full_page=True
@@ -162,8 +170,16 @@ def test_effective_curve_updates_when_the_draft_charge_point_changes(app_page, t
     selector.select_option(CAR)
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "profile")
+    vehicle = page.locator("#vehicles > section:visible")
+    expect(vehicle.get_by_label("Stage 3 AC power (kW)", exact=True)).to_have_count(0)
+    expect(vehicle.get_by_text("3.68 kW", exact=True)).to_be_visible()
+    expect(vehicle.get_by_text("85.0%", exact=True)).to_be_visible()
     expect(
-        page.locator("#vehicles > section:visible").get_by_label(
-            "Stage 3 AC power (kW)", exact=True
+        vehicle.get_by_text(
+            "The connection or charge point limits this vehicle to single-phase charging. The single-phase charging curve applies.",
+            exact=True,
         )
-    ).to_have_count(0)
+    ).to_be_visible()
+    page.screenshot(
+        path=f"results/ci/phase-ev-vehicle-{page.viewport_size['width']}.png", full_page=True
+    )

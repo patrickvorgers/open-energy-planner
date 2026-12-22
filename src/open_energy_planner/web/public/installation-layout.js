@@ -854,6 +854,9 @@ export class InstallationLayout {
         const container = find("installation-capacities"); container.replaceChildren();
         const summary = summarizeCapacities();
         renderCapacityReview(summary);
+        const quantity = (value, unit) => this.ready ? capacityQuantity(value, unit) : message("Unavailable");
+        appendCapacityCard(container, "home", "Grid import limit", quantity(summary.gridImport, "kW"));
+        appendCapacityCard(container, "home", "Grid export limit", quantity(summary.gridExport, "kW"));
         const phaseSummary = find("connection-phase-summary");
         if (!phaseSummary.hidden) {
             const type = find("connection-phases").value;
@@ -861,15 +864,8 @@ export class InstallationLayout {
             const label = fuse > 0 ? `${type}×${capacityNumber(fuse)} A` : message(type === "3" ? "Three-phase" : "Single-phase");
             appendCapacityCard(container, "home", "Grid connection", label, phaseSummary.textContent);
         }
-        const facts = [
-            ["home", "Grid import limit", summary.gridImport, "kW"],
-            ["home", "Grid export limit", summary.gridExport, "kW"],
-            ["solar", "Panel capacity", summary.solarCapacity, "kWp"],
-            ["battery", "Usable storage", summary.batteryCapacity, "kWh"],
-        ];
-        for (const [icon, label, value, unit] of facts) {
-            appendCapacityCard(container, icon, label, this.ready ? capacityQuantity(value, unit) : message("Unavailable"));
-        }
+        appendCapacityCard(container, "solar", "Panel capacity", quantity(summary.solarCapacity, "kWp"));
+        appendCapacityCard(container, "battery", "Usable storage", quantity(summary.batteryCapacity, "kWh"));
         if (summary.batteryCount) appendBatteryCapacityCards(container, summary, this.ready);
         const goal = find("strategy");
         const goalCard = appendCapacityCard(container, "settings", "Optimization goal", goal.value ? message(goal.selectedOptions[0].textContent) : message("Unavailable"));

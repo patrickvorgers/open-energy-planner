@@ -10,7 +10,11 @@ on L1. Only a three-phase vehicle on a three-phase point and connection draws
 equally across all three phases. The configured ratings bound the effective
 power. Where a three-phase rating is used on one phase, its available rated
 share is one third. When the phase is unknown the solver retains the original
-aggregate behaviour and the editor shows no effective phase curve.
+aggregate behaviour and the editor shows no effective phase curve. The charge
+point editor previews effective phase counts as the wiring draft changes. The
+vehicle editor owns and displays the applicable efficiency curve. The charge
+point editor displays the Energy and power source entity IDs as read-only
+values. Source ownership stays with Home Assistant Energy.
 
 
 ## Ownership and setup

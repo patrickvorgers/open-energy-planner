@@ -370,12 +370,8 @@ def test_shared_picker_excludes_every_assigned_category_and_preserves_cancel(app
         expect(page.locator("#appliance-detail")).to_contain_text("sensor.battery1")
     elif category == "point":
         editor = page.locator("#points > section:visible")
-        expect(editor.get_by_label("Charging consumption meter", exact=True)).to_have_value(
-            "sensor.not_in_energy"
-        )
-        expect(editor.get_by_label("Measured AC charging power", exact=True)).to_have_value(
-            "sensor.battery1"
-        )
+        expect(editor.locator('[data-field="energy-source"]')).to_have_text("sensor.not_in_energy")
+        expect(editor.locator('[data-field="power-source"]')).to_have_text("sensor.battery1")
     else:
         editor = page.locator("#thermal-editor")
         expect(editor.locator('[data-field="energy-source"]')).to_have_text("sensor.not_in_energy")
@@ -598,9 +594,11 @@ def _assert_picker_selection_uses_current_evidence(page, category, change):
             page.locator("#ev-editor" if category == "point" else "#thermal-editor")
         ).to_be_visible()
         if category == "point":
-            expect(page.get_by_label("Measured AC charging power", exact=True)).to_have_value(
-                "sensor.grid" if change == "linked" else ""
-            )
+            power_source = page.locator('#points > section:visible [data-field="power-source"]')
+            if change == "linked":
+                expect(power_source).to_have_text("sensor.grid")
+            else:
+                expect(power_source).to_have_count(0)
         else:
             editor = page.locator("#thermal-editor")
             expect(editor.locator('[data-field="energy-source"]')).to_have_text(
