@@ -416,8 +416,6 @@ def test_grid_feed_in_permission_uses_the_persisted_export_limit(app_page):
     export = page.get_by_label("Maximum grid export (kW)", exact=True)
     expect(permission).to_be_checked()
     expect(export).to_be_enabled()
-    expect(page.locator("#connection-examples")).to_contain_text("17.25 kW")
-    expect(page.locator("#connection-examples")).to_contain_text("8.05 kW")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
     export.fill("5")

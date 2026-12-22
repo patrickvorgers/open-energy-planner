@@ -8,12 +8,21 @@ summary shows the effective limit in amperes. On an existing installation the
 initial connection type is inferred from the previous maximum import.
 Select **Seen** in Notifications to dismiss the explanation across restarts.
 
+The per-phase import limit uses the lower of the fuse rating and the permitted
+total import divided by the number of phases and converted to amperes. Without a
+fuse, the permitted total import sets the limit. At 230 V, a three-phase 25 A
+connection suggests 17.25 kW. A single-phase 35 A connection suggests 8.05 kW.
+Use the permitted totals in the grid connection documentation when they differ.
+Household and heating loads are modelled on L1 for a single-phase connection and
+split evenly across all three phases for a three-phase connection.
+
 Set each inverter's phase where known. A battery uses its inverter's phase.
 Charge point phases are configured in Appliance settings. Unassigned devices
 remain subject to the total connection limits. Phase budgets use the planned
 household loads and do not assume that PV will offset load on a particular
 phase. The phase limits are planning estimates. Local equipment remains
-responsible for fuse and current protection.
+responsible for fuse and current protection. Grid import and battery discharge
+use positive values in the installation diagram.
 
 
 Use **Settings > Installation** to describe the physical system OEP may plan. Home Assistant Energy supplies source identities. OEP adds the physical limits, connections and planning choices that Energy does not define.

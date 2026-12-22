@@ -288,4 +288,3 @@ button.installation-diagram-node:hover { border-color:var(--oep-blue); }
 }
 
 .connection-phase-fields > h3 { grid-column:1/-1; margin:0; }
-.installation-note > p:last-child { margin-bottom:0; }
