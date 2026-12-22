@@ -6,6 +6,7 @@ import re
 from aiohttp import ClientError
 
 from .catalogue import source_choices
+from .catalogue_discovery import SOURCE_DOMAINS
 from .catalogue_transfer import prepare_catalogue
 from .client import AuthenticationError, InstallationMismatchError, ReleaseMismatchError
 
@@ -81,11 +82,16 @@ async def refresh_choices(coordinator, requests):
 
 
 def _choice_domains(domains):
-    """Require a bounded list of unique Home Assistant domain names from the app."""
+    """Require a bounded list of unique supported Home Assistant source domains from the app."""
     return (
         isinstance(domains, list)
         and 0 < len(domains) <= MAX_CHOICE_DOMAINS
-        and all(isinstance(domain, str) and DOMAIN_PATTERN.fullmatch(domain) for domain in domains)
+        and all(
+            isinstance(domain, str)
+            and DOMAIN_PATTERN.fullmatch(domain)
+            and domain in SOURCE_DOMAINS
+            for domain in domains
+        )
         and len(set(domains)) == len(domains)
     )
 

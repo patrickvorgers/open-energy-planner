@@ -32,6 +32,7 @@ THERMAL_REQUEST = {
         {"scope": "thermal", "id": "b" * 32, "domains": []},
         {"scope": "thermal", "id": "b" * 32, "domains": ["sensor", "sensor"]},
         {"scope": "thermal", "id": "b" * 32, "domains": ["../sensor"]},
+        {"scope": "thermal", "id": "b" * 32, "domains": ["light"]},
         {"scope": "thermal", "id": "b" * 32, "domains": ["sensor", 1]},
     ],
 )

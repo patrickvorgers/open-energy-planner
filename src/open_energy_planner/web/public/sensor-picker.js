@@ -342,11 +342,15 @@ function renderCrumbs(types, devices) {
 }
 
 /** Update refresh feedback without replacing any focused choices. */
-function renderRefreshStatus() {
+function renderRefreshStatus(hasMatches = false) {
     if (!picker) return;
     const pending = sourceRefreshPending();
     const status = document.getElementById("sensor-picker-refresh-status");
-    const text = pending ? message("Loading sensors from Home Assistant…") : "";
+    const text = pending
+        ? message("Loading sensors from Home Assistant…")
+        : picker.loadFailed && hasMatches
+            ? message("Could not load sensors from Home Assistant. Close and reopen the picker to retry.")
+            : "";
     if (status.textContent !== text) status.textContent = text;
     const noMatches = document.getElementById("sensor-picker-no-matches");
     status.closest("dialog").toggleAttribute("data-awaiting-matches", pending && Boolean(noMatches));
@@ -377,7 +381,9 @@ function render() {
         const empty = document.createElement("p");
         empty.className = "picker-empty";
         empty.id = "sensor-picker-no-matches";
-        empty.textContent = message("No matching sensors. Adjust your search.");
+        empty.textContent = picker.loadFailed
+            ? message("Could not load sensors from Home Assistant. Close and reopen the picker to retry.")
+            : message("No matching sensors. Adjust your search.");
         integrationList.append(empty);
     }
     if (picker.integrationKey) {
@@ -420,7 +426,7 @@ function render() {
     columns.dataset.level = !picker.integrationKey ? "integration" : !picker.deviceKey ? "device" : "sensor";
     renderCrumbs(types, devices);
     renderSelection(matched);
-    renderRefreshStatus();
+    renderRefreshStatus(matched.length > 0);
 }
 
 /** Show the active sensor, primary action availability and optional clear action. */
@@ -532,7 +538,7 @@ export function pickSensor({
     picker = {
         label, note, all: compatible, entities: compatible, current, query: "",
         integrationKey: null, deviceKey: null, sensorId: null,
-        allowNone, noneLabel, trigger,
+        allowNone, noneLabel, trigger, loadFailed: false,
     };
     const currentEntity = compatible.find(entity => entity.entity_id === current);
     if (currentEntity) {
@@ -550,6 +556,7 @@ export function pickSensor({
         const active = picker;
         Promise.resolve(load()).then(nextEntities => {
             if (picker !== active || !Array.isArray(nextEntities)) return;
+            active.loadFailed = false;
             active.all = active.entities = compatibleEntities(nextEntities, matches, current);
             const selected = active.entities.find(entity => entity.entity_id === active.sensorId);
             if (selected) {
@@ -558,7 +565,11 @@ export function pickSensor({
             }
             normalize();
             render();
-        }).catch(() => {});
+        }).catch(() => {
+            if (picker !== active) return;
+            active.loadFailed = true;
+            render();
+        });
     }
     return new Promise(resolve => {
         resolvePicker = resolve;

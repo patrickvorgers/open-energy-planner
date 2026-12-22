@@ -169,8 +169,9 @@ receive them.
 The admin requests `/v1/ha/source-choices/{scope}`. The app defines the Home
 Assistant entity domains for each scope. The authenticated integration receives
 that finite domain selector and nonce in its snapshot, validates the bounded domain
-list and submits complete bounded pages to `/v1/ha/source-choices`. The peer cannot
-initiate chooser requests or select arbitrary queries beyond Home Assistant domains.
+list against its existing supported source domains, and submits complete bounded
+pages to `/v1/ha/source-choices`. The peer cannot initiate chooser requests or select
+unsupported Home Assistant domains.
 
 Each scope has one pending request, expires after sixty seconds and retains an
 accepted result for five minutes. A failed or expired request requires a new
