@@ -200,7 +200,12 @@ class BusPV:
 
 
 def _add_storage_ceiling_constraints(context, variables, unit, step):
-    """Enforce the charge ceiling, allowing measured excess discharge and full calibration charge."""
+    """Enforce the charge ceiling in kWh, including measured excess and calibration.
+
+    Outside active calibration, a ceiling equal to capacity needs only an
+    endpoint bound. The validated initial state or the preceding endpoint
+    already bounds the starting energy, so overflow cannot relax either bound.
+    """
     battery = unit.battery
     ceiling_kwh = battery.charging_limit_kwh
     add_constraint = context.native.addConstr
