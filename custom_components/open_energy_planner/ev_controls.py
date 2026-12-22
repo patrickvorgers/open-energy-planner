@@ -68,7 +68,6 @@ class EVEntity(PlannerEntity):
                 self._attr_device_info.configuration_url[: -len("/setup")]
                 + "/appliance-settings/ev"
             )
-        self._attr_icon = "mdi:car-electric" if kind == "vehicles" else "mdi:ev-station"
 
     def row(self):
         """Return current configuration rather than retaining an obsolete constructor snapshot."""
@@ -103,6 +102,7 @@ class EVTarget(EVEntity, NumberEntity):
     _attr_native_max_value = 100
     _attr_native_step = 1
     _attr_native_unit_of_measurement = "%"
+    _attr_icon = "mdi:battery-charging"
 
     @property
     def available(self):
@@ -123,6 +123,8 @@ class EVTarget(EVEntity, NumberEntity):
 class EVDepartureTime(EVEntity, TimeEntity):
     """Time portion of the explicit charging request departure."""
 
+    _attr_icon = "mdi:clock-outline"
+
     @property
     def available(self):
         """Require a planned charging request before editing its time."""
@@ -141,6 +143,8 @@ class EVDepartureTime(EVEntity, TimeEntity):
 
 class EVDepartureDate(EVEntity, DateEntity):
     """Request date paired with its compact native time control."""
+
+    _attr_icon = "mdi:calendar"
 
     @property
     def available(self):
@@ -168,6 +172,11 @@ class EVRequestAction(EVEntity, ButtonEntity):
     """Create a complete default request or cancel its explicit current identity."""
 
     @property
+    def icon(self):
+        """Use a distinct calendar action icon for creating and cancelling a request."""
+        return "mdi:calendar-plus" if self.key == "schedule_charging" else "mdi:calendar-remove"
+
+    @property
     def available(self):
         """No request is created by scalar edits or a state refresh."""
         request = self.row().get("charging_request")
@@ -193,6 +202,8 @@ class EVRequestAction(EVEntity, ButtonEntity):
 
 class EVVehicle(EVEntity, SelectEntity):
     """Explicit car identity for this connection. An automation may select it without templates."""
+
+    _attr_icon = "mdi:car"
 
     def labels(self):
         """Keep ordinary HA names readable, using the source only to disambiguate equal names."""
@@ -326,6 +337,11 @@ class EVSensor(EVEntity, SensorEntity):
 
 class EVCharging(EVEntity, BinarySensorEntity):
     """Current virtual permission only. Physical start/stop remains a user-owned HA automation."""
+
+    @property
+    def icon(self):
+        """Show whether charging is requested with a station or unplugged icon."""
+        return "mdi:ev-station" if self.is_on else "mdi:power-plug-off-outline"
 
     @property
     def is_on(self):

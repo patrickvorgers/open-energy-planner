@@ -344,6 +344,31 @@ def _ev_and_battery_plan(coordinator):
     return plan, now, nonce
 
 
+def _assert_ev_entity_icons(native, charging_icon):
+    """Check explicit EV control icons and keep translated or device-class sensors on HA defaults."""
+    hass, entity = native.hass, native.entity
+    expected = {
+        ("number", OTHER_CAR, "target_soc"): "mdi:battery-charging",
+        ("time", OTHER_CAR, "departure_time"): "mdi:clock-outline",
+        ("date", OTHER_CAR, "departure_date"): "mdi:calendar",
+        ("button", OTHER_CAR, "schedule_charging"): "mdi:calendar-plus",
+        ("button", OTHER_CAR, "cancel_charging"): "mdi:calendar-remove",
+        ("select", POINT, "vehicle"): "mdi:car",
+        ("binary_sensor", POINT, "charging"): charging_icon,
+    }
+    for (domain, identity, key), icon in expected.items():
+        state = hass.states.get(entity(domain, identity, key))
+        assert state is not None
+        assert state.attributes.get("icon") == icon
+    for domain, identity, key in (
+        ("sensor", POINT, "status"),
+        ("sensor", POINT, "control"),
+        ("sensor", POINT, "power"),
+        ("sensor", OTHER_CAR, "actual_soc"),
+    ):
+        assert "icon" not in hass.states.get(entity(domain, identity, key)).attributes
+
+
 async def _start_fixture_ev_plan(native):
     """Only the selected connected wallbox receives charging power while the battery stays independent."""
     hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
@@ -360,6 +385,7 @@ async def _start_fixture_ev_plan(native):
         target for target in coordinator.projection.command.devices if target.kind == "battery"
     )
     assert retained_battery.power_w == -1000
+    _assert_ev_entity_icons(native, "mdi:ev-station")
     return _ActiveEvPlan(plan, now, nonce, permission, power, retained_battery)
 
 
@@ -711,6 +737,7 @@ def test_ev_native_controls_explicit_identity_automation_and_local_withdrawal(
             await _seed_ev_fixture(hass, entry)
             native = _FixtureEv(hass, entry)
             await _configure_fixture_ev(native, url)
+            _assert_ev_entity_icons(native, "mdi:power-plug-off-outline")
             device_id = await _assert_charge_request_controls(native)
             await _assert_selected_vehicle_identity(native)
             active = await _start_fixture_ev_plan(native)
@@ -1010,6 +1037,12 @@ def _assert_battery_configuration(hass, entry, details_id, solar_id):
     assert hass.states.get(wear_id).attributes["cost_basis"] == (
         "contract_currency_per_internal_discharged_kwh"
     )
+    assert hass.states.get(capacity_id).attributes["icon"] == "mdi:battery-high"
+    assert hass.states.get(efficiency_id).attributes["icon"] == "mdi:percent-outline"
+    assert hass.states.get(maximum_id).attributes["icon"] == "mdi:battery-high"
+    assert hass.states.get(wear_id).attributes["icon"] == "mdi:cash"
+    for translated_id in (permission_id, details_id, solar_id, mode_id):
+        assert "icon" not in hass.states.get(translated_id).attributes
     return capacity_id, permission_id, wear_id
 
 
@@ -1025,6 +1058,8 @@ def _assert_battery_reserve_and_calibration(hass, entry):
     assert hass.states.get(reserve_id).state == "recovery_required"
     assert registry.async_get(reserve_id).translation_key == "reserve_status"
     assert hass.states.get(recovery_id).state == "yes"
+    assert "icon" not in hass.states.get(reserve_id).attributes
+    assert "icon" not in hass.states.get(recovery_id).attributes
     for setting_key, expected_state, measurement_unit in (
         ("calibration_enabled", "yes", None),
         ("calibration_interval_days", "14", "d"),
@@ -1035,6 +1070,14 @@ def _assert_battery_reserve_and_calibration(hass, entry):
         )
         assert hass.states.get(entity_id).state == expected_state
         assert hass.states.get(entity_id).attributes.get("unit_of_measurement") == measurement_unit
+    interval_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_calibration_interval_days"
+    )
+    hold_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_calibration_hold_hours"
+    )
+    assert hass.states.get(interval_id).attributes["icon"] == "mdi:calendar-sync"
+    assert hass.states.get(hold_id).attributes["icon"] == "mdi:timer-sand"
     return reserve_id
 
 
@@ -1103,8 +1146,15 @@ def _assert_available_device_targets(hass, coordinator, now, entities):
     assert solar.attributes["grid_device"] is None
     assert solar.attributes["measurement_side"] == "solar_production"
     assert hass.states.get(entities.solar_permission).state == "off"
+    assert (
+        hass.states.get(entities.solar_permission).attributes["icon"]
+        == "mdi:solar-power-variant-outline"
+    )
+    assert "icon" not in hass.states.get(battery_id).attributes
+    assert "icon" not in hass.states.get(solar_id).attributes
     coordinator.refresh(now + timedelta(seconds=31))
     assert hass.states.get(entities.solar_permission).state == "on"
+    assert hass.states.get(entities.solar_permission).attributes["icon"] == "mdi:solar-power"
     assert hass.states.get(solar_id).state == "on"
 
 
@@ -1149,6 +1199,10 @@ async def _assert_expired_device_targets(hass, coordinator, now, entities):
     await hass.async_block_till_done()
     assert registry.async_get(entities.solar_permission) is not None
     assert hass.states.get(entities.solar_permission).state == "unavailable"
+    assert (
+        hass.states.get(entities.solar_permission).attributes["icon"]
+        == "mdi:solar-power-variant-outline"
+    )
     coordinator.devices = [coordinator.devices[0]]
     coordinator.refresh(now + timedelta(hours=2))
     await hass.async_block_till_done()
@@ -1330,6 +1384,194 @@ def test_english_state_labels_load_through_ha_without_changing_raw_states():
                 if key == "battery_mode":
                     options.remove("follow_grid_target")
                 assert set(state.attributes["options"]) == options
+
+    asyncio.run(scenario())
+
+
+def _assert_icon_resource_entries(expected, sensors):
+    """Verify expected default and state icons loaded from the integration resource."""
+    for key, specification in expected.items():
+        assert sensors[key]["default"] == specification["default"]
+        for state, icon in specification.get("state", {}).items():
+            assert sensors[key]["state"][state] == icon
+
+
+def _translated_enum_states(strings):
+    """Return translated sensor enum states by sensor key."""
+    return {
+        key: tuple(definition["state"])
+        for key, definition in strings["entity"]["sensor"].items()
+        if definition.get("state")
+    }
+
+
+def _assert_translated_enum_icons_cover_states(strings, sensors):
+    """Require every translated sensor state to have a state icon or default fallback."""
+    for key, enum_states in _translated_enum_states(strings).items():
+        assert key in sensors
+        assert all(
+            sensors[key].get("state", {}).get(state) or sensors[key].get("default")
+            for state in enum_states
+        )
+
+
+def _assert_icon_resource_values_are_mdi(sensors):
+    """Require every configured entity icon resource value to use an MDI name."""
+    for definition in sensors.values():
+        values = [definition.get("default"), *definition.get("state", {}).values()]
+        assert all(icon is None or icon.startswith("mdi:") for icon in values)
+
+
+async def _assert_grid_configuration_icons(hass, entry):
+    """Check diagnostic link icon and device-class defaults on virtual grid configuration sensors."""
+    coordinator = entry.runtime_data
+    coordinator.grid_configuration = {
+        "import_limit_w": 10000,
+        "grid_power_entity": "sensor.grid_power",
+        "grid_power_inverted": True,
+    }
+    coordinator.refresh()
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    grid_power_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_grid_config_grid_power_entity"
+    )
+    grid_limit_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_grid_config_import_limit_w"
+    )
+    grid_inverted_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_grid_config_grid_power_inverted"
+    )
+    assert hass.states.get(grid_power_id).attributes["icon"] == "mdi:link-variant"
+    assert "icon" not in hass.states.get(grid_limit_id).attributes
+    assert "icon" not in hass.states.get(grid_inverted_id).attributes
+
+
+def test_icon_resources_load_through_ha_and_cover_state_icons():
+    """Load the icon catalogue through HA and verify default, state and enum parity coverage."""
+    import json
+
+    from homeassistant.helpers.icon import async_get_icons
+
+    expected = {
+        "status": {
+            "default": "mdi:home-lightning-bolt-outline",
+            "state": {
+                "active": "mdi:home-lightning-bolt",
+                "paused": "mdi:pause-circle-outline",
+                "waiting_for_new_plan": "mdi:timer-sand",
+                "not_ready": "mdi:alert-circle-outline",
+            },
+        },
+        "grid_mode": {
+            "default": "mdi:transmission-tower",
+            "state": {"zero_grid": "mdi:meter-electric", "inactive": "mdi:transmission-tower"},
+        },
+        "battery_mode": {
+            "default": "mdi:auto-mode",
+            "state": {
+                "fixed_power": "mdi:flash",
+                "dynamic_power": "mdi:auto-mode",
+                "follow_grid_target": "mdi:transmission-tower",
+            },
+        },
+        "solar_enabled": {
+            "default": "mdi:solar-power",
+            "state": {"on": "mdi:solar-power", "off": "mdi:solar-power-variant-outline"},
+        },
+        "objective": {
+            "default": "mdi:target",
+            "state": {
+                "follow_grid_target": "mdi:transmission-tower",
+                "charge_from_surplus": "mdi:solar-power",
+                "not_applicable": "mdi:cancel",
+            },
+        },
+        "charge_source": {
+            "default": "mdi:battery-charging-outline",
+            "state": {
+                "disabled": "mdi:battery-off-outline",
+                "surplus_only": "mdi:solar-power",
+                "grid_allowed": "mdi:transmission-tower-import",
+            },
+        },
+        "discharge_destination": {
+            "default": "mdi:battery-minus",
+            "state": {
+                "disabled": "mdi:battery-off-outline",
+                "self_consumption_only": "mdi:home-lightning-bolt-outline",
+                "export_allowed": "mdi:transmission-tower-export",
+            },
+        },
+        "charge_limit_w": {"default": "mdi:battery-plus"},
+        "discharge_limit_w": {"default": "mdi:battery-minus"},
+        "effective_charge_limit": {"default": "mdi:battery-plus"},
+        "effective_discharge_limit": {"default": "mdi:battery-minus"},
+        "setup_status": {
+            "default": "mdi:help-circle-outline",
+            "state": {
+                "configured": "mdi:check-circle-outline",
+                "setup_required": "mdi:alert-circle-outline",
+            },
+        },
+        "reserve_status": {
+            "default": "mdi:battery-outline",
+            "state": {
+                "measurement_unavailable": "mdi:timer-sand",
+                "reserve_satisfied": "mdi:battery-check",
+                "recovery_required": "mdi:battery-sync",
+                "below_reserve": "mdi:battery-alert",
+            },
+        },
+        "permission": {
+            "default": "mdi:help-circle-outline",
+            "state": {
+                "yes": "mdi:check-circle-outline",
+                "no": "mdi:close-circle-outline",
+            },
+        },
+        "consumer_forecast_status": {
+            "default": "mdi:chart-timeline-variant",
+            "state": {
+                "accuracy_validated": "mdi:check-circle-outline",
+                "partial_history": "mdi:alert-circle-outline",
+                "waiting_for_history": "mdi:timer-sand",
+            },
+        },
+        "appliance_task_status": {
+            "default": "mdi:calendar-blank-outline",
+            "state": {
+                "idle": "mdi:calendar-blank-outline",
+                "scheduled": "mdi:calendar-clock",
+                "running": "mdi:play-circle-outline",
+                "cancelled": "mdi:cancel",
+            },
+        },
+        "appliance_start_request": {
+            "default": "mdi:timer-sand",
+            "state": {"idle": "mdi:timer-sand", "start": "mdi:play-circle-outline"},
+        },
+        "ev_status": {
+            "default": "mdi:ev-station",
+            "state": {
+                "ready": "mdi:check-circle-outline",
+                "disconnected": "mdi:power-plug-off-outline",
+                "request_finished": "mdi:information-outline",
+            },
+        },
+        "ev_control": {"default": "mdi:tune-variant"},
+    }
+
+    async def scenario():
+        """Read icons through HA's icon cache and check that every enum state has an icon fallback."""
+        async with running_chain() as (hass, entry, _url, _root):
+            resources = await async_get_icons(hass, "entity", {DOMAIN})
+            sensors = resources[DOMAIN]["sensor"]
+            strings = json.loads((COMPONENT / "strings.json").read_text(encoding="utf-8"))
+            _assert_icon_resource_entries(expected, sensors)
+            _assert_translated_enum_icons_cover_states(strings, sensors)
+            _assert_icon_resource_values_are_mdi(sensors)
+            await _assert_grid_configuration_icons(hass, entry)
 
     asyncio.run(scenario())
 
@@ -1657,10 +1899,14 @@ def _assert_zero_grid_transition(hass, entry, coordinator, now, ids):
     assert hass.states.get(ids["mode"]).state == "fixed_power"
     assert hass.states.get(ids["mode"]).attributes["device_class"] == "enum"
     assert hass.states.get(ids["zero_grid"]).state == "off"
+    assert hass.states.get(ids["zero_grid"]).attributes["icon"] == "mdi:transmission-tower"
+    assert hass.states.get(ids["mode"]).attributes.get("icon") is None
     assert find(hass, "grid_control_mode").state == "inactive"
+    assert "icon" not in find(hass, "grid_control_mode").attributes
     assert find(hass, "grid_power_target").state == "unknown"
     coordinator.refresh(now + timedelta(seconds=31))
     assert hass.states.get(ids["zero_grid"]).state == "on"
+    assert hass.states.get(ids["zero_grid"]).attributes["icon"] == "mdi:transmission-tower-off"
     assert find(hass, "grid_control_mode").state == "zero_grid"
     assert find(hass, "grid_power_target").state == "0"
     assert hass.states.get(ids["power"]).state == "unknown"
@@ -2221,6 +2467,36 @@ def test_appliance_schedule_sensors_use_the_accepted_profile_not_new_learning():
 
 
 @pytest.mark.parametrize("platform", ["date", "time", "button", "sensor"])
+def _assert_appliance_entity_icons(hass, entry, source):
+    """Verify explicit appliance action icons and translated or device-class sensor defaults."""
+    from custom_components.open_energy_planner.appliances import consumer_identity
+
+    registry = er.async_get(hass)
+    identity = consumer_identity(source)
+    expected = {
+        ("date", "finish_date"): "mdi:calendar",
+        ("time", "finish_time"): "mdi:clock-outline",
+        ("button", "ready_for_planning"): "mdi:calendar-check",
+        ("button", "cancel_planning"): "mdi:calendar-remove",
+    }
+    for (domain, key), icon in expected.items():
+        entity_id = registry.async_get_entity_id(
+            domain, DOMAIN, f"{entry.entry_id}_{identity}_{key}"
+        )
+        assert hass.states.get(entity_id).attributes.get("icon") == icon
+    for domain, key in (
+        ("sensor", "task_status"),
+        ("sensor", "start_request"),
+        ("sensor", "status"),
+        ("sensor", "power"),
+    ):
+        entity_id = registry.async_get_entity_id(
+            domain, DOMAIN, f"{entry.entry_id}_{identity}_{key}"
+        )
+        assert "icon" not in hass.states.get(entity_id).attributes
+
+
+@pytest.mark.parametrize("platform", ["date", "time", "button", "sensor"])
 def test_appliance_controls_reconcile_after_pending_removal(monkeypatch, platform):
     """Re-enabling shifting during removal preserves all replacement controls and task sensors."""
     from homeassistant.helpers import entity_registry as er
@@ -2243,6 +2519,7 @@ def test_appliance_controls_reconcile_after_pending_removal(monkeypatch, platfor
             coordinator.appliances = {"devices": [row]}
             coordinator.refresh()
             await hass.async_block_till_done()
+            _assert_appliance_entity_icons(hass, entry, source)
             registry = er.async_get(hass)
             original_entity_ids_by_unique_id = {
                 item.unique_id: item.entity_id

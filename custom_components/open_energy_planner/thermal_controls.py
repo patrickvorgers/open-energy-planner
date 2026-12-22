@@ -29,6 +29,12 @@ LABELS = {
 }
 MODE_UNKNOWN = "Unknown"
 MODE_VALIDITY_SECONDS = 300
+BUFFER_MODE_ICONS = {
+    "direct_heating": "mdi:radiator",
+    "charge_buffer": "mdi:water-boiler",
+    "use_buffer": "mdi:home-thermometer-outline",
+}
+BUFFER_MODE_DEFAULT_ICON = "mdi:heat-pump-outline"
 
 
 class BufferTarget(PlannerEntity, SensorEntity):
@@ -56,6 +62,13 @@ class BufferTarget(PlannerEntity, SensorEntity):
             self._attr_native_unit_of_measurement = UnitOfPower.WATT
         elif key == "buffer_valid_until":
             self._attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    @property
+    def icon(self):
+        """Select an icon for the buffer mode and leave other values to their device class."""
+        if self.key != "buffer_mode":
+            return None
+        return BUFFER_MODE_ICONS.get(self.native_value, BUFFER_MODE_DEFAULT_ICON)
 
     @property
     def native_value(self):
@@ -127,6 +140,14 @@ class RoomHeatRequested(PlannerEntity, BinarySensorEntity):
         super().__init__(coordinator, "thermal_" + row["id"], key, "Room heating requested")
         self.identity = row["id"]
         self._attr_device_info.name = row["name"]
+
+    @property
+    def icon(self):
+        """Distinguish requested room heating from an explicit no-heat interval."""
+        request = self.is_on
+        if request is None:
+            return "mdi:help-circle-outline"
+        return "mdi:radiator" if request else "mdi:radiator-off"
 
     @property
     def available(self):
@@ -234,7 +255,6 @@ class ThermalEntity(PlannerEntity):
         super().__init__(coordinator, "thermal_" + row["id"], key, LABELS[key])
         self.identity, self.key = row["id"], key
         self._attr_device_info.name = row["name"]
-        self._attr_icon = "mdi:water-boiler"
         url = self._attr_device_info.configuration_url
         if url.endswith("/setup"):
             self._attr_device_info.configuration_url = (
@@ -340,6 +360,16 @@ class ThermalHeating(ThermalEntity, BinarySensorEntity):
     """Separate virtual heating permission from fresh measured element activity."""
 
     @property
+    def icon(self):
+        """Use element and radiator icons to distinguish measured heat from virtual permission."""
+        if self.key == "requested_heating":
+            return "mdi:radiator" if self.is_on else "mdi:radiator-off"
+        measured = self.is_on
+        if measured is None:
+            return "mdi:help-circle-outline"
+        return "mdi:fire" if measured else "mdi:radiator-off"
+
+    @property
     def is_on(self):
         """Withdraw permission immediately and avoid treating standby watts as element heating."""
         if self.key == "requested_heating":
@@ -356,6 +386,7 @@ class ThermalMinimum(ThermalEntity, NumberEntity):
     _attr_native_min_value = 0
     _attr_native_step = 0.1
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_icon = "mdi:water-thermometer"
 
     @property
     def native_max_value(self):
@@ -374,6 +405,8 @@ class ThermalMinimum(ThermalEntity, NumberEntity):
 
 class ThermalEnabled(ThermalEntity, SwitchEntity):
     """Control planning participation without switching the physical heating element."""
+
+    _attr_icon = "mdi:heat-pump-outline"
 
     @property
     def is_on(self):

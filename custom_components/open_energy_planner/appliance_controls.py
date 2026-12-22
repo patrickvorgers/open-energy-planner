@@ -15,6 +15,12 @@ from .entity import PlannerEntity
 from .protocol import timestamp
 
 CLOSED_TASK_STATUSES = ("cancelled", "completed")
+CONTROL_ICONS = {
+    "finish_date": "mdi:calendar",
+    "finish_time": "mdi:clock-outline",
+    "ready_for_planning": "mdi:calendar-check",
+    "cancel_planning": "mdi:calendar-remove",
+}
 
 
 class ApplianceControl(PlannerEntity):
@@ -37,13 +43,7 @@ class ApplianceControl(PlannerEntity):
         )
         self.entity_id_source = entity
         self._attr_device_info.name = name
-        self._attr_icon = (
-            "mdi:calendar"
-            if key == "finish_date"
-            else "mdi:clock-outline"
-            if key == "finish_time"
-            else "mdi:calendar-check"
-        )
+        self._attr_icon = CONTROL_ICONS[key]
 
     def row(self):
         """Read current app-owned permission, draft and accepted task."""

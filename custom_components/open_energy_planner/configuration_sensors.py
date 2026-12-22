@@ -45,6 +45,31 @@ PROPERTIES = {
     "grid_power_inverted": ("Measured grid power inverted", None),
     "grid_export_entity": ("Grid export energy sensor", None),
 }
+PROPERTY_ICONS = {
+    "capacity_kwh": "mdi:battery-high",
+    "charge_limit_w": "mdi:battery-plus",
+    "discharge_limit_w": "mdi:battery-minus",
+    "minimum_soc": "mdi:battery-low",
+    "maximum_soc": "mdi:battery-high",
+    "charge_efficiency": "mdi:percent-outline",
+    "discharge_efficiency": "mdi:percent-outline",
+    "dc_efficiency": "mdi:percent-outline",
+    "wear_cost_per_kwh": "mdi:cash",
+    "calibration_interval_days": "mdi:calendar-sync",
+    "calibration_hold_hours": "mdi:timer-sand",
+    "orientation": "mdi:compass",
+    "tilt": "mdi:angle-acute",
+    "measurement_boundary": "mdi:ruler",
+    "inverter_id": "mdi:link-variant",
+    "soc_entity": "mdi:link-variant",
+    "power_entity": "mdi:link-variant",
+    "entity_id": "mdi:link-variant",
+    "energy_entity": "mdi:link-variant",
+    "charge_energy_entity": "mdi:link-variant",
+    "inverter.efficiency": "mdi:percent-outline",
+    "grid_power_entity": "mdi:link-variant",
+    "grid_export_entity": "mdi:link-variant",
+}
 
 
 def property_values(device):
@@ -76,6 +101,9 @@ class DeviceProperty(PlannerEntity, SensorEntity):
         self.planning_group = self.kind if self.kind != "grid" else None
         self._attr_device_info.name = device.get("name", device["id"])
         self._attr_native_unit_of_measurement = unit
+        icon = PROPERTY_ICONS.get(key)
+        if icon is not None:
+            self._attr_icon = icon
         if key == "wear_cost_per_kwh":
             self._attr_suggested_display_precision = MONEY_DISPLAY_DECIMALS
         if unit == "W":
