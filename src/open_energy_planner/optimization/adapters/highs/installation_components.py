@@ -477,6 +477,14 @@ def _segment_power(points, increments, *, axis):
     )
 
 
+def _fix_zero_columns(native, columns):
+    """Fix proven binary values before the native solver starts its search."""
+    if columns:
+        zeros = [0.0] * len(columns)
+        if native.changeColsBounds(len(columns), columns, zeros, zeros) != highspy.HighsStatus.kOk:
+            raise ValueError("Could not fix redundant inverter switches")
+
+
 @dataclass(frozen=True)
 class BusInverter:
     """Own a local DC-bus balance, one-time conversion and a shared bidirectional AC rating."""
@@ -495,14 +503,8 @@ class BusInverter:
         )
 
     def _restrict_switches(self, context, variables):
-        """Bound clipping and share the only storage direction when PV is absent."""
-        inverter = self.inverter
-        if (
-            not inverter.hybrid
-            or not self.batteries
-            or inverter.charge_stages
-            or inverter.discharge_stages
-        ):
+        """Bound inverter switches using forecast production and physical storage limits."""
+        if not self.inverter.hybrid or not self.batteries:
             return
         battery_switches = tuple(
             (unit, context.binding("bat:" + unit.device_id).variables) for unit in self.batteries
@@ -516,6 +518,7 @@ class BusInverter:
         self._share_idle_pv_directions(
             context, variables["direction"], battery_switches, production
         )
+        self._fix_unavoidable_export(context, variables["direction"])
 
     @staticmethod
     def _share_idle_pv_directions(context, inverter_direction, battery_switches, production):
@@ -537,23 +540,37 @@ class BusInverter:
         fixable_full = tuple(
             switches["full"] for unit, switches in battery_switches if not unit.calibration_charge
         )
-        inverter = self.inverter
+        ac_rating_w, dc_rating_w = self.inverter.conversion_points(charging=False)[-1]
+        dc_margin_kwh = WHOLE_WATT_STEP_EPSILON_KWH * (dc_rating_w / ac_rating_w)
         impossible_columns = []
         for interval_index, (step, pv_kwh) in enumerate(
             zip(context.intervals, production, strict=True)
         ):
             hours_per_kw = step.duration_h / WATTS_PER_KW
-            maximum_ac_kwh = (pv_kwh + discharge_w * hours_per_kw) * inverter.efficiency
-            if maximum_ac_kwh < inverter.ac_limit_w * hours_per_kw - WHOLE_WATT_STEP_EPSILON_KWH:
+            maximum_dc_kwh = pv_kwh + discharge_w * hours_per_kw
+            if maximum_dc_kwh < dc_rating_w * hours_per_kw - dc_margin_kwh:
                 impossible_columns.append(int(variables["clip"][interval_index]))
                 impossible_columns.extend(int(full[interval_index]) for full in fixable_full)
-        if impossible_columns:
-            zero_bounds = [0.0] * len(impossible_columns)
-            status = context.native.changeColsBounds(
-                len(impossible_columns), impossible_columns, zero_bounds, zero_bounds
+        _fix_zero_columns(context.native, impossible_columns)
+
+    def _fix_unavoidable_export(self, context, inverter_direction):
+        """Even full-rate charging cannot absorb the fixed PV surplus on this DC bus."""
+        fixed_sources = {source.source_id for source in self.sources if not source.can_curtail}
+        if not fixed_sources:
+            return
+        charge_limit_dc_w = sum(
+            unit.battery.charge_limit_w / unit.dc_efficiency for unit in self.batteries
+        )
+        exporting = []
+        for step, direction in zip(context.intervals, inverter_direction, strict=True):
+            fixed_kwh = sum(
+                available for source_id, available in step.pv_sources if source_id in fixed_sources
             )
-            if status != highspy.HighsStatus.kOk:
-                raise ValueError("Could not bound unreachable inverter clipping")
+            charging_kwh = charge_limit_dc_w * step.duration_h / WATTS_PER_KW
+            # Import excludes clipping, so every fixed PV source would have to be used.
+            if fixed_kwh > charging_kwh + WHOLE_WATT_STEP_EPSILON_KWH:
+                exporting.append(int(direction))
+        _fix_zero_columns(context.native, exporting)
 
     def add_constraints(self, context, binding):
         """Direct PV-to-battery DC stays local and never consumes shared AC throughput."""

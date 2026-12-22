@@ -85,17 +85,25 @@ at their process-poll boundary and does not start a new fallback.
 
 ## Hybrid inverter model reduction
 
-Before native presolve, a hybrid inverter with fixed conversion efficiency can
-skip the clipping decision when forecast DC production and the combined
-configured battery discharge limits cannot reach its AC rating. The battery
-full flag can also be fixed in those intervals when it only participates in
-clipping. A calibration charge keeps its full flag because the flag also permits
-a whole-watt request to finish early when the battery reaches capacity.
+Before native presolve, a hybrid inverter can skip the clipping decision when
+forecast DC production and the combined configured battery discharge limits
+cannot supply the DC power required at the AC export endpoint. The endpoint
+comes from the inverter's discharge curve or its fixed-efficiency fallback.
+The battery full flag can also be fixed in those intervals when it only
+participates in clipping. A calibration charge keeps its full flag because it
+also permits a whole-watt request to finish early when the battery reaches
+capacity.
 
 An inverter with exactly one battery can share that battery's direction in
-intervals with zero forecast DC production. With production or multiple
-batteries, the inverter retains its separate direction. Calibration starts,
-protected holds and release rules continue to use their existing constraints.
+intervals with zero forecast DC production. Both conversion directions start
+at zero on the fixed or staged curve. When forecast production from sources
+that cannot be actively curtailed exceeds the combined maximum DC charging
+input, the inverter must export to the AC bus. Import would exclude clipping
+and leave the fixed PV surplus with no sink. This does not imply export at the
+site's grid connection, where the energy can serve other demand. Other
+intervals retain the separate direction when PV produces or multiple batteries
+share the inverter. Calibration starts, protected holds and release rules
+continue to use their existing constraints.
 
 ## EV solver start
 
