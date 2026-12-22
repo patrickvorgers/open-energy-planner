@@ -203,8 +203,9 @@ A positively
 identified reassignment withdraws that session's earlier credit from the
 previous car. Values are capped at 100%.
 
-The UI and HA SoC entity expose the original value/time and estimation basis.
-Driving since the anchor is unknown and cannot be subtracted without a real
+The UI shows the label Estimated SoC together with the original value and its
+measurement time. The HA SoC entity exposes the original value/time and
+estimation basis. Driving since the anchor is unknown and cannot be subtracted without a real
 measurement. This can overstate available charge or mark a target reached too
 early. A fresh real sample corrects the estimate. No SoC is invented when the
 car has never supplied one. Restart retains anchors and meter checkpoints but

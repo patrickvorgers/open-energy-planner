@@ -596,8 +596,8 @@ def test_dutch_ev_charge_statuses_and_history_are_translated(app_page):
     page.goto(url + "/ev")
     page.locator("#token").fill(TOKEN)
     page.locator("#connect button").click()
-    expect(page.locator("#sessions")).to_contain_text(
-        "Het laadverzoek van deze verbinding is Voltooid. "
+    expect(page.locator("#sessions")).to_contain_text("Verzoek afgerond")
+    expect(page.locator("#sessions")).not_to_contain_text(
         "Het start niet automatisch opnieuw op deze verbinding."
     )
     expect(page.locator("#sessions")).to_contain_text(
