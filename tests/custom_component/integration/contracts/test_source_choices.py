@@ -300,6 +300,7 @@ def test_island_scope_publishes_unconfigured_binary_sensors_for_the_picker():
             async with ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session:
                 async with session.get(url + "/v1/setup") as response:
                     before = (await response.json())["catalogue"]["data"]
+                before_ids = {row["entity_id"] for row in before["entities"]}
                 assert all(
                     not row["entity_id"].startswith("binary_sensor.") for row in before["entities"]
                 )
@@ -310,18 +311,16 @@ def test_island_scope_publishes_unconfigured_binary_sensors_for_the_picker():
                 async with session.get(url + "/v1/ha/source-choices/island") as response:
                     result = await response.json()
                 assert not result["pending"] and not result["failed"]
-                assert {row["entity_id"] for row in result["catalogue"]["entities"]} == {
+                assert {
+                    row["entity_id"] for row in result["catalogue"]["entities"]
+                } == before_ids | {
                     "binary_sensor.mqtt_grid_connected",
                     "binary_sensor.template_plug",
                 }
                 async with session.get(url + "/v1/setup") as response:
-                    merged = (await response.json())["catalogue"]["data"]
-                assert {
-                    "sensor.grid",
-                    "sensor.import",
-                    "binary_sensor.mqtt_grid_connected",
-                    "binary_sensor.template_plug",
-                } <= {row["entity_id"] for row in merged["entities"]}
+                    after = (await response.json())["catalogue"]["data"]
+                assert {row["entity_id"] for row in after["entities"]} == before_ids
+                assert "sensor.unrelated_power" not in before_ids
 
     asyncio.run(scenario())
 

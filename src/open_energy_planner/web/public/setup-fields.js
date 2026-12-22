@@ -124,7 +124,7 @@ export function installationSensorField(parent, {title, key, value, help, helpId
             const empty = new Option(message(noneLabel || "Select a sensor…"), "");
             hidden.append(empty);
             if (next) {
-                const metadata = entities.find(entity => entity.entity_id === next);
+                const metadata = trigger.entities.find(entity => entity.entity_id === next);
                 hidden.append(new Option(metadata
                     ? `${sourceName(metadata, message("Sensor"))} (${next})`
                     : message("Configured in Home Assistant. Missing or incompatible sensor: {0}", next), next));

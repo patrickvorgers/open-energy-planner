@@ -551,6 +551,11 @@ export function pickSensor({
         Promise.resolve(load()).then(nextEntities => {
             if (picker !== active || !Array.isArray(nextEntities)) return;
             active.all = active.entities = compatibleEntities(nextEntities, matches, current);
+            const selected = active.entities.find(entity => entity.entity_id === active.sensorId);
+            if (selected) {
+                active.integrationKey = integrationKey(selected);
+                active.deviceKey = deviceKey(selected);
+            }
             normalize();
             render();
         }).catch(() => {});
@@ -643,6 +648,7 @@ export function createSensorTrigger(parent, {
     });
     const api = {
         wrapper, button, refresh,
+        get entities() { return currentEntities; },
         get value() { return current; },
         set value(next) { current = next || ""; refresh(); },
         update(nextEntities, nextMatches = currentMatches) {

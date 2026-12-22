@@ -125,11 +125,6 @@ class SetupWorkflow:
         now = datetime.now(UTC)
         country = data.get("country") if data else None
         current = self.catalogue.current(now)
-        if current["data"]:
-            current = {
-                **current,
-                "data": self.catalogue.choices.catalogue("island", current["data"], now),
-            }
         return {
             "mode": "home_assistant" if self.live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
