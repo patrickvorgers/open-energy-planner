@@ -358,14 +358,8 @@ class ApplianceSensor(ConsumerSensor):
         self._attr_unique_id = (
             f"{projection_id(coordinator.entry)}_{consumer_identity(entity)}_{key}"
         )
-        self._attr_name = {
-            "task_status": "Task status",
-            "planned_start": "Planned start",
-            "start_request": "Start request",
-            "cycle_energy": "Average cycle energy",
-            "cycle_duration": "Expected cycle duration",
-            "planned_completion": "Planned completion",
-        }[key]
+        # Home Assistant resolves the translated entity name only when no explicit name is set.
+        del self._attr_name
         self._attr_translation_key = "appliance_" + key
         self._attr_device_class = (
             SensorDeviceClass.TIMESTAMP

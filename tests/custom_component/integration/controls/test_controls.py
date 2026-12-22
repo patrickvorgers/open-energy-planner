@@ -2513,6 +2513,12 @@ def test_appliance_schedule_sensors_use_the_accepted_profile_not_new_learning():
     )
     assert duration.native_value == 60
     assert completion.native_value == datetime(2026, 10, 24, 11, tzinfo=UTC)
+    for sensor, key in (
+        (duration, "appliance_cycle_duration"),
+        (completion, "appliance_planned_completion"),
+    ):
+        assert sensor.translation_key == key
+        assert not hasattr(sensor, "_attr_name")
 
 
 @pytest.mark.parametrize("platform", ["date", "time", "button", "sensor"])
