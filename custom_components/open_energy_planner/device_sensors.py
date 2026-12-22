@@ -65,6 +65,11 @@ class SolarProductionPermitted(DeviceCommand, BinarySensorEntity):
         super().__init__(coordinator, device, "enabled", "Production permitted")
 
     @property
+    def icon(self):
+        """Show permitted production and curtailment with distinct solar icons."""
+        return "mdi:solar-power" if self.is_on else "mdi:solar-power-variant-outline"
+
+    @property
     def is_on(self):
         """Return the requested permission, with no state if a current command is absent."""
         command = self.command()

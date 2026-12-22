@@ -1,0 +1,160 @@
+{
+  "entity": {
+    "sensor": {
+      "status": {
+        "default": "mdi:home-lightning-bolt-outline",
+        "state": {
+          "active": "mdi:home-lightning-bolt",
+          "paused": "mdi:pause-circle-outline",
+          "waiting_for_new_plan": "mdi:timer-sand",
+          "not_ready": "mdi:alert-circle-outline",
+          "expired": "mdi:alert-circle-outline",
+          "stale": "mdi:alert-circle-outline"
+        }
+      },
+      "grid_mode": {
+        "default": "mdi:transmission-tower",
+        "state": {
+          "zero_grid": "mdi:meter-electric",
+          "inactive": "mdi:transmission-tower"
+        }
+      },
+      "battery_mode": {
+        "default": "mdi:auto-mode",
+        "state": {
+          "fixed_power": "mdi:flash",
+          "dynamic_power": "mdi:auto-mode",
+          "follow_grid_target": "mdi:transmission-tower"
+        }
+      },
+      "solar_enabled": {
+        "default": "mdi:solar-power",
+        "state": {
+          "on": "mdi:solar-power",
+          "off": "mdi:solar-power-variant-outline"
+        }
+      },
+      "objective": {
+        "default": "mdi:target",
+        "state": {
+          "follow_grid_target": "mdi:transmission-tower",
+          "charge_from_surplus": "mdi:solar-power",
+          "not_applicable": "mdi:cancel"
+        }
+      },
+      "charge_source": {
+        "default": "mdi:battery-charging-outline",
+        "state": {
+          "disabled": "mdi:battery-off-outline",
+          "surplus_only": "mdi:solar-power",
+          "grid_allowed": "mdi:transmission-tower-import"
+        }
+      },
+      "discharge_destination": {
+        "default": "mdi:battery-minus",
+        "state": {
+          "disabled": "mdi:battery-off-outline",
+          "self_consumption_only": "mdi:home-lightning-bolt-outline",
+          "export_allowed": "mdi:transmission-tower-export"
+        }
+      },
+      "charge_limit_w": {
+        "default": "mdi:battery-plus"
+      },
+      "discharge_limit_w": {
+        "default": "mdi:battery-minus"
+      },
+      "effective_charge_limit": {
+        "default": "mdi:battery-plus"
+      },
+      "effective_discharge_limit": {
+        "default": "mdi:battery-minus"
+      },
+      "setup_status": {
+        "default": "mdi:help-circle-outline",
+        "state": {
+          "configured": "mdi:check-circle-outline",
+          "setup_required": "mdi:alert-circle-outline"
+        }
+      },
+      "reserve_status": {
+        "default": "mdi:battery-outline",
+        "state": {
+          "measurement_unavailable": "mdi:timer-sand",
+          "reserve_satisfied": "mdi:battery-check",
+          "recovery_required": "mdi:battery-sync",
+          "below_reserve": "mdi:battery-alert"
+        }
+      },
+      "permission": {
+        "default": "mdi:help-circle-outline",
+        "state": {
+          "yes": "mdi:check-circle-outline",
+          "no": "mdi:close-circle-outline"
+        }
+      },
+      "consumer_forecast_status": {
+        "default": "mdi:chart-timeline-variant",
+        "state": {
+          "training_history_required": "mdi:timer-sand",
+          "forward_archive_required": "mdi:timer-sand",
+          "collecting_forward_accuracy": "mdi:chart-timeline-variant",
+          "no_consistent_accuracy_benefit": "mdi:chart-timeline-variant",
+          "accuracy_validated": "mdi:check-circle-outline",
+          "comparison_evidence_unreadable": "mdi:alert-circle-outline",
+          "waiting_for_history": "mdi:timer-sand",
+          "active": "mdi:chart-timeline-variant",
+          "shadow_waiting_for_decision_evidence": "mdi:timer-sand",
+          "history_or_weather_not_ready": "mdi:timer-sand",
+          "energy_consumer_removed": "mdi:alert-circle-outline",
+          "existing_exclusions_unsupported": "mdi:alert-circle-outline",
+          "consumer_overlaps_household_boundary": "mdi:alert-circle-outline",
+          "energy_consumer_hierarchy_inconsistent": "mdi:alert-circle-outline",
+          "household_boundary_missing": "mdi:alert-circle-outline",
+          "partial_history": "mdi:alert-circle-outline"
+        }
+      },
+      "appliance_task_status": {
+        "default": "mdi:calendar-blank-outline",
+        "state": {
+          "idle": "mdi:calendar-blank-outline",
+          "pending": "mdi:timer-sand",
+          "scheduled": "mdi:calendar-clock",
+          "requested": "mdi:timer-sand",
+          "start_not_confirmed": "mdi:help-circle-outline",
+          "execution_observed": "mdi:alert-circle-outline",
+          "running": "mdi:play-circle-outline",
+          "completed": "mdi:check-circle-outline",
+          "deadline_not_achievable": "mdi:alert-circle-outline",
+          "forecast_not_ready": "mdi:timer-sand",
+          "cancelled": "mdi:cancel"
+        }
+      },
+      "appliance_start_request": {
+        "default": "mdi:timer-sand",
+        "state": {
+          "idle": "mdi:timer-sand",
+          "start": "mdi:play-circle-outline"
+        }
+      },
+      "ev_status": {
+        "default": "mdi:ev-station",
+        "state": {
+          "energy_source_unavailable": "mdi:alert-circle-outline",
+          "telemetry_unavailable": "mdi:alert-circle-outline",
+          "disconnected": "mdi:power-plug-off-outline",
+          "connection_unknown": "mdi:help-circle-outline",
+          "vehicle_unknown": "mdi:help-circle-outline",
+          "measurement_only": "mdi:information-outline",
+          "ready": "mdi:check-circle-outline",
+          "soc_or_limits_unavailable": "mdi:alert-circle-outline",
+          "request_missing": "mdi:information-outline",
+          "request_finished": "mdi:information-outline"
+        }
+      },
+      "ev_control": {
+        "default": "mdi:tune-variant"
+      }
+    }
+  }
+}

@@ -79,6 +79,16 @@ emitting a command-change event. Local automations apply the live device and
 shared inverter limits, and release their setpoints when a required command
 sensor becomes unavailable.
 
+## Entity icons
+
+Home Assistant resolves entity icons from the entity registry override, an explicit entity icon, the integration's `icons.json` resource, and finally the device-class default. The integration uses these layers intentionally.
+
+Translated enum sensors use `icons.json` for their default and state icons. This covers EMS status, grid and battery modes, solar permission, battery dispatch and reserve states, setup and permission states, consumer forecast status, appliance task status and EV planning readiness. Adding an enum state without its icon mapping leaves Home Assistant's fallback in place.
+
+Entities without a translation key set an explicit icon in Python. Configuration diagnostics use stable icons from `PROPERTY_ICONS`, so sensor links, efficiencies, battery limits and calibration settings are distinct without turning power diagnostics into custom icons. Action controls use separate icons for adding and removing a charging or planning request. Binary signals and dynamic controls adjust their icon from state, such as zero-grid requested, solar production permitted, EV charging requested, room heating and buffer operating mode.
+
+Device-class entities keep Home Assistant's native power, energy, timestamp, duration, battery and temperature icons. The integration does not apply one shared icon to all entities of a platform or virtual device. Icons are presentation only. They do not change entity identifiers, automation-facing states, command validity or equipment safety.
+
 ## Settings and links
 
 Devices open the app-owned configuration UI, using its ingress/explicit UI address rather than the restricted TLS synchronization listener. Power entities use HA's power device class, W and zero display decimals. Modes/solar proposals use enums. No command sensor is treated as a cumulative Energy meter or given an energy statistic class. The status connection-type attribute is diagnostic evidence, not a control setting.

@@ -31,6 +31,11 @@ class ZeroGridRequested(PlannerEntity, BinarySensorEntity):
         return self.coordinator.projection.command is not None
 
     @property
+    def icon(self):
+        """Show a grid tower-off icon only while zero-grid control is requested."""
+        return "mdi:transmission-tower-off" if self.is_on else "mdi:transmission-tower"
+
+    @property
     def is_on(self):
         """Read the requested mode without inferring actual power at the meter."""
         command = self.coordinator.projection.command

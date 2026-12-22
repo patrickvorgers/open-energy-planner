@@ -211,12 +211,15 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             )
             target = RoomPreheatTarget(data, app, "preheat_target")
             enabled = RoomHeatRequested(data, app, "room_heat_requested")
+            assert target.icon is None
+            assert enabled.icon == "mdi:radiator"
 
             def verify_room_withdrawal():
                 """Separate a valid off interval from missing thermostat and meter authority."""
                 power.power_w = 0
                 assert target.native_value is None
                 assert enabled.available and enabled.is_on is False
+                assert enabled.icon == "mdi:radiator-off"
                 hass.states.async_set(
                     "climate.hall", "heat", {"current_temperature": 19.9, "temperature": 20}
                 )
@@ -523,10 +526,21 @@ def test_native_controls_forward_intent_without_optimistic_or_physical_writes(tm
             peer = coordinator(hass, row)
             minimum = ThermalMinimum(peer, row, "minimum_c")
             enabled = ThermalEnabled(peer, row, "enabled")
-            assert ThermalHeating(peer, row, "requested_heating").is_on is True
-            assert ThermalHeating(peer, row, "measured_heating").is_on is False
-            assert ThermalSensor(peer, row, "temperature").native_value == 40
+            requested = ThermalHeating(peer, row, "requested_heating")
+            measured = ThermalHeating(peer, row, "measured_heating")
+            assert requested.is_on is True
+            assert measured.is_on is False
+            assert minimum.icon == "mdi:water-thermometer"
+            assert enabled.icon == "mdi:heat-pump-outline"
+            assert requested.icon == "mdi:radiator"
+            assert measured.icon == "mdi:radiator-off"
+            temperature = ThermalSensor(peer, row, "temperature")
+            assert temperature.icon is None
+            assert temperature.native_value == 40
             assert ThermalSensor(peer, row, "predicted_temperature").native_value == 55
+            report(hass, power=2)
+            assert ThermalHeating(peer, row, "measured_heating").icon == "mdi:fire"
+            report(hass, power=0.01)
             await minimum.async_set_native_value(52.5)
             peer.client.request.assert_awaited_with(
                 "POST",
@@ -1322,8 +1336,10 @@ async def _verify_buffer_watch_and_expiry(hass, fixture, now, boundary):
     from custom_components.open_energy_planner.thermal import next_buffer_boundary
 
     data, mode = fixture.data, fixture.mode
+    assert fixture.maximum.icon is None
     _set_buffer_water(hass, 42, now - timedelta(minutes=6))
     assert not mode.available
+    assert mode.icon == "mdi:heat-pump-outline"
     data.thermal_watch, data.thermal_cancel, data.thermal_report_cancel = (), None, None
     modes = []
     data.refresh = lambda: modes.append(mode.native_value)
@@ -1332,6 +1348,7 @@ async def _verify_buffer_watch_and_expiry(hass, fixture, now, boundary):
         _set_buffer_water(hass, 42)
         await hass.async_block_till_done()
         assert modes == ["use_buffer"]
+        assert mode.icon == "mdi:home-thermometer-outline"
     finally:
         data.thermal_cancel()
         data.thermal_report_cancel()
@@ -1359,10 +1376,12 @@ def _verify_buffer_mode_fallbacks(hass, fixture, boundary):
     assert not mode.available
     target.buffer_mode = "charge_buffer"
     assert fixture.maximum.native_value == 55
+    assert mode.icon == "mdi:water-boiler"
     _set_buffer_water(hass, 55)
     assert not mode.available
     target.buffer_mode = "direct_heating"
     assert mode.native_value == "direct_heating"
+    assert mode.icon == "mdi:radiator"
     assert fixture.power.available and fixture.power.native_value == 0
     assert fixture.expiry.native_value == boundary
     assert not fixture.delivery.available
