@@ -345,7 +345,7 @@ def _ev_and_battery_plan(coordinator):
 
 
 def _assert_ev_entity_icons(native, charging_icon):
-    """Check explicit EV control icons and keep translated or device-class sensors on HA defaults."""
+    """Check explicit EV control and measurement icons while translated or plain power sensors keep defaults."""
     hass, entity = native.hass, native.entity
     expected = {
         ("number", OTHER_CAR, "target_soc"): "mdi:battery-charging",
@@ -355,6 +355,13 @@ def _assert_ev_entity_icons(native, charging_icon):
         ("button", OTHER_CAR, "cancel_charging"): "mdi:calendar-remove",
         ("select", POINT, "vehicle"): "mdi:car",
         ("binary_sensor", POINT, "charging"): charging_icon,
+        ("sensor", POINT, "power"): "mdi:ev-station",
+        ("sensor", POINT, "actual_power"): "mdi:meter-electric",
+        ("sensor", POINT, "shortfall"): "mdi:battery-alert",
+        ("sensor", POINT, "predicted_soc"): "mdi:battery-sync",
+        ("sensor", OTHER_CAR, "actual_soc"): "mdi:battery-charging",
+        ("sensor", OTHER_CAR, "capacity_kwh"): "mdi:battery-high",
+        ("sensor", OTHER_CAR, "next_departure"): "mdi:calendar-clock",
     }
     for (domain, identity, key), icon in expected.items():
         state = hass.states.get(entity(domain, identity, key))
@@ -363,8 +370,8 @@ def _assert_ev_entity_icons(native, charging_icon):
     for domain, identity, key in (
         ("sensor", POINT, "status"),
         ("sensor", POINT, "control"),
-        ("sensor", POINT, "power"),
-        ("sensor", OTHER_CAR, "actual_soc"),
+        ("sensor", POINT, "maximum_w"),
+        ("sensor", POINT, "minimum_w"),
     ):
         assert "icon" not in hass.states.get(entity(domain, identity, key)).attributes
 
@@ -1041,6 +1048,11 @@ def _assert_battery_configuration(hass, entry, details_id, solar_id):
     assert hass.states.get(efficiency_id).attributes["icon"] == "mdi:percent-outline"
     assert hass.states.get(maximum_id).attributes["icon"] == "mdi:battery-high"
     assert hass.states.get(wear_id).attributes["icon"] == "mdi:cash"
+    inverter_limit_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_inverter_ac_limit_w"
+    )
+    assert hass.states.get(inverter_limit_id).state == "3000"
+    assert hass.states.get(inverter_limit_id).attributes["icon"] == "mdi:solar-power"
     for translated_id in (permission_id, details_id, solar_id, mode_id):
         assert "icon" not in hass.states.get(translated_id).attributes
     return capacity_id, permission_id, wear_id
@@ -1113,6 +1125,7 @@ def _assert_capability_entities(hass, entry):
     )
     assert "capacity_kwh" not in hass.states.get(details_id).attributes
     assert hass.states.get(fixed_id).state == "1200"
+    assert hass.states.get(fixed_id).attributes["icon"] == "mdi:solar-power"
     meter_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_config_energy_entity"
     )
@@ -1150,7 +1163,7 @@ def _assert_available_device_targets(hass, coordinator, now, entities):
         hass.states.get(entities.solar_permission).attributes["icon"]
         == "mdi:solar-power-variant-outline"
     )
-    assert "icon" not in hass.states.get(battery_id).attributes
+    assert hass.states.get(battery_id).attributes["icon"] == "mdi:battery-plus"
     assert "icon" not in hass.states.get(solar_id).attributes
     coordinator.refresh(now + timedelta(seconds=31))
     assert hass.states.get(entities.solar_permission).state == "on"
@@ -1427,6 +1440,7 @@ async def _assert_grid_configuration_icons(hass, entry):
     coordinator = entry.runtime_data
     coordinator.grid_configuration = {
         "import_limit_w": 10000,
+        "export_limit_w": 8000,
         "grid_power_entity": "sensor.grid_power",
         "grid_power_inverted": True,
     }
@@ -1439,11 +1453,17 @@ async def _assert_grid_configuration_icons(hass, entry):
     grid_limit_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_grid_config_import_limit_w"
     )
+    grid_export_limit_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_grid_config_export_limit_w"
+    )
     grid_inverted_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_grid_config_grid_power_inverted"
     )
     assert hass.states.get(grid_power_id).attributes["icon"] == "mdi:link-variant"
-    assert "icon" not in hass.states.get(grid_limit_id).attributes
+    assert hass.states.get(grid_limit_id).attributes["icon"] == "mdi:transmission-tower-import"
+    assert (
+        hass.states.get(grid_export_limit_id).attributes["icon"] == "mdi:transmission-tower-export"
+    )
     assert "icon" not in hass.states.get(grid_inverted_id).attributes
 
 
@@ -1551,6 +1571,10 @@ def test_icon_resources_load_through_ha_and_cover_state_icons():
             "default": "mdi:timer-sand",
             "state": {"idle": "mdi:timer-sand", "start": "mdi:play-circle-outline"},
         },
+        "appliance_planned_start": {"default": "mdi:calendar-clock"},
+        "appliance_planned_completion": {"default": "mdi:calendar-check"},
+        "appliance_cycle_energy": {"default": "mdi:meter-electric"},
+        "appliance_cycle_duration": {"default": "mdi:timer-sand"},
         "ev_status": {
             "default": "mdi:ev-station",
             "state": {
@@ -1559,7 +1583,14 @@ def test_icon_resources_load_through_ha_and_cover_state_icons():
                 "request_finished": "mdi:information-outline",
             },
         },
-        "ev_control": {"default": "mdi:tune-variant"},
+        "ev_control": {
+            "default": "mdi:tune-variant",
+            "state": {
+                "read_only": "mdi:information-outline",
+                "on_off": "mdi:toggle-switch",
+                "variable": "mdi:tune-variant",
+            },
+        },
     }
 
     async def scenario():
@@ -1626,26 +1657,39 @@ def test_pause_resume_goes_through_http_and_persists_intent():
         async with running_chain() as (hass, entry, _url, _root):
             entry.runtime_data.plan_watch_task.cancel()
             old = entry.runtime_data.schedule.plan.plan_id
+            enabled = find(hass, "open_energy_planner_enabled")
+            assert enabled.state == "on"
+            assert enabled.attributes["icon"] == "mdi:home-lightning-bolt"
             await hass.services.async_call(
                 "switch",
                 "turn_off",
                 {
-                    "entity_id": find(hass, "open_energy_planner_enabled").entity_id,
+                    "entity_id": enabled.entity_id,
                 },
                 blocking=True,
             )
             assert find(hass, "battery_power_target").state == "unavailable"
             assert find(hass, "open_energy_planner_status").state == "paused"
+            assert find(hass, "open_energy_planner_enabled").state == "off"
+            assert (
+                find(hass, "open_energy_planner_enabled").attributes["icon"]
+                == "mdi:home-lightning-bolt-outline"
+            )
             assert find(hass, "open_energy_planner_active_plan_generated_at").state == "unavailable"
             await hass.services.async_call(
                 "switch",
                 "turn_on",
                 {
-                    "entity_id": find(hass, "open_energy_planner_enabled").entity_id,
+                    "entity_id": enabled.entity_id,
                 },
                 blocking=True,
             )
             assert entry.runtime_data.pending_enabled is None
+            assert find(hass, "open_energy_planner_enabled").state == "on"
+            assert (
+                find(hass, "open_energy_planner_enabled").attributes["icon"]
+                == "mdi:home-lightning-bolt"
+            )
             assert find(hass, "battery_power_target").state == "unavailable"
             async with asyncio.timeout(2):
                 while (await entry.runtime_data.client.plan_status())["plan_id"] in (None, old):
@@ -1831,6 +1875,7 @@ def test_mode_transition_event_contains_coherent_command_and_real_states():
             coordinator_item.refresh(now)
             await hass.async_block_till_done()
             assert received[-1][1:] == ("500", "fixed_power", "unknown")
+            assert find(hass, "battery_power_target").attributes["icon"] == "mdi:battery-minus"
 
     asyncio.run(scenario())
 
@@ -1893,6 +1938,7 @@ def _assert_zero_grid_transition(hass, entry, coordinator, now, ids):
     """A following battery need not have an applicable power command while the independent fixed target stays positive."""
     registry = er.async_get(hass)
     assert hass.states.get(ids["power"]).state == "0"
+    assert hass.states.get(ids["power"]).attributes["icon"] == "mdi:battery-outline"
     assert hass.states.get(ids["power"]).attributes["applicable"] is True
     assert hass.states.get(ids["power"]).attributes["grid_device"] is None
     assert hass.states.get(ids["power"]).attributes["measurement_side"] == "battery_terminal_dc"
@@ -1904,12 +1950,15 @@ def _assert_zero_grid_transition(hass, entry, coordinator, now, ids):
     assert find(hass, "grid_control_mode").state == "inactive"
     assert "icon" not in find(hass, "grid_control_mode").attributes
     assert find(hass, "grid_power_target").state == "unknown"
+    assert "icon" not in find(hass, "grid_power_target").attributes
     coordinator.refresh(now + timedelta(seconds=31))
     assert hass.states.get(ids["zero_grid"]).state == "on"
     assert hass.states.get(ids["zero_grid"]).attributes["icon"] == "mdi:transmission-tower-off"
     assert find(hass, "grid_control_mode").state == "zero_grid"
     assert find(hass, "grid_power_target").state == "0"
+    assert find(hass, "grid_power_target").attributes["icon"] == "mdi:meter-electric"
     assert hass.states.get(ids["power"]).state == "unknown"
+    assert "icon" not in hass.states.get(ids["power"]).attributes
     assert hass.states.get(ids["power"]).attributes["applicable"] is False
     assert hass.states.get(ids["power"]).attributes["grid_device"] == "grid"
     mode = hass.states.get(ids["mode"])

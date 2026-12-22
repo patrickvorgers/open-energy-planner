@@ -47,6 +47,7 @@ PROPERTIES = {
 }
 PROPERTY_ICONS = {
     "capacity_kwh": "mdi:battery-high",
+    "capacity_w": "mdi:solar-power",
     "charge_limit_w": "mdi:battery-plus",
     "discharge_limit_w": "mdi:battery-minus",
     "minimum_soc": "mdi:battery-low",
@@ -66,7 +67,10 @@ PROPERTY_ICONS = {
     "entity_id": "mdi:link-variant",
     "energy_entity": "mdi:link-variant",
     "charge_energy_entity": "mdi:link-variant",
+    "inverter.ac_limit_w": "mdi:solar-power",
     "inverter.efficiency": "mdi:percent-outline",
+    "import_limit_w": "mdi:transmission-tower-import",
+    "export_limit_w": "mdi:transmission-tower-export",
     "grid_power_entity": "mdi:link-variant",
     "grid_export_entity": "mdi:link-variant",
 }
