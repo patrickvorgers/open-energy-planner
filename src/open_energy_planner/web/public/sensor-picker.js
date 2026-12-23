@@ -9,15 +9,9 @@ let picker = null;
 let resolvePicker = null;
 let returnFocus = null;
 
-/** Build the singleton dialog once and keep provider text out of HTML parsing. */
-function dialog() {
-    let element = document.getElementById("sensor-picker-dialog");
-    if (element) return element;
-    element = document.createElement("dialog");
-    element.id = "sensor-picker-dialog";
-    element.className = "picker-dialog";
-    element.setAttribute("aria-labelledby", "sensor-picker-title");
-    element.innerHTML = `<div class="picker-shell">
+/** Dialog markup with every text fragment localized by the caller. */
+function dialogMarkup() {
+    return `<div class="picker-shell">
         <header class="picker-header">
             <div><h2 id="sensor-picker-title"></h2><p class="picker-subtitle" id="sensor-picker-subtitle"></p>
                 <p class="picker-subtitle picker-refresh-status" id="sensor-picker-error-status" role="status"></p></div>
@@ -48,52 +42,90 @@ function dialog() {
             </div>
         </footer>
     </div>`;
-    document.body.append(element);
-    onSourceRefreshChange(() => renderRefreshStatus());
+}
+
+/** Keep the query and visible scope in sync while the user types a search. */
+function handleSearchInput(element) {
+    if (!picker) return;
+    picker.query = element.querySelector("#sensor-picker-search").value;
+    if (picker.query.trim()) autoScopeForSearch();
+    render();
+}
+
+/** Route a column click to the integration, device or sensor it belongs to. */
+function handleColumnClick(event) {
+    if (!picker) return;
+    const integration = event.target.closest("button[data-integration]");
+    if (integration) { chooseIntegration(integration.dataset.integration); return; }
+    const device = event.target.closest("button[data-device]");
+    if (device) { chooseDevice(device.dataset.device); return; }
+    const sensor = event.target.closest("button[data-sensor]");
+    if (sensor) selectSensor(sensor.dataset.sensor);
+}
+
+/** Commit a sensor when its row is double-clicked. */
+function handleColumnDoubleClick(event) {
+    if (!picker) return;
+    const sensor = event.target.closest("button[data-sensor]");
+    if (!sensor) return;
+    picker.sensorId = sensor.dataset.sensor;
+    apply();
+}
+
+/** Jump back to the integration list or the device list through a crumb. */
+function handleCrumbClick(event) {
+    if (!picker) return;
+    const crumb = event.target.closest("button[data-crumb]");
+    if (!crumb) return;
+    if (crumb.dataset.crumb === "all") {
+        picker.integrationKey = null;
+        picker.deviceKey = null;
+        picker.sensorId = null;
+    } else {
+        picker.deviceKey = null;
+        picker.sensorId = null;
+    }
+    render();
+}
+
+/** Close the dialog when Escape is pressed instead of letting the browser close it natively. */
+function handleDialogCancel(event) {
+    event.preventDefault();
+    close(undefined);
+}
+
+/** Close the dialog when the backdrop is clicked. */
+function handleBackdropClick(event, element) {
+    if (event.target === element) close(undefined);
+}
+
+/** Wire every dialog control and delegated list event to its owner. */
+function bindDialogEvents(element) {
     const find = id => element.querySelector(`#sensor-picker-${id}`);
     find("close").onclick = () => close(undefined);
     find("cancel").onclick = () => close(undefined);
     find("use").onclick = apply;
     find("none").onclick = () => close(null);
-    element.addEventListener("cancel", event => {
-        event.preventDefault();
-        close(undefined);
-    });
-    element.addEventListener("click", event => { if (event.target === element) close(undefined); });
-    find("search").addEventListener("input", () => {
-        if (!picker) return;
-        picker.query = find("search").value;
-        if (picker.query.trim()) autoScopeForSearch();
-        render();
-    });
-    find("columns").addEventListener("click", event => {
-        if (!picker) return;
-        const integration = event.target.closest("button[data-integration]");
-        if (integration) { chooseIntegration(integration.dataset.integration); return; }
-        const device = event.target.closest("button[data-device]");
-        if (device) { chooseDevice(device.dataset.device); return; }
-        const sensor = event.target.closest("button[data-sensor]");
-        if (sensor) selectSensor(sensor.dataset.sensor);
-    });
-    find("columns").addEventListener("dblclick", event => {
-        if (!picker) return;
-        const sensor = event.target.closest("button[data-sensor]");
-        if (sensor) { picker.sensorId = sensor.dataset.sensor; apply(); }
-    });
-    find("crumbs").addEventListener("click", event => {
-        if (!picker) return;
-        const crumb = event.target.closest("button[data-crumb]");
-        if (!crumb) return;
-        if (crumb.dataset.crumb === "all") {
-            picker.integrationKey = null;
-            picker.deviceKey = null;
-            picker.sensorId = null;
-        } else {
-            picker.deviceKey = null;
-            picker.sensorId = null;
-        }
-        render();
-    });
+    element.addEventListener("cancel", handleDialogCancel);
+    element.addEventListener("click", event => handleBackdropClick(event, element));
+    find("search").addEventListener("input", () => handleSearchInput(element));
+    find("columns").addEventListener("click", handleColumnClick);
+    find("columns").addEventListener("dblclick", handleColumnDoubleClick);
+    find("crumbs").addEventListener("click", handleCrumbClick);
+}
+
+/** Build the singleton dialog once and keep provider text out of HTML parsing. */
+function dialog() {
+    let element = document.getElementById("sensor-picker-dialog");
+    if (element) return element;
+    element = document.createElement("dialog");
+    element.id = "sensor-picker-dialog";
+    element.className = "picker-dialog";
+    element.setAttribute("aria-labelledby", "sensor-picker-title");
+    element.innerHTML = dialogMarkup();
+    document.body.append(element);
+    onSourceRefreshChange(() => renderRefreshStatus());
+    bindDialogEvents(element);
     return element;
 }
 
@@ -347,6 +379,56 @@ function renderCrumbs(types, devices) {
     }
 }
 
+/** Retry hint shared by the header error status and the empty integration column. */
+function loadFailureText() {
+    return message("Could not load sensors from Home Assistant. Close and reopen the picker to retry.");
+}
+
+/** Sync the loading overlay, inert content and disabled actions with the pending state. */
+function syncLoadingState(element, pending) {
+    const overlay = element.querySelector("#sensor-picker-loading");
+    const status = element.querySelector("#sensor-picker-refresh-status");
+    const content = element.querySelector(".picker-content");
+    const text = pending ? message("Loading sensors from Home Assistant…") : "";
+    if (status.textContent !== text) status.textContent = text;
+    overlay.hidden = !pending;
+    content.inert = pending;
+    element.setAttribute("aria-busy", pending ? "true" : "false");
+    if (pending) {
+        element.querySelector("#sensor-picker-use").disabled = true;
+        element.querySelector("#sensor-picker-none").disabled = true;
+    } else {
+        renderSelection(matchedEntities());
+    }
+}
+
+/** Show the retry hint in the header after a failed load and clear it otherwise. */
+function renderLoadError(element, pending) {
+    const error = element.querySelector("#sensor-picker-error-status");
+    const errorText = !pending && picker.loadFailed && matchedEntities().length > 0
+        ? loadFailureText()
+        : "";
+    if (error.textContent !== errorText) error.textContent = errorText;
+}
+
+/** Move focus to Cancel while loading and restore it to the content afterward. */
+function syncLoadingFocus(element, pending, wasPending) {
+    if (!element.open || pending === wasPending) return;
+    const content = element.querySelector(".picker-content");
+    if (pending) {
+        picker.loadingFocus = content.contains(document.activeElement) ? document.activeElement : null;
+        element.querySelector("#sensor-picker-cancel").focus();
+        return;
+    }
+    const restore = picker.loadingFocus;
+    picker.loadingFocus = null;
+    if (content.contains(document.activeElement)) return;
+    const target = restore && content.contains(restore)
+        ? restore
+        : element.querySelector("#sensor-picker-search");
+    target?.focus();
+}
+
 /** Show a blocking loading overlay while keeping Cancel and Close available. */
 function renderRefreshStatus() {
     if (!picker) return;
@@ -354,44 +436,71 @@ function renderRefreshStatus() {
     const pending = sourceRefreshPending();
     const wasPending = picker.loading;
     picker.loading = pending;
-    const overlay = element.querySelector("#sensor-picker-loading");
-    const status = element.querySelector("#sensor-picker-refresh-status");
-    const error = element.querySelector("#sensor-picker-error-status");
-    const content = element.querySelector(".picker-content");
-    const search = element.querySelector("#sensor-picker-search");
-    const cancel = element.querySelector("#sensor-picker-cancel");
-    const use = element.querySelector("#sensor-picker-use");
-    const none = element.querySelector("#sensor-picker-none");
-    const text = pending ? message("Loading sensors from Home Assistant…") : "";
-    if (status.textContent !== text) status.textContent = text;
-    overlay.hidden = !pending;
-    content.inert = pending;
-    element.setAttribute("aria-busy", pending ? "true" : "false");
-    if (pending) {
-        use.disabled = true;
-        none.disabled = true;
-    } else {
-        renderSelection(matchedEntities());
-    }
-    const hasMatches = matchedEntities().length > 0;
-    const errorText = !pending && picker.loadFailed && hasMatches
-        ? message("Could not load sensors from Home Assistant. Close and reopen the picker to retry.")
-        : "";
-    if (error.textContent !== errorText) error.textContent = errorText;
+    syncLoadingState(element, pending);
+    renderLoadError(element, pending);
     const noMatches = document.getElementById("sensor-picker-no-matches");
     element.toggleAttribute("data-awaiting-matches", pending && Boolean(noMatches));
-    if (element.open) {
-        if (pending && !wasPending) {
-            picker.loadingFocus = content.contains(document.activeElement) ? document.activeElement : null;
-            cancel.focus();
-        } else if (!pending && wasPending) {
-            const restore = picker.loadingFocus;
-            picker.loadingFocus = null;
-            if (!content.contains(document.activeElement)) {
-                const target = restore && content.contains(restore) ? restore : search;
-                target?.focus();
-            }
-        }
+    syncLoadingFocus(element, pending, wasPending);
+}
+
+/** Create a muted note for an empty picker column. */
+function emptyNote(text, id = null) {
+    const empty = document.createElement("p");
+    empty.className = "picker-empty";
+    if (id) empty.id = id;
+    empty.textContent = text;
+    return empty;
+}
+
+/** Fill the integration column with type choices, an empty note or the retry hint. */
+function renderIntegrationColumn(types) {
+    const list = document.getElementById("sensor-picker-integration");
+    list.replaceChildren();
+    if (!types.length) {
+        const text = picker.loadFailed
+            ? loadFailureText()
+            : message("No matching sensors. Adjust your search.");
+        list.append(emptyNote(text, "sensor-picker-no-matches"));
+        return;
+    }
+    for (const type of types) {
+        list.append(choiceButton("integration", type.key, type.label,
+            countLabel(type.entities.length), picker.integrationKey === type.key));
+    }
+}
+
+/** Fill the device column with device choices or a scope hint. */
+function renderDeviceColumn(devices) {
+    const list = document.getElementById("sensor-picker-device");
+    list.replaceChildren();
+    if (!picker.integrationKey) {
+        list.append(emptyNote(message("Select an integration first.")));
+        return;
+    }
+    if (!devices.length) {
+        list.append(emptyNote(message("No devices found.")));
+        return;
+    }
+    for (const device of devices) {
+        list.append(choiceButton("device", device.key, device.label,
+            countLabel(device.entities.length), picker.deviceKey === device.key));
+    }
+}
+
+/** Fill the sensor column with sensor rows or a scope hint. */
+function renderSensorColumn(sensors) {
+    const list = document.getElementById("sensor-picker-sensor");
+    list.replaceChildren();
+    if (!picker.deviceKey) {
+        list.append(emptyNote(message("Select a device first.")));
+        return;
+    }
+    if (!sensors.length) {
+        list.append(emptyNote(message("No sensors found.")));
+        return;
+    }
+    for (const entity of sensors) {
+        list.append(sensorButton(entity, picker.sensorId === entity.entity_id));
     }
 }
 
@@ -405,61 +514,9 @@ function render() {
     const sensors = picker.deviceKey
         ? matched.filter(entity => deviceKey(entity) === picker.deviceKey)
         : [];
-    const integrationList = document.getElementById("sensor-picker-integration");
-    const deviceList = document.getElementById("sensor-picker-device");
-    const sensorList = document.getElementById("sensor-picker-sensor");
-    integrationList.replaceChildren();
-    deviceList.replaceChildren();
-    sensorList.replaceChildren();
-    if (types.length) {
-        for (const type of types) {
-            integrationList.append(choiceButton("integration", type.key, type.label,
-                countLabel(type.entities.length), picker.integrationKey === type.key));
-        }
-    } else {
-        const empty = document.createElement("p");
-        empty.className = "picker-empty";
-        empty.id = "sensor-picker-no-matches";
-        empty.textContent = picker.loadFailed
-            ? message("Could not load sensors from Home Assistant. Close and reopen the picker to retry.")
-            : message("No matching sensors. Adjust your search.");
-        integrationList.append(empty);
-    }
-    if (picker.integrationKey) {
-        if (devices.length) {
-            for (const device of devices) {
-                deviceList.append(choiceButton("device", device.key, device.label,
-                    countLabel(device.entities.length), picker.deviceKey === device.key));
-            }
-        } else {
-            const empty = document.createElement("p");
-            empty.className = "picker-empty";
-            empty.textContent = message("No devices found.");
-            deviceList.append(empty);
-        }
-    } else {
-        const empty = document.createElement("p");
-        empty.className = "picker-empty";
-        empty.textContent = message("Select an integration first.");
-        deviceList.append(empty);
-    }
-    if (picker.deviceKey) {
-        if (sensors.length) {
-            for (const entity of sensors) {
-                sensorList.append(sensorButton(entity, picker.sensorId === entity.entity_id));
-            }
-        } else {
-            const empty = document.createElement("p");
-            empty.className = "picker-empty";
-            empty.textContent = message("No sensors found.");
-            sensorList.append(empty);
-        }
-    } else {
-        const empty = document.createElement("p");
-        empty.className = "picker-empty";
-        empty.textContent = message("Select a device first.");
-        sensorList.append(empty);
-    }
+    renderIntegrationColumn(types);
+    renderDeviceColumn(devices);
+    renderSensorColumn(sensors);
     document.getElementById("sensor-picker-count").textContent = countLabel(matched.length);
     const columns = document.getElementById("sensor-picker-columns");
     columns.dataset.level = !picker.integrationKey ? "integration" : !picker.deviceKey ? "device" : "sensor";
@@ -563,6 +620,47 @@ function compatibleEntities(entities, matches, current) {
     return compatible;
 }
 
+/** Start the picker on the current binding so its row is already visible. */
+function initializeSelection(state, current) {
+    const currentEntity = state.all.find(entity => entity.entity_id === current);
+    if (!currentEntity) return;
+    state.integrationKey = integrationKey(currentEntity);
+    state.deviceKey = deviceKey(currentEntity);
+    state.sensorId = currentEntity.entity_id;
+}
+
+/** Set the dialog heading and reset the search field for a new opening. */
+function prepareDialog(element, label, note) {
+    element.querySelector("#sensor-picker-title").textContent = label || message("Choose a sensor");
+    element.querySelector("#sensor-picker-subtitle").textContent = note;
+    element.querySelector("#sensor-picker-search").value = "";
+}
+
+/** Apply the delayed source choices and keep the current selection in scope. */
+function applyLoadedEntities(active, nextEntities, matches, current) {
+    active.loadFailed = false;
+    active.all = active.entities = compatibleEntities(nextEntities, matches, current);
+    const selected = active.entities.find(entity => entity.entity_id === active.sensorId);
+    if (selected) {
+        active.integrationKey = integrationKey(selected);
+        active.deviceKey = deviceKey(selected);
+    }
+    normalize();
+    render();
+}
+
+/** Fetch delayed source choices and discard the result when the picker reopened. */
+function loadPickerEntities(active, load, matches, current) {
+    Promise.resolve(load()).then(nextEntities => {
+        if (picker !== active || !Array.isArray(nextEntities)) return;
+        applyLoadedEntities(active, nextEntities, matches, current);
+    }).catch(() => {
+        if (picker !== active) return;
+        active.loadFailed = true;
+        render();
+    });
+}
+
 /**
  * Open the shared sensor chooser. Resolve a sensor ID, null for an explicit
  * empty optional binding, or undefined when the user cancels or its trigger is replaced.
@@ -579,42 +677,18 @@ export function pickSensor({
         integrationKey: null, deviceKey: null, sensorId: null,
         allowNone, noneLabel, trigger, loadFailed: false, loading: false, loadingFocus: null,
     };
-    const currentEntity = compatible.find(entity => entity.entity_id === current);
-    if (currentEntity) {
-        picker.integrationKey = integrationKey(currentEntity);
-        picker.deviceKey = deviceKey(currentEntity);
-        picker.sensorId = currentEntity.entity_id;
-    }
+    initializeSelection(picker, current);
     const element = dialog();
-    element.querySelector("#sensor-picker-title").textContent = label || message("Choose a sensor");
-    element.querySelector("#sensor-picker-subtitle").textContent = note;
-    const search = element.querySelector("#sensor-picker-search");
-    search.value = "";
+    prepareDialog(element, label, note);
     render();
-    if (load) {
-        const active = picker;
-        Promise.resolve(load()).then(nextEntities => {
-            if (picker !== active || !Array.isArray(nextEntities)) return;
-            active.loadFailed = false;
-            active.all = active.entities = compatibleEntities(nextEntities, matches, current);
-            const selected = active.entities.find(entity => entity.entity_id === active.sensorId);
-            if (selected) {
-                active.integrationKey = integrationKey(selected);
-                active.deviceKey = deviceKey(selected);
-            }
-            normalize();
-            render();
-        }).catch(() => {
-            if (picker !== active) return;
-            active.loadFailed = true;
-            render();
-        });
-    }
+    if (load) loadPickerEntities(picker, load, matches, current);
     return new Promise(resolve => {
         resolvePicker = resolve;
         if (!element.open) element.showModal();
-        if (sourceRefreshPending()) element.querySelector("#sensor-picker-cancel").focus();
-        else search.focus();
+        const focusTarget = sourceRefreshPending()
+            ? element.querySelector("#sensor-picker-cancel")
+            : element.querySelector("#sensor-picker-search");
+        focusTarget.focus();
     });
 }
 
