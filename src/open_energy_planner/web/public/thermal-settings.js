@@ -102,7 +102,7 @@ function renderApplicationSettings(editor, store) {
     renderApplication({app: store, current, draft, editor, summary: find("thermal-summary"),
         dialog: find("thermal-heat-source-dialog"), sourceActions: find("thermal-source-actions"), editing,
         rerender: () => retainInputs(renderEditor), changed: () => saveState.update()});
-    if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor);
+    if (store.buffer) renderBuffer(editor, store, current.catalogue || {}, () => saveState.update(), renderEditor, async () => { await refreshSources(); return current?.catalogue?.entities || []; });
     if (current.island_mode_configured && store.sources.some(source => source.allow_scheduling)) {
         appendIslandStartToggle(editor, store, () => saveState.update());
     }
@@ -117,6 +117,7 @@ function renderBoilerSettings(editor, store, profileOpen) {
         changed: () => saveState.update(),
         rerender: () => retainInputs(renderEditor),
         sync: syncEditor,
+        refresh: async () => { await refreshSources(); return current?.catalogue?.entities || []; },
     });
     if (current.island_mode_configured) appendIslandStartToggle(editor, store, () => saveState.update());
     renderSummary(store);

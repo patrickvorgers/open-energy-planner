@@ -181,3 +181,18 @@ def test_sensor_picker_scopes_sourceless_devices_to_their_integration(app_page):
     assert sensor_labels(dialog) == [["Template battery", "sensor.template_battery"]]
     dialog.locator("#sensor-picker-cancel").click()
     expect(dialog).to_be_hidden()
+
+
+def test_sensor_picker_offers_home_assistant_source_refresh(app_page):
+    """The shared chooser exposes a Home Assistant source refresh action."""
+    from playwright.sync_api import expect
+
+    page, url = app_page
+    from tests.frontend.browser.helpers import connect, discover
+
+    discover(page, url)
+    connect(page)
+    _, dialog = open_sensor_picker(page, "Island mode sensor")
+    expect(dialog.get_by_role("button", name="Refresh", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_be_hidden()

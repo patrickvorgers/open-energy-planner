@@ -295,7 +295,9 @@ choices and offers an explicit retry. Cancel still restores saved configuration.
 One native browser cancellation deadline bounds the complete 65-second operation,
 including request submission, progress reads and installation metadata reads.
 Expired replies cannot replace editor state. The refresh button becomes available
-for an independent explicit retry. Refresh errors use fixed recovery advice rather
+for an independent explicit retry. The shared sensor picker also offers this
+refresh action and keeps the current selection when the refreshed list still
+contains it. Refresh errors use fixed recovery advice rather
 than arbitrary response bodies. A valid empty catalogue explains that no sources
 were returned instead of announcing success, while retaining the draft and actions.
 Source-option rendering retains the focused native number input, including
