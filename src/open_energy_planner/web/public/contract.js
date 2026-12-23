@@ -36,7 +36,7 @@ async function api(path, method = "GET", body, signal) {
 
 function changed(event) {
     if (event?.target && (!event.target.closest("#contract-editor") || event.target.closest("#contract-budget"))) return;
-    if (event?.target && periods.some(inputs => inputs.effective_from === event.target) && event.target.value) sortPeriods();
+    // Sorting moves rule rows in the DOM, which closes an open native date picker. Keep it on commit/change instead of every input event.
     revision += 1; previewed = -1; find("save-contract").disabled = true;
     find("preview-contract").hidden = true;
     find("contract-preview").replaceChildren();
@@ -178,6 +178,7 @@ function addPriceRuleDates(box, inputs, value, previous) {
     inputs.effective_from.required = true;
     const updateMinimum = () => { inputs.effective_from.min = inputs.contract_start.value; };
     inputs.contract_start.addEventListener("input", updateMinimum);
+    inputs.effective_from.addEventListener("change", () => { if (inputs.effective_from.value) sortPeriods(); });
     updateMinimum();
 }
 
