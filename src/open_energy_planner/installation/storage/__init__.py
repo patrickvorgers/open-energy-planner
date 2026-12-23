@@ -70,6 +70,11 @@ def parse_edit(body, current, *, record_context=None):
             for field in ("connection_phases", "fuse_a", "phase_voltage_v")
             if field not in body
         }
+        if "island_mode_inverted" not in body and (
+            "island_mode_entity" not in body
+            or body["island_mode_entity"] == current.island_mode_entity
+        ):
+            retained["island_mode_inverted"] = current.island_mode_inverted
         body = {**retained, **body}
     return parse(body, existing_batteries=batteries, record_context=record_context)
 
@@ -136,6 +141,7 @@ def sources(settings):
                 "entity_id": settings.island_mode_entity,
                 "quantity": "binary",
                 "required": False,
+                "multiplier": -1 if settings.island_mode_inverted else 1,
             }
         )
     for battery in settings.batteries:

@@ -222,6 +222,7 @@ class Installation:
     additional_grid_power_entities: tuple[str, ...] = ()
     additional_grid_export_entities: tuple[str, ...] = ()
     island_mode_entity: str | None = None
+    island_mode_inverted: bool = False
     connection_phases: int | None = None
     fuse_a: float | None = None
     phase_voltage_v: int | None = None
@@ -268,12 +269,16 @@ class Installation:
             normalize_phase(inverter.phase, connection=self.effective_connection_phases)
 
     def _validate_island_settings(self):
-        """Require an explicit Home Assistant binary sensor when island mode is configured."""
+        """Require an explicit Home Assistant binary sensor and a valid inversion flag."""
         entity = self.island_mode_entity
         if entity is not None and (
             not isinstance(entity, str) or not entity.startswith("binary_sensor.")
         ):
             raise ValueError("Island mode requires a binary sensor")
+        if type(self.island_mode_inverted) is not bool:
+            raise TypeError("Island mode inversion must be boolean")
+        if self.island_mode_inverted and entity is None:
+            raise ValueError("Island mode inversion requires a sensor")
 
     def _validate_measurement_roles(self, inverter_ids):
         """Join grid and battery measurements after the topology identities are known."""
@@ -327,6 +332,8 @@ class Installation:
         for field in ("island_mode_entity", "connection_phases", "fuse_a", "phase_voltage_v"):
             if data[field] is None:
                 data.pop(field)
+        if not data["island_mode_inverted"]:
+            data.pop("island_mode_inverted")
         for field in (
             "additional_grid_power_entities",
             "additional_grid_export_entities",

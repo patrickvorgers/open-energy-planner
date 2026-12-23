@@ -543,6 +543,36 @@ def test_component_binding_cannot_leak_between_scenario_contexts():
         component.add_constraints(second, binding)
 
 
+def test_island_mode_inversion_requires_a_sensor_and_persists_the_source_direction():
+    """Keep legacy identities unchanged, retain inversion on unrelated edits, and clear it with a new sensor."""
+    from open_energy_planner.installation.storage import parse, parse_edit, sources
+
+    base = {
+        "grid_power_entity": "sensor.grid",
+        "import_limit_w": 5000,
+        "export_limit_w": 3000,
+    }
+    legacy = parse(base)
+    assert "island_mode_inverted" not in legacy.record()
+    inverted = parse_edit(
+        {
+            **base,
+            "island_mode_entity": "binary_sensor.island",
+            "island_mode_inverted": True,
+        },
+        legacy,
+    )
+    binding = next(spec for spec in sources(inverted).bindings if spec.key == "grid.island_mode")
+    assert binding.multiplier == -1
+    assert inverted.record()["island_mode_inverted"] is True
+    retained = parse_edit({**base, "island_mode_entity": "binary_sensor.island"}, inverted)
+    assert retained.island_mode_inverted
+    replaced = parse_edit({**base, "island_mode_entity": "binary_sensor.other"}, inverted)
+    assert not replaced.island_mode_inverted
+    with pytest.raises(ValueError, match="Island mode inversion requires a sensor"):
+        replace(legacy, island_mode_inverted=True)
+
+
 def test_installation_store_preserves_versions_and_rejects_corruption(tmp_path):
     """Settings share an immutable hash across integer/float input and never turn a corrupt active reference into an empty installation."""
     from open_energy_planner.installation.storage import InstallationStore, parse

@@ -59,6 +59,25 @@ def test_explicit_sign_translation_and_no_battery_requirement_without_battery():
     assert batch.readings[0].value == -1250
 
 
+@pytest.mark.parametrize(
+    "raw,multiplier,expected",
+    [("on", 1, 1), ("off", 1, 0), ("on", -1, 0), ("off", -1, 1)],
+)
+def test_binary_island_state_uses_optional_inversion(raw, multiplier, expected):
+    """Normalize on/off island evidence and reverse it only when the binding asks for inversion."""
+    binding = SourceBinding(
+        "grid.island_mode",
+        "binary_sensor.island",
+        Quantity.BINARY,
+        required=False,
+        multiplier=multiplier,
+    )
+    sample = state(raw, None, entity_id="binary_sensor.island", attributes={})
+    batch = StateNormalizer().normalize([sample], [binding], NOW)
+    assert batch.ready
+    assert [(reading.value, reading.unit) for reading in batch.readings] == [(expected, "binary")]
+
+
 def test_classless_battery_power_readings_can_mix_watts_and_kilowatts():
     """Normalize each selected battery's unit independently in one live measurement batch."""
     first = SourceBinding("battery.one.power", "sensor.battery_one_power", Quantity.POWER)
