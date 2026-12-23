@@ -1,5 +1,6 @@
 """Share browser actions and independent setup documents for authenticated app scenarios."""
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from playwright.sync_api import expect
@@ -55,6 +56,29 @@ def discover_boiler_sources(page, url):
         url + "/v1/ha/catalogue", headers={"Authorization": "Bearer " + TOKEN}, data=body
     ).ok
     return body
+
+
+@contextmanager
+def complete_source_refresh(app_page, scope, catalogue=None):
+    """Answer the source refresh triggered by an editor action with the active catalogue by default."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/" + scope)
+        )
+    ) as pending:
+        yield
+    if catalogue is None:
+        catalogue = page.request.get(url + "/v1/setup", headers=headers).json()["catalogue"]["data"]
+    response = page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": scope, "id": pending.value.json()["id"], "page": catalogue},
+    )
+    assert response.ok and response.json()["accepted"]
+    expect(page.locator("#status")).to_contain_text("sources refreshed")
 
 
 def start_electric_boiler_setup(page):

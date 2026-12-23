@@ -116,7 +116,8 @@ def test_scrollable_integration_rows_keep_sensor_counts_inside_the_buttons(app_p
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, body):
+        add_ev_appliance(page, "vehicle")
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
     rows = dialog.locator("button[data-integration]")
     expect(rows.filter(has_text="Synthetic integration")).to_have_count(14)
@@ -172,7 +173,8 @@ def test_sensor_picker_scopes_sourceless_devices_to_their_integration(app_page):
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, body):
+        add_ev_appliance(page, "vehicle")
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
     click_choice(dialog, "integration", "Template")
     assert choice_labels(dialog, "device") == ["Sources without a Home Assistant device"]

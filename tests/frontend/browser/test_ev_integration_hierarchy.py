@@ -5,7 +5,11 @@ from playwright.sync_api import expect
 
 from tests.app.ev.support.devices import CAR, settings
 from tests.frontend.browser.ev_request_fixture import configure_ev
-from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, open_vehicle_section
+from tests.frontend.browser.ev_settings_fixture import (
+    add_ev_appliance,
+    complete_ev_source_refresh,
+    open_vehicle_section,
+)
 from tests.frontend.browser.helpers import TOKEN, discover
 from tests.frontend.browser.sensor_picker import (
     choice_labels,
@@ -123,11 +127,12 @@ def test_integration_type_precedes_device_and_unique_soc_is_selected(app_page):
 def test_new_vehicle_requires_integration_choice_even_if_only_one_type_exists(app_page):
     """A lone group of percentage sources does not silently turn a household battery into a new vehicle."""
     page, url = app_page
-    discover(page, url)
+    body = discover(page, url)
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, body):
+        add_ev_appliance(page, "vehicle")
     expect_sensor(page, "Vehicle state of charge", "")
     expect(page.get_by_role("button", name="Save settings", exact=True)).to_be_disabled()
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
@@ -184,7 +189,8 @@ def test_multiple_accounts_and_sensors_require_explicit_choices(app_page):
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     saved = page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"][0]
     assert saved["soc_entity"] == "sensor.synthetic_second_alternative"
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
     expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_second_alternative")
     pick_sensor(
@@ -428,7 +434,8 @@ def test_vehicle_charging_efficiency_can_be_customized_and_saved(app_page):
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     page.locator("#ev-device-select").select_option(CAR)
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     vehicle = page.locator("#vehicles > section:visible")
     open_vehicle_section(page, "profile")
     phases = vehicle.get_by_label("AC charging phases", exact=True)
@@ -470,7 +477,8 @@ def test_vehicle_charging_efficiency_can_be_customized_and_saved(app_page):
         {"power_w": 3680, "efficiency_percent": 84.5},
     ]
     expect(page.locator("#ev-summary")).to_contain_text("Single-phase")
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "profile")
     expect(vehicle.get_by_label("Stage 2 efficiency (%)", exact=True)).to_have_value("84.5")
     vehicle.get_by_role("button", name="Restore defaults", exact=True).click()

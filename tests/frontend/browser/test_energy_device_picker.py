@@ -8,7 +8,12 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.app.ev.support.devices import settings
-from tests.frontend.browser.helpers import TOKEN, start_electric_boiler_setup
+from tests.frontend.browser.ev_settings_fixture import complete_ev_source_refresh
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    complete_source_refresh,
+    start_electric_boiler_setup,
+)
 from tests.frontend.browser.sensor_picker import pick_sensor
 from tests.frontend.browser.test_charge_point_energy_selection import (
     prepare_charge_point,
@@ -127,7 +132,8 @@ def test_removed_charge_point_becomes_available_and_can_be_added_again(app_page,
         expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["points"] == []
     meter = _assert_released_ev_meter_available(app_page, before, reload_page)
-    meter.click()
+    with complete_ev_source_refresh(app_page):
+        meter.click()
     pick_sensor(
         page,
         "Vehicle connected",
@@ -198,8 +204,9 @@ def _remove_configured_boiler(page, url, headers, before):
     )
 
 
-def _choose_released_boiler_meter(page, url, headers, before, reload_page):
+def _choose_released_boiler_meter(app_page, headers, before, reload_page):
     """Reopen the common picker and use only the meter released by the saved removal."""
+    page, url = app_page
     if reload_page:
         page.reload()
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -221,7 +228,8 @@ def _choose_released_boiler_meter(page, url, headers, before, reload_page):
         page.screenshot(
             path=f"results/ci/ev-delete-readd/boiler-available-{page.viewport_size['width']}.png"
         )
-    meter.click()
+    with complete_source_refresh(app_page, "thermal"):
+        meter.click()
 
 
 def _save_readded_boiler(page, url, headers, original):
@@ -262,7 +270,7 @@ def test_removed_boiler_becomes_available_and_can_be_added_again(app_page, reloa
         "stores"
     ][0]
     _remove_configured_boiler(page, url, headers, before)
-    _choose_released_boiler_meter(page, url, headers, before, reload_page)
+    _choose_released_boiler_meter(app_page, headers, before, reload_page)
     _save_readded_boiler(page, url, headers, original)
 
 

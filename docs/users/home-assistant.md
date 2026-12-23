@@ -74,7 +74,8 @@ panel settings belong to that same selection. See the
 Ordinary measurement updates do not reload the source list. There is no periodic
 full scan of every entity. Add/Edit in the appliance settings fetches matching
 choices on demand. If the sensor picker shows **Loading sensors from Home
-Assistant…**, wait for the refresh before checking for your sensor. Use
+Assistant…** in a blocking overlay, wait for the refresh before checking for your
+sensor. **Cancel** closes the picker without changing your selection. Use
 **Refresh Home Assistant sources** when a new sensor is missing. Your unsaved
 inputs remain intact. If refreshing fails, check that the integration is connected
 and try that action again. A refresh does not save edits or change the configured

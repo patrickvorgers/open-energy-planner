@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 from tests.frontend.browser.helpers import (
     TOKEN,
     add_thermal_appliance,
+    complete_source_refresh,
     connect,
     discover,
     discover_boiler_sources,
@@ -214,7 +215,8 @@ def test_navigation_waits_for_save_and_preserves_failed_write_edits(app_page):
     discover(page, url)
     page.goto(url + "/appliance-settings/ev")
     expect(page.locator("#settings")).to_be_visible()
-    capacity = add_vehicle_draft(page)
+    with complete_source_refresh(app_page, "ev"):
+        capacity = add_vehicle_draft(page)
     pick_sensor(page, "Vehicle state of charge", "sensor.soc0", search="sensor.soc0")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     held = []
