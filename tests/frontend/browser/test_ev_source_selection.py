@@ -50,7 +50,8 @@ def test_vehicle_recognition_sources_are_scoped_and_saved_as_optional_fields(app
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, body):
+        add_ev_appliance(page, "vehicle")
     pick_sensor(
         page,
         "Vehicle state of charge",
@@ -99,7 +100,8 @@ def test_reopening_picker_retains_current_soc_source_and_saves(app_page):
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, body):
+        add_ev_appliance(page, "vehicle")
     pick_sensor(
         page,
         "Vehicle state of charge",
@@ -115,7 +117,8 @@ def test_reopening_picker_retains_current_soc_source_and_saves(app_page):
     saved = page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"][0]
     assert saved["name"] == "Family car"
     assert saved["soc_entity"] == "sensor.synthetic_family_soc"
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page, body):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
     expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_family_soc")
     _, dialog = open_sensor_picker(page, "Vehicle state of charge")
@@ -181,7 +184,8 @@ def test_integration_first_selects_unique_devices_and_keeps_template_sources(app
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page):
+        add_ev_appliance(page, "vehicle")
     soc = page.get_by_role("button", name="Vehicle state of charge", exact=True)
     expect(soc).to_have_attribute("data-value", "")
     expect(soc).to_be_enabled()
@@ -205,7 +209,8 @@ def test_integration_first_selects_unique_devices_and_keeps_template_sources(app
     saved = page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"][0]
     assert saved["name"] == "Zeekr GT"
     assert saved["soc_entity"] == "sensor.synthetic_zeekr_soc"
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
     expect_sensor(page, "Vehicle state of charge", "sensor.synthetic_zeekr_soc")
     pick_sensor(
@@ -344,7 +349,8 @@ def test_large_catalogue_tail_vehicle_is_selectable_and_saved(app_page):
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    add_ev_appliance(page, "vehicle")
+    with complete_ev_source_refresh(app_page, body):
+        add_ev_appliance(page, "vehicle")
     pick_sensor(
         page,
         "Vehicle state of charge",
@@ -570,7 +576,8 @@ def _assert_charge_point_save_and_cancel(app_page):
     saved = page.request.get(url + "/v1/ev", headers=headers).json()
     assert saved["points"][0]["connected_entity"] == "binary_sensor.charge_plug"
     assert saved["points"][0]["energy_entity"] == "sensor.charge_meter"
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     expect_sensor(page, "Vehicle connected", "binary_sensor.charge_plug")
     expect(page.locator('#points > section:visible [data-field="power-source"]')).to_have_text(
         "sensor.charge_power"
@@ -591,7 +598,8 @@ def _change_charge_point_connection_source(app_page, body):
             entity.update(integration_id="car", integration_name="Family car")
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body).ok
     page.get_by_role("button", name="Check saved settings", exact=True).click()
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page, body):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     expect_sensor(page, "Vehicle connected", "binary_sensor.charge_plug")
     _, dialog = open_sensor_picker(page, "Vehicle connected")
     dialog.get_by_role("button", name="Cancel", exact=True).click()
@@ -613,5 +621,6 @@ def _change_charge_point_connection_source(app_page, body):
     assert saved_point["power_entity"] == "sensor.charge_power"
     assert saved_point["connected_entity"] == "binary_sensor.helper_plug"
     assert saved_point["energy_entity"] == "sensor.charge_meter"
-    page.get_by_role("button", name="Edit settings", exact=True).click()
+    with complete_ev_source_refresh(app_page, body):
+        page.get_by_role("button", name="Edit settings", exact=True).click()
     expect_sensor(page, "Vehicle connected", "binary_sensor.helper_plug")

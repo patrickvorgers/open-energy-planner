@@ -21,6 +21,7 @@ from tests.frontend.browser.appliance_settings_fixture import (
 )
 from tests.frontend.browser.ev_settings_fixture import (
     add_ev_appliance,
+    complete_ev_source_refresh,
     discover_charging_sources,
     open_vehicle_section,
     save_ev_settings_with_typed_sources,
@@ -486,7 +487,7 @@ def test_historical_learning_progress_preserves_drafts_and_concurrent_write_guar
 def test_ev_selected_device_summary_add_edit_cancel_and_remove_preserve_saved_ids(app_page):
     """Typed EV drafts keep original IDs until Save, display kW precisely and restore the selected item on Cancel."""
     page, url = app_page
-    discover(page, url)
+    body = discover(page, url)
     page.goto(url + "/appliance-settings/ev")
     if "/api/hassio_ingress/" not in url:
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -494,7 +495,8 @@ def test_ev_selected_device_summary_add_edit_cancel_and_remove_preserve_saved_id
     expect(page.locator("#ev-empty")).to_be_visible()
     headers = {"Authorization": f"Bearer {TOKEN}"}
     for index in range(2):
-        add_ev_appliance(page, "vehicle")
+        with complete_ev_source_refresh(app_page, body):
+            add_ev_appliance(page, "vehicle")
         card = page.locator("#vehicles > section").nth(index)
         pick_sensor(
             page,

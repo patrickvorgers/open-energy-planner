@@ -7,6 +7,7 @@ from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
 from tests.frontend.browser.helpers import (
     TOKEN,
     add_thermal_appliance,
+    complete_source_refresh,
     discover_boiler_sources,
     wait_for_product_reads,
 )
@@ -23,13 +24,15 @@ def _edit_settings(page, url, editor, headers):
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     if editor == "ev":
-        add_ev_appliance(page, "vehicle")
+        with complete_source_refresh((page, url), "ev", body):
+            add_ev_appliance(page, "vehicle")
         pick_sensor(page, "Vehicle state of charge", "sensor.soc0", search="sensor.soc0")
         field = page.locator('[data-field="capacity_kwh"]')
         field.fill("64")
         page.locator('[data-field="maximum_w"]').fill("11")
     else:
-        add_thermal_appliance(page)
+        with complete_source_refresh((page, url), "thermal", body):
+            add_thermal_appliance(page)
         pick_sensor(
             page, "Measured water temperature", "sensor.temperature", search="sensor.temperature"
         )

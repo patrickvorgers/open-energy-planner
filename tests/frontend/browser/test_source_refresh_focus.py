@@ -59,16 +59,29 @@ def test_target_soc_keeps_incomplete_text_and_next_key_during_source_refresh(
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
+    headers = {"Authorization": "Bearer " + TOKEN}
     with page.expect_response(
         lambda response: (
             response.request.method == "POST" and response.url.endswith("/v1/ha/source-choices/ev")
         )
     ) as pending:
         add_ev_appliance(page, "vehicle")
+    assert page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": "ev", "id": pending.value.json()["id"], "page": body},
+    ).ok
+    expect(page.locator("#status")).to_contain_text("sources refreshed")
     pick_sensor(page, "Vehicle state of charge", "sensor.soc0", search="sensor.soc0")
     page.get_by_label("Usable battery capacity (kWh)", exact=True).fill("60")
     page.get_by_label("Maximum vehicle AC charging power (kW)", exact=True).fill("11")
     open_vehicle_section(page, "preferences")
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith("/v1/ha/source-choices/ev")
+        )
+    ) as refresh:
+        page.get_by_role("button", name="Refresh Home Assistant sources", exact=True).click()
     target = page.get_by_label("Target state of charge (%)", exact=True)
     target.click()
     target.press("ControlOrMeta+A")
@@ -78,8 +91,8 @@ def test_target_soc_keeps_incomplete_text_and_next_key_during_source_refresh(
         assert target.evaluate("input => input.validity.badInput")
     assert page.request.post(
         url + "/v1/ha/source-choices",
-        headers={"Authorization": "Bearer " + TOKEN},
-        data={"scope": "ev", "id": pending.value.json()["id"], "page": body},
+        headers=headers,
+        data={"scope": "ev", "id": refresh.value.json()["id"], "page": body},
     ).ok
     expect(page.locator("#status")).to_contain_text("sources refreshed")
     expect(target).to_be_focused()
