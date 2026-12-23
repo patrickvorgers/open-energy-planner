@@ -23,15 +23,11 @@ CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
 ZERO_GRID_MAX_EXCHANGE_W = 20
 
 
-def _battery_groups(problem, flows, units, hold_ends, routes, *, grid_connected):
+def _battery_groups(problem, flows, units, hold_ends, routes):
     """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
     groups = {}
-    inverter_phases = (
-        {inverter.inverter_id: inverter.phase for inverter in problem.inverters if inverter.phase}
-        if problem.phase_import_limit_w is not None
-        else {}
-    )
+    inverter_phases = _phase_limited_inverters(problem)
     for interval_index, (interval, flow, route) in enumerate(
         zip(problem.intervals, flows, routes, strict=True)
     ):
@@ -51,12 +47,7 @@ def _battery_groups(problem, flows, units, hold_ends, routes, *, grid_connected)
         selection = groups[group]
         selection.followers.intersection_update(eligible)
         _limit_mapped_followers(
-            selection,
-            units,
-            flow.batteries,
-            inverter_phases,
-            interval.duration_h,
-            grid_connected=grid_connected,
+            selection, units, flow.batteries, inverter_phases, interval.duration_h
         )
         # One calibration setpoint spans billing segments, including full-battery clipping.
         if route is not None:
@@ -65,9 +56,16 @@ def _battery_groups(problem, flows, units, hold_ends, routes, *, grid_connected)
     return groups
 
 
-def _limit_mapped_followers(
-    group, units, batteries, inverter_phases, duration_h, *, grid_connected
-):
+def _phase_limited_inverters(problem):
+    """Read the mappings only when the phase import limits participate in the solve."""
+    if problem.phase_import_limit_w is None:
+        return {}
+    return {
+        inverter.inverter_id: inverter.phase for inverter in problem.inverters if inverter.phase
+    }
+
+
+def _limit_mapped_followers(group, units, batteries, inverter_phases, duration_h):
     """Allow aggregate following only within a mapped battery's planned discharge."""
     for battery_flow in batteries:
         identity = battery_flow.device_id
@@ -75,11 +73,7 @@ def _limit_mapped_followers(
         phase = inverter_phases.get(unit.inverter_id)
         if not phase or identity not in group.followers:
             continue
-        planned_w = (
-            _battery_power_w(unit, battery_flow, duration_h, False)
-            if grid_connected and phase == "3"
-            else 0
-        )
+        planned_w = _battery_power_w(unit, battery_flow, duration_h, False) if phase == "3" else 0
         if planned_w <= 0:
             group.followers.remove(identity)
         else:
@@ -239,9 +233,7 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
-    groups = _battery_groups(
-        problem, flows, units, hold_ends, routes, grid_connected=grid_connected
-    )
+    groups = _battery_groups(problem, flows, units, hold_ends, routes)
     previous_group = None
     for interval_index, (interval, flow, route) in enumerate(
         zip(problem.intervals, flows, routes, strict=True)
