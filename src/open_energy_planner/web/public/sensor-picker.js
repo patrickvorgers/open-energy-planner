@@ -38,7 +38,7 @@ function dialogMarkup() {
         <footer class="picker-footer">
             <p class="picker-selection" id="sensor-picker-selection"></p>
             <div class="picker-actions">
-                <button type="button" class="secondary" id="sensor-picker-refresh" hidden>${message("Refresh Home Assistant sources")}</button>
+                <button type="button" class="secondary" id="sensor-picker-refresh" hidden>${message("Refresh")}</button>
                 <button type="button" class="secondary" id="sensor-picker-none" hidden></button>
                 <button type="button" class="secondary" id="sensor-picker-cancel">${message("Cancel")}</button>
                 <button type="button" class="primary" id="sensor-picker-use" disabled>${message("Use sensor")}</button>

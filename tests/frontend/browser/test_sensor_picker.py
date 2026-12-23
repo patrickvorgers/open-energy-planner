@@ -194,7 +194,7 @@ def test_sensor_picker_offers_home_assistant_source_refresh(app_page):
     connect(page)
     _, dialog = open_sensor_picker(page, "Island mode sensor")
     expect(
-        dialog.get_by_role("button", name="Refresh Home Assistant sources", exact=True)
+        dialog.get_by_role("button", name="Refresh", exact=True)
     ).to_be_visible()
     dialog.get_by_role("button", name="Cancel", exact=True).click()
     expect(dialog).to_be_hidden()
