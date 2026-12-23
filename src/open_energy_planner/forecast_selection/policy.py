@@ -4,7 +4,7 @@ from open_energy_planner.core.units import MINUTES_PER_HOUR
 
 from ..planning_policy import FINE_INTERVAL_MINUTES, PLANNING_HORIZON_HOURS
 
-SELECTION_POLICY = "financial-shadow-v1"
+SELECTION_POLICY = "financial-shadow-v2"
 # Economic costs use the contract currency (EUR for currently supported contracts).
 MIN_ABSOLUTE_DECISION_BENEFIT_CURRENCY = 0.001
 MIN_RELATIVE_DECISION_BENEFIT_FRACTION = 0.01

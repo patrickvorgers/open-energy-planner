@@ -44,12 +44,12 @@ def dispatch(problem, step, stored, commands):
     deviations, following = _battery_deviations(
         model.context, physical.batteries, commands, step.duration_h
     )
+    _lock_pv_commands(model.context, physical.pv_sources, commands)
     issue = prioritize_reserve(model, physical, deadline)
     if issue == "reserve_recovery_time_limit":
         raise TimeoutError("Replay reserve recovery time limit")
     if issue:
         raise ValueError(issue)
-    _lock_pv_commands(model.context, physical.pv_sources, commands)
 
     fixed = sum(deviations, 0 * model.context.binding("grid").variables["import"][0])
     _prove_replay_objective(native, fixed, deadline)

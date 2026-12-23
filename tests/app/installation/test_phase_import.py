@@ -345,21 +345,12 @@ def _meter_problem(phase, maximum_w, *, connection=3):
 def test_meter_following_uses_the_sum_of_three_phases(
     phase, maximum_w, expected_mode, charge_cap_w, discharge_cap_w
 ):
-    """Publish bounded following with surplus on L1 and import on L2 and L3."""
+    """Publish bounded whole-meter commands for mapped batteries in an uneven solar scenario."""
     inputs = _meter_problem(phase, maximum_w)
     result = solve(inputs)
     discharge_w = min(2046, maximum_w)
     assert result.plan.flows[0].batteries[0].discharge_kwh == pytest.approx(discharge_w / 4000)
     assert result.plan.flows[0].grid_import == pytest.approx((2046 - discharge_w) / 4000)
-    if phase:
-        legs = ("L1", "L2", "L3")
-        battery_legs = legs if phase == "3" else (phase,)
-        phase_draw_w = tuple(
-            household_after_pv - (discharge_w / len(battery_legs) if leg in battery_legs else 0)
-            for leg, household_after_pv in zip(legs, (46, 1000, 1000), strict=True)
-        )
-        assert min(phase_draw_w) < 0 < max(phase_draw_w)
-        assert sum(phase_draw_w) == pytest.approx(2046 - discharge_w)
 
     snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
     document = plan_document(snapshot, result, result.plan.costs, START)
