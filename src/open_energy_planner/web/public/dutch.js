@@ -16,7 +16,6 @@ export const dutch = {
     "Inverter phase": "Omvormerfase",
     "Charge point phase": "Laadpaalfase",
     "Not set (total limit only)": "Niet ingesteld (alleen totale limiet)",
-    "Three-phase (L1, L2 and L3)": "3-fase (L1, L2 en L3)",
     "Single-phase on {0}": "1-fase op {0}",
     "Maximum total connection import in kW.": "Maximale totale netafname in kW.",
     "The reference exceeds the configured phase import limit. Its benefit is unavailable.": "De referentie overschrijdt de ingestelde afnamelimiet per fase. De berekende besparing is niet beschikbaar.",

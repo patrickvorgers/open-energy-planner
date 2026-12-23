@@ -383,7 +383,7 @@ def test_solar_inverter_phase_is_saved_and_revalidated(app_page):
     expect(phase.locator("option")).to_have_text(
         [
             "Not set (total limit only)",
-            "Three-phase (L1, L2 and L3)",
+            "Three-phase",
             "Single-phase on L1",
             "Single-phase on L2",
             "Single-phase on L3",
