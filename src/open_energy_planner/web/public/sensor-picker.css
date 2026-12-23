@@ -31,7 +31,8 @@ dialog.picker-dialog::backdrop { background: #19263f80; }
 .picker-refresh-status { font-weight: 600; }
 .picker-refresh-status:empty { margin: 0; }
 .picker-dialog[data-awaiting-matches] :is(.picker-empty, .picker-count, .picker-selection) { visibility: hidden; }
-.picker-content { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.picker-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.picker-content { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .picker-loading { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; background: #ffffffeb; text-align: center; }
 .picker-loading[hidden] { display: none; }
 .picker-spinner { width: 34px; height: 34px; border: 3px solid #cfe0ee; border-top-color: var(--oep-blue, #4387bf); border-radius: 50%; animation: picker-spin .8s linear infinite; }

@@ -17,6 +17,7 @@ function dialogMarkup() {
                 <p class="picker-subtitle picker-refresh-status" id="sensor-picker-error-status" role="status"></p></div>
             <button type="button" class="picker-close" id="sensor-picker-close" aria-label="${message("Close")}">×</button>
         </header>
+        <div class="picker-body">
         <div class="picker-content">
         <div class="picker-searchrow">
             <label class="search-box"><span class="visually-hidden">${message("Search sensor or device")}</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input id="sensor-picker-search" type="search" placeholder="${message("Search sensor or device")}" autocomplete="off"></label>
@@ -27,6 +28,7 @@ function dialogMarkup() {
             <section class="picker-col" data-col="integration" aria-label="${message("Integration")}"><h3>${message("Integration")}</h3><div class="picker-list" id="sensor-picker-integration"></div></section>
             <section class="picker-col" data-col="device" aria-label="${message("Device")}"><h3>${message("Device")}</h3><div class="picker-list" id="sensor-picker-device"></div></section>
             <section class="picker-col" data-col="sensor" aria-label="${message("Sensor")}"><h3>${message("Sensor")}</h3><div class="picker-list" id="sensor-picker-sensor"></div></section>
+        </div>
         </div>
         <div class="picker-loading" id="sensor-picker-loading" hidden>
             <span class="picker-spinner" aria-hidden="true"></span>
@@ -541,6 +543,7 @@ function renderSelection(matched) {
     document.getElementById("sensor-picker-use").disabled = !selected;
     const none = document.getElementById("sensor-picker-none");
     none.hidden = !picker.allowNone;
+    none.disabled = Boolean(picker.loading);
     none.textContent = picker.allowNone ? picker.noneLabel || message("Clear sensor") : "";
 }
 

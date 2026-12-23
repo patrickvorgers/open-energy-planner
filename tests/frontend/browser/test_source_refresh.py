@@ -60,6 +60,9 @@ def test_on_demand_vehicle_sources_retain_inputs_focus_and_cancel(app_page):
     expect(waiting).to_have_text("Loading sensors from Home Assistant…")
     expect(picker.locator("#sensor-picker-loading")).to_be_visible()
     expect(picker.locator(".picker-content")).to_have_attribute("inert", "")
+    assert picker.locator("#sensor-picker-refresh-status").evaluate(
+        "element => element.closest('[inert]') === null"
+    )
     expect(picker).to_have_attribute("aria-busy", "true")
     expect(picker.get_by_role("button", name="Use sensor")).to_be_disabled()
     expect(picker.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
@@ -141,6 +144,59 @@ def test_failed_source_choice_load_explains_how_to_retry(app_page):
     expect(picker.locator("#sensor-picker-no-matches")).to_have_text(
         "Could not load sensors from Home Assistant. Close and reopen the picker to retry."
     )
+    clear = picker.locator("#sensor-picker-none")
+    expect(clear).to_be_visible()
+    expect(clear).to_have_text("No island mode sensor")
+    expect(clear).to_be_enabled()
+
+
+@pytest.mark.parametrize("app_page", [{"width": 1280, "height": 900}], indirect=True)
+def test_optional_island_sensor_clears_after_successful_load(app_page):
+    """A completed island source load re-enables the clear action for its optional binding."""
+    page, url = app_page
+    page.clock.install()
+    catalogue = discover(page, url, publish=False)
+    catalogue["entities"].append(
+        {
+            "entity_id": "binary_sensor.island",
+            "name": "Inverter island mode",
+            "unit": "",
+            "device_class": "",
+            "state_class": "",
+            "device_id": "",
+        }
+    )
+    headers = {"Authorization": "Bearer " + TOKEN}
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
+    connect(page)
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ) as pending:
+        _, picker = open_sensor_picker(page, "Island mode sensor")
+    nonce = pending.value.json()["id"]
+    expect(picker.locator("#sensor-picker-loading")).to_be_visible()
+    assert page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": "island", "id": nonce, "page": catalogue},
+    ).ok
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "GET"
+            and response.url.endswith("/v1/ha/source-choices/island")
+        )
+    ):
+        page.clock.fast_forward(1000)
+    expect(picker.locator("#sensor-picker-loading")).to_be_hidden()
+    clear = picker.locator("#sensor-picker-none")
+    expect(clear).to_be_enabled()
+    expect(clear).to_have_text("No island mode sensor")
+    clear.click()
+    expect(picker).to_be_hidden()
+    expect_sensor(page, "Island mode sensor", "")
 
 
 def test_open_picker_closes_when_background_refresh_replaces_its_trigger(app_page):

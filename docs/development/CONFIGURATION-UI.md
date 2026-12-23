@@ -247,9 +247,10 @@ Optional bindings expose a clear action only when configured. Navigation selects
 a unique device or sensor automatically, while multiple candidates require an
 explicit choice. Cancel leaves the stored value unchanged. While source candidates
 are loading, a blocking overlay with a spinner and the loading message covers the
-search, columns and breadcrumbs. The list is inert until loading finishes. Cancel
-and Close remain available and close the whole dialog without changing the stored
-value.
+search, columns and breadcrumbs. The list is inert until loading finishes, while
+the loading message stays outside that inert content so assistive technology can
+announce it. Cancel and Close remain available and close the whole dialog without
+changing the stored value.
 
 The trigger is a labelled button that exposes its committed value in
 `data-value`. The dialog has the field label as accessible name and keeps focus
