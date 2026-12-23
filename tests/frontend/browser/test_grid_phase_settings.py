@@ -19,14 +19,14 @@ from tests.frontend.browser.helpers import (
 )
 
 
-@pytest.mark.parametrize("tablet", [False, True])
-def test_installation_phase_edit_persists_with_responsive_summary(app_page, tablet):
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": 1280, "height": 900}, {"width": 820, "height": 1024}, {"width": 390, "height": 844}],
+    indirect=True,
+)
+def test_installation_phase_edit_persists_with_responsive_summary(app_page):
     """Check defaults, editable import, a required selection and saved amperes."""
     page, url = app_page
-    if tablet:
-        if page.viewport_size["width"] < 500:
-            pytest.skip("The tablet viewport is covered by the desktop context")
-        page.set_viewport_size({"width": 820, "height": 1024})
     discover(page, url)
     connect(page)
     phase = page.get_by_label("Grid connection type", exact=True)
@@ -126,14 +126,14 @@ def test_seen_clears_the_legacy_phase_notice_across_reload(app_page):
     )
 
 
-@pytest.mark.parametrize("tablet", [False, True])
-def test_effective_phases_update_and_the_curve_stays_with_the_vehicle(app_page, tablet):
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": 1280, "height": 900}, {"width": 820, "height": 1024}, {"width": 390, "height": 844}],
+    indirect=True,
+)
+def test_effective_phases_update_and_the_curve_stays_with_the_vehicle(app_page):
     """Show an unsaved L2 phase change and keep the efficiency curve in the vehicle editor."""
     page, url = app_page
-    if tablet:
-        if page.viewport_size["width"] < 500:
-            pytest.skip("The tablet viewport is covered by the desktop context")
-        page.set_viewport_size({"width": 820, "height": 1024})
     headers, current = configure_ev(page, url)
     config = settings()
     config["vehicles"][0]["charging_phases"] = 3
