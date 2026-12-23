@@ -756,7 +756,7 @@ export function createSensorTrigger(parent, {
     label, help = "", field, value = "", entities = [], matches = () => true,
     note = "", allowNone = false, noneLabel = "", emptyLabel = "Select a sensor…",
     emptyMessage = "", className = "sensor-field", title = label, onChange = null,
-    load = null, refresh = null,
+    load = null, refreshSource = null,
 }) {
     const wrapper = document.createElement("div");
     wrapper.className = className;
@@ -813,7 +813,7 @@ export function createSensorTrigger(parent, {
         if (button.disabled) return;
         const chosen = await pickSensor({
             label: title, note, entities: currentEntities, matches: currentMatches,
-            current, allowNone, noneLabel, trigger: button, load, refresh,
+            current, allowNone, noneLabel, trigger: button, load, refresh: refreshSource,
         });
         if (chosen === undefined) return;
         current = chosen || "";
