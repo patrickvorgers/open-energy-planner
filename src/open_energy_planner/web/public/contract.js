@@ -178,7 +178,7 @@ function addPriceRuleDates(box, inputs, value, previous) {
     inputs.effective_from.required = true;
     const updateMinimum = () => { inputs.effective_from.min = inputs.contract_start.value; };
     inputs.contract_start.addEventListener("input", updateMinimum);
-    inputs.effective_from.addEventListener("change", () => { if (inputs.effective_from.value) sortPeriods(); });
+    inputs.effective_from.addEventListener("change", () => { if (inputs.effective_from.value) { sortPeriods(); changed(); } });
     updateMinimum();
 }
 
