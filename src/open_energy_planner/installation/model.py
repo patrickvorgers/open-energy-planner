@@ -10,6 +10,10 @@ from open_energy_planner.appliances.thermal.model import (
     ThermalFlow,
     ThermalWork,
 )
+from open_energy_planner.core.electrical import (
+    connection_phases,
+    normalize_phase,
+)
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR
 from open_energy_planner.solar.calculation.model import SolarInverter, identity, number, version
 
@@ -218,6 +222,9 @@ class Installation:
     additional_grid_power_entities: tuple[str, ...] = ()
     additional_grid_export_entities: tuple[str, ...] = ()
     island_mode_entity: str | None = None
+    connection_phases: int | None = None
+    fuse_a: float | None = None
+    phase_voltage_v: int | None = None
 
     def __post_init__(self):
         """Reject ambiguous shared converters, duplicated sensors and invented connection limits."""
@@ -230,6 +237,7 @@ class Installation:
         ):
             raise ValueError("Grid power sensor required")
         self._validate_island_settings()
+        self._validate_phase_settings()
         if type(self.grid_power_inverted) is not bool:
             raise TypeError("Grid inversion must be boolean")
         if not isinstance(self.inverters, tuple) or not isinstance(self.batteries, tuple):
@@ -240,6 +248,24 @@ class Installation:
         ) != len(self.batteries):
             raise ValueError("Duplicate installation identity")
         self._validate_measurement_roles(inverter_ids)
+
+    @property
+    def effective_connection_phases(self):
+        """Read the explicit count or derive the old configuration's effective count."""
+        return self.connection_phases or connection_phases(self.import_limit_w)
+
+    def _validate_phase_settings(self):
+        """Accept legacy omissions and validate explicit wiring and optional electrical limits."""
+        if self.connection_phases is not None and (
+            type(self.connection_phases) is not int or self.connection_phases not in (1, 3)
+        ):
+            raise ValueError("Choose a single-phase or three-phase grid connection")
+        if self.fuse_a is not None:
+            number(self.fuse_a, 0, MAX_DEVICE_POWER_W)
+        if self.phase_voltage_v is not None:
+            number(self.phase_voltage_v, 1, 300)
+        for inverter in self.inverters:
+            normalize_phase(inverter.phase, connection=self.effective_connection_phases)
 
     def _validate_island_settings(self):
         """Require an explicit Home Assistant binary sensor when island mode is configured."""
@@ -298,8 +324,9 @@ class Installation:
         """Keep existing immutable configuration hashes unchanged when the new capability is absent."""
         data = asdict(self)
         data["inverters"] = tuple(inverter.record() for inverter in self.inverters)
-        if self.island_mode_entity is None:
-            data.pop("island_mode_entity")
+        for field in ("island_mode_entity", "connection_phases", "fuse_a", "phase_voltage_v"):
+            if data[field] is None:
+                data.pop(field)
         for field in (
             "additional_grid_power_entities",
             "additional_grid_export_entities",
@@ -425,6 +452,8 @@ class InstallationProblem:
     reserve_checkpoints: tuple[datetime, ...] = ()
     thermal_work: tuple[ThermalWork, ...] = ()
     ere_credits: tuple[BookingCredit, ...] = ()
+    connection_phases: int | None = None
+    ev_phase_configured: bool = False
 
     def __post_init__(self):
         """Validate immutable installation structure, limits and aligned billing inputs.
@@ -456,8 +485,33 @@ class InstallationProblem:
             raise ValueError("At least one immutable interval is required")
         self._validate_export_bonuses()
         self._validate_time_and_grid_limits()
+        self._validate_connection_phases()
         self._validate_work()
         self._validate_topology()
+
+    @property
+    def phase_import_limit_w(self):
+        """Resolve the predicted import limit per phase when mapped loads use the grid."""
+        if self.connection_phases is None:
+            return None
+        if not (
+            self.ev_phase_configured
+            or any(inverter.phase for inverter in self.inverters)
+            or any(work.phase for work in self.ev_work)
+        ):
+            return None
+        return self.grid_import_limit_w / self.connection_phases
+
+    def _validate_connection_phases(self):
+        """Bound immutable electrical inputs before constructing native constraints."""
+        if self.connection_phases is not None and (
+            type(self.connection_phases) is not int or self.connection_phases not in (1, 3)
+        ):
+            raise ValueError("Choose a single-phase or three-phase grid connection")
+        if type(self.ev_phase_configured) is not bool:
+            raise ValueError("Invalid EV phase assignment state")
+        for inverter in self.inverters:
+            normalize_phase(inverter.phase, connection=self.connection_phases)
 
     def _validate_export_bonuses(self):
         """Keep immutable bonus rules unique and aligned to the billing intervals."""
@@ -558,6 +612,8 @@ class InstallationProblem:
             ("session_id", "point_id", "vehicle_id"),
             "Invalid or multiply connected EV work",
         )
+        for work in self.ev_work:
+            normalize_phase(work.phase, connection=self.connection_phases)
         _validate_device_work(
             self.appliances,
             ApplianceWork,
@@ -596,6 +652,7 @@ def island_problem(problem):
         problem,
         grid_import_limit_w=0,
         grid_export_limit_w=0,
+        connection_phases=None,
         batteries=tuple(replace(battery, can_follow_grid=False) for battery in problem.batteries),
     )
 

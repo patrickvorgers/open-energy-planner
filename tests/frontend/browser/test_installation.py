@@ -277,9 +277,10 @@ def test_installation_summary_totals_reserves_power_and_goal_without_saving_draf
     })""")
     last_metric = power.bounding_box()
     goal_bounds = goal.bounding_box()
-    summary_bounds = summary.bounding_box()
-    assert goal_bounds["width"] == pytest.approx(summary_bounds["width"], abs=1)
-    assert goal_bounds["y"] >= last_metric["y"] + last_metric["height"]
+    connection = summary.get_by_role("group", name="Grid connection summary", exact=True)
+    assert goal_bounds["width"] == pytest.approx(connection.bounding_box()["width"], abs=1)
+    assert goal_bounds["y"] == pytest.approx(last_metric["y"], abs=1)
+    assert goal_bounds["x"] >= last_metric["x"] + last_metric["width"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
     _capture_installation_summary(page, summary, battery_count, "saved")
@@ -319,6 +320,84 @@ def test_installation_summary_keeps_unknown_goal_and_configuration_unavailable(a
     expect(summary.get_by_role("group", name="Planning reserve summary", exact=True)).to_have_count(
         0
     )
+
+
+def test_shared_solar_inverter_keeps_its_phase_after_the_first_source_leaves(app_page):
+    """Edit a shared converter phase and save it from the remaining source."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "solar", 2)
+    connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("3")
+    grid(page)
+    selector = page.locator("#installation-solar")
+    rows = page.locator("#solar-rows > fieldset")
+    first, second = rows.nth(0), rows.nth(1)
+    first.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
+    first.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
+    first.get_by_label("Inverter phase", exact=True).select_option("L2")
+    shared_id = first.locator("[data-inverter-connection]").input_value()
+    selector.select_option("1")
+    second.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
+    second.locator("[data-inverter-connection]").select_option(shared_id)
+    selector.select_option("0")
+    first.get_by_label("Inverter phase", exact=True).select_option("L3")
+    first.locator("[data-inverter-connection]").select_option(label="Use a separate inverter")
+    first.get_by_label("Inverter phase", exact=True).select_option("L1")
+    selector.select_option("1")
+    expect(second.get_by_label("Inverter phase", exact=True)).to_have_value("L3")
+
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    saved = read_settings(page, url)["solar"]["inverters"]
+    assert {row["inverter_id"]: row["phase"] for row in saved}[shared_id] == "L3"
+
+
+def test_solar_inverter_phase_is_saved_and_revalidated(app_page):
+    """Persist real inverter wiring across a reload and a subsequent edit."""
+    page, url = app_page
+    _discovered_installation_devices(page, url, "solar", 1)
+    connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("3")
+    grid(page)
+    page.get_by_label("Panel capacity (kWp)", exact=True).fill("3")
+    page.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
+    page.get_by_label("Inverter phase", exact=True).select_option("L2")
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    saved = read_settings(page, url)
+    assert saved["solar"]["inverters"][0]["phase"] == "L2"
+    incompatible = {**saved["installation"], "connection_phases": 1}
+    response = page.request.post(
+        url + "/v1/installation/preview",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        data=incompatible,
+    )
+    assert response.status == 400
+    assert read_settings(page, url)["installation"]["connection_phases"] == 3
+
+    page.reload()
+    connect(page)
+    installation_area(page, 1, edit=True)
+    phase = page.get_by_label("Inverter phase", exact=True)
+    expect(phase).to_have_value("L2")
+    expect(phase.locator("option")).to_have_text(
+        [
+            "Not set (total limit only)",
+            "Three-phase (L1, L2 and L3)",
+            "Single-phase on L1",
+            "Single-phase on L2",
+            "Single-phase on L3",
+        ]
+    )
+    page.evaluate("window.scrollTo(0, 0)")
+    width = page.viewport_size["width"]
+    page.screenshot(path=f"results/ci/phase-inverter-l2-{width}.png", full_page=True)
+    phase.select_option("3")
+    page.screenshot(path=f"results/ci/phase-inverter-three-{width}.png", full_page=True)
+    phase.select_option("L3")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#status")).to_contain_text("Installation saved.")
+    assert read_settings(page, url)["solar"]["inverters"][0]["phase"] == "L3"
 
 
 def test_installation_summary_rejects_partial_solar_total_after_last_panel_removal(app_page):
@@ -378,12 +457,11 @@ def test_grid_feed_in_permission_uses_the_persisted_export_limit(app_page):
     page, url = app_page
     discover(page, url)
     connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
     permission = page.get_by_label("Allow grid feed-in", exact=True)
     export = page.get_by_label("Maximum grid export (kW)", exact=True)
     expect(permission).to_be_checked()
     expect(export).to_be_enabled()
-    expect(page.locator("#connection-examples")).to_contain_text("17.25 kW")
-    expect(page.locator("#connection-examples")).to_contain_text("8.05 kW")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
     export.fill("5")
@@ -476,6 +554,7 @@ def test_explicit_zero_export_explains_effective_no_feed_in(app_page):
     page, url = app_page
     discover(page, url)
     connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
     export = page.get_by_label("Maximum grid export (kW)", exact=True)
@@ -558,6 +637,7 @@ def test_saved_zero_export_ends_the_unsaved_limit_cache(app_page, outcome):
     page, url = app_page
     discover(page, url)
     connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
     export = page.get_by_label("Maximum grid export (kW)", exact=True)
@@ -1478,6 +1558,7 @@ def _fill_sensor_metadata_wizard(page):
     page.locator("#token").fill(TOKEN)
     page.locator("#connect button").click()
     forward.click()
+    page.locator("#connection-phases").select_option("1")
     page.locator("#import").fill("5")
     page.locator("#export").fill("5")
     if page.locator("#annual").is_visible():
@@ -2232,6 +2313,7 @@ def test_installation_design_first_run_review_and_readonly_maintenance(app_page)
     expect(page.locator("#save")).to_be_hidden()
     expect(page.locator("#installation-steps [aria-current=step]")).to_have_text("Home Assistant")
     page.get_by_role("button", name="Continue", exact=True).click()
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Maximum grid export (kW)", exact=True).fill("4")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
@@ -2244,7 +2326,7 @@ def test_installation_design_first_run_review_and_readonly_maintenance(app_page)
     expect(page.locator("#review-solar")).to_have_text("0 sources: Not configured")
     expect(page.locator("#review-batteries")).to_have_text("0 batteries: Not configured")
     expect(page.locator("#installation-capacities strong")).to_have_text(
-        ["5 kW", "4 kW", "Not configured", "Not configured", "Minimize cost"]
+        ["5 kW", "4 kW", "Single-phase", "Not configured", "Not configured", "Minimize cost"]
     )
     page.get_by_role("button", name="Save installation", exact=True).click()
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
@@ -2274,7 +2356,7 @@ def test_installation_design_first_run_review_and_readonly_maintenance(app_page)
             toolbar["x"] + toolbar["width"] - edit_button_bounds["x"] - edit_button_bounds["width"]
             <= 32
         )
-    page.get_by_role("combobox", name="Installation area", exact=True).select_option("5")
+    page.get_by_role("combobox", name="Installation section", exact=True).select_option("5")
     expect(page.get_by_role("heading", name="Active price sources", exact=True)).to_be_visible()
     expect(page.get_by_role("heading", name="Forecast models", exact=True)).to_have_count(0)
     expect(page.get_by_role("button", name="Edit installation", exact=True)).to_be_hidden()
@@ -3474,7 +3556,7 @@ def test_installation_diagram_connects_wrapped_batteries_to_the_same_dc_bus(app_
 
 def _view_cross_area_diagram_draft(page):
     """Render a simulated cross-area draft while maintenance locks normal area navigation."""
-    area = page.get_by_role("combobox", name="Installation area", exact=True)
+    area = page.get_by_role("combobox", name="Installation section", exact=True)
     expect(area).to_be_disabled()
     area.evaluate("""select => {
         select.value = "0";

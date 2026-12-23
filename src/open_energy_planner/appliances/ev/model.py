@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite
 
+from open_energy_planner.core.electrical import PHASES, effective_charge_phases, normalize_phase
 from open_energy_planner.core.units import (
     FULL_SOC_PERCENT,
     MINUTES_PER_HOUR,
@@ -78,6 +79,23 @@ def vehicle_efficiency_stages(vehicle):
     )
 
 
+def charging_profile(vehicle, point, connection):
+    """Freeze the AC limit, curve and assignment for this vehicle and charge point."""
+    capability = vehicle.get("charging_phases")
+    point_phase = point.get("phase", "")
+    phases, assignment = effective_charge_phases(capability, point_phase, connection)
+    # A known single-phase circuit constrains draw even before a vehicle curve is selected.
+    if point_phase in PHASES or (connection == 1 and point_phase == "3"):
+        assignment = "L1" if connection == 1 else point_phase
+    maximum = min(vehicle["maximum_w"], point["maximum_w"])
+    stages = (
+        AC_EFFICIENCY_DEFAULTS[1]
+        if phases == 1 and capability == 3
+        else vehicle_efficiency_stages(vehicle)
+    )
+    return maximum, stages, assignment
+
+
 def delivered_power(power_w, points=DELIVERED_POWER_POINTS):
     """Return estimated battery-side watts from AC watts using the documented piecewise curve."""
     number(power_w, 0, MAX_EV_POWER_W)
@@ -110,11 +128,13 @@ class EVWork:
     maximum_w: float
     control: str
     efficiency_stages: tuple[tuple[int, float], ...] = ()
+    phase: str = ""
 
     def __post_init__(self):
         """Require immutable identities, an aware time window and physically meaningful charge limits."""
         self._validate_identity_and_window()
         self._validate_charge_limits()
+        object.__setattr__(self, "phase", normalize_phase(self.phase))
 
         # Archived JSON represents the stage pairs as lists.
         object.__setattr__(

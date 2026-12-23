@@ -1,5 +1,11 @@
 # Architecture overview
 
+Installation owns the grid phase budget and inverter assignments. EV settings
+own point wiring and vehicle capability. Both reach the application solver as
+immutable inputs. The command projection keeps the existing Home Assistant
+contract. The installation notice acknowledgement is app-owned database state.
+
+
 OEP consists of a local calculation app and a thin Home Assistant integration. Start here to choose the responsible layer before changing code. Use the [technical design](../../design/TECHNICAL-DESIGN.md) for complete contracts and the [user explanation](../users/how-oep-works.md) for product concepts.
 
 ## Application at a glance
@@ -205,6 +211,7 @@ flowchart TD
     accTitle: Planning round, independent validation and publication
     accDescr: Live inputs produce a coherent snapshot. A coordinator serializes planning rounds, a worker solves the problem, and independent validation and publication checks guard the plan.
     LIVE["Live planning inputs"] --> SNAPSHOT["live_inputs.py<br/>Build the problem and freeze its input snapshot"]
+    WIRING["Installation and EV settings<br/>Connection, inverter and charge point phases"] --> SNAPSHOT
     CLOCK["Live clock<br/>Quarter-hours and pending 5-minute requests"] --> SNAPSHOT
     SNAPSHOT --> QUEUE["PlanningCoordinator<br/>Run one calculation at a time"]
     QUEUE --> SERVICE["PlanningService<br/>Calculate a candidate using the snapshot"]

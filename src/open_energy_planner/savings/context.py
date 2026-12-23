@@ -122,5 +122,7 @@ def physical_context(plan, *, immediate_appliances=False):
         pv_sources=tuple(PVUnit(**row) for row in data["pv_sources"]),
         grid_import_limit_w=data["grid_import_limit_w"],
         grid_export_limit_w=data["grid_export_limit_w"],
+        connection_phases=data.get("connection_phases"),
+        ev_phase_configured=data.get("ev_phase_configured", False),
         terminal_valuations=curves,
     )

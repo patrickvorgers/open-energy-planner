@@ -61,6 +61,31 @@ def test_setting_changes_invalidate_only_evidence_owned_by_the_changed_source(fi
         assert session["credited_kwh"] == pytest.approx(1.84)
 
 
+def test_delayed_meter_delta_uses_the_previous_connection_phase_count():
+    """Close the old three-phase interval before crediting new single-phase energy."""
+    state, report, _ = example()
+    state["vehicles"][0].update(
+        charging_phases=3,
+        efficiency_stages=[{"power_w": 11000, "efficiency_percent": 90}],
+    )
+    state["points"][0]["phase"] = "3"
+    telemetry = update_telemetry(empty_telemetry(), state, report, connection_phases=3)
+    report["points"][0]["energy_observed_at"] = NOW.isoformat()
+    report["at"] = (NOW + timedelta(seconds=30)).isoformat()
+    telemetry = update_telemetry(telemetry, state, report, connection_phases=1)
+
+    report["at"] = (NOW + timedelta(minutes=1)).isoformat()
+    report["points"][0].update(energy_observed_at=report["at"], energy_kwh=100 + 11 / 60)
+    credited = update_telemetry(telemetry, state, report, connection_phases=1)
+    assert credited["vehicles"][CAR]["stored_kwh"] == pytest.approx(0.165)
+    assert update_telemetry(credited, state, report, connection_phases=1) == credited
+
+    report["at"] = (NOW + timedelta(minutes=61)).isoformat()
+    report["points"][0].update(energy_observed_at=report["at"], energy_kwh=100 + 11 / 60 + 2.3)
+    later = update_telemetry(credited, state, report, connection_phases=1)
+    assert later["vehicles"][CAR]["stored_kwh"] == pytest.approx(0.165 + 2.3 * 0.82)
+
+
 def test_republication_does_not_reset_charging_estimate():
     """One hour at 2.3 kW adds 1.84 battery kWh to 60 kWh, despite a repeated 50-percent report."""
     state, report, telemetry = example()

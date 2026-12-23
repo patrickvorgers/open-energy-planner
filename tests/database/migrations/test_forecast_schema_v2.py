@@ -23,7 +23,10 @@ from open_energy_planner.storage.adapters.lifecycle.schema_progress import (
     SchemaPhase,
 )
 from open_energy_planner.storage.adapters.lifecycle.schema_v2 import _legacy_text
-from open_energy_planner.storage.adapters.lifecycle.schema_versions import read_schema_version
+from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+    SCHEMA_VERSION,
+    read_schema_version,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
     archive_engine,
@@ -180,7 +183,7 @@ def test_forecast_schema_upgrade_adds_encoding_and_retains_block_bytes(archive_l
             assert SqlDocuments(engine, "demand").read("original.json") == DOCUMENT
 
         with engine.connect() as connection:
-            assert read_schema_version(connection) == 2
+            assert read_schema_version(connection) == SCHEMA_VERSION
             assert all(
                 not name.startswith("oep_v2_") for name in inspect(connection).get_table_names()
             )
@@ -246,7 +249,7 @@ def test_sqlite_storage_release_resumes_after_interruption(tmp_path, monkeypatch
                 SqlPlanRepository(tmp_path, engine=engine)
             with engine.connect() as connection:
                 switched = failure != "conversion-space"
-                assert read_schema_version(connection) == (2 if switched else 1)
+                assert read_schema_version(connection) == (SCHEMA_VERSION if switched else 1)
                 assert inspect(connection).has_table("oep_schema_storage_release") == switched
                 assert connection.exec_driver_sql("PRAGMA integrity_check").scalar_one() == "ok"
 

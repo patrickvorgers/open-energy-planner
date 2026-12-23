@@ -84,22 +84,17 @@ def test_charge_point_energy_picker_locks_meter_and_power_and_preserves_cancel(a
         page, url, headers, body, lambda: add_ev_appliance(page, "point", "sensor.charger_energy")
     )
     card = page.locator("#points > section:visible")
-    assert card.locator("select").first.get_attribute("data-field") == "energy_entity"
+    expect(card.get_by_role("heading", name="Energy source", exact=True)).to_be_visible()
+    expect(card.get_by_role("heading", name="Power source", exact=True)).to_be_visible()
     expect(card.get_by_label("Home Assistant device", exact=True)).to_have_count(0)
     expect(card.get_by_label("Home Assistant integration", exact=True)).to_have_count(0)
-    meter = page.get_by_label("Charging consumption meter", exact=True)
-    assert meter.locator("option").evaluate_all(
-        "options => options.map(option => option.value)"
-    ) == [
-        "",
-        "sensor.charger_energy",
-    ]
-    expect(meter).to_have_value("sensor.charger_energy")
-    expect(meter).to_be_disabled()
+    meter = card.locator('[data-field="energy-source"]')
+    power = card.locator('[data-field="power-source"]')
+    expect(meter).to_have_text("sensor.charger_energy")
+    expect(power).to_have_text("sensor.charger_power")
+    expect(card.get_by_role("combobox", name="Energy source", exact=True)).to_have_count(0)
+    expect(card.get_by_role("combobox", name="Power source", exact=True)).to_have_count(0)
     expect(page.locator("#ev-title")).to_have_text("Garage charging")
-    power = page.get_by_label("Measured AC charging power", exact=True)
-    expect(power).to_have_value("sensor.charger_power")
-    expect(power).to_be_disabled()
     expect_sensor(page, "Vehicle connected", "")
     pick_sensor(
         page,
@@ -131,10 +126,8 @@ def test_charge_point_energy_picker_locks_meter_and_power_and_preserves_cancel(a
         body,
         lambda: page.get_by_role("button", name="Edit settings", exact=True).click(),
     )
-    expect(meter).to_be_disabled()
-    expect(power).to_be_disabled()
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("7.4")
-    expect(power).to_have_value("sensor.charger_power")
+    expect(power).to_have_text("sensor.charger_power")
     expect_sensor(page, "Vehicle connected", "binary_sensor.charger_connected")
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
@@ -142,14 +135,13 @@ def test_charge_point_energy_picker_locks_meter_and_power_and_preserves_cancel(a
 
 
 def test_charge_point_refresh_updates_energy_membership_without_replacing_draft(app_page):
-    """Refreshed active Energy meters replace the list while a removed choice and numeric edits remain explicit."""
+    """A removed Energy meter remains visible with recovery advice and numeric edits are preserved."""
     page, url = app_page
     body, headers = prepare_charge_point(page, url)
     publish_choices(
         page, url, headers, body, lambda: add_ev_appliance(page, "point", "sensor.charger_energy")
     )
-    meter = page.get_by_label("Charging consumption meter", exact=True)
-    expect(meter).to_be_disabled()
+    meter = page.locator('#points > section:visible [data-field="energy-source"]')
     maximum = page.get_by_label("Maximum charging power (kW)", exact=True)
     maximum.fill("7.4")
     active = deepcopy(body)
@@ -168,11 +160,17 @@ def test_charge_point_refresh_updates_energy_membership_without_replacing_draft(
             "button", name="Refresh Home Assistant sources", exact=True
         ).click(),
     )
-    expect(meter).to_have_value("sensor.charger_energy")
-    expect(meter.locator('option[value="sensor.charger_energy"]')).to_contain_text("unavailable")
-    expect(meter.locator('option[value="sensor.not_in_energy"]')).to_have_count(0)
+    expect(meter).to_have_text("sensor.charger_energy")
+    expect(
+        page.get_by_text(
+            "This device is no longer configured in Home Assistant Energy.", exact=False
+        )
+    ).to_be_visible()
+    expect(page.get_by_text("sensor.not_in_energy", exact=True)).to_have_count(0)
     expect(maximum).to_have_value("7.4")
-    expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
+    expect(page.locator('#points > section:visible [data-field="power-source"]')).to_have_text(
+        "sensor.charger_power"
+    )
     pick_sensor(
         page,
         "Vehicle connected",
@@ -186,8 +184,7 @@ def test_charge_point_refresh_updates_energy_membership_without_replacing_draft(
         page.get_by_role("button", name="Save settings", exact=True).click()
     assert rejected.value.status == 400
     expect(page.locator("#status")).to_contain_text("Settings were rejected")
-    expect(meter).to_have_value("sensor.charger_energy")
-    expect(meter).to_be_disabled()
+    expect(meter).to_have_text("sensor.charger_energy")
     expect(maximum).to_have_value("7.4")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["points"] == []
 
@@ -212,7 +209,7 @@ def test_charge_point_without_energy_devices_explains_where_to_add_meter(app_pag
 
 
 def test_missing_energy_power_link_is_locked_until_corrected_in_energy(app_page):
-    """An absent Energy link gives recovery advice and a refreshed configured link fills the locked field."""
+    """A missing power source gives recovery advice and refreshing shows an added link."""
     page, url = app_page
     body, headers = prepare_charge_point(page, url)
     publish_choices(
@@ -222,10 +219,9 @@ def test_missing_energy_power_link_is_locked_until_corrected_in_energy(app_page)
         body,
         lambda: add_ev_appliance(page, "point", "sensor.second_meter"),
     )
-    power = page.get_by_label("Measured AC charging power", exact=True)
-    expect(power).to_have_value("")
-    expect(power).to_be_disabled()
-    expect(power.locator('option[value="sensor.grid"]')).to_have_count(0)
+    power = page.locator('#points > section:visible [data-field="power-source"]')
+    expect(power).to_have_count(0)
+    expect(page.get_by_text("sensor.grid", exact=True)).to_have_count(0)
     expect(page.get_by_text("Configure device power consumption", exact=False)).to_be_visible()
     maximum = page.get_by_label("Maximum charging power (kW)", exact=True)
     maximum.fill("11")
@@ -240,10 +236,9 @@ def test_missing_energy_power_link_is_locked_until_corrected_in_energy(app_page)
             "button", name="Refresh Home Assistant sources", exact=True
         ).click(),
     )
-    expect(power).to_have_value("sensor.charger_power")
-    expect(power).to_be_disabled()
+    expect(power).to_have_text("sensor.charger_power")
     expect(maximum).to_have_value("11")
-    expect(page.get_by_label("Charging consumption meter", exact=True)).to_have_value(
+    expect(page.locator('#points > section:visible [data-field="energy-source"]')).to_have_text(
         "sensor.second_meter"
     )
     page.get_by_role("button", name="Cancel", exact=True).click()
@@ -310,8 +305,12 @@ def test_discovered_plug_helper_survives_reload_and_fixed_point_needs_no_variabl
     expect(page.get_by_role("button", name="Vehicle connected", exact=True)).not_to_contain_text(
         "outside this list"
     )
-    expect(page.get_by_label("Charging consumption meter", exact=True)).to_be_disabled()
-    expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
+    expect(page.locator('#points > section:visible [data-field="energy-source"]')).to_have_text(
+        "sensor.charger_energy"
+    )
+    expect(page.locator('#points > section:visible [data-field="power-source"]')).to_have_text(
+        "sensor.charger_power"
+    )
     page.screenshot(
         path=f"results/ci/charge-point-fixed-{page.viewport_size['width']}.png", full_page=True
     )

@@ -10,6 +10,7 @@ from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProf
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.battery_simulation import Scenario, solve_scenario
+from open_energy_planner.planning import InputSnapshot
 from tests.app.solver_regression.bus_cases import network, slots, storage
 from tests.app.solver_regression.cases import START
 
@@ -18,10 +19,11 @@ def recorded_plan(problem):
     """Build the archive on the public solver and runtime-independent validation path."""
     result = HighsSolver().solve(problem)
     assert result.plan is not None
+    snapshot = InputSnapshot("simulation", "site", START, "meter", "forecast", "prices", problem)
     document = {
         "plan_id": "original",
         "strategy": "minimize cost",
-        "input_snapshot": {"problem": asdict(problem)},
+        "input_snapshot": snapshot.record(),
         "expected_flows": [asdict(flow) for flow in result.plan.flows],
         "independent_costs": asdict(validate(problem, result.plan)),
         "appliance_schedule": [],

@@ -1,8 +1,14 @@
 """Exercise the shared database version through ordinary repository startup on each backend."""
 
-import pytest
-from sqlalchemy import Column, MetaData, String, Table, Text, inspect, select
+from dataclasses import replace
 
+import pytest
+from sqlalchemy import Column, Integer, MetaData, String, Table, Text, inspect, select
+
+from open_energy_planner.installation.model import Installation
+from open_energy_planner.installation.storage import InstallationStore
+from open_energy_planner.solar.calculation.model import SolarInverter
+from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle import schema_versions
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
@@ -172,3 +178,151 @@ def test_old_development_layout_with_the_same_marker_is_rejected_read_only(archi
             assert version(reader) == 1
     finally:
         current.close()
+
+
+@pytest.mark.parametrize(("import_w", "inferred"), [(9200, 1), (9300, 3)])
+def test_phase_configuration_upgrade_preserves_prior_evidence(archive_location, import_w, inferred):
+    """Upgrade schema 2 without rewriting immutable definitions and persist typed phase settings."""
+    _backend, engine, root = archive_location
+    SqlPlanRepository(root, engine=engine)
+    documents = SqlDocuments(engine, "installation")
+    legacy = Installation("sensor.grid", import_w, 4000, (SolarInverter("battery", 5000),))
+    InstallationStore(documents).save(legacy)
+    old_body = documents.read(f"{legacy.version}.json")
+    with engine.begin() as connection:
+        connection.execute(META.update().where(META.c.id == 1).values(version=2))
+
+    SqlPlanRepository(root, engine=engine)
+    store = InstallationStore(documents)
+    assert store.current.effective_connection_phases == inferred
+    assert documents.read(f"{legacy.version}.json") == old_body
+    assert store.phase_settings_notifications()[0].code == "grid_phase_settings"
+    inverter = replace(legacy.inverters[0], phase="L1")
+    changed = replace(
+        legacy, connection_phases=inferred, fuse_a=25, phase_voltage_v=230, inverters=(inverter,)
+    )
+    store.save(changed)
+    restarted = InstallationStore(documents)
+    assert restarted.current == changed
+    assert restarted.phase_settings_notifications()[0].code == "grid_phase_settings"
+    restarted.acknowledge_phase_settings()
+    acknowledged = InstallationStore(documents)
+    assert acknowledged.phase_settings_notifications() == ()
+    assert acknowledged.current.version == changed.version
+    assert documents.read(f"{legacy.version}.json") == old_body
+    with engine.connect() as connection:
+        assert version(connection) == 3
+
+
+def test_interrupted_schema_two_transfer_upgrades_only_the_consented_copy(archive_location):
+    """Keep both copies until consent, then advance only the verified destination."""
+    _backend, engine, root = archive_location
+    SqlPlanRepository(root, engine=engine)
+    documents = SqlDocuments(engine, "installation")
+    legacy = Installation("sensor.grid", 9300, 4000)
+    InstallationStore(documents).save(legacy)
+    target = SqlPlanRepository(root / "retained-copy")
+    try:
+        migrate_archive(engine, target.engine, overwrite_target=True)
+        for archive in (engine, target.engine):
+            with archive.begin() as writer:
+                writer.execute(META.update().where(META.c.id == 1).values(version=2))
+        with pytest.raises(ValueError, match="explicit target-overwrite permission"):
+            migrate_archive(engine, target.engine)
+        for archive in (engine, target.engine):
+            with archive.connect() as reader:
+                assert version(reader) == 2
+        migrate_archive(engine, target.engine, overwrite_target=True)
+        with engine.connect() as reader:
+            assert version(reader) == 2
+        reopened = InstallationStore(SqlDocuments(target.engine, "installation"))
+        assert reopened.current == legacy
+        assert reopened.phase_settings_notifications()[0].code == "grid_phase_settings"
+        with target.engine.connect() as reader:
+            assert version(reader) == 3
+    finally:
+        target.close()
+
+
+def test_transfer_refuses_a_destination_with_unfinished_schema_cleanup(archive_location):
+    """Reject an incomplete destination before replacing its tables or modifying the source."""
+    _backend, target, root = archive_location
+    SqlPlanRepository(root, engine=target)
+    with target.begin() as writer:
+        marker = Table("oep_v2_conversion", MetaData(), Column("id", Integer, primary_key=True))
+        marker.create(writer)
+        writer.execute(marker.insert().values(id=1))
+    original = SqlPlanRepository(root / "source")
+    try:
+        with original.engine.begin() as writer:
+            writer.execute(META.update().where(META.c.id == 1).values(version=2))
+        with pytest.raises(OSError, match="Complete the destination archive update"):
+            migrate_archive(original.engine, target, overwrite_target=True)
+        with target.connect() as reader:
+            assert reader.scalar(select(marker.c.id)) == 1
+            assert version(reader) == BASELINE
+        with original.engine.connect() as reader:
+            assert version(reader) == 2
+    finally:
+        original.close()
+        marker.drop(target)
+
+
+def test_failed_transfer_upgrade_does_not_commit_the_candidate(archive_location, monkeypatch):
+    """Retain the schema 2 source and roll back the target rows when promotion fails."""
+    _backend, engine, root = archive_location
+    SqlPlanRepository(root, engine=engine)
+    documents = SqlDocuments(engine, "installation")
+    settings = Installation("sensor.grid", 9300, 4000)
+    InstallationStore(documents).save(settings)
+    with engine.begin() as writer:
+        writer.execute(META.update().where(META.c.id == 1).values(version=2))
+
+    def fail_upgrade(connection):
+        """Interrupt promotion after the completely copied version becomes visible."""
+        assert version(connection) == 2
+        raise ValueError("Synthetic copy upgrade failure")
+
+    monkeypatch.setitem(schema_versions.SCHEMA_CONVERSIONS, 2, fail_upgrade)
+    target = SqlPlanRepository(root / "failed-copy")
+    try:
+        with pytest.raises(ValueError, match="Synthetic copy upgrade failure"):
+            migrate_archive(engine, target.engine, overwrite_target=True)
+        with target.engine.connect() as reader:
+            assert version(reader) is None
+        with engine.connect() as reader:
+            assert version(reader) == 2
+        assert InstallationStore(documents).current == settings
+    finally:
+        target.close()
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_unreadable_phase_acknowledgement_keeps_installation_usable(
+    archive_location, monkeypatch, configured
+):
+    """A failed informational read cannot hide settings or acknowledge a migration."""
+    _backend, engine, root = archive_location
+    SqlPlanRepository(root, engine=engine)
+    documents = SqlDocuments(engine, "installation")
+    legacy = Installation("sensor.grid", 9300, 4000)
+    InstallationStore(documents).save(legacy)
+    key = "grid-phase-settings-seen.json"
+    settings = replace(legacy, connection_phases=3) if configured else legacy
+    if configured:
+        InstallationStore(documents).save(settings)
+        assert documents.read(key) is False
+    else:
+        documents.write(key, False)
+    real_read = documents.read
+
+    def read(name):
+        """Simulate a decode failure isolated to the notice record."""
+        if name == key:
+            raise OSError("Unreadable phase acknowledgement")
+        return real_read(name)
+
+    monkeypatch.setattr(documents, "read", read)
+    reopened = InstallationStore(documents)
+    assert reopened.current == settings
+    assert reopened.phase_settings_notifications()[0].code == "grid_phase_settings"

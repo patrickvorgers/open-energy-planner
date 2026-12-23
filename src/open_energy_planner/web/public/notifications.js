@@ -4,6 +4,8 @@ import {when} from "./display.js";
 import {connectEvents, observeEvents} from "./events.js";
 
 const NOTIFICATION_READ_TIMEOUT_MILLISECONDS = 5000;
+const GRID_PHASE_NOTICE = "grid_phase_settings";
+const PHASE_ACKNOWLEDGEMENT_EVENT = "oep-phase-settings-seen";
 let banner, metadata = {}, controller, generation = 0, focusedReadGeneration = 0, lastDocument, lastSignature, token = "";
 let center, popup, notificationButton, notificationCount, centerItems, centerWarning, centerSignature, hostFrame;
 let detailFocusRequested = location.hash === "#planning-notifications";
@@ -73,6 +75,9 @@ function bindContentNotifications(main) {
     banner.setAttribute("aria-live", "polite");
     banner.hidden = true;
     main.prepend(banner);
+    document.addEventListener(PHASE_ACKNOWLEDGEMENT_EVENT, event => {
+        if (typeof event.detail?.complete === "function") event.detail.complete(acknowledgePhaseSettings());
+    });
     observeEvents(message => {
         if (message.reset || message.events?.some(event => event.topic === "notifications")) refreshNotifications();
     });
@@ -226,6 +231,7 @@ function renderCenterItem(notice, timezone) {
     }
     appendNoticeHeading(item, notice, title);
     appendExplanation(item, notice.message);
+    appendPhaseAcknowledgement(item, notice);
     if (notice.expired_at) appendNoticeTime(item, "Expired at", notice.expired_at, timezone);
     return item;
 }
@@ -241,12 +247,14 @@ function appendNoticeHeading(container, notice, title) {
 
 /** Explain a source-owned temporary lifetime without hiding unresolved or unreadable notices. */
 function appendTemporaryIndicator(container, notice) {
-    if (!notice.auto_clear_minutes || notice.stale) return;
+    if ((!notice.auto_clear_minutes && notice.code !== GRID_PHASE_NOTICE) || notice.stale) return;
     const badge = document.createElement("span"), tooltip = document.createElement("span");
     badge.className = "notification-expiry";
     badge.tabIndex = 0;
     badge.setAttribute("role", "img");
-    const explanation = translate("Temporary notification. Disappears automatically after {0} minutes.", notice.auto_clear_minutes);
+    const explanation = notice.code === GRID_PHASE_NOTICE
+        ? translate("Information. Dismiss with Seen.")
+        : translate("Temporary notification. Disappears automatically after {0} minutes.", notice.auto_clear_minutes);
     badge.setAttribute("aria-label", explanation);
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     icon.setAttribute("aria-hidden", "true");
@@ -288,7 +296,9 @@ function appendTemporaryIndicator(container, notice) {
         event.preventDefault();
         event.stopPropagation();
     });
-    badge.append(icon, document.createTextNode(`${notice.auto_clear_minutes} min`), tooltip);
+    badge.append(icon);
+    if (notice.auto_clear_minutes) badge.append(document.createTextNode(`${notice.auto_clear_minutes} min`));
+    badge.append(tooltip);
     container.append(badge);
 }
 
@@ -337,12 +347,59 @@ function renderPageNotice(notice) {
     article.className = `planning-notice${notice.level === "info" ? " informational" : notice.level === "error" ? " notification-error" : ""}`;
     appendNoticeHeading(article, notice, document.createElement("h2"));
     appendExplanation(article, notice.message);
+    appendPhaseAcknowledgement(article, notice);
     if (notice.expired_at) appendNoticeTime(article, "Expired at", notice.expired_at);
     if (notice.since) {
         const label = notice.blocks?.length === 0 ? "Active since" : "Blocked since";
         appendNoticeTime(article, label, notice.since);
     }
     return article;
+}
+
+/** Acknowledge the phase migration through the content page's own authenticated session. */
+function acknowledgeFromWorkspace() {
+    const frame = document.getElementById("workspace-content");
+    let result;
+    frame?.contentDocument?.dispatchEvent(new CustomEvent(PHASE_ACKNOWLEDGEMENT_EVENT, {
+        detail: {complete: request => { result = request; }},
+    }));
+    return result ?? Promise.reject(new Error("Notification session unavailable"));
+}
+
+/** Show the source-owned acknowledgement on the existing notification item. */
+function appendPhaseAcknowledgement(parent, notice) {
+    if (notice.code !== GRID_PHASE_NOTICE || notice.stale) return;
+    const button = document.createElement("button"), status = document.createElement("p");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = translate("Seen");
+    status.setAttribute("role", "status");
+    button.addEventListener("click", async () => {
+        button.disabled = true;
+        status.textContent = "";
+        try {
+            await (document.body.classList.contains("workspace-shell")
+                ? acknowledgeFromWorkspace() : acknowledgePhaseSettings());
+        } catch {
+            status.textContent = translate("Acknowledgement could not be saved. Try again.");
+            button.disabled = false;
+        }
+    });
+    parent.append(button, status);
+}
+
+/** Persist the acknowledgement before refreshing the shared bell and recovery panel. */
+async function acknowledgePhaseSettings() {
+    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+    const response = await fetch(new URL("v1/setup/phase-settings-seen", base), {
+        method: "POST",
+        headers: token ? {Authorization: `Bearer ${token}`} : {},
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(NOTIFICATION_READ_TIMEOUT_MILLISECONDS),
+    });
+    if (!response.ok) throw new Error("Phase settings acknowledgement failed");
+    await refreshNotifications();
 }
 
 function appendNoticeTime(container, label, timestamp, timezone = metadata.timezone) {

@@ -524,8 +524,9 @@ def _choose_energy_owned_charge_point(app_page, catalogue):
     point = page.locator("#points > section:visible")
     expect(point.get_by_label("Home Assistant integration", exact=True)).to_have_count(0)
     expect(point.get_by_label("Home Assistant device", exact=True)).to_have_count(0)
-    expect(page.get_by_label("Charging consumption meter", exact=True)).to_be_disabled()
-    expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
+    expect(point.locator('[data-field="energy-source"]')).to_have_text("sensor.charge_meter")
+    expect(point.locator('[data-field="power-source"]')).to_have_text("sensor.charge_power")
+
     expect_sensor(page, "Vehicle connected", "")
     _, dialog = open_sensor_picker(page, "Vehicle connected", container=point)
     dialog.locator("#sensor-picker-search").fill("no matching name")
@@ -545,10 +546,7 @@ def _choose_energy_owned_charge_point(app_page, catalogue):
 def _capture_charge_point_source_alignment(page, site):
     """Check responsive field alignment and capture the resulting editor."""
     if page.viewport_size["width"] >= 768:
-        for left, right in (
-            ("Charging consumption meter", "Measured AC charging power"),
-            ("Minimum active charging power (kW)", "Maximum charging power (kW)"),
-        ):
+        for left, right in (("Minimum active charging power (kW)", "Maximum charging power (kW)"),):
             first = page.get_by_label(left, exact=True).bounding_box()
             second = page.get_by_label(right, exact=True).bounding_box()
             assert abs(first["y"] - second["y"]) < 1
@@ -574,10 +572,10 @@ def _assert_charge_point_save_and_cancel(app_page):
     assert saved["points"][0]["energy_entity"] == "sensor.charge_meter"
     page.get_by_role("button", name="Edit settings", exact=True).click()
     expect_sensor(page, "Vehicle connected", "binary_sensor.charge_plug")
-    expect(page.get_by_label("Measured AC charging power", exact=True)).to_have_value(
+    expect(page.locator('#points > section:visible [data-field="power-source"]')).to_have_text(
         "sensor.charge_power"
     )
-    expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
+
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("7.4")
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
@@ -604,10 +602,10 @@ def _change_charge_point_connection_source(app_page, body):
         "binary_sensor.helper_plug",
         search="helper",
     )
-    expect(page.get_by_label("Measured AC charging power", exact=True)).to_have_value(
+    expect(page.locator('#points > section:visible [data-field="power-source"]')).to_have_text(
         "sensor.charge_power"
     )
-    expect(page.get_by_label("Measured AC charging power", exact=True)).to_be_disabled()
+
     expect_sensor(page, "Vehicle connected", "binary_sensor.helper_plug")
     page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")

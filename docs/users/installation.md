@@ -1,5 +1,40 @@
 # Installation settings
 
+## Grid connection and phases
+
+Choose Single-phase or Three-phase in Installation. An optional fuse per phase
+sets a suggested maximum import. The maximum import remains editable. The
+saved summary combines the connection type and configured fuse rating. For an
+existing installation, the previous maximum import determines the initial
+connection type.
+Check the inferred connection in Installation, then select **Seen** in
+Notifications to dismiss the explanation across restarts. Saving settings alone
+does not dismiss the notice.
+
+The planner divides the configured import limit equally across the connection.
+A three-phase connection with a 15 kW import limit allows 5 kW per phase.
+The fuse rating only helps choose the total import limit during setup. At 230 V,
+three phases at 25 A suggest 17.25 kW. One phase at 35 A suggests 8.05 kW.
+The suggestion uses the nominal voltage for the installation country. Enter the
+permitted import and export values from the connection documentation.
+Household and heating loads are modelled on L1 for a single-phase connection and
+split evenly across all three phases for a three-phase connection. With a
+17.25 kW import limit, a car drawing 3.68 kW on L1 leaves 2.07 kW on that phase
+before other loads. A battery charging evenly across three phases can then draw
+at most 6.21 kW, or 5.01 kW with 1.2 kW of evenly divided household demand.
+
+Set each inverter's phase where known. A battery uses its inverter's phase.
+Charge point phases are configured in Appliance settings. Unassigned devices
+remain subject to the total connection limits. Phase budgets use the planned
+household loads and do not assume that PV will offset load on a particular
+phase. The phase limits are planning estimates. Local equipment remains
+responsible for fuse and current protection. Grid import and battery discharge
+use positive values in the installation diagram.
+The Savings reference checks the same phase budgets. If its schedule cannot
+deliver equivalent service within those limits, the estimated benefit is
+unavailable.
+
+
 Use **Settings > Installation** to describe the physical system OEP may plan. Home Assistant Energy supplies source identities. OEP adds the physical limits, connections and planning choices that Energy does not define.
 
 ## Complete the first installation

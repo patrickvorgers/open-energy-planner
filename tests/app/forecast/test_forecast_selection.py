@@ -103,6 +103,8 @@ def _shadow_inverter_evidence(snapshot, evidence):
         inverter.pop("discharge_stages")
     elif evidence == "missing-inverter":
         inverter.pop("efficiency")
+    elif evidence == "inverter-phase":
+        inverter["phase"] = "L1"
     elif evidence == "stale":
         snapshot["contract_version"] = "previous-contract"
 
@@ -140,6 +142,8 @@ def _shadow_battery_evidence(bindings, inverter_id, evidence):
         ("legacy", True),
         ("staged", True),
         ("staged-battery", True),
+        ("phase-count", False),
+        ("inverter-phase", False),
         ("changed", False),
         ("missing-inverter", False),
         ("missing-battery", False),
@@ -160,6 +164,8 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, evi
 
     original, _, terms, _, _ = shadow_fixture()
     problem = original["input_snapshot"]["problem"]
+    if evidence == "phase-count":
+        problem["connection_phases"] = 3
     current_inverters = _shadow_inverter_evidence(original["input_snapshot"], evidence)
     current_batteries = _shadow_battery_evidence(
         original["comparison_bindings"], current_inverters[0].inverter_id, evidence
@@ -193,6 +199,7 @@ def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, evi
             batteries=current_batteries,
             import_limit_w=problem["grid_import_limit_w"],
             export_limit_w=problem["grid_export_limit_w"],
+            effective_connection_phases=1,
         )
         store = SimpleNamespace(issue=None)
         configuration = SimpleNamespace(version="forecast", inverters=())

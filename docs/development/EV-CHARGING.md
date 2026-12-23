@@ -1,5 +1,32 @@
 # EV charging
 
+## Vehicle capability and charge point wiring
+
+The vehicle defines whether single-phase or three-phase charging is supported.
+The charge point separately owns its optional installation phase. A three-phase
+vehicle uses its single-phase curve at a single-phase charge point or on a
+single-phase connection. A single-phase vehicle on a three-phase charger draws
+on L1. Only a three-phase vehicle on a three-phase point and connection draws
+equally across all three phases. The configured ratings bound the effective
+power. The configured vehicle and charge point limits must reflect the power
+that can actually be commanded. Fixed-power chargers are admitted only when
+that full power fits the installation limits. When the request cannot fit on
+its phase, mapped battery AC charging remains blocked until the originally
+requested EV energy has been delivered. HiGHS links that release to completed EV
+energy using the existing converter direction variable. A meter interval not
+split by a new reading uses the connection phase count at its previous meter
+checkpoint.
+A known single-phase circuit still constrains planning when vehicle capability
+is missing. A three-phase point on a three-phase connection needs vehicle
+capability to determine the distribution. Unknown wiring retains aggregate
+limits. The editor shows no effective phase curve until both the circuit and
+vehicle capability determine it. The charge point editor previews effective
+phase counts as the wiring draft changes. The vehicle editor owns and displays
+the applicable efficiency curve. The charge point editor displays the Energy
+and power source entity IDs as read-only values. Source ownership stays with
+Home Assistant Energy.
+
+
 ## Ownership and setup
 
 The app owns settings, charging-loss assumptions, departure calculation, durable
@@ -418,6 +445,8 @@ each original charge-point forecast exactly once within its original
 intervals. It keeps heating, appliance work and contract rules. The grid
 limits use the largest required headroom over the horizon in each direction
 to allow charging between zero and the configured maximum of every point.
+If any contributing charge point has a phase assignment, the aggregate
+fallback is unavailable, including when that point has no admitted EV work.
 Battery commands use fixed power in this mode. If an input is missing,
 the headroom cannot fit, or the alternative fails normal validation or
 publication checks, OEP keeps the failed status and retries on a later

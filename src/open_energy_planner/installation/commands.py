@@ -27,6 +27,7 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
     """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
     groups = {}
+    fixed_phase_inverters = _phase_limited_inverters(problem)
     for interval_index, (interval, flow, route) in enumerate(
         zip(problem.intervals, flows, routes, strict=True)
     ):
@@ -43,6 +44,11 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
             (abs(flow.grid_import) + abs(flow.grid_export)) * WATTS_PER_KW / interval.duration_h
         )
         eligible = _grid_followers(units, stored, grid_exchange_w)
+        eligible.difference_update(
+            identity
+            for identity in eligible.copy()
+            if units[identity].inverter_id in fixed_phase_inverters
+        )
         # Billing splits must not create a new following/fixed decision inside one original control.
         selection = groups[group]
         selection.followers.intersection_update(eligible)
@@ -51,6 +57,13 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
             selection.record_calibration_import(route)
         stored.update({battery.device_id: battery.end_kwh for battery in flow.batteries})
     return groups
+
+
+def _phase_limited_inverters(problem):
+    """Retain planned fixed power when generic meter following could exceed phase headroom."""
+    if problem.phase_import_limit_w is None:
+        return set()
+    return {inverter.inverter_id for inverter in problem.inverters if inverter.phase}
 
 
 def _can_follow_grid(unit, stored_kwh):

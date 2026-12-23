@@ -16,8 +16,8 @@ from open_energy_planner.appliances.ev.model import (
     MAX_EFFICIENCY_STAGES,
     VEHICLE_LOSS_PROFILE_VERSION,
     EVWork,
+    charging_profile,
     refine,
-    vehicle_efficiency_stages,
 )
 from open_energy_planner.appliances.ev.notifications import (
     EV_FORECAST_UNAVAILABLE,
@@ -95,9 +95,10 @@ class _DispatchTiming:
 class EVService:
     """Retain intent and labelled SoC estimates while requiring fresh physical connection evidence."""
 
-    def __init__(self, documents, consumers, appliances):
+    def __init__(self, documents, consumers, appliances, *, connection=None):
         """Restore intent without promoting retained SoC or old vehicle assignments to live facts."""
         self.documents, self.consumers, self.appliances = documents, consumers, appliances
+        self.connection = connection
         persisted = documents.read(STATE_KEY) if documents.exists(STATE_KEY) else None
         self.archive_revision = digest(persisted) if persisted else None
         self.state = {
@@ -240,7 +241,9 @@ class EVService:
         state = deepcopy(self.state)
         completion_state = {**state, "assignments": recognize(state, body, at)}
         state["assignments"] = recognize(state, body, now)
-        telemetry = update_telemetry(self.telemetry, state, body)
+        telemetry = update_telemetry(
+            self.telemetry, state, body, connection_phases=self._connection_phases()
+        )
         completion_report = deepcopy(body)
         estimates = vehicle_estimates(telemetry, state["vehicles"], now)
         for vehicle in completion_report["vehicles"]:
@@ -454,6 +457,11 @@ class EVService:
             return None
         return self._requested_work(point, actual, vehicle_observation, timing)
 
+    def _connection_phases(self):
+        """Use installation-owned wiring while retaining legacy standalone defaults."""
+        installation = self.connection() if self.connection else None
+        return installation.effective_connection_phases if installation else 3
+
     def _requested_work(self, point, actual, vehicle_observation, timing):
         """Project one current request onto the admitted equipment and live session."""
         car, measured = vehicle_observation
@@ -463,7 +471,7 @@ class EVService:
         deadline = instant(request["departure"])
         if deadline <= timing.now:
             return None
-        maximum = min(point["maximum_w"], car["maximum_w"])
+        maximum, stages, phase = charging_profile(car, point, self._connection_phases())
         minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
         if maximum < minimum:
             return None
@@ -484,7 +492,8 @@ class EVService:
             minimum,
             maximum,
             point["control"],
-            vehicle_efficiency_stages(car),
+            stages,
+            phase,
         )
 
     def unsubmitted_sessions(self, problem, replaced_snapshot_id=None):
@@ -573,9 +582,12 @@ class EVService:
         self.issue = self._planning_evidence_issue(missing_evidence)
         if missing_evidence:
             works = ()
+        problem = refine(prepared.problem, works) if works else prepared.problem
+        if any(point.get("phase") for point in points):
+            problem = replace(problem, ev_phase_configured=True)
         return replace(
             prepared,
-            problem=refine(prepared.problem, works) if works else prepared.problem,
+            problem=problem,
             ev_revision=self.hard_revision(now, timezone),
             ev_power_bounds=tuple((point["energy_entity"], point["maximum_w"]) for point in points)
             if works
@@ -836,6 +848,7 @@ class EVService:
             "observed_at": self.report["at"] if self.report and self.live(now) else None,
             "issue": forecast_boundary_issue(self.issue, self.missing_energy_meters(), names),
             "timezone": timezone,
+            "connection_phases": self._connection_phases(),
             "efficiency_defaults": {
                 phases: [
                     {"power_w": power, "efficiency_percent": efficiency}

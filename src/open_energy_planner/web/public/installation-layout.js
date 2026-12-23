@@ -1,3 +1,4 @@
+import {phaseCountLabel, phaseLabel} from "./grid-phases.js";
 import {batterySocBands} from "./installation-power-stages.js";
 import {InstallationDiagram} from "./installation-diagram.js";
 import {configuredRate, moneyWithCurrency, percentage, inputNumber, optionLabel, sourceName} from "./display.js";
@@ -35,7 +36,7 @@ function toleranceLabel(value, displayStep, format) {
         ? message("Less than {0}", format(displayStep))
         : format(amount);
 }
-const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy"]);
+const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy", "connection-phases", "connection-fuse"]);
 const excludedSummaryKeys = new Set(["panel_name", "inverter_id"]);
 const physicalAreas = [0, 1, 2];
 const saveLabels = {4: "Save planning strategy", 5: "Save price sources"};
@@ -263,6 +264,14 @@ function appendAnnualConsumptionFact(facts, estimate) {
 
 const capacityNumber = value => value == null ? message("Not configured") : Number(value).toLocaleString();
 const capacityQuantity = (value, unit) => value == null ? message("Not configured") : `${capacityNumber(value)} ${unit}`;
+
+/** Combine connection type and optional fuse rating into a single readable value. */
+function gridConnectionLabel() {
+    const phases = find("connection-phases").value;
+    if (!phases) return null;
+    const fuse = Number(find("connection-fuse").value);
+    return fuse > 0 ? `${phases}×${capacityNumber(fuse)} A` : phaseCountLabel(Number(phases));
+}
 
 /** Only valid, finite draft values can contribute to a complete total. */
 function draftNumber(input) {
@@ -780,6 +789,7 @@ export class InstallationLayout {
         summaryFact(facts, "Inverter", this.#inverterTitle(root, inverter));
         summaryFact(facts, "Type", message(inverter.hybrid ? "Hybrid" : this.area === 1 ? "Solar inverter" : "Battery inverter"));
         summaryFact(facts, "AC rating", configuredRate(inverter.ac_limit_w / 1000) + " kW");
+        summaryFact(facts, "Inverter phase", phaseLabel(inverter.phase));
         for (const input of root.querySelectorAll('[data-key="can_curtail"],[data-key="curtailment_entity_id"]')) {
             summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, false));
         }
@@ -805,6 +815,7 @@ export class InstallationLayout {
         if (ownership) summaryFact(list, "Panel settings", message(ownership.textContent));
         const groups = this.area === 1 && root ? root.querySelectorAll(".solar-panel") : [];
         const {panelLists, panelSections} = panelSummaries(groups);
+        if (this.area === 0) summaryFact(list, "Grid connection", gridConnectionLabel());
         appendInputSummary(root, list, panelLists, feedInDisabled);
         this.#appendCapacitySourceFacts(list, root);
         return panelSections;
@@ -845,19 +856,16 @@ export class InstallationLayout {
         const container = find("installation-capacities"); container.replaceChildren();
         const summary = summarizeCapacities();
         renderCapacityReview(summary);
-        const facts = [
-            ["home", "Grid import limit", summary.gridImport, "kW"],
-            ["home", "Grid export limit", summary.gridExport, "kW"],
-            ["solar", "Panel capacity", summary.solarCapacity, "kWp"],
-            ["battery", "Usable storage", summary.batteryCapacity, "kWh"],
-        ];
-        for (const [icon, label, value, unit] of facts) {
-            appendCapacityCard(container, icon, label, this.ready ? capacityQuantity(value, unit) : message("Unavailable"));
-        }
+        const quantity = (value, unit) => this.ready ? capacityQuantity(value, unit) : message("Unavailable");
+        appendCapacityCard(container, "home", "Grid import limit", quantity(summary.gridImport, "kW"));
+        appendCapacityCard(container, "home", "Grid export limit", quantity(summary.gridExport, "kW"));
+        const connection = gridConnectionLabel();
+        if (connection) appendCapacityCard(container, "home", "Grid connection", connection);
+        appendCapacityCard(container, "solar", "Panel capacity", quantity(summary.solarCapacity, "kWp"));
+        appendCapacityCard(container, "battery", "Usable storage", quantity(summary.batteryCapacity, "kWh"));
         if (summary.batteryCount) appendBatteryCapacityCards(container, summary, this.ready);
         const goal = find("strategy");
-        const goalCard = appendCapacityCard(container, "settings", "Optimization goal", goal.value ? message(goal.selectedOptions[0].textContent) : message("Unavailable"));
-        goalCard.className = "capacity-goal";
+        appendCapacityCard(container, "settings", "Optimization goal", goal.value ? message(goal.selectedOptions[0].textContent) : message("Unavailable"));
         const note = find("installation-capacity-note");
         note.textContent = message(this.saveState.dirty ? "Unsaved configuration values, not live measurements." : "Configured values, not live measurements.");
         if (summary.batteryCount) note.textContent += message(" Battery power totals are before converter limits.");

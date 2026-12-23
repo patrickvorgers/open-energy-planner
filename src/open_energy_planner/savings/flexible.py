@@ -6,6 +6,7 @@ from math import exp, expm1, fsum
 
 from open_energy_planner.appliances.ev.model import EV_ENERGY_TOLERANCE_KWH, EVWork, delivered_power
 from open_energy_planner.appliances.thermal.model import ThermalWork, active_hours
+from open_energy_planner.core.electrical import PHASES, phase_share
 from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
 
 from .context import physical_context
@@ -134,6 +135,44 @@ def _charge(work, step, remaining, available_w):
     }, power if duration else 0.0
 
 
+def _phase_headroom(problem, step, vehicles, thermal, heaters):
+    """Reserve evenly split load and full thermostat power before starting any EV."""
+    limit = problem.phase_import_limit_w
+    if limit is None and problem.connection_phases and any(work.phase for work in vehicles):
+        limit = problem.grid_import_limit_w / problem.connection_phases
+    if limit is None:
+        return {}
+    heat_w = sum(
+        work.heater_w
+        for work, row in zip(heaters, thermal, strict=True)
+        if row["ac_kwh"] > ENERGY_TOLERANCE_KWH
+    )
+    balanced_w = (
+        step.load_kwh * WATTS_PER_KW / step.duration_h + heat_w
+    ) / problem.connection_phases
+    return dict.fromkeys(PHASES[: problem.connection_phases], limit - balanced_w)
+
+
+def _charge_vehicles(vehicles, step, remaining, available_w, headroom):
+    """Spend existing aggregate and phase capacity at the actual on-power."""
+    rows = []
+    for work in vehicles:
+        shares = {phase: phase_share(work.phase, phase) for phase in headroom}
+        phase_power = min(
+            (headroom[phase] / share for phase, share in shares.items() if share),
+            default=available_w,
+        )
+        row, on_power = _charge(
+            work, step, remaining[work.session_id], min(available_w, phase_power)
+        )
+        remaining[work.session_id] -= row["stored_kwh"]
+        available_w = max(0, available_w - on_power)
+        for phase, share in shares.items():
+            headroom[phase] -= share * on_power
+        rows.append(row)
+    return rows
+
+
 def reference_context(plan):
     """Return non-price-driven loads and detached EV/thermal chart rows for a new plan.
 
@@ -188,12 +227,8 @@ def reference_context(plan):
             thermal.append(row)
             if row["ac_kwh"] > ENERGY_TOLERANCE_KWH:
                 available_w = max(0, available_w - work.heater_w)
-        ev = []
-        for work in vehicles:
-            row, on_power = _charge(work, step, remaining[work.session_id], available_w)
-            remaining[work.session_id] -= row["stored_kwh"]
-            available_w = max(0, available_w - on_power)
-            ev.append(row)
+        headroom = _phase_headroom(problem, step, vehicles, thermal, heaters)
+        ev = _charge_vehicles(vehicles, step, remaining, available_w, headroom)
         services.append({"ev": ev, "thermal": thermal})
         intervals.append(
             replace(

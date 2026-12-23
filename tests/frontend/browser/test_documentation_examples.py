@@ -257,6 +257,7 @@ def _start_documented_installation(page, url, hybrid_index):
     """Populate the household and PV steps of the documented installation."""
     _publish_named_installation_example(page, url)
     connect(page)
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
     page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
     page.get_by_label("Maximum grid export (kW)", exact=True).fill("8")
     page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")

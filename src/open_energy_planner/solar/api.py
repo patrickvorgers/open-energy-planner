@@ -13,6 +13,7 @@ from aiohttp import web
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Health, Outcome
 from open_energy_planner.background_work import background_slot
+from open_energy_planner.core.electrical import normalize_phase
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.home_assistant.names import source_names
 from open_energy_planner.installation.forecast_policy import next_update
@@ -32,6 +33,8 @@ SOLAR_WORKER_POLL_SECONDS = 5
 MAX_HA_FORECAST_BODY_BYTES = 32 * BYTES_PER_KIB * BYTES_PER_KIB
 MAX_FEEDBACK_BODY_BYTES = BYTES_PER_KIB * BYTES_PER_KIB
 PUBLIC_VALIDATION_MESSAGES = (
+    "Invalid phase assignment for the grid connection",
+    "Linked inverter phase assignments disagree",
     "Complete the Home Assistant Energy dashboard first",
     "Device membership is managed in the Home Assistant Energy dashboard",
     "Wait for complete Home Assistant panel settings",
@@ -134,6 +137,18 @@ class SolarApi:
     persist: object
     snapshot: object
     membership: object
+    connection: object = None
+
+    def validate_phases(self, configuration):
+        """Reject solar inverter wiring incompatible with the current installation."""
+        installation = self.connection() if self.connection is not None else None
+        if installation is None:
+            return
+        battery_inverters = {row.inverter_id: row.phase for row in installation.inverters}
+        for inverter in configuration.inverters:
+            normalize_phase(inverter.phase, connection=installation.effective_connection_phases)
+            if battery_inverters.get(inverter.inverter_id, inverter.phase) != inverter.phase:
+                raise ValueError("Linked inverter phase assignments disagree")
 
 
 def register(dependencies):
@@ -203,6 +218,7 @@ def register(dependencies):
             raise web.HTTPBadRequest(text="Invalid solar configuration") from None
         async with lock:
             try:
+                dependencies.validate_phases(candidate)
                 membership.validate_membership("solar", candidate)
                 membership.validate_panel_settings(
                     candidate, runtime.store.current, datetime.now(UTC)

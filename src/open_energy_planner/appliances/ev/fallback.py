@@ -101,6 +101,10 @@ def uncontrolled_snapshot(snapshot):
     problem = snapshot.problem
     if not problem.ev_work or not snapshot.ev_power_bounds:
         return None
+    if problem.ev_phase_configured or any(work.phase for work in problem.ev_work):
+        # Forecasts cover all configured points, even those without admitted work.
+        # Redistributing a mapped point would lose its phase assignment.
+        return None
     bounds = dict(snapshot.ev_power_bounds)
     evidence = _uncontrolled_charging(snapshot.load_components, bounds, problem.intervals)
     if evidence is None:

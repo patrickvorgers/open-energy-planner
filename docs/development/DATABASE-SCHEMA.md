@@ -315,6 +315,7 @@ Current calculations freeze an `InstallationProblem` under
 | `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/charge ceiling/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. The optional `maximum_kwh` ceiling defaults to the physical capacity when absent and caps planned charging while allowing a measured state above it to discharge. `calibration_charge` indicates an open charging window and `calibration_hold_until` records an observed hold's expected end as an aware ISO instant. Optional `calibration_hold_hours` freezes the configured hold duration in elapsed hours. `calibration_earliest_at` and `calibration_due_at` freeze the lower and upper completion bounds as aware ISO instants. Legacy plans can omit the bounds and duration. Optional `charge_soc_limits` and `discharge_soc_limits` contain increasing `soc_percent` thresholds and battery-terminal `power_w` limits. Charging thresholds cover [0, 100) and discharge thresholds cover (0, 100]. A charging threshold at 0% or a discharge threshold at 100% covers the first band in that direction without an empty unrestricted band. |
 | `pv_sources` | Source identity, converter connection and on/off curtailment capability. |
 | `grid_import_limit_w`, `grid_export_limit_w` | Aggregate installation connection limits. |
+| `connection_phases`, `ev_phase_configured` | Optional grid count (1 or 3) and whether a charge point has phase wiring. Archived simulation uses the saved values. Missing count and false or omitted EV wiring preserve legacy behavior. Inverter and EV work entries may also omit their `phase` when unassigned. |
 | `export_bonuses` | Aligned compiled aggregate-grid-export rules with chronological counters and quotas. No inert singular `bonus` member or source-attribution bonus contract. |
 | `terminal_valuations` | Frozen per-device terminal rate, useful inventory volume and economic reserve. `reserve_kwh` is the maximum of the physical minimum and the energy at the highest zero-watt discharge threshold. `usable_kwh` is capped at capacity minus that economic reserve. A physically valid closing state below the economic reserve receives zero terminal credit. |
 | `appliances`, `ev_work`, `thermal_work` | Immutable work/session/comfort inputs governed by their independent validators. |
@@ -373,7 +374,12 @@ Executable advice requires the current plan wire schema.
 
 Shared schema version for the entire active database. The singleton row uses
 `id = 1`. Cross-backend transfer copies the version together with the other
-data and verifies compatibility before releasing the target.
+data and verifies compatibility before releasing the target. A compatible
+schema 2 source is copied and verified in its original form. The transfer
+advances the destination marker within its transaction. Both the startup and
+managed routes use this operation. The source remains on schema 2. A
+destination with a pending schema conversion marker must finish that update
+before it can be replaced.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
@@ -408,6 +414,22 @@ counts absent for indeterminate work. The progress endpoint exposes only
 these fields and the startup result. Runtime admission follows a successful
 schema transaction and startup. Progress belongs to the current process
 attempt and starts over if an interrupted conversion runs again.
+
+Version 3 adds phase configuration to existing JSON documents in
+`oep_documents.payload`. The table, binary payload encoding and namespace/name
+constraints are unchanged. The schema 2-to-3 conversion preserves historical
+documents and content hashes. Missing settings are interpreted by the domain
+readers and populated on a subsequent explicit save.
+
+| Stored document | JSON field | Type and meaning |
+| --- | --- | --- |
+| `installation/<version>.json` | `connection_phases` | Optional integer 1 or 3. Missing values infer 3 above 9,200 W aggregate import and 1 at or below it. |
+| `installation/<version>.json` | `fuse_a` | Optional nonnegative amperes per phase for the installation summary and setup suggestion. Zero or absence skips the suggestion. |
+| `installation/<version>.json` | `phase_voltage_v` | Optional nominal line-to-neutral voltage in V, derived from the installation country for the setup suggestion. Absence means 230 V. |
+| Installation and solar inverter definitions | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. One-phase connections accept only `L1`. Omission leaves the inverter under the aggregate limit alone. |
+| Active and versioned EV charge point settings | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. Omission leaves the charge under the aggregate limit alone. On a one-phase connection known chargers are modelled on L1. |
+| `installation/grid-phase-settings-seen.json` | JSON scalar | `false` keeps a legacy installation's notice pending after a settings save. `true` acknowledges it across browsers and restarts. An unreadable marker keeps the notice pending without blocking installation startup. Acknowledgement does not change the active installation revision. |
+| Original plan input snapshot | `problem.connection_phases` and device `phase` | Immutable phase assumptions used by the published calculation. Older snapshots omit these fields. |
 
 The version 1 baseline stores numeric archive references. The version 2 converter
 moves SQL document, forecast, plan, Activity and settlement payloads to binary storage. Each converted field has a separate encoding
@@ -1276,10 +1298,13 @@ keyed by vehicle UUID and `sessions` keyed by point UUID. Vehicle evidence store
 `source_timestamp_attribute`, `measured_soc` in percent, estimated battery-side
 `stored_kwh` and `estimate_updated_at`. Session checkpoints store `session_id`,
 nullable current `vehicle_id`, nullable `attributed_at`, `energy_entity`, nullable cumulative AC `energy_kwh`,
-baseline observation `energy_at`, capture `at`, nullable historical
+baseline observation `energy_at`, optional `meter_connection_phases` (1 or 3 for
+phase-assigned charge points), capture `at`, nullable historical
 `credited_vehicle_id`, battery-side `credited_kwh`, vehicle-to-request UUID map
 `request_ids` and nullable `energy_issue`. Unchanged or missing meter readings
-preserve the baseline time/value independently of later capture times. Current
+preserve the baseline time, value and connection count independently of later
+capture times. The next valid interval closes using that count. Older records
+without a count use the current connection. Current
 recognition may become unknown without undoing proved historical credit or
 terminal-request protection. A confirmed different car withdraws the old car's
 session credit. Genuine SoC samples reset preceding credit. Only whole meter

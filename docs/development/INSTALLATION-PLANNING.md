@@ -1,5 +1,39 @@
 # Installation configuration and live planning
 
+## Phase import
+
+Installation owns the phase count and optional per-phase fuse. The planner
+divides the user-configured aggregate import limit by the phase count. The
+optional fuse and nominal country voltage provide a setup suggestion only.
+Legacy installations infer single-phase at up to 9,200 W aggregate import
+and three-phase above that threshold. Archived settings and plans remain intact.
+
+During a grid-connected plan the common AC bus retains its original total
+import, export and exclusivity constraints. With mapped equipment, the phase
+constraints split household, cycle and thermal loads evenly across the
+connection. Mapped EV and inverter AC import use their assigned phases.
+A balanced three-phase device contributes one third to each phase. Mapped
+battery charging also stays within aggregate load headroom.
+Unmapped equipment remains in the total balance. PV production, discharge
+and export remain in the common AC balance and provide no phase headroom
+credit. Direct DC solar charging does not draw AC import. The independent
+validator recomputes phase budgets from the resulting AC flows.
+
+HiGHS adds no new variables for phase limits. The evenly distributed draw is
+common to all phases. A phase with additional nonnegative draw constrains any
+phase carrying only that common draw. Identical all-balanced phases need one
+bound. When every import device is mapped, the phase bounds also imply the
+total charging headroom. For mixed mappings, the aggregate guard uses the
+maximum possible AC output from the converters as its relaxation bound. The
+independent validator still checks every phase.
+
+Phase estimates use interval forecasts and the configured power limit. Local equipment
+and Home Assistant automations retain physical protection. The aggregate
+uncontrolled-EV fallback is unavailable where mapped EV work would lose its
+phase identity. A configured zero import limit still applies per phase when
+grid-connected. Island plans use their independent zero exchange rule.
+
+
 The installation supplies the physical planning basis. A live app
 does not need an injected synthetic/test installation to join its independent
 prices, dated contract rules, demand forecast, PV forecast and measured storage
@@ -403,6 +437,9 @@ sequenceDiagram
     App-->>UI: Transient result for the original plan ID
 ```
 
+The replay keeps the grid connection and device phase assignments from the
+original plan. An archive without phase fields retains its aggregate limits.
+
 ## AC/DC model
 
 Each converter has a local DC bus behind the shared household AC bus. PV retains
@@ -466,9 +503,9 @@ The unmanaged self-consumption reference retains its existing independent
 dispatch. It does not acquire optimizer shutdown behavior. It either respects
 the same export cap or reports the counterfactual unavailable.
 
-Connection help shows nominal 230 V examples for three-phase 25 A (17.25 kW)
-and single-phase 35 A (8.05 kW). These assume power factor 1 and do not replace
-per-phase protection or operator limits. HA source identities and the explicit
+The installation guide shows 230 V examples for three-phase 25 A (17.25 kW)
+and single-phase 35 A (8.05 kW). The setup suggestion assumes power factor 1.
+Physical protection and operator limits remain authoritative. HA source identities and the explicit
 measured-versus-extrapolated annual-consumption evidence remain in the Home
 Assistant area instead of repeated connection-summary paragraphs.
 

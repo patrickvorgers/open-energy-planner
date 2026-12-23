@@ -16,6 +16,7 @@ from open_energy_planner.installation.model import (
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 ARCHIVE_HASH_LENGTH = 64
+PHASE_SETTINGS_SEEN = "grid-phase-settings-seen.json"
 
 
 def parse(body, *, existing_batteries=None, record_context=None):
@@ -48,6 +49,8 @@ def parse(body, *, existing_batteries=None, record_context=None):
             if not isinstance(data[field], list):
                 raise ValueError("Grid sensors must be a list")
             data[field] = tuple(data[field])
+    if type(data.get("connection_phases")) is str and data["connection_phases"] in ("1", "3"):
+        data["connection_phases"] = int(data["connection_phases"])
     settings = Installation(**data)
     sources(settings)
     return settings
@@ -61,6 +64,13 @@ def _parse_inverter(inverter):
 def parse_edit(body, current, *, record_context=None):
     """Use creation defaults only for new batteries and retain existing coefficients on edits."""
     batteries = {battery.device_id: battery for battery in (current.batteries if current else ())}
+    if current and isinstance(body, dict):
+        retained = {
+            field: getattr(current, field)
+            for field in ("connection_phases", "fuse_a", "phase_voltage_v")
+            if field not in body
+        }
+        body = {**retained, **body}
     return parse(body, existing_batteries=batteries, record_context=record_context)
 
 
@@ -174,6 +184,17 @@ def _calibration_binding_changed(battery, progress):
     return progress[battery.device_id]["definition"] != calibration_definition(battery)
 
 
+def _read_phase_settings_seen(documents):
+    """Treat an unreadable informational record as unacknowledged without blocking startup."""
+    try:
+        if documents.exists(PHASE_SETTINGS_SEEN):
+            value = documents.read(PHASE_SETTINGS_SEEN)
+            return value if type(value) is bool else False
+    except (ValueError, TypeError, KeyError, OSError):
+        return False
+    return None
+
+
 class InstallationStore:
     """Archive immutable definitions before updating one durable active reference."""
 
@@ -181,6 +202,7 @@ class InstallationStore:
         """Restore checked settings. Corruption is explicit and cannot become an empty installation."""
         self.documents = documents
         self.calibration = BatteryCalibration(documents)
+        self.phase_settings_seen = _read_phase_settings_seen(documents)
         self.current, self.issue = None, None
         try:
             self.current = _restore_active_installation(documents)
@@ -191,6 +213,41 @@ class InstallationStore:
             for battery in self.current.batteries
         ):
             self.calibration.issue = "battery_calibration_unreadable"
+
+    def acknowledge_phase_settings(self):
+        """Dismiss the migration explanation durably without changing the installation revision."""
+        if self.phase_settings_seen is not True:
+            self.documents.write(PHASE_SETTINGS_SEEN, True)
+            self.phase_settings_seen = True
+
+    def _phase_notice_pending(self):
+        """Keep a migrated installation's notice until it is explicitly acknowledged."""
+        return self.current is not None and (
+            self.phase_settings_seen is False
+            or (self.phase_settings_seen is None and self.current.connection_phases is None)
+        )
+
+    def phase_settings_notifications(self):
+        """Explain the connection inference until acknowledged."""
+        from open_energy_planner.notifications.model import NoticeText, Notification, Severity
+
+        if not self._phase_notice_pending():
+            return ()
+        return (
+            Notification(
+                "grid-phase-settings",
+                "grid_phase_settings",
+                NoticeText(
+                    "New grid connection setting",
+                    "The connection type was inferred from the maximum grid import. "
+                    "Above 9.2 kW, the default is three-phase. At or below 9.2 kW, "
+                    "the default is single-phase. Check the connection in Installation, then select Seen.",
+                    "Installation settings",
+                    "/setup",
+                    Severity.INFO,
+                ),
+            ),
+        )
 
     def save(self, settings):
         """Persist a whole revision without rewriting any previous plan/configuration evidence."""
@@ -212,6 +269,12 @@ class InstallationStore:
             else:
                 self.documents.write(target, body)
             self.documents.write("current.json", settings.version)
+            if (
+                settings.connection_phases is not None
+                and self.phase_settings_seen is None
+                and self._phase_notice_pending()
+            ):
+                self.documents.write(PHASE_SETTINGS_SEEN, False)
             if progress != self.calibration.persisted or self.calibration.issue:
                 self.calibration.write(progress)
 
@@ -219,6 +282,8 @@ class InstallationStore:
 
     def install_configuration(self, settings, progress):
         """Install settings and calibration state after their transaction commits."""
+        if settings.connection_phases is not None and self._phase_notice_pending():
+            self.phase_settings_seen = False
         self.current, self.issue = settings, None
         self.calibration.install(progress)
         self.calibration.issue = None

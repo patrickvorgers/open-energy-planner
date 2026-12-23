@@ -11,6 +11,7 @@ from open_energy_planner.forecast_selection import api
 from open_energy_planner.forecast_selection.policy import SELECTION_POLICY
 from open_energy_planner.forecast_selection.runtime import ModelSelection
 from open_energy_planner.forecast_selection.storage import SELECTION_INDEX, SelectionStore
+from open_energy_planner.installation.model import Installation
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
@@ -41,13 +42,7 @@ def test_comparison_worker_waits_for_readable_storage_before_reporting_recovery(
     }
     monkeypatch.setattr(api, "variants", lambda *_arguments: [choice])
     installation = SimpleNamespace(
-        current=SimpleNamespace(
-            version="installation",
-            inverters=(),
-            batteries=(),
-            import_limit_w=1000,
-            export_limit_w=1000,
-        ),
+        current=Installation("sensor.grid", 1000, 1000),
         issue=None,
     )
     preferences = []

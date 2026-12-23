@@ -114,10 +114,6 @@
 #installation-capacities .capacity-power { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 6px; margin:6px 0 0; font-size:12px; }
 #installation-capacities .capacity-power dt { color:var(--oep-muted); }
 #installation-capacities .capacity-power dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-#installation-capacities .capacity-goal { grid-column:1/-1; display:grid; grid-template-columns:24px minmax(0,1fr); column-gap:12px; align-items:center; padding:14px 12px; }
-#installation-capacities .capacity-goal img { grid-row:1/3; margin:0; }
-#installation-capacities .capacity-goal small { grid-column:2; grid-row:1; margin:0; }
-#installation-capacities .capacity-goal strong { grid-column:2; grid-row:2; overflow-wrap:anywhere; }
 
 #installation-capacities { container-type:inline-size; }
 @container(max-width:240px) {

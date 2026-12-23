@@ -1,0 +1,302 @@
+"""Independent phase-assignment, compatibility and physical import scenarios."""
+
+from dataclasses import replace
+from datetime import timedelta
+from itertools import product
+
+import pytest
+
+from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
+from open_energy_planner.appliances.ev.model import AC_EFFICIENCY_DEFAULTS, charging_profile, refine
+from open_energy_planner.core.electrical import (
+    effective_charge_phases,
+    ev_works_without_phase_room,
+    nominal_phase_voltage,
+    normalize_phase,
+)
+from open_energy_planner.installation.model import (
+    BatteryState,
+    Installation,
+    InstallationProblem,
+    PVUnit,
+    island_problem,
+)
+from open_energy_planner.installation.validation import validate
+from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
+from open_energy_planner.optimization.domain import Battery, Interval
+from open_energy_planner.solar.calculation.model import SolarInverter
+from tests.app.ev.support.solver import work
+from tests.app.installation.test_installation import START, solve
+
+
+@pytest.mark.parametrize(
+    ("capability", "point", "connection"),
+    tuple(product((None, 1, 3), ("", "L1", "L2", "L3", "3"), (1, 3))),
+)
+def test_effective_ev_wiring(capability, point, connection):
+    """Cover both capability counts, each charger assignment and the total-only fallback."""
+    if not capability or not point:
+        expected = (None, "")
+    elif connection == 1:
+        expected = (1, "L1")
+    elif capability == 3 and point == "3":
+        expected = (3, "3")
+    else:
+        expected = (1, "L1" if point == "3" else point)
+    assert effective_charge_phases(capability, point, connection) == expected
+
+
+@pytest.mark.parametrize(
+    ("capability", "charger_phase", "connection", "power", "efficiency", "assignment"),
+    [
+        (3, "L2", 3, 3680, ((2300, 82), (3680, 85)), "L2"),
+        (3, "3", 3, 11040, ((11000, 90),), "3"),
+        (3, "3", 1, 11040, ((2300, 82), (3680, 85)), "L1"),
+        (1, "3", 3, 3680, ((3680, 85),), "L1"),
+    ],
+)
+def test_configured_ev_rating_and_curve(
+    capability, charger_phase, connection, power, efficiency, assignment
+):
+    """Keep the configured AC limit and select the curve for the effective phases."""
+    ratings = {1: (3680, 85), 3: (11000, 90)}
+    watts, percent = ratings[capability]
+    car = {
+        "charging_phases": capability,
+        "maximum_w": 3680 if capability == 1 else 11040,
+        "efficiency_stages": [{"power_w": watts, "efficiency_percent": percent}],
+    }
+    charger = {"phase": charger_phase, "maximum_w": 22080 if charger_phase == "3" else 3680}
+    assert charging_profile(car, charger, connection) == (power, efficiency, assignment)
+
+
+@pytest.mark.parametrize(("import_w", "expected"), [(9100, 1), (9200, 1), (9300, 3)])
+def test_legacy_connection_threshold(import_w, expected):
+    """Infer a historical installation without changing its archived document."""
+    settings = Installation("sensor.grid", import_w, 4000)
+    assert settings.effective_connection_phases == expected
+    assert "connection_phases" not in settings.record()
+
+
+def test_nominal_voltage_is_country_specific_for_setup():
+    """Use local voltage to suggest a total limit when a fuse is entered."""
+    assert nominal_phase_voltage("NL") == 230
+    assert nominal_phase_voltage("US") == 120
+
+
+@pytest.mark.parametrize("phase", ["L2", "L3", "3"])
+def test_single_phase_installation_rejects_incompatible_inverter(phase):
+    """Reject an inverter assigned outside the one phase available at the grid connection."""
+    inverter = SolarInverter("battery", 5000, phase=phase)
+    with pytest.raises(ValueError, match="Invalid phase assignment"):
+        Installation("sensor.grid", 9200, 5000, (inverter,), connection_phases=1)
+
+
+def test_empty_inverter_phase_preserves_record_shape():
+    """Normalize whitespace and case without adding an empty key to archived records."""
+    assert normalize_phase(" l2 ") == "L2"
+    assert (
+        SolarInverter("battery", 5000, phase=" ").record()
+        == SolarInverter("battery", 5000).record()
+    )
+    assert "phase" not in SolarInverter("battery", 5000).record()
+
+
+def _phase_scenario(inverter_phase, ev_phase, ev_w=3680, *, house_kw=1.2):
+    """One cheap quarter with explicit EV demand, household load and a 10 kW battery."""
+    interval = Interval(START, 0.25, -0.5, 0, house_kw * 0.25, 0)
+    inverter = SolarInverter("inverter", 10_000, 1, phase=inverter_phase)
+    battery = BatteryState(
+        "battery", "inverter", Battery(10, 0, charge_limit_w=10_000, discharge_limit_w=10_000)
+    )
+    ev = work(
+        ready_at=START,
+        target_soc=100,
+        initial_soc=0,
+        maximum_w=ev_w,
+        minimum_w=ev_w,
+        deadline=START + timedelta(minutes=15),
+        phase=ev_phase,
+    )
+    inputs = InstallationProblem(
+        (interval,), (inverter,), (battery,), (), 17_250, 0, connection_phases=3
+    )
+    return refine(inputs, (ev,))
+
+
+def test_exact_ev_phase_headroom_and_fixed_power_admission():
+    """Admit an exact fit but reject larger AC draw on the constrained phase."""
+    exact = _phase_scenario("3", "3", 4100, house_kw=9.7)
+    interval = exact.intervals[0]
+    assert not ev_works_without_phase_room(exact, interval, 4600)
+    larger = _phase_scenario("3", "3", 4101, house_kw=9.7)
+    assert ev_works_without_phase_room(larger, interval, 4600)
+
+
+def test_unassigned_phases_produce_the_same_native_result():
+    """Replay the unrestricted 14.88 kW case with and without a connection declaration."""
+    configured = _phase_scenario("", "")
+    previous = replace(configured, connection_phases=None)
+    expected, actual = solve(previous).plan, solve(configured).plan
+    assert actual == expected
+    assert sum(flow.grid_import for flow in actual.flows) / 0.25 == pytest.approx(14.88)
+    assert (0.4 + 3.68 + 10 / 3) * 1000 / 230 == pytest.approx(32.2, abs=0.1)
+    assert (0.4 + 10 / 3) * 1000 / 230 == pytest.approx(16.2, abs=0.1)
+
+
+@pytest.mark.parametrize(
+    ("inverter", "charger", "ev_w", "expected_charge_w"),
+    [
+        ("L2", "L1", 3680, 5350),
+        ("L1", "L1", 3680, 1670),
+        ("3", "3", 11000, 5050),
+    ],
+)
+def test_optimizer_enforces_battery_phase_room(inverter, charger, ev_w, expected_charge_w):
+    """Allocate 5.75 kW per phase before subtracting house and scheduled EV draw."""
+    inputs = _phase_scenario(inverter, charger, ev_w)
+    plan = solve(inputs).plan
+    assert plan.flows[0].ev[0].power_w == ev_w
+    assert sum(flow.inverters[0].import_kwh for flow in plan.flows) / 0.25 * 1000 == pytest.approx(
+        expected_charge_w
+    )
+    assert sum(flow.grid_import for flow in plan.flows) / 0.25 * 1000 == pytest.approx(
+        1200 + ev_w + expected_charge_w
+    )
+
+
+@pytest.mark.parametrize(
+    ("import_w", "house_kw", "battery_limit_kw", "total_kw", "phase_draw_kw"),
+    [
+        (17_250, 0, 6.21, 9.89, (5.75, 2.07, 2.07)),
+        (17_250, 1.2, 5.01, 9.89, (5.75, 2.07, 2.07)),
+        (15_000, 1.2, 2.76, 7.64, (5.0, 1.32, 1.32)),
+    ],
+)
+def test_balanced_inverter_uses_the_configured_import_limit(
+    import_w, house_kw, battery_limit_kw, total_kw, phase_draw_kw
+):
+    """The configured aggregate divides by three with no hidden charging deduction."""
+    inputs = replace(_phase_scenario("3", "L1", house_kw=house_kw), grid_import_limit_w=import_w)
+    plan = solve(inputs).plan
+    battery_kw = sum(flow.inverters[0].import_kwh for flow in plan.flows) / 0.25
+    ev_kw = sum(flow.ev[0].ac_kwh for flow in plan.flows) / 0.25
+    phase_kw = (house_kw + battery_kw) / 3
+    assert ev_kw == pytest.approx(3.68)
+    assert battery_kw == pytest.approx(battery_limit_kw)
+    assert (phase_kw + ev_kw, phase_kw, phase_kw) == pytest.approx(phase_draw_kw)
+    assert sum(flow.grid_import for flow in plan.flows) / 0.25 == pytest.approx(total_kw)
+
+
+def test_zero_import_grid_limit_remains_active_for_mapped_load():
+    """PV cannot offset mapped grid draw, while the actual island may use local generation."""
+    original = _phase_scenario("L2", "L1", house_kw=0)
+    sunlight = tuple(3.68 * step.duration_h for step in original.intervals)
+    intervals = tuple(
+        replace(step, pv_kwh=energy, pv_sources=(("roof", energy),))
+        for step, energy in zip(original.intervals, sunlight, strict=True)
+    )
+    grid = replace(
+        original,
+        intervals=intervals,
+        inverters=(*original.inverters, SolarInverter("pv", 5000, 1, phase="L1")),
+        pv_sources=(PVUnit("roof", "pv", True),),
+        grid_import_limit_w=0,
+    )
+    on_grid = solve(grid).plan
+    assert sum(flow.ev[0].ac_kwh for flow in on_grid.flows) == 0
+    in_island = solve(island_problem(grid)).plan
+    assert sum(flow.grid_import for flow in in_island.flows) == 0
+    assert sum(flow.ev[0].ac_kwh for flow in in_island.flows) == pytest.approx(0.92)
+    with pytest.raises(ValueError, match="Phase import limit"):
+        validate(grid, in_island)
+
+
+def test_optimizer_enforces_single_phase_connection():
+    """The house, vehicle and L1 battery share one phase under the 6.9 kW contract limit."""
+    configured = _phase_scenario("L1", "L1")
+    inputs = replace(configured, connection_phases=1, grid_import_limit_w=6900)
+    plan = solve(inputs).plan
+    assert sum(flow.inverters[0].import_kwh for flow in plan.flows) / 0.25 == pytest.approx(2.02)
+    assert sum(flow.grid_import for flow in plan.flows) / 0.25 == pytest.approx(6.9)
+
+
+def test_phase_budget_reuses_the_existing_native_variables():
+    """L1 dominates the two phases with only balanced demand, so add one row per interval."""
+    constrained = _phase_scenario("3", "L1")
+    baseline = replace(constrained, connection_phases=None)
+    factory = InstallationModelFactory()
+    original = factory.build(baseline).context.native
+    phase_limited = factory.build(constrained).context.native
+    assert phase_limited.getNumCol() == original.getNumCol()
+    assert phase_limited.getNumRow() - original.getNumRow() == len(constrained.intervals)
+
+
+def test_unmapped_ev_and_shiftable_load_keep_aggregate_battery_headroom():
+    """An unmapped EV stays in total import alongside a shared, solver-scheduled cycle."""
+    inputs = _phase_scenario("3", "")
+    cycle = ApplianceWork(
+        "wash", "sensor.washer", START, START + timedelta(hours=1), CycleProfile((1500,))
+    )
+    inputs = replace(inputs, grid_import_limit_w=15_000, appliances=(cycle,))
+    plan = solve(inputs).plan
+    assert dict(plan.appliance_starts)["wash"] == START
+    battery_kw = sum(flow.inverters[0].import_kwh for flow in plan.flows) / 0.25
+    assert battery_kw == pytest.approx(8.62)
+    assert sum(flow.grid_import for flow in plan.flows) / 0.25 == pytest.approx(15)
+    validate(inputs, plan)
+
+
+def test_independent_validation_rejects_the_aggregate_only_plan():
+    """The old feasible 14.88 kW flow violates L1 when the new wiring is installed."""
+    constrained = _phase_scenario("3", "L1")
+    unconstrained = _phase_scenario("", "")
+    with pytest.raises(ValueError, match="Phase import limit"):
+        validate(constrained, solve(unconstrained).plan)
+
+
+@pytest.mark.parametrize("capability", [None, 3])
+def test_battery_leaves_room_when_required_ev_power_does_not_fit(capability):
+    """A fixed L1 charger needs 6 kW against 5.35 kW of headroom. It cannot run, and battery AC charging remains off."""
+    car = {"charging_phases": capability, "maximum_w": 11000}
+    point = {"phase": "L1", "maximum_w": 6000}
+    power, stages, phase = charging_profile(car, point, 3)
+    assert (power, phase) == (6000, "L1")
+    assert stages == (AC_EFFICIENCY_DEFAULTS[1] if capability == 3 else ())
+    inputs = _phase_scenario("L2", phase, ev_w=power)
+    plan = solve(inputs).plan
+    assert sum(flow.ev[0].ac_kwh for flow in plan.flows) == 0
+    assert sum(flow.inverters[0].import_kwh for flow in plan.flows) == 0
+    assert sum(flow.grid_import for flow in plan.flows) == pytest.approx(0.3)
+
+    aggregate_only = replace(inputs, ev_work=(replace(inputs.ev_work[0], phase=""),))
+    old_plan = solve(aggregate_only).plan
+    assert sum(flow.ev[0].ac_kwh for flow in old_plan.flows) == pytest.approx(1.5)
+    with pytest.raises(ValueError, match="Phase import limit"):
+        validate(inputs, old_plan)
+
+
+def test_battery_can_charge_after_ev_target_is_reached_before_its_deadline():
+    """Release EV headroom in the last quarter once the earlier quarter met the target."""
+    first = Interval(START, 0.25, 0.2, 0, 0, 0)
+    last = Interval(START + timedelta(minutes=15), 0.25, -0.5, 0, 2.25, 0)
+    session = work(
+        ready_at=START,
+        deadline=START + timedelta(minutes=30),
+        phase="L1",
+        maximum_w=3680,
+    )
+    existing = _phase_scenario("L2", "L1")
+    inputs = refine(replace(existing, intervals=(first, last), ev_work=()), (session,))
+    plan = solve(inputs).plan
+    assert sum(
+        flow.ev[0].stored_kwh
+        for step, flow in zip(inputs.intervals, plan.flows, strict=True)
+        if step.start < last.start
+    ) == pytest.approx(session.required_kwh)
+    assert sum(
+        flow.inverters[0].import_kwh
+        for step, flow in zip(inputs.intervals, plan.flows, strict=True)
+        if step.start >= last.start
+    ) == pytest.approx(0.6875)
+    validate(inputs, plan)

@@ -8,7 +8,7 @@ from .accounting import inventory
 from .context import physical_context
 from .flexible import REFERENCE_POLICY, reference_context, service_issue
 from .model import POLICY_VERSION
-from .reference import dispatch
+from .reference import dispatch, phase_issue
 
 
 def _replay_reference(problem, stored):
@@ -78,6 +78,16 @@ def comparison(plan, reference_start=None, *, without_battery=False):
     reference, stored, purchase, sale, wear = _replay_reference(problem, stored)
     financial_issue = reference_start.get("financial_issue") or (
         service_issue(plan, services) if services is not None else None
+    )
+    ev_assignments = {
+        row["session_id"]: row.get("phase", "")
+        for row in plan["input_snapshot"]["problem"].get("ev_work", ())
+    }
+    financial_issue = financial_issue or phase_issue(
+        problem,
+        ev_assignments,
+        services if services is not None else plan.get("expected_flows"),
+        reference,
     )
     bonus, financial_issue = _reference_bonus(plan, reference, reference_start, financial_issue)
     costs = _comparison_costs(
