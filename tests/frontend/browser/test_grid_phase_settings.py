@@ -67,7 +67,7 @@ def test_installation_phase_edit_persists_with_responsive_summary(app_page):
     expect(cards.nth(1)).to_have_accessible_name("Grid export limit summary")
     expect(cards.nth(2)).to_have_accessible_name("Grid connection summary")
     connection_icon = cards.nth(2).locator("img")
-    expect(connection_icon).to_have_attribute("src", re.compile(r"/icons/phases\.svg$"))
+    expect(connection_icon).to_have_attribute("src", re.compile(r"/icons/grid\.svg$"))
     expect(connection_icon).to_have_js_property("complete", True)
     assert connection_icon.evaluate("(image) => image.naturalWidth") > 0
     page.screenshot(

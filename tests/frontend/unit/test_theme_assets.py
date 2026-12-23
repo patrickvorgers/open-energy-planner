@@ -30,7 +30,7 @@ ICON_NAMES = (
     "home",
     "battery",
     "inverter",
-    "phases",
+    "grid",
 )
 
 
