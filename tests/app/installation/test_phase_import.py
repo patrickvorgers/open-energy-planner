@@ -307,7 +307,7 @@ def test_battery_can_charge_after_ev_target_is_reached_before_its_deadline():
     validate(inputs, plan)
 
 
-def _meter_problem(phase, maximum_w):
+def _meter_problem(phase, maximum_w, *, connection=3):
     """Provide balanced demand, L1 solar and a charged battery."""
     interval = Interval(START, 0.25, 0.25, -0.10, 0.75, 0.2385, pv_sources=(("roof", 0.2385),))
     battery = BatteryState(
@@ -324,9 +324,9 @@ def _meter_problem(phase, maximum_w):
         ),
         (battery,),
         (PVUnit("roof", "solar", False),),
-        17250,
+        17250 if connection == 3 else 5750,
         5000,
-        connection_phases=3,
+        connection_phases=connection,
     )
 
 
@@ -363,6 +363,24 @@ def test_meter_following_uses_the_sum_of_three_phases(
     assert target.dispatch.charge_source == ("surplus_only" if charge_cap_w else "disabled")
     assert target.dispatch.discharge_destination == "self_consumption_only"
     assert target.power_w == (None if expected_mode == "zero_grid" else discharge_w)
+
+
+@pytest.mark.parametrize(
+    ("phase", "charge_cap_w", "discharge_cap_w"),
+    [("", 3000, 3000), ("L1", 0, 2046)],
+)
+def test_one_phase_connection_follows_its_whole_meter(phase, charge_cap_w, discharge_cap_w):
+    """Use the same L1 meter for both a mapped and a legacy installation."""
+    inputs = _meter_problem(phase, 3000, connection=1)
+    result = solve(inputs)
+    assert result.plan.flows[0].grid_import == 0
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = Plan.parse(execution_document(document), "config")
+    command = packet.steps[0].command
+    assert command.grid_control_mode == "zero_grid"
+    assert command.devices[0].dispatch.charge_limit_w == charge_cap_w
+    assert command.devices[0].dispatch.discharge_limit_w == discharge_cap_w
 
 
 @pytest.mark.parametrize("second_segment_w", [0, 2046])

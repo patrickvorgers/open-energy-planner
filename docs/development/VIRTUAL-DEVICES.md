@@ -34,12 +34,13 @@ must permit following, start at or above its reserve and be outside calibration
 charging or hold. Configured SoC limits do not remove following eligibility.
 
 On a three-phase connection, the grid goal is the signed sum of L1, L2 and L3.
-A mapped balanced inverter can follow that goal by discharging when every
-segment of the control group has planned discharge. The smallest validated
-discharge request in the group caps the command, and live SoC limits can reduce
-it further. Charging stays disabled for this command. A mapped single-phase
-inverter retains its fixed request because a shared meter reading cannot show
-its phase headroom. The solver's per-phase import bounds remain in force when
+A mapped balanced inverter can follow that goal by discharging. On a
+single-phase connection, the L1 inverter can follow the meter in the same way.
+These commands require planned discharge in every segment of the control
+group. The smallest validated discharge request in the group caps the command,
+and live SoC limits can reduce it further. Charging stays disabled for this
+command. A single-phase inverter on a three-phase connection retains its fixed
+request because a shared meter reading cannot show its phase headroom. The solver's per-phase import bounds remain in force when
 computing the plan. Forecast comparison replays the archived charge and
 discharge ceilings against realized measurements. Replay optimizes reserve
 recovery within those ceilings, including when measured SoC starts below reserve.

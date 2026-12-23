@@ -27,7 +27,7 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
     """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
     groups = {}
-    inverter_phases = _phase_limited_inverters(problem)
+    mapped_following = _phase_limited_inverters(problem)
     for interval_index, (interval, flow, route) in enumerate(
         zip(problem.intervals, flows, routes, strict=True)
     ):
@@ -47,7 +47,7 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
         selection = groups[group]
         selection.followers.intersection_update(eligible)
         _limit_mapped_followers(
-            selection, units, flow.batteries, inverter_phases, interval.duration_h
+            selection, units, flow.batteries, mapped_following, interval.duration_h
         )
         # One calibration setpoint spans billing segments, including full-battery clipping.
         if route is not None:
@@ -57,23 +57,25 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
 
 
 def _phase_limited_inverters(problem):
-    """Read the mappings only when the phase import limits participate in the solve."""
+    """Identify mapped inverters that can discharge against the whole meter."""
     if problem.phase_import_limit_w is None:
         return {}
     return {
-        inverter.inverter_id: inverter.phase for inverter in problem.inverters if inverter.phase
+        inverter.inverter_id: problem.connection_phases == 1 or inverter.phase == "3"
+        for inverter in problem.inverters
+        if inverter.phase
     }
 
 
-def _limit_mapped_followers(group, units, batteries, inverter_phases, duration_h):
+def _limit_mapped_followers(group, units, batteries, mapped_following, duration_h):
     """Allow aggregate following only within a mapped battery's planned discharge."""
     for battery_flow in batteries:
         identity = battery_flow.device_id
         unit = units[identity]
-        phase = inverter_phases.get(unit.inverter_id)
-        if not phase or identity not in group.followers:
+        follows_meter = mapped_following.get(unit.inverter_id)
+        if follows_meter is None or identity not in group.followers:
             continue
-        planned_w = _battery_power_w(unit, battery_flow, duration_h, False) if phase == "3" else 0
+        planned_w = _battery_power_w(unit, battery_flow, duration_h, False) if follows_meter else 0
         if planned_w <= 0:
             group.followers.remove(identity)
         else:
