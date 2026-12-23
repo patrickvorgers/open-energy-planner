@@ -16,7 +16,10 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENTS,
     FORECAST_BLOCKS,
 )
-from open_energy_planner.storage.adapters.lifecycle.schema_versions import read_schema_version
+from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+    SCHEMA_VERSION,
+    read_schema_version,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.database.migrations.test_archive_migration import route
 from tests.database.support.document_retention import metadata_key as document_metadata_key
@@ -85,7 +88,8 @@ def test_transferred_and_retained_forecast_keeps_original_block_identity(route):
     with closing(SqlPlanRepository(root / "source", engine=source)) as repository:
         seed_forecasts_and_plans(repository, full, edge, legacy)
         original = archive_snapshot(source)
-        assert original[0] == 2 and len(original[1]) == 2
+        assert original[0] == SCHEMA_VERSION
+        assert len(original[1]) == 2
         migrate_archive(source, target, overwrite_target=True)
     source.dispose()
 
