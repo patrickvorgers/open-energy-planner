@@ -707,6 +707,11 @@ function addSolar(old = {}) {
         detected: Boolean(old.curtailment_entity_id && feedbackEntities.some(entity =>
             entity.entity_id === old.curtailment_entity_id && feedbackMatches(entity))),
         allowNone: true, noneLabel: translate("No feedback sensor"),
+        refresh: async () => {
+            const next = await api("/v1/setup?refresh=1");
+            if (next?.catalogue) config.catalogue = next.catalogue;
+            return config.catalogue?.data?.entities || [];
+        },
     });
     const learningStart = field(node, "Learning data from", "learning_start", old.learning_start ? localDate(old.learning_start) : "", {type: "date"});
     learningStart.closest("label").className = "solar-learning-start";
