@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from math import isfinite
 
-from open_energy_planner.core.electrical import effective_charge_phases, normalize_phase
+from open_energy_planner.core.electrical import PHASES, effective_charge_phases, normalize_phase
 from open_energy_planner.core.units import (
     FULL_SOC_PERCENT,
     MINUTES_PER_HOUR,
@@ -84,6 +84,9 @@ def charging_profile(vehicle, point, connection):
     capability = vehicle.get("charging_phases")
     point_phase = point.get("phase", "")
     phases, assignment = effective_charge_phases(capability, point_phase, connection)
+    # A known single-phase circuit constrains draw even before a vehicle curve is selected.
+    if point_phase in PHASES or (connection == 1 and point_phase == "3"):
+        assignment = "L1" if connection == 1 else point_phase
     maximum = min(vehicle["maximum_w"], point["maximum_w"])
     stages = (
         AC_EFFICIENCY_DEFAULTS[1]

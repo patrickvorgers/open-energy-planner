@@ -12,12 +12,15 @@ power. The configured vehicle and charge point limits must reflect the power
 that can actually be commanded. Fixed-power chargers are admitted only when
 that full power fits the installation limits. A meter interval not split by a
 new reading uses the connection phase count at its previous meter checkpoint.
-When the phase is unknown the solver retains the original
-aggregate behaviour and the editor shows no effective phase curve. The charge
-point editor previews effective phase counts as the wiring draft changes. The
-vehicle editor owns and displays the applicable efficiency curve. The charge
-point editor displays the Energy and power source entity IDs as read-only
-values. Source ownership stays with Home Assistant Energy.
+A known single-phase circuit still constrains planning when vehicle capability
+is missing. A three-phase point on a three-phase connection needs vehicle
+capability to determine the distribution. Unknown wiring retains aggregate
+limits. The editor shows no effective phase curve until both the circuit and
+vehicle capability determine it. The charge point editor previews effective
+phase counts as the wiring draft changes. The vehicle editor owns and displays
+the applicable efficiency curve. The charge point editor displays the Energy
+and power source entity IDs as read-only values. Source ownership stays with
+Home Assistant Energy.
 
 
 ## Ownership and setup

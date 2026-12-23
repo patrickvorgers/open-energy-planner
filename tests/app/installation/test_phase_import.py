@@ -7,7 +7,7 @@ from itertools import product
 import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
-from open_energy_planner.appliances.ev.model import charging_profile, refine
+from open_energy_planner.appliances.ev.model import AC_EFFICIENCY_DEFAULTS, charging_profile, refine
 from open_energy_planner.core.electrical import (
     effective_charge_phases,
     fixed_ev_phase_unavailable,
@@ -255,14 +255,22 @@ def test_independent_validation_rejects_the_aggregate_only_plan():
         validate(constrained, solve(unconstrained).plan)
 
 
-def test_battery_leaves_room_when_required_ev_power_does_not_fit():
+@pytest.mark.parametrize("capability", [None, 3])
+def test_battery_leaves_room_when_required_ev_power_does_not_fit(capability):
     """A fixed L1 charger needs 6 kW against 5.35 kW of headroom. It cannot run, and battery AC charging remains off."""
-    car = {"charging_phases": 3, "maximum_w": 11000}
+    car = {"charging_phases": capability, "maximum_w": 11000}
     point = {"phase": "L1", "maximum_w": 6000}
-    power, _stages, phase = charging_profile(car, point, 3)
-    assert power == 6000
+    power, stages, phase = charging_profile(car, point, 3)
+    assert (power, phase) == (6000, "L1")
+    assert stages == (AC_EFFICIENCY_DEFAULTS[1] if capability == 3 else ())
     inputs = _phase_scenario("L2", phase, ev_w=power)
     plan = solve(inputs).plan
     assert sum(flow.ev[0].ac_kwh for flow in plan.flows) == 0
     assert sum(flow.inverters[0].import_kwh for flow in plan.flows) == 0
     assert sum(flow.grid_import for flow in plan.flows) == pytest.approx(0.3)
+
+    aggregate_only = replace(inputs, ev_work=(replace(inputs.ev_work[0], phase=""),))
+    old_plan = solve(aggregate_only).plan
+    assert sum(flow.ev[0].ac_kwh for flow in old_plan.flows) == pytest.approx(1.5)
+    with pytest.raises(ValueError, match="Phase import limit"):
+        validate(inputs, old_plan)
