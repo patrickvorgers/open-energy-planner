@@ -523,6 +523,11 @@ export class InstallationLayout {
         for (const [control, managed] of this.controls) {
             if (control.isConnected) control.disabled = managed || !this.editing;
         }
+        const invert = find("island-mode-invert");
+        if (invert?.isConnected) {
+            const sensor = find("island-mode-sensor")?.querySelector("select")?.value;
+            invert.disabled = !this.editing || !sensor;
+        }
         const exportLimit = find("export");
         exportLimit.disabled = this.controls.get(exportLimit) !== false || !this.editing || !find("allow-feed-in").checked;
     }

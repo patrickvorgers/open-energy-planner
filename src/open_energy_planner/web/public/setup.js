@@ -1567,7 +1567,7 @@ function islandModeHelp(inverted) {
 function updateIslandModeFields() {
     const sensor = $("island-mode-sensor").querySelector("select")?.value;
     const invert = $("island-mode-invert");
-    $("island-mode-invert-field").hidden = !sensor;
+    $("island-mode-invert-field").hidden = false;
     invert.disabled = !sensor;
     const help = $("island-mode-help");
     if (help) help.textContent = islandModeHelp(invert.checked);

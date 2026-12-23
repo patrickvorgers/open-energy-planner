@@ -60,7 +60,8 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     expect_sensor(page, "Island mode sensor", "")
     expect(page.locator("#island-mode-settings legend")).to_have_text("Island mode")
     invert = page.get_by_role("checkbox", name="Invert island mode sensor", exact=True)
-    expect(invert).to_be_hidden()
+    expect(invert).to_be_visible()
+    expect(invert).to_be_disabled()
     with page.expect_response(
         lambda response: (
             response.request.method == "POST"
@@ -91,6 +92,7 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     pick_sensor(page, "Island mode sensor", "binary_sensor.island", search="Inverter island mode")
     expect(page.get_by_role("checkbox", name="Allow starts in island mode")).to_have_count(0)
     expect(invert).to_be_visible()
+    expect(invert).to_be_enabled()
     expect(invert).not_to_be_checked()
     settings = page.locator("#island-mode-settings")
     expect(settings).to_contain_text("On means island mode. Off means grid connected.")
