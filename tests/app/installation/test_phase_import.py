@@ -401,20 +401,23 @@ def test_phase_grid_following_uses_one_permission_across_billing_segments(second
 
 
 @pytest.mark.parametrize(
-    ("realized_load_w", "grid_import_w", "grid_export_w", "discharge_w"),
-    [(4000, 1000, 0, 2046), (0, 0, 954, 0)],
+    ("stored_kwh", "realized_load_w", "grid_import_w", "grid_export_w", "discharge_w"),
+    [(9.3, 4000, 1000, 0, 2046), (9.3, 0, 0, 954, 0), (0.9, 3000, 2046, 0, 0)],
 )
 def test_forecast_replay_obeys_the_published_three_phase_dispatch(
-    realized_load_w, grid_import_w, grid_export_w, discharge_w
+    stored_kwh, realized_load_w, grid_import_w, grid_export_w, discharge_w
 ):
     """Replay the original directional permissions when measured load exceeds or falls below PV."""
     inputs = _meter_problem("3", 3000)
+    (battery,) = inputs.batteries
+    restoring = replace(battery, battery=replace(battery.battery, recover_reserve=True))
+    inputs = replace(inputs, batteries=(restoring,))
     snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
     result = solve(inputs)
     document = plan_document(snapshot, result, result.plan.costs, START)
     commands = frozen_commands(document["steps"], START, START + timedelta(minutes=15))
     realized = replace(inputs.intervals[0], load_kwh=realized_load_w / 4000)
-    flow, _ = dispatch(inputs, realized, {"battery": 9.3}, commands)
+    flow, _ = dispatch(inputs, realized, {"battery": stored_kwh}, commands)
     assert flow.batteries[0].charge_kwh == 0
     assert flow.batteries[0].discharge_kwh == pytest.approx(discharge_w / 4000)
     assert flow.grid_import == pytest.approx(grid_import_w / 4000)

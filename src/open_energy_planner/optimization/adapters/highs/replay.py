@@ -21,7 +21,8 @@ def dispatch(problem, step, stored, commands):
 
     Each call sees exactly one realized interval, never subsequent measurements or
     prices. Reserve recovery has its existing first priority. Targets are clamped
-    by the unchanged AC/DC model. Infeasible or unproved recourse yields no evidence.
+    by the unchanged AC/DC model. Archived directional ceilings bound reserve
+    recovery. Infeasible or unproved recourse yields no evidence.
     Monetary settlement is separate. No solver monetary bound is exposed for this
     command-deviation objective.
     """
@@ -40,15 +41,15 @@ def dispatch(problem, step, stored, commands):
     native = model.context.native
     _configure_native(native, physical, DEFAULT_REPLAY_TIME_LIMIT_SECONDS)
     deadline = perf_counter() + DEFAULT_REPLAY_TIME_LIMIT_SECONDS
+    deviations, following = _battery_deviations(
+        model.context, physical.batteries, commands, step.duration_h
+    )
     issue = prioritize_reserve(model, physical, deadline)
     if issue == "reserve_recovery_time_limit":
         raise TimeoutError("Replay reserve recovery time limit")
     if issue:
         raise ValueError(issue)
     _lock_pv_commands(model.context, physical.pv_sources, commands)
-    deviations, following = _battery_deviations(
-        model.context, physical.batteries, commands, step.duration_h
-    )
 
     fixed = sum(deviations, 0 * model.context.binding("grid").variables["import"][0])
     _prove_replay_objective(native, fixed, deadline)
