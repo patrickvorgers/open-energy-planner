@@ -20,9 +20,10 @@ function dialog() {
     element.innerHTML = `<div class="picker-shell">
         <header class="picker-header">
             <div><h2 id="sensor-picker-title"></h2><p class="picker-subtitle" id="sensor-picker-subtitle"></p>
-                <p class="picker-subtitle picker-refresh-status" id="sensor-picker-refresh-status" role="status"></p></div>
+                <p class="picker-subtitle picker-refresh-status" id="sensor-picker-error-status" role="status"></p></div>
             <button type="button" class="picker-close" id="sensor-picker-close" aria-label="${message("Close")}">×</button>
         </header>
+        <div class="picker-content">
         <div class="picker-searchrow">
             <label class="search-box"><span class="visually-hidden">${message("Search sensor or device")}</span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg><input id="sensor-picker-search" type="search" placeholder="${message("Search sensor or device")}" autocomplete="off"></label>
             <span class="picker-count" id="sensor-picker-count" role="status"></span>
@@ -32,6 +33,11 @@ function dialog() {
             <section class="picker-col" data-col="integration" aria-label="${message("Integration")}"><h3>${message("Integration")}</h3><div class="picker-list" id="sensor-picker-integration"></div></section>
             <section class="picker-col" data-col="device" aria-label="${message("Device")}"><h3>${message("Device")}</h3><div class="picker-list" id="sensor-picker-device"></div></section>
             <section class="picker-col" data-col="sensor" aria-label="${message("Sensor")}"><h3>${message("Sensor")}</h3><div class="picker-list" id="sensor-picker-sensor"></div></section>
+        </div>
+        <div class="picker-loading" id="sensor-picker-loading" hidden>
+            <span class="picker-spinner" aria-hidden="true"></span>
+            <p class="picker-loading-message" id="sensor-picker-refresh-status" role="status"></p>
+        </div>
         </div>
         <footer class="picker-footer">
             <p class="picker-selection" id="sensor-picker-selection"></p>
@@ -43,7 +49,7 @@ function dialog() {
         </footer>
     </div>`;
     document.body.append(element);
-    onSourceRefreshChange(renderRefreshStatus);
+    onSourceRefreshChange(() => renderRefreshStatus());
     const find = id => element.querySelector(`#sensor-picker-${id}`);
     find("close").onclick = () => close(undefined);
     find("cancel").onclick = () => close(undefined);
@@ -341,19 +347,52 @@ function renderCrumbs(types, devices) {
     }
 }
 
-/** Update refresh feedback without replacing any focused choices. */
-function renderRefreshStatus(hasMatches = false) {
+/** Show a blocking loading overlay while keeping Cancel and Close available. */
+function renderRefreshStatus() {
     if (!picker) return;
+    const element = document.getElementById("sensor-picker-dialog");
     const pending = sourceRefreshPending();
-    const status = document.getElementById("sensor-picker-refresh-status");
-    const text = pending
-        ? message("Loading sensors from Home Assistant…")
-        : picker.loadFailed && hasMatches
-            ? message("Could not load sensors from Home Assistant. Close and reopen the picker to retry.")
-            : "";
+    const wasPending = picker.loading;
+    picker.loading = pending;
+    const overlay = element.querySelector("#sensor-picker-loading");
+    const status = element.querySelector("#sensor-picker-refresh-status");
+    const error = element.querySelector("#sensor-picker-error-status");
+    const content = element.querySelector(".picker-content");
+    const search = element.querySelector("#sensor-picker-search");
+    const cancel = element.querySelector("#sensor-picker-cancel");
+    const use = element.querySelector("#sensor-picker-use");
+    const none = element.querySelector("#sensor-picker-none");
+    const text = pending ? message("Loading sensors from Home Assistant…") : "";
     if (status.textContent !== text) status.textContent = text;
+    overlay.hidden = !pending;
+    content.inert = pending;
+    element.setAttribute("aria-busy", pending ? "true" : "false");
+    if (pending) {
+        use.disabled = true;
+        none.disabled = true;
+    } else {
+        renderSelection(matchedEntities());
+    }
+    const hasMatches = matchedEntities().length > 0;
+    const errorText = !pending && picker.loadFailed && hasMatches
+        ? message("Could not load sensors from Home Assistant. Close and reopen the picker to retry.")
+        : "";
+    if (error.textContent !== errorText) error.textContent = errorText;
     const noMatches = document.getElementById("sensor-picker-no-matches");
-    status.closest("dialog").toggleAttribute("data-awaiting-matches", pending && Boolean(noMatches));
+    element.toggleAttribute("data-awaiting-matches", pending && Boolean(noMatches));
+    if (element.open) {
+        if (pending && !wasPending) {
+            picker.loadingFocus = content.contains(document.activeElement) ? document.activeElement : null;
+            cancel.focus();
+        } else if (!pending && wasPending) {
+            const restore = picker.loadingFocus;
+            picker.loadingFocus = null;
+            if (!content.contains(document.activeElement)) {
+                const target = restore && content.contains(restore) ? restore : search;
+                target?.focus();
+            }
+        }
+    }
 }
 
 /** Redraw every column, crumb and footer from the current picker state. */
@@ -426,7 +465,7 @@ function render() {
     columns.dataset.level = !picker.integrationKey ? "integration" : !picker.deviceKey ? "device" : "sensor";
     renderCrumbs(types, devices);
     renderSelection(matched);
-    renderRefreshStatus(matched.length > 0);
+    renderRefreshStatus();
 }
 
 /** Show the active sensor, primary action availability and optional clear action. */
@@ -538,7 +577,7 @@ export function pickSensor({
     picker = {
         label, note, all: compatible, entities: compatible, current, query: "",
         integrationKey: null, deviceKey: null, sensorId: null,
-        allowNone, noneLabel, trigger, loadFailed: false,
+        allowNone, noneLabel, trigger, loadFailed: false, loading: false, loadingFocus: null,
     };
     const currentEntity = compatible.find(entity => entity.entity_id === current);
     if (currentEntity) {
@@ -574,7 +613,8 @@ export function pickSensor({
     return new Promise(resolve => {
         resolvePicker = resolve;
         if (!element.open) element.showModal();
-        search.focus();
+        if (sourceRefreshPending()) element.querySelector("#sensor-picker-cancel").focus();
+        else search.focus();
     });
 }
 

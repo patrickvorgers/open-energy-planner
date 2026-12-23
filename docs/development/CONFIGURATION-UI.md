@@ -245,7 +245,11 @@ current sensor is absent from compatible candidates, a synthetic current option
 keeps it visible and selectable until the user explicitly chooses a replacement.
 Optional bindings expose a clear action only when configured. Navigation selects
 a unique device or sensor automatically, while multiple candidates require an
-explicit choice. Cancel leaves the stored value unchanged.
+explicit choice. Cancel leaves the stored value unchanged. While source candidates
+are loading, a blocking overlay with a spinner and the loading message covers the
+search, columns and breadcrumbs. The list is inert until loading finishes. Cancel
+and Close remain available and close the whole dialog without changing the stored
+value.
 
 The trigger is a labelled button that exposes its committed value in
 `data-value`. The dialog has the field label as accessible name and keeps focus
