@@ -15,7 +15,7 @@ export function phaseCountLabel(count) {
 
 export function phaseLabel(value) {
     if (!value) return message("Not set (total limit only)");
-    if (value === "3") return message("Three-phase (L1, L2 and L3)");
+    if (value === "3") return message("Three-phase");
     return message("Single-phase on {0}", value);
 }
 
