@@ -23,11 +23,15 @@ CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
 ZERO_GRID_MAX_EXCHANGE_W = 20
 
 
-def _battery_groups(problem, flows, units, hold_ends, routes):
+def _battery_groups(problem, flows, units, hold_ends, routes, *, grid_connected):
     """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
     groups = {}
-    fixed_phase_inverters = _phase_limited_inverters(problem)
+    inverter_phases = (
+        {inverter.inverter_id: inverter.phase for inverter in problem.inverters if inverter.phase}
+        if problem.phase_import_limit_w is not None
+        else {}
+    )
     for interval_index, (interval, flow, route) in enumerate(
         zip(problem.intervals, flows, routes, strict=True)
     ):
@@ -44,14 +48,16 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
             (abs(flow.grid_import) + abs(flow.grid_export)) * WATTS_PER_KW / interval.duration_h
         )
         eligible = _grid_followers(units, stored, grid_exchange_w)
-        eligible.difference_update(
-            identity
-            for identity in eligible.copy()
-            if units[identity].inverter_id in fixed_phase_inverters
-        )
-        # Billing splits must not create a new following/fixed decision inside one original control.
         selection = groups[group]
         selection.followers.intersection_update(eligible)
+        _limit_mapped_followers(
+            selection,
+            units,
+            flow.batteries,
+            inverter_phases,
+            interval.duration_h,
+            grid_connected=grid_connected,
+        )
         # One calibration setpoint spans billing segments, including full-battery clipping.
         if route is not None:
             selection.record_calibration_import(route)
@@ -59,11 +65,27 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
     return groups
 
 
-def _phase_limited_inverters(problem):
-    """Retain planned fixed power when generic meter following could exceed phase headroom."""
-    if problem.phase_import_limit_w is None:
-        return set()
-    return {inverter.inverter_id for inverter in problem.inverters if inverter.phase}
+def _limit_mapped_followers(
+    group, units, batteries, inverter_phases, duration_h, *, grid_connected
+):
+    """Allow aggregate following only within a mapped battery's planned discharge."""
+    for battery_flow in batteries:
+        identity = battery_flow.device_id
+        unit = units[identity]
+        phase = inverter_phases.get(unit.inverter_id)
+        if not phase or identity not in group.followers:
+            continue
+        planned_w = (
+            _battery_power_w(unit, battery_flow, duration_h, False)
+            if grid_connected and phase == "3"
+            else 0
+        )
+        if planned_w <= 0:
+            group.followers.remove(identity)
+        else:
+            group.discharge_caps[identity] = min(
+                planned_w, group.discharge_caps.get(identity, planned_w)
+            )
 
 
 def _can_follow_grid(unit, stored_kwh):
@@ -86,6 +108,7 @@ class _BatteryGroup:
 
     followers: set[str]
     restricted: set[str]
+    discharge_caps: dict[str, int] = field(default_factory=dict)
     calibration_commands: dict[str, int] = field(default_factory=dict)
     calibration_import: dict[str, float] = field(default_factory=dict)
 
@@ -138,7 +161,7 @@ def _planned_dispatch(unit, power, group, routes, *, grid_connected):
     """Use the whole-group source for calibration and the validated route otherwise."""
     identity = unit.device_id
     if identity in group.followers:
-        return grid_dispatch(unit.battery)
+        return grid_dispatch(unit.battery, discharge_cap_w=group.discharge_caps.get(identity))
     route = routes.get(identity, {})
     if unit.calibration_charge and identity in group.restricted:
         route = {"charge": {"grid_import": group.calibration_import[identity]}}
@@ -216,7 +239,9 @@ def _plan_steps(problem, flows, hold_ends, routes, *, grid_connected=True):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
-    groups = _battery_groups(problem, flows, units, hold_ends, routes)
+    groups = _battery_groups(
+        problem, flows, units, hold_ends, routes, grid_connected=grid_connected
+    )
     previous_group = None
     for interval_index, (interval, flow, route) in enumerate(
         zip(problem.intervals, flows, routes, strict=True)

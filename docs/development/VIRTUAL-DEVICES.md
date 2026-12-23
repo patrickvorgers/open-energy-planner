@@ -33,6 +33,15 @@ segment of the same control group must meet the limit. The selected battery
 must permit following, start at or above its reserve and be outside calibration
 charging or hold. Configured SoC limits do not remove following eligibility.
 
+On a three-phase connection, the grid goal is the signed sum of L1, L2 and L3.
+A mapped balanced inverter can follow that goal by discharging when every
+segment of the control group has planned discharge. The smallest validated
+discharge request in the group caps the command, and live SoC limits can reduce
+it further. Charging stays disabled for this command. A mapped single-phase
+inverter retains its fixed request because a shared meter reading cannot show
+its phase headroom. The solver's per-phase import bounds remain in force when
+computing the plan.
+
 The device catalogue carries the optional battery-only `soc_power_limits` object.
 Its `charge` and `discharge` arrays contain increasing `soc_percent` thresholds
 and battery-terminal `power_w` limits. Existing catalogue fields supply the
