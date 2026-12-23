@@ -1484,7 +1484,7 @@ export const dutch = {
     "No authorized clients.": "Geen geautoriseerde clients.",
     "No database size measurements in this period.": "Geen metingen van databasegrootte in deze periode.",
     "No end date": "Geen einddatum",
-    "No bidding areas are available because Home Assistant has no country. Set the country in Home Assistant general settings, then reload this page.": "Er zijn geen biedzones beschikbaar omdat Home Assistant geen land heeft. Stel het land in bij de algemene instellingen van Home Assistant en laad deze pagina opnieuw.",
+    "No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.": "Er zijn geen biedzones beschikbaar omdat het land in Home Assistant ontbreekt. Stel het in bij de algemene instellingen van Home Assistant en laad deze pagina opnieuw.",
     "Open Home Assistant general settings": "Open algemene instellingen van Home Assistant",
     "None": "Geen",
     "Not equal to": "Niet gelijk aan",

@@ -788,7 +788,7 @@ function prepareContractEditor(result, setup) {
 /** Reject an absent bidding area or a saved area from another country. */
 function validateMarketArea(saved, options) {
     if (!options.length) {
-        const error = new Error(message("No bidding areas are available because Home Assistant has no country. Set the country in Home Assistant general settings, then reload this page."));
+        const error = new Error(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
         error.code = "home_assistant_country_missing";
         throw error;
     }
@@ -873,7 +873,7 @@ async function load() {
             status.hidden = false;
             status.replaceChildren();
             status.append(
-                document.createTextNode(message("No bidding areas are available because Home Assistant has no country. Set the country in Home Assistant general settings, then reload this page.")),
+                document.createTextNode(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.")),
                 document.createTextNode(" "),
             );
             const link = document.createElement("a");
@@ -882,7 +882,7 @@ async function load() {
             link.rel = "noopener noreferrer";
             link.textContent = message("Open Home Assistant general settings");
             status.append(link);
-            saveState.update(message("No bidding areas are available because Home Assistant has no country. Set the country in Home Assistant general settings, then reload this page."));
+            saveState.update(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
         } else {
             say(error.message);
         }
