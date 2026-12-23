@@ -448,34 +448,50 @@ function renderRefreshStatus() {
     syncLoadingFocus(element, pending, wasPending);
 }
 
+/** Hide the refresh action when no loader can update the picker. */
+function hideRefreshButton() {
+    const button = document.getElementById("sensor-picker-refresh");
+    if (button) button.hidden = true;
+}
+
+/** Apply a refreshed Home Assistant entity list while preserving a still-valid selection. */
+function applyRefreshedEntities(nextEntities) {
+    picker.all = picker.entities = compatibleEntities(nextEntities, picker.matches, picker.current);
+    if (picker.sensorId && !picker.entities.some(entity => entity.entity_id === picker.sensorId)) {
+        picker.sensorId = null;
+    }
+    normalize();
+    render();
+    const triggerApi = picker.trigger?._sensorTrigger;
+    if (triggerApi && typeof triggerApi.update === "function") {
+        try { triggerApi.update(nextEntities, picker.matches); } catch (error) {
+            console.debug("Could not update the sensor trigger after refresh.", error);
+        }
+    }
+}
+
+/** Find the refresh button in the currently open picker dialog. */
+function refreshButton() {
+    return document.getElementById("sensor-picker-dialog")?.querySelector("#sensor-picker-refresh") || null;
+}
+
 /** Refresh the picker's entity list from Home Assistant and keep the current selection when possible. */
 async function refreshPicker() {
     if (!picker || picker.refreshing) return;
     const refreshFn = picker.refresh || picker.load;
     if (typeof refreshFn !== "function") {
-        const button = document.getElementById("sensor-picker-refresh");
-        if (button) button.hidden = true;
+        hideRefreshButton();
         return;
     }
     picker.refreshing = true;
-    const element = document.getElementById("sensor-picker-dialog");
-    const button = element?.querySelector("#sensor-picker-refresh") || null;
+    const button = refreshButton();
     if (button) button.disabled = true;
     try {
         const nextEntities = await Promise.resolve(refreshFn());
         if (!picker || !Array.isArray(nextEntities)) return;
-        picker.all = picker.entities = compatibleEntities(nextEntities, picker.matches, picker.current);
-        if (picker.sensorId && !picker.entities.some(entity => entity.entity_id === picker.sensorId)) {
-            picker.sensorId = null;
-        }
-        normalize();
-        render();
-        const triggerApi = picker.trigger?._sensorTrigger;
-        if (triggerApi && typeof triggerApi.update === "function") {
-            try { triggerApi.update(nextEntities, picker.matches); } catch {}
-        }
-    } catch {
-        // Keep the existing list when the refresh fails.
+        applyRefreshedEntities(nextEntities);
+    } catch (error) {
+        console.debug("Home Assistant source refresh failed.", error);
     } finally {
         if (picker) picker.refreshing = false;
         if (button) button.disabled = false;
