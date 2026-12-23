@@ -208,6 +208,7 @@ def test_existing_saved_manual_configuration_keeps_its_version(tmp_path):
     for inverter in original["inverters"]:
         inverter.pop("charge_stages")
         inverter.pop("discharge_stages")
+        inverter.pop("phase")
     for source in original["sources"]:
         source.pop("panels")
         source.pop("ha_imports")
