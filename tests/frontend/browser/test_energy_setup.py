@@ -58,6 +58,8 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
     connect(page)
     expect_sensor(page, "Island mode sensor", "")
+    invert = page.get_by_role("checkbox", name="Invert sensor state", exact=True)
+    expect(invert).to_be_hidden()
     with page.expect_response(
         lambda response: (
             response.request.method == "POST"
@@ -87,7 +89,12 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     clear_sensor(page, "Island mode sensor", "No island mode sensor")
     pick_sensor(page, "Island mode sensor", "binary_sensor.island", search="Inverter island mode")
     expect(page.get_by_role("checkbox", name="Allow starts in island mode")).to_have_count(0)
+    expect(invert).to_be_visible()
+    expect(invert).not_to_be_checked()
     settings = page.locator("#island-mode-settings")
+    expect(settings).to_contain_text("On means island mode. Off means grid connected.")
+    invert.check()
+    expect(settings).to_contain_text("On means grid connected. Off means island mode.")
     settings.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
     page.screenshot(path=f"results/ci/island-mode-{page.viewport_size['width']}.png")
     grid(page)
@@ -95,12 +102,18 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     finish(page)
     installation = read_settings(page, url)["installation"]
     assert installation["island_mode_entity"] == "binary_sensor.island"
+    assert installation["island_mode_inverted"] is True
     page.reload()
     connect(page)
     installation_area(page, 0)
     page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
     expect(saved).to_contain_text("binary_sensor.island")
+    expect(saved).to_contain_text("Invert sensor state")
+    expect(saved).to_contain_text("Enabled")
+    page.get_by_role("button", name="Edit installation", exact=True).click()
+    expect(saved.get_by_role("checkbox", name="Invert sensor state", exact=True)).to_be_checked()
+    expect(saved).to_contain_text("On means grid connected. Off means island mode.")
     expect(saved.get_by_text("Waiting for the island mode sensor", exact=True)).to_be_visible()
     _assert_island_sensor_status(page, url, headers, installation["version"])
     _save_island_appliance_permission(page, url, headers)

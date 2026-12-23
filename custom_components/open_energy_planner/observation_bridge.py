@@ -31,10 +31,12 @@ class ObservationBridge:
             raise ValueError("Invalid source count")
         self.source = HomeAssistantMeasurementSource(states)
         self.states = states
-        self.island_entity = next(
-            (binding.entity_id for binding in self.bindings if binding.quantity == Quantity.BINARY),
+        island_binding = next(
+            (binding for binding in self.bindings if binding.quantity == Quantity.BINARY),
             None,
         )
+        self.island_entity = island_binding.entity_id if island_binding else None
+        self.island_inverted = island_binding is not None and island_binding.multiplier == -1
         self.island_reading = None
 
     def observe_grid_mode(self, entity_id, now):
@@ -49,6 +51,8 @@ class ObservationBridge:
         """Keep the last confirmed state through unavailable or repeated readings."""
         if value not in ("on", "off"):
             return False
+        if self.island_inverted:
+            value = "off" if value == "on" else "on"
         if self.island_reading and self.island_reading[0] == value:
             return False
         self.island_reading = value, now.isoformat()

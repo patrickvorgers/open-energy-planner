@@ -48,7 +48,7 @@ def _normalize_value(raw, attributes, binding):
     if binding.quantity == Quantity.BINARY:
         if raw not in ("on", "off"):
             raise SourceReadError("invalid_binary_state")
-        return int(raw == "on"), "binary"
+        return int((raw == "on") ^ (binding.multiplier == -1)), "binary"
     factor, unit = _numeric_unit(attributes, binding.quantity)
     value = _finite_reading(raw, factor, binding.multiplier)
     if binding.quantity == Quantity.SOC and not 0 <= value <= FULL_SOC_PERCENT:

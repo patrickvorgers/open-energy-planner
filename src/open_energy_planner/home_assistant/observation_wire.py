@@ -66,8 +66,8 @@ def stamp(value, now):
 def parse_configuration(body, *, revision=None):
     """Validate unique supported sensor roles and create an app-owned source revision.
 
-    Grid power is required. Only power permits sign inversion. Maximum ages are
-    seconds and normalized quantities are W, kWh or percent.
+    Grid power is required. Only power and binary sources permit inversion.
+    Maximum ages are seconds and normalized quantities are W, kWh or percent.
     """
     if not isinstance(body, dict) or not isinstance(body.get("bindings"), list):
         raise TypeError("Source bindings are required")
@@ -124,8 +124,8 @@ def _source_direction(raw, quantity):
     required, multiplier = raw.get("required", True), raw.get("multiplier", 1)
     if type(required) is not bool or type(multiplier) is not int or multiplier not in (-1, 1):
         raise ValueError("Invalid source direction or required flag")
-    if quantity != "power" and multiplier != 1:
-        raise ValueError("Only power sources support direction inversion")
+    if quantity not in ("power", "binary") and multiplier != 1:
+        raise ValueError("Only power and binary sources support state inversion")
     return required, multiplier
 
 

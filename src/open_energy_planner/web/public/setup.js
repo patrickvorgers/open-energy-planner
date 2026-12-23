@@ -1244,6 +1244,7 @@ function definitions() {
             grid_power_inverted: $("grid-invert").checked,
             grid_export_entity: $("export-energy").value.trim() || null,
             island_mode_entity: $("island-mode-sensor").querySelector("select")?.value || null,
+            island_mode_inverted: $("island-mode-invert").checked,
             additional_grid_export_entities: (config.catalogue.data.suggestions.settlement?.exports || []).slice(1),
             import_limit_w: watts(Number($("import").value), config.installation?.import_limit_w),
             connection_phases: Number($("connection-phases").value),
@@ -1554,10 +1555,24 @@ function loadGridSensorFields(hints) {
     $("grid-invert").disabled = true;
 }
 
-/** Present live status only for the sensor that currently owns island mode. */
+/** Name which raw sensor state means island mode for the current inversion setting. */
+function islandModeHelp(inverted) {
+    return translate(inverted
+        ? "Optional Home Assistant binary sensor. On means grid connected. Off means island mode."
+        : "Optional Home Assistant binary sensor. On means island mode. Off means grid connected.");
+}
+
+/** Present live status only for the saved sensor and inversion setting. */
 function updateIslandModeFields() {
     const sensor = $("island-mode-sensor").querySelector("select")?.value;
-    const evidence = sensor === config.installation?.island_mode_entity ? config.island_mode_status : null;
+    const invert = $("island-mode-invert");
+    $("island-mode-invert-field").hidden = !sensor;
+    invert.disabled = !sensor;
+    const help = $("island-mode-help");
+    if (help) help.textContent = islandModeHelp(invert.checked);
+    const savedInverted = config.installation?.island_mode_inverted === true;
+    const evidence = sensor === config.installation?.island_mode_entity
+        && invert.checked === savedInverted ? config.island_mode_status : null;
     const status = $("island-mode-status");
     status.hidden = !evidence;
     if (evidence) status.textContent = translate(islandModeStatusLabel(evidence));
@@ -1585,6 +1600,8 @@ function islandPickerEntities(active = config.catalogue?.data?.entities || []) {
 function loadIslandModeFields() {
     const savedSensor = config.installation?.island_mode_entity;
     const field = $("island-mode-sensor");
+    let selectedSensor = savedSensor || "";
+    $("island-mode-invert").checked = Boolean(savedSensor && config.installation?.island_mode_inverted);
     field.replaceChildren();
     const version = ++islandLoadVersion;
     islandCandidates = null;
@@ -1592,7 +1609,7 @@ function loadIslandModeFields() {
     const trigger = installationSensorField(field, {
         title: translate("Island mode sensor"), key: "island_mode_entity", kind: "island",
         value: savedSensor,
-        help: translate("Optional Home Assistant binary sensor. On means island mode. Off means grid connected."),
+        help: islandModeHelp($("island-mode-invert").checked),
         helpId: "island-mode-help", entities: islandPickerEntities(),
         matches: entity => matchesSensor(entity, "island"),
         allowNone: true, noneLabel: translate("No island mode sensor"),
@@ -1615,7 +1632,15 @@ function loadIslandModeFields() {
         },
     });
     islandSensorTrigger = trigger;
-    field.onchange = updateIslandModeFields;
+    $("island-mode-invert").onchange = updateIslandModeFields;
+    field.onchange = () => {
+        const sensor = field.querySelector("select")?.value || "";
+        if (sensor !== selectedSensor) {
+            $("island-mode-invert").checked = false;
+            selectedSensor = sensor;
+        }
+        updateIslandModeFields();
+    };
     updateIslandModeFields();
 }
 

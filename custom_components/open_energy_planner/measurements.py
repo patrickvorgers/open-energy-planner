@@ -76,8 +76,8 @@ class SourceBinding:
             raise ValueError("Invalid quantity or required flag")
         if type(self.multiplier) is not int or self.multiplier not in (-1, 1):
             raise ValueError("Source direction must be +1 or -1")
-        if self.quantity != Quantity.POWER and self.multiplier != 1:
-            raise ValueError("Only signed power sources may invert direction")
+        if self.quantity not in (Quantity.POWER, Quantity.BINARY) and self.multiplier != 1:
+            raise ValueError("Only power and binary sources may invert direction")
         _validate_maximum_age(self.maximum_age_s)
         _validate_timestamp_attribute(self.timestamp_attribute)
 
