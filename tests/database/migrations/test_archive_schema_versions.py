@@ -246,7 +246,10 @@ def test_interrupted_schema_two_transfer_can_restore_then_retry(archive_location
         target.close()
 
 
-def test_unreadable_phase_acknowledgement_keeps_installation_usable(archive_location, monkeypatch):
+@pytest.mark.parametrize("configured", [False, True])
+def test_unreadable_phase_acknowledgement_keeps_installation_usable(
+    archive_location, monkeypatch, configured
+):
     """A failed informational read cannot hide settings or acknowledge a migration."""
     _backend, engine, root = archive_location
     SqlPlanRepository(root, engine=engine)
@@ -254,7 +257,12 @@ def test_unreadable_phase_acknowledgement_keeps_installation_usable(archive_loca
     legacy = Installation("sensor.grid", 9300, 4000)
     InstallationStore(documents).save(legacy)
     key = "grid-phase-settings-seen.json"
-    documents.write(key, False)
+    settings = replace(legacy, connection_phases=3) if configured else legacy
+    if configured:
+        InstallationStore(documents).save(settings)
+        assert documents.read(key) is False
+    else:
+        documents.write(key, False)
     real_read = documents.read
 
     def read(name):
@@ -265,5 +273,5 @@ def test_unreadable_phase_acknowledgement_keeps_installation_usable(archive_loca
 
     monkeypatch.setattr(documents, "read", read)
     reopened = InstallationStore(documents)
-    assert reopened.current == legacy
+    assert reopened.current == settings
     assert reopened.phase_settings_notifications()[0].code == "grid_phase_settings"

@@ -189,9 +189,9 @@ def _read_phase_settings_seen(documents):
     try:
         if documents.exists(PHASE_SETTINGS_SEEN):
             value = documents.read(PHASE_SETTINGS_SEEN)
-            return value if type(value) is bool else None
+            return value if type(value) is bool else False
     except (ValueError, TypeError, KeyError, OSError):
-        return None
+        return False
     return None
 
 

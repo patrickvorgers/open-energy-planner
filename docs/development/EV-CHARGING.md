@@ -438,6 +438,8 @@ each original charge-point forecast exactly once within its original
 intervals. It keeps heating, appliance work and contract rules. The grid
 limits use the largest required headroom over the horizon in each direction
 to allow charging between zero and the configured maximum of every point.
+If any contributing charge point has a phase assignment, the aggregate
+fallback is unavailable, including when that point has no admitted EV work.
 Battery commands use fixed power in this mode. If an input is missing,
 the headroom cannot fit, or the alternative fails normal validation or
 publication checks, OEP keeps the failed status and retries on a later

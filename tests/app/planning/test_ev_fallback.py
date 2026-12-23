@@ -100,6 +100,26 @@ def test_fallback_restores_load_and_protects_both_directions():
     )
 
 
+def test_fallback_keeps_the_phase_budget_for_a_point_without_admitted_work():
+    """A second, assigned point's forecast cannot join balanced household demand."""
+    original = snapshot()
+    charger = original.load_components[1]
+    other = replace(
+        charger,
+        entity_id="sensor.other_charger",
+        forecast_steps=tuple(replace(step, kwh=0.5) for step in charger.forecast_steps),
+    )
+    candidate = replace(
+        original,
+        problem=replace(original.problem, connection_phases=3),
+        ev_power_bounds=(*original.ev_power_bounds, (other.entity_id, 3000)),
+        load_components=(*original.load_components, other),
+    )
+    assert uncontrolled_snapshot(candidate) is not None
+    mixed = replace(candidate, problem=replace(candidate.problem, ev_phase_configured=True))
+    assert uncontrolled_snapshot(mixed) is None
+
+
 def test_fallback_restores_only_the_removed_fraction_of_complete_charging_load():
     """Original and fallback partitions validate against the same independently summed AC load."""
     from datetime import timedelta

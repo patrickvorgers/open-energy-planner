@@ -422,7 +422,7 @@ readers and populated on a subsequent explicit save.
 | `installation/<version>.json` | `phase_voltage_v` | Optional nominal line-to-neutral voltage in V, derived from the installation country for the setup suggestion. Absence means 230 V. |
 | Installation and solar inverter definitions | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. One-phase connections accept only `L1`. Omission leaves the inverter under the aggregate limit alone. |
 | Active and versioned EV charge point settings | `phase` | Optional string. `L1`, `L2`, `L3` or `3`. Omission leaves the charge under the aggregate limit alone. On a one-phase connection known chargers are modelled on L1. |
-| `installation/grid-phase-settings-seen.json` | JSON scalar | `false` keeps a legacy installation's notice pending after a settings save. `true` acknowledges it across browsers and restarts. Acknowledgement does not change the active installation revision. |
+| `installation/grid-phase-settings-seen.json` | JSON scalar | `false` keeps a legacy installation's notice pending after a settings save. `true` acknowledges it across browsers and restarts. An unreadable marker keeps the notice pending without blocking installation startup. Acknowledgement does not change the active installation revision. |
 | Original plan input snapshot | `problem.connection_phases` and device `phase` | Immutable phase assumptions used by the published calculation. Older snapshots omit these fields. |
 
 The version 1 baseline stores numeric archive references. The version 2 converter
