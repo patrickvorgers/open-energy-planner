@@ -1485,7 +1485,8 @@ function adoptSourceMetadata(state, panelsChanged) {
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
     config.annual_estimate = state.annual_estimate;
-    if (state.installation?.island_mode_entity === config.installation?.island_mode_entity) {
+    if (state.installation?.island_mode_entity === config.installation?.island_mode_entity
+        && Boolean(state.installation?.island_mode_inverted) === Boolean(config.installation?.island_mode_inverted)) {
         config.island_mode_status = state.island_mode_status;
     }
     refreshEditorOwnership(state.panel_settings, panelsChanged);

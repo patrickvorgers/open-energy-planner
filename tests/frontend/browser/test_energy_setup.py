@@ -58,7 +58,8 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
     connect(page)
     expect_sensor(page, "Island mode sensor", "")
-    invert = page.get_by_role("checkbox", name="Invert sensor state", exact=True)
+    expect(page.locator("#island-mode-settings legend")).to_have_text("Island mode")
+    invert = page.get_by_role("checkbox", name="Invert island mode sensor", exact=True)
     expect(invert).to_be_hidden()
     with page.expect_response(
         lambda response: (
@@ -109,13 +110,16 @@ def test_island_mode_settings_save_per_appliance_permission(app_page):
     page.get_by_role("tab", name="Connection and household settings", exact=True).click()
     saved = page.get_by_role("tabpanel", name="Connection and household settings", exact=True)
     expect(saved).to_contain_text("binary_sensor.island")
-    expect(saved).to_contain_text("Invert sensor state")
+    expect(saved).to_contain_text("Invert island mode sensor")
     expect(saved).to_contain_text("Enabled")
     page.get_by_role("button", name="Edit installation", exact=True).click()
-    expect(saved.get_by_role("checkbox", name="Invert sensor state", exact=True)).to_be_checked()
+    expect(
+        saved.get_by_role("checkbox", name="Invert island mode sensor", exact=True)
+    ).to_be_checked()
     expect(saved).to_contain_text("On means grid connected. Off means island mode.")
     expect(saved.get_by_text("Waiting for the island mode sensor", exact=True)).to_be_visible()
     _assert_island_sensor_status(page, url, headers, installation["version"])
+    _assert_island_status_waits_for_matching_inversion(page, saved)
     _save_island_appliance_permission(page, url, headers)
 
 
@@ -205,6 +209,26 @@ def _assert_island_sensor_status(page, url, headers, revision):
         with page.expect_response(lambda response: response.url.endswith("/v1/setup")):
             page.clock.fast_forward(31000)
         expect(saved.get_by_text(label, exact=True)).to_be_visible()
+
+
+def _assert_island_status_waits_for_matching_inversion(page, saved):
+    """Keep the saved status when another tab changes inversion without changing the sensor."""
+
+    def changed_inversion(route):
+        response = route.fetch()
+        state = response.json()
+        state["installation"]["island_mode_inverted"] = False
+        state["island_mode_status"] = {"available": True, "confirmed": True}
+        route.fulfill(response=response, json=state)
+
+    page.route("**/v1/setup", changed_inversion)
+    try:
+        with page.expect_response(lambda response: response.url.endswith("/v1/setup")):
+            page.clock.fast_forward(31000)
+        expect(saved.get_by_text("Grid connected", exact=True)).to_be_visible()
+        expect(saved.get_by_text("Island mode active", exact=True)).to_have_count(0)
+    finally:
+        page.unroute("**/v1/setup", changed_inversion)
 
 
 def _save_island_appliance_permission(page, url, headers):

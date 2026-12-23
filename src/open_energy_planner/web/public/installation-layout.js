@@ -841,7 +841,7 @@ export class InstallationLayout {
     #appendIslandInversionFact(list) {
         const invert = find("island-mode-invert");
         const sensor = find("island-mode-sensor")?.querySelector("select")?.value;
-        if (invert?.checked && sensor) summaryFact(list, "Invert sensor state", message("Enabled"));
+        if (invert?.checked && sensor) summaryFact(list, "Invert island mode sensor", message("Enabled"));
     }
 
     #summaryRoot(heading) {
