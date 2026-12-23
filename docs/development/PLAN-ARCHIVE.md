@@ -167,9 +167,10 @@ MariaDB or MySQL (or back to SQLite):
    archive tables, copies all rows in bounded batches and compares every row.
    Original plans, inputs, configuration/source/model versions, selection evidence,
    identity, pause intent and active state survive.
-   No plan is recalculated. When startup copies a compatible schema 2 archive,
-   the destination is upgraded before its binding is recorded. The source keeps
-   its prior marker and contents. Only a verified, readable copy becomes active.
+   No plan is recalculated. For a compatible schema 2 archive, both startup
+   and UI-managed transfer upgrade the verified destination during the copy
+   transaction. The source keeps its prior marker and contents. Only a verified,
+   readable copy becomes active.
 4. Disable the migration option after success. A restart with the same location
    never repeats destructive migration, even if the option was left enabled.
 

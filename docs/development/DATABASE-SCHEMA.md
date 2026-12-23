@@ -373,9 +373,10 @@ Executable advice requires the current plan wire schema.
 
 Shared schema version for the entire active database. The singleton row uses
 `id = 1`. Cross-backend transfer copies the version together with the other
-data and verifies compatibility before releasing the target. During an explicit
-startup transfer of a compatible schema 2 source, startup upgrades the verified
-copy before recording its binding. The source remains on schema 2.
+data and verifies compatibility before releasing the target. A compatible
+schema 2 source is copied and verified in its original form. The transfer
+advances the destination marker within its transaction. Both the startup and
+managed routes use this operation. The source remains on schema 2.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |

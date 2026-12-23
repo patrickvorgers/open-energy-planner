@@ -1199,3 +1199,56 @@ def test_retry_of_legacy_source_preserves_restore_path(tmp_path, monkeypatch):
     finally:
         engine.dispose()
         target.dispose()
+
+
+def test_retry_of_compatible_archive_upgrades_the_verified_copy(tmp_path, monkeypatch):
+    """Retry an unreleased schema 2 migration through the real authenticated gateway."""
+    from open_energy_planner.runtime import maintenance
+    from open_energy_planner.storage.adapters.lifecycle import maintenance as lifecycle
+    from open_energy_planner.storage.adapters.lifecycle.schema import META
+    from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+        SCHEMA_VERSION,
+        read_schema_version,
+    )
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
+
+    root, destination = tmp_path / "source", tmp_path / "destination"
+    journal(root)
+    source = archive_engine(root)
+    try:
+        with source.begin() as writer:
+            writer.execute(META.update().where(META.c.id == 1).values(version=2))
+    finally:
+        source.dispose()
+
+    def isolated_engine(app_root, url):
+        """Map the fixture URL to a separate SQLite database without network access."""
+        return archive_engine(destination if url == SECRET_URL else app_root)
+
+    monkeypatch.setattr(maintenance, "archive_engine", isolated_engine)
+    monkeypatch.setattr(lifecycle, "archive_engine", isolated_engine)
+
+    async def scenario():
+        """Require a running, released target while the former archive remains readable."""
+        app = create_managed_app(root, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.post(
+                "/v1/storage/migration/retry", headers=HEADERS, json={"overwrite": True}
+            )
+            assert response.status == 202
+            await app[MAINTENANCE].task
+            response = await client.get("/v1/storage/migration", headers=HEADERS)
+            status = await response.json()
+            assert status["phase"] == "completed" and status["running"]
+            assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 200
+            assert selected_url(root, None) == SECRET_URL
+            with app[MAINTENANCE].engine.connect() as reader:
+                assert read_schema_version(reader) == SCHEMA_VERSION
+
+    asyncio.run(scenario())
+    source = archive_engine(root)
+    try:
+        with source.connect() as reader:
+            assert read_schema_version(reader) == 2
+    finally:
+        source.dispose()

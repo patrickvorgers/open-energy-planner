@@ -13,6 +13,7 @@ from .schema_v2 import has_v1_archive_tables
 from .schema_versions import (
     ENCODED_ARCHIVE_SCHEMA_VERSION,
     SCHEMA_VERSION,
+    prepare_archive_schema,
     read_schema_version,
     validate_archive_columns,
 )
@@ -154,7 +155,7 @@ def validate_transfer_destination(connection):
     return bool(tables & SCHEMA.tables.keys())
 
 
-def _validate_transfer_source(connection, tables, *, allow_encoded_source):
+def _validate_transfer_source(connection, tables):
     """Identify a released older schema before checking the current table inventory."""
     version = read_schema_version(connection) if META.name in tables else None
     if version == 1 and has_v1_archive_tables(tables):
@@ -164,21 +165,18 @@ def _validate_transfer_source(connection, tables, *, allow_encoded_source):
     if version not in (ENCODED_ARCHIVE_SCHEMA_VERSION, SCHEMA_VERSION):
         raise ValueError("Unsupported source archive schema")
     validate_archive_columns(connection, tables)
-    if version == ENCODED_ARCHIVE_SCHEMA_VERSION and allow_encoded_source is not True:
-        raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
+    return version
 
 
-def migrate_archive(
-    source, target, *, overwrite_target=False, progress=None, allow_encoded_source=False
-):
+def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     """Rebuild only OEP archive tables, copy/verify every row, and retain the source unchanged.
 
     The app must be stopped: no source writers, planner or UI can run during this
     maintenance operation. Target DDL commits before the copy on every backend.
     Failure can leave the target empty, but it is never activated by this function.
     Unrelated target tables are not deleted. Explicit permission is mandatory.
-    The startup caller may copy the compatible encoded archive version when it
-    will run the registered upgrade before publishing the destination binding.
+    A compatible encoded source is copied and verified in its original form.
+    The destination advances to the current version before the copy commits.
 
     Returns:
         Copied row counts keyed by table name, after exact verification and commit.
@@ -193,9 +191,7 @@ def migrate_archive(
     try:
         source_tables = set(inspect(source).get_table_names())
         with source.connect() as connection:
-            _validate_transfer_source(
-                connection, source_tables, allow_encoded_source=allow_encoded_source
-            )
+            source_version = _validate_transfer_source(connection, source_tables)
             state_row = connection.execute(
                 select(STATE.c.payload, STATE.c.encoding).where(STATE.c.id == STATE_KEY)
             ).first()
@@ -214,6 +210,8 @@ def migrate_archive(
         SCHEMA.create_all(target)
         with source.connect() as original, target.begin() as destination:
             counts = _copy_and_verify(original, destination, SCHEMA.sorted_tables, progress)
+            if source_version == ENCODED_ARCHIVE_SCHEMA_VERSION:
+                prepare_archive_schema(destination, required=True)
         return counts
     except SQLAlchemyError:
         raise OSError(
