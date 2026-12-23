@@ -16,7 +16,11 @@ from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.storage.adapters.documents import DOCUMENT_NAMESPACES, SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.archive_ids import next_archive_id
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
-from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import META, SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema_versions import (
+    SCHEMA_VERSION,
+    read_schema_version,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
     archive_engine,
@@ -969,7 +973,10 @@ def test_migration_rejects_database_alias_before_dropping_source(tmp_path):
 
 
 @pytest.mark.parametrize("backend", [name for name, _ in BACKENDS])
-def test_startup_migration_changes_backend_only_after_verified_copy(tmp_path, backend):
+@pytest.mark.parametrize("legacy_schema", [False, True])
+def test_startup_migration_changes_backend_only_after_verified_copy(
+    tmp_path, backend, legacy_schema
+):
     """The real startup path retains pairing/configuration on SQLite-to-server and server-to-SQLite transitions."""
     root = tmp_path / "app"
     first = SqlPlanRepository(root)
@@ -979,12 +986,17 @@ def test_startup_migration_changes_backend_only_after_verified_copy(tmp_path, ba
     expected = deepcopy(first.state)
     for namespace in DOCUMENT_NAMESPACES:
         SqlDocuments(first.engine, namespace).write("retained.json", {"retained": True})
+    if legacy_schema:
+        with first.engine.begin() as writer:
+            writer.execute(META.update().where(META.c.id == 1).values(version=2))
     first.close()
     if backend == "sqlite":
         reopened = SqlPlanRepository(root, migrate_database=True)
         try:
             assert reopened.state == expected
             assert reopened.get_plan("plan-a") == plan()
+            with reopened.engine.connect() as reader:
+                assert read_schema_version(reader) == SCHEMA_VERSION
         finally:
             reopened.close()
         return
@@ -994,7 +1006,16 @@ def test_startup_migration_changes_backend_only_after_verified_copy(tmp_path, ba
     try:
         migrated = SqlPlanRepository(root, database_url=target_url, migrate_database=True)
         assert migrated.state == expected
+        with migrated.engine.connect() as reader:
+            assert read_schema_version(reader) == SCHEMA_VERSION
         migrated.close()
+        if legacy_schema:
+            source = archive_engine(root)
+            try:
+                with source.connect() as reader:
+                    assert read_schema_version(reader) == 2
+            finally:
+                source.dispose()
         old_source, offline = root / "archive.sqlite3", root / "source-offline.sqlite3"
         assert old_source.resolve().is_relative_to(
             root.resolve()

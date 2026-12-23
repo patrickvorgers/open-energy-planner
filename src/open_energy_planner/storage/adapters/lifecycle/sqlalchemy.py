@@ -277,7 +277,9 @@ class SqlPlanRepository:
 
         source_engine = archive_engine(directory, source_url)
         try:
-            migrate_archive(source_engine, self.engine, overwrite_target=True)
+            migrate_archive(
+                source_engine, self.engine, overwrite_target=True, allow_encoded_source=True
+            )
         finally:
             source_engine.dispose()
 

@@ -154,7 +154,7 @@ def validate_transfer_destination(connection):
     return bool(tables & SCHEMA.tables.keys())
 
 
-def _validate_transfer_source(connection, tables):
+def _validate_transfer_source(connection, tables, *, allow_encoded_source):
     """Identify a released older schema before checking the current table inventory."""
     version = read_schema_version(connection) if META.name in tables else None
     if version == 1 and has_v1_archive_tables(tables):
@@ -164,17 +164,21 @@ def _validate_transfer_source(connection, tables):
     if version not in (ENCODED_ARCHIVE_SCHEMA_VERSION, SCHEMA_VERSION):
         raise ValueError("Unsupported source archive schema")
     validate_archive_columns(connection, tables)
-    if version == ENCODED_ARCHIVE_SCHEMA_VERSION:
+    if version == ENCODED_ARCHIVE_SCHEMA_VERSION and allow_encoded_source is not True:
         raise SourceArchiveNeedsUpgrade("Restore the previous database so OEP can upgrade it")
 
 
-def migrate_archive(source, target, *, overwrite_target=False, progress=None):
+def migrate_archive(
+    source, target, *, overwrite_target=False, progress=None, allow_encoded_source=False
+):
     """Rebuild only OEP archive tables, copy/verify every row, and retain the source unchanged.
 
     The app must be stopped: no source writers, planner or UI can run during this
     maintenance operation. Target DDL commits before the copy on every backend.
     Failure can leave the target empty, but it is never activated by this function.
     Unrelated target tables are not deleted. Explicit permission is mandatory.
+    The startup caller may copy the compatible encoded archive version when it
+    will run the registered upgrade before publishing the destination binding.
 
     Returns:
         Copied row counts keyed by table name, after exact verification and commit.
@@ -189,7 +193,9 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
     try:
         source_tables = set(inspect(source).get_table_names())
         with source.connect() as connection:
-            _validate_transfer_source(connection, source_tables)
+            _validate_transfer_source(
+                connection, source_tables, allow_encoded_source=allow_encoded_source
+            )
             state_row = connection.execute(
                 select(STATE.c.payload, STATE.c.encoding).where(STATE.c.id == STATE_KEY)
             ).first()
