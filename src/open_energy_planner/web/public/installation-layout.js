@@ -872,7 +872,7 @@ export class InstallationLayout {
         appendCapacityCard(container, "home", "Grid import limit", quantity(summary.gridImport, "kW"));
         appendCapacityCard(container, "home", "Grid export limit", quantity(summary.gridExport, "kW"));
         const connection = gridConnectionLabel();
-        if (connection) appendCapacityCard(container, "home", "Grid connection", connection);
+        if (connection) appendCapacityCard(container, "grid", "Grid connection", connection);
         appendCapacityCard(container, "solar", "Panel capacity", quantity(summary.solarCapacity, "kWp"));
         appendCapacityCard(container, "battery", "Usable storage", quantity(summary.batteryCapacity, "kWh"));
         if (summary.batteryCount) appendBatteryCapacityCards(container, summary, this.ready);

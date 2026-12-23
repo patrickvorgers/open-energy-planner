@@ -78,7 +78,7 @@ for unsaved changes and blue while saving. Its explicit state text and button
 locking remain the primary feedback.
 
 The original OEP icon family uses blue `#4387bf`, green `#21836d` and yellow
-`#f9d544`. Navigation symbols are decorative beside visible labels. All thirteen
+`#f9d544`. Navigation symbols are decorative beside visible labels. All fourteen
 SVG assets are packaged under `src/open_energy_planner/web/public/icons`, including
 currently unused Balance, Solar, Household and Battery symbols. The app mark is
 also the favicon. Its 512-pixel transparent PNG rendering is the Home Assistant
