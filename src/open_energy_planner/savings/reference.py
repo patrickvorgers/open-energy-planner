@@ -4,10 +4,48 @@ from dataclasses import dataclass
 from math import fsum
 from typing import NamedTuple
 
+from open_energy_planner.core.electrical import PHASES, phase_share
 from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.solar.calculation.model import SolarInverter
 
 from .model import ENERGY_TOLERANCE_KWH
+
+
+def phase_issue(problem, ev_assignments, service_flows, reference_flows):
+    """Withhold comparison when gross reference demand exceeds a mapped phase."""
+    limit_w = problem.phase_import_limit_w
+    if limit_w is None and problem.connection_phases and any(ev_assignments.values()):
+        limit_w = problem.grid_import_limit_w / problem.connection_phases
+    if limit_w is None:
+        return None
+    inverter_phases = {inverter.inverter_id: inverter.phase for inverter in problem.inverters}
+    if service_flows is None:
+        service_flows = ({},) * len(problem.intervals)
+    for step, service, reference in zip(
+        problem.intervals, service_flows, reference_flows, strict=True
+    ):
+        vehicles = tuple(
+            (ev_assignments[row["session_id"]], row["ac_kwh"]) for row in service.get("ev", ())
+        )
+        converters = tuple(
+            (inverter_phases[row["inverter_id"]], row["import_kwh"])
+            for row in reference["inverters"]
+        )
+        background = (
+            step.load_kwh - fsum(energy for _, energy in vehicles)
+        ) / problem.connection_phases
+        limit = limit_w * step.duration_h / WATTS_PER_KW + ENERGY_TOLERANCE_KWH
+        if any(
+            background
+            + fsum(
+                phase_share(assignment, phase) * energy
+                for assignment, energy in (*vehicles, *converters)
+            )
+            > limit
+            for phase in PHASES[: problem.connection_phases]
+        ):
+            return "The reference exceeds the configured phase import limit. Its benefit is unavailable."
+    return None
 
 
 @dataclass

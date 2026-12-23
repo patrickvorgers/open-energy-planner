@@ -10,7 +10,7 @@ from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProf
 from open_energy_planner.appliances.ev.model import AC_EFFICIENCY_DEFAULTS, charging_profile, refine
 from open_energy_planner.core.electrical import (
     effective_charge_phases,
-    fixed_ev_phase_unavailable,
+    ev_works_without_phase_room,
     nominal_phase_voltage,
     normalize_phase,
 )
@@ -128,9 +128,9 @@ def test_exact_ev_phase_headroom_and_fixed_power_admission():
     """Admit an exact fit but reject larger AC draw on the constrained phase."""
     exact = _phase_scenario("3", "3", 4100, house_kw=9.7)
     interval = exact.intervals[0]
-    assert not fixed_ev_phase_unavailable(exact, interval, 4600)
+    assert not ev_works_without_phase_room(exact, interval, 4600)
     larger = _phase_scenario("3", "3", 4101, house_kw=9.7)
-    assert fixed_ev_phase_unavailable(larger, interval, 4600)
+    assert ev_works_without_phase_room(larger, interval, 4600)
 
 
 def test_unassigned_phases_produce_the_same_native_result():
@@ -274,3 +274,29 @@ def test_battery_leaves_room_when_required_ev_power_does_not_fit(capability):
     assert sum(flow.ev[0].ac_kwh for flow in old_plan.flows) == pytest.approx(1.5)
     with pytest.raises(ValueError, match="Phase import limit"):
         validate(inputs, old_plan)
+
+
+def test_battery_can_charge_after_ev_target_is_reached_before_its_deadline():
+    """Release EV headroom in the last quarter once the earlier quarter met the target."""
+    first = Interval(START, 0.25, 0.2, 0, 0, 0)
+    last = Interval(START + timedelta(minutes=15), 0.25, -0.5, 0, 2.25, 0)
+    session = work(
+        ready_at=START,
+        deadline=START + timedelta(minutes=30),
+        phase="L1",
+        maximum_w=3680,
+    )
+    existing = _phase_scenario("L2", "L1")
+    inputs = refine(replace(existing, intervals=(first, last), ev_work=()), (session,))
+    plan = solve(inputs).plan
+    assert sum(
+        flow.ev[0].stored_kwh
+        for step, flow in zip(inputs.intervals, plan.flows, strict=True)
+        if step.start < last.start
+    ) == pytest.approx(session.required_kwh)
+    assert sum(
+        flow.inverters[0].import_kwh
+        for step, flow in zip(inputs.intervals, plan.flows, strict=True)
+        if step.start >= last.start
+    ) == pytest.approx(0.6875)
+    validate(inputs, plan)

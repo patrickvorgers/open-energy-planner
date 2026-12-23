@@ -10,8 +10,12 @@ on L1. Only a three-phase vehicle on a three-phase point and connection draws
 equally across all three phases. The configured ratings bound the effective
 power. The configured vehicle and charge point limits must reflect the power
 that can actually be commanded. Fixed-power chargers are admitted only when
-that full power fits the installation limits. A meter interval not split by a
-new reading uses the connection phase count at its previous meter checkpoint.
+that full power fits the installation limits. When the request cannot fit on
+its phase, mapped battery AC charging remains blocked until the originally
+requested EV energy has been delivered. HiGHS links that release to completed EV
+energy using the existing converter direction variable. A meter interval not
+split by a new reading uses the connection phase count at its previous meter
+checkpoint.
 A known single-phase circuit still constrains planning when vehicle capability
 is missing. A three-phase point on a three-phase connection needs vehicle
 capability to determine the distribution. Unknown wiring retains aggregate

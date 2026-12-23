@@ -10,13 +10,14 @@ import pytest
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork
 from open_energy_planner.appliances.thermal.model import ThermalWork
-from open_energy_planner.installation.model import InstallationProblem
-from open_energy_planner.optimization.domain import Interval
+from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
+from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.savings.context import physical_context
 from open_energy_planner.savings.flexible import reference_context
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenario, scenarios
 from open_energy_planner.savings.windows import window_summary
+from open_energy_planner.solar.calculation.model import SolarInverter
 
 START = datetime(2026, 11, 19, 8, tzinfo=UTC)
 
@@ -106,6 +107,61 @@ def document(*, cycle=False, grid_limit=10000, prices=(0.4, 0.1)):
             default=lambda value: value.isoformat(),
         )
     )
+
+
+@pytest.mark.parametrize(("phase", "expected"), [("L1", 0), ("3", 0.46)])
+def test_reference_does_not_credit_fixed_power_exceeding_phase_headroom(phase, expected):
+    """Equal aggregate power fits only when the wallbox spreads it over the connection."""
+    plan = document(grid_limit=17250)
+    physics = plan["input_snapshot"]["problem"]
+    physics["connection_phases"] = 3
+    physics["ev_work"][0].update(phase=phase, maximum_w=11000, control="on_off")
+    for step in physics["intervals"]:
+        step["load_kwh"] = 0.3
+    result = comparison(plan)
+    assert sum(row["ev"][0]["stored_kwh"] for row in result["service_flows"]) == pytest.approx(
+        expected
+    )
+    if expected:
+        assert result["expected_savings"] is not None
+    else:
+        assert result["expected_savings"] is None
+        assert result["reference_costs"] is None
+        assert "connection limits" in result["financial_issue"]
+
+
+def test_reference_does_not_price_a_battery_import_above_its_phase_limit():
+    """A cross-inverter surplus can fit in aggregate while exceeding the battery circuit."""
+    plan = document(grid_limit=17250)
+    physics = plan["input_snapshot"]["problem"]
+    physics["connection_phases"] = 3
+    physics["ev_work"], physics["thermal_work"] = [], []
+    physics["inverters"] = [
+        asdict(SolarInverter("solar", 10000, 1, phase="3")),
+        asdict(SolarInverter("storage", 10000, 1, phase="L1")),
+    ]
+    physics["batteries"] = [
+        asdict(BatteryState("battery", "storage", Battery(10, 0, charge_limit_w=10000)))
+    ]
+    physics["terminal_valuations"] = [
+        {
+            "device_id": "battery",
+            "reserve_kwh": 0,
+            "usable_kwh": 10,
+            "rate": 0,
+            "window_start": START.isoformat(),
+            "window_end": (START + timedelta(hours=1)).isoformat(),
+            "price_basis": "trailing_window_proxy",
+        }
+    ]
+    physics["pv_sources"] = [asdict(PVUnit("roof", "solar", True))]
+    for step in physics["intervals"]:
+        step.update(load_kwh=0.3, pv_kwh=1.75, pv_sources=(("roof", 1.75),))
+    result = comparison(plan)
+    assert result["reference"][0]["import_kwh"] == 0
+    assert result["reference_costs"] is None
+    assert "phase import limit" in result["financial_issue"]
+    assert comparison(plan, without_battery=True)["expected_savings"] is not None
 
 
 @pytest.mark.parametrize("without_battery", [False, True])

@@ -41,11 +41,13 @@ def effective_charge_phases(capability, assignment, connection):
     return 1, assignment
 
 
-def fixed_ev_phase_unavailable(problem, interval, limit_w):
-    """Detect admitted EV work whose minimum AC draw cannot fit alongside fixed demand."""
+def ev_works_without_phase_room(problem, interval, limit_w):
+    """Return requests whose minimum AC draw cannot fit alongside fixed demand."""
     base_w = interval.load_kwh * WATTS_PER_KW / interval.duration_h
     headroom_w = limit_w - base_w / problem.connection_phases
-    return any(_needs_more_phase_room(work, interval.start, headroom_w) for work in problem.ev_work)
+    return tuple(
+        work for work in problem.ev_work if _needs_more_phase_room(work, interval.start, headroom_w)
+    )
 
 
 def _needs_more_phase_room(work, start, headroom_w):

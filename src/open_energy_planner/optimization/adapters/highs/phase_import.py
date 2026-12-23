@@ -2,9 +2,10 @@
 
 from dataclasses import dataclass
 
+from open_energy_planner.appliances.ev.model import EV_ENERGY_TOLERANCE_KWH
 from open_energy_planner.core.electrical import (
     PHASES,
-    fixed_ev_phase_unavailable,
+    ev_works_without_phase_room,
     phase_share,
 )
 from open_energy_planner.core.units import WATTS_PER_KW
@@ -56,10 +57,24 @@ def add_phase_import(context, problem, interval_index, background_kwh, budget):
         _limit_total_charging(
             context, problem, background_kwh, factor, converters, vehicles, budget
         )
-    if fixed_ev_phase_unavailable(problem, step, budget.limit_w):
-        for assignment, energy, direction in converters:
-            if assignment and not isinstance(direction, int):
-                context.native.addConstr(energy == 0)
+    _reserve_for_pending_ev(context, problem, interval_index, budget, converters)
+
+
+def _reserve_for_pending_ev(context, problem, interval_index, budget, converters):
+    """Release mapped AC charging when the EV target is already reached."""
+    directions = tuple(
+        direction for phase, _, direction in converters if phase and not isinstance(direction, int)
+    )
+    if not directions:
+        return
+    step = context.intervals[interval_index]
+    for work in ev_works_without_phase_room(problem, step, budget.limit_w):
+        stored = context.binding("ev:" + work.session_id).ports["stored"]
+        target = work.required_kwh - EV_ENERGY_TOLERANCE_KWH
+        if target > 0:
+            previous_delivery = sum(stored[:interval_index])
+            for direction in directions:
+                context.native.addConstr(previous_delivery >= target * direction)
 
 
 def _converter_inputs(context, problem, interval_index):

@@ -19,6 +19,8 @@ export const dutch = {
     "Three-phase (L1, L2 and L3)": "3-fase (L1, L2 en L3)",
     "Single-phase on {0}": "1-fase op {0}",
     "Maximum total connection import in kW.": "Maximale totale netafname in kW.",
+    "The reference exceeds the configured phase import limit. Its benefit is unavailable.": "De referentie overschrijdt de ingestelde afnamelimiet per fase. De berekende besparing is niet beschikbaar.",
+    "The unoptimized reference cannot provide the same charging and comfort service within the available period and connection limits. Its benefit is unavailable.": "De referentie zonder optimalisatie kan binnen de beschikbare tijd en netlimieten niet evenveel laden of hetzelfde comfort bieden. De berekende besparing is niet beschikbaar.",
     "The battery follows its inverter. With no phase assignment, only the total grid limit applies.": "De batterij volgt de omvormer. Zonder ingestelde fase geldt alleen de totale netlimiet.",
     "Without an inverter or charge point phase assignment, only the total grid limit applies.": "Zonder ingestelde omvormerfase of laadpaalfase geldt alleen de totale netlimiet.",
     "Without a phase assignment, only the total import limit applies to this charge point.": "Zonder ingestelde fase telt de laadpaal alleen mee in de totale afnamelimiet.",

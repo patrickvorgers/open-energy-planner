@@ -30,6 +30,9 @@ household loads and do not assume that PV will offset load on a particular
 phase. The phase limits are planning estimates. Local equipment remains
 responsible for fuse and current protection. Grid import and battery discharge
 use positive values in the installation diagram.
+The Savings reference checks the same phase budgets. If its schedule cannot
+deliver equivalent service within those limits, the estimated benefit is
+unavailable.
 
 
 Use **Settings > Installation** to describe the physical system OEP may plan. Home Assistant Energy supplies source identities. OEP adds the physical limits, connections and planning choices that Energy does not define.
