@@ -1,6 +1,7 @@
 """Exercise the actual phase forms, saved state and migration notification."""
 
 import json
+import re
 
 import pytest
 from playwright.sync_api import expect
@@ -65,6 +66,10 @@ def test_installation_phase_edit_persists_with_responsive_summary(app_page):
     expect(cards.nth(0)).to_have_accessible_name("Grid import limit summary")
     expect(cards.nth(1)).to_have_accessible_name("Grid export limit summary")
     expect(cards.nth(2)).to_have_accessible_name("Grid connection summary")
+    connection_icon = cards.nth(2).locator("img")
+    expect(connection_icon).to_have_attribute("src", re.compile(r"/icons/phases\.svg$"))
+    expect(connection_icon).to_have_js_property("complete", True)
+    assert connection_icon.evaluate("(image) => image.naturalWidth") > 0
     page.screenshot(
         path=f"results/ci/phase-installation-saved-{page.viewport_size['width']}.png",
         full_page=True,
