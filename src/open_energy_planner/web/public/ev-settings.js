@@ -257,6 +257,18 @@ const RECOGNITION_FIELDS = [
     ["location_entity", "Vehicle location", "device_tracker.", null, "Optional. Only Home or Away and the sample time are sent. Exact coordinates are not sent to the planner."],
 ];
 
+/** Refresh the cached Home Assistant catalogue for sensor choices opened from the EV editor. */
+async function refreshEvCatalogue() {
+    if (!current?.catalogue) return [];
+    try {
+        const setup = await api("v1/setup");
+        current.catalogue = setup.catalogue?.data || setup.catalogue || current.catalogue;
+        return current.catalogue?.entities || [];
+    } catch {
+        return current.catalogue?.entities || [];
+    }
+}
+
 /** Use device identity first, or the same integration instance for device-less sources. */
 function recognitionCandidates(source) {
     if (!source) return [];
@@ -285,6 +297,7 @@ function recognitionSources(card, row) {
             allowNone: true, noneLabel: message("Not provided"), emptyLabel: message("Not provided"),
             emptyMessage: message("No compatible sources are available for this car. Recognition can use the other configured evidence."),
             className: "ev-field sensor-field", title: message(label),
+            refresh: refreshEvCatalogue,
             onChange: next => { row[field] = next || null; changed(); },
         });
     }
@@ -304,6 +317,7 @@ function connectedSource(card, row) {
         matches: entity => entity.entity_id.startsWith("binary_sensor."),
         note: message("Only binary sensors are listed."), emptyLabel: message("Select a source"),
         title: message("Vehicle connected"), className: "ev-field sensor-field",
+        refresh: refreshEvCatalogue,
         onChange: next => { row.connected_entity = next; changed(); },
     });
 }
@@ -382,6 +396,7 @@ function renderVehicleEditor(row, openByVehicle) {
         note: message("Only compatible battery percentage sensors are listed."),
         emptyMessage: message("No compatible battery sensor was found. Refresh Home Assistant sources to check again."),
         title: message("Vehicle state of charge"), className: "ev-field sensor-field",
+        refresh: refreshEvCatalogue,
         onChange: next => { setSocSource(row, next); render(); changed(); },
     });
     socTrigger.button.dataset.required = "true";

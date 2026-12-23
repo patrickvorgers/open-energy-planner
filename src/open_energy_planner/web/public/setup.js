@@ -1607,29 +1607,36 @@ function loadIslandModeFields() {
     const version = ++islandLoadVersion;
     islandCandidates = null;
     islandCandidatesLoadedAt = 0;
-    const trigger = installationSensorField(field, {
+    let trigger;
+    const load = () => {
+        if (islandCandidates && Date.now() - islandCandidatesLoadedAt < ISLAND_CANDIDATE_REUSE_MS) {
+            return islandPickerEntities();
+        }
+        return fetchSourceChoice(
+            sourceChoiceApi, "island", AbortSignal.timeout(SOURCE_WAIT_MS),
+            async (catalogue, signal) => {
+                signal.throwIfAborted();
+                if (version !== islandLoadVersion || trigger.button !== islandSensorTrigger?.button) return null;
+                islandCandidates = catalogue.entities;
+                islandCandidatesLoadedAt = Date.now();
+                const entities = islandPickerEntities();
+                trigger.update(entities, entity => matchesSensor(entity, "island"));
+                return entities;
+            },
+        );
+    };
+    trigger = installationSensorField(field, {
         title: translate("Island mode sensor"), key: "island_mode_entity", kind: "island",
         value: savedSensor,
         help: islandModeHelp($("island-mode-invert").checked),
         helpId: "island-mode-help", entities: islandPickerEntities(),
         matches: entity => matchesSensor(entity, "island"),
         allowNone: true, noneLabel: translate("No island mode sensor"),
-        load: () => {
-            if (islandCandidates && Date.now() - islandCandidatesLoadedAt < ISLAND_CANDIDATE_REUSE_MS) {
-                return islandPickerEntities();
-            }
-            return fetchSourceChoice(
-                sourceChoiceApi, "island", AbortSignal.timeout(SOURCE_WAIT_MS),
-                async (catalogue, signal) => {
-                    signal.throwIfAborted();
-                    if (version !== islandLoadVersion || trigger.button !== islandSensorTrigger?.button) return null;
-                    islandCandidates = catalogue.entities;
-                    islandCandidatesLoadedAt = Date.now();
-                    const entities = islandPickerEntities();
-                    trigger.update(entities, entity => matchesSensor(entity, "island"));
-                    return entities;
-                },
-            );
+        load,
+        refresh: () => {
+            islandCandidates = null;
+            islandCandidatesLoadedAt = 0;
+            return load();
         },
     });
     islandSensorTrigger = trigger;
