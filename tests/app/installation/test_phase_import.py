@@ -336,7 +336,9 @@ def _meter_problem(phase, maximum_w, *, connection=3):
         ("3", 3000, "zero_grid", 0, 2046),
         ("3", 2026, "zero_grid", 0, 2026),
         ("3", 2025, "inactive", 0, 2025),
-        ("L2", 3000, "inactive", 0, 2046),
+        ("L1", 3000, "zero_grid", 0, 2046),
+        ("L2", 3000, "zero_grid", 0, 2046),
+        ("L3", 3000, "zero_grid", 0, 2046),
         ("", 3000, "zero_grid", 3000, 3000),
     ],
 )
@@ -349,8 +351,15 @@ def test_meter_following_uses_the_sum_of_three_phases(
     discharge_w = min(2046, maximum_w)
     assert result.plan.flows[0].batteries[0].discharge_kwh == pytest.approx(discharge_w / 4000)
     assert result.plan.flows[0].grid_import == pytest.approx((2046 - discharge_w) / 4000)
-    if phase == "3":
-        assert 1000 - 954 - discharge_w / 3 < 0 < 1000 - discharge_w / 3
+    if phase:
+        legs = ("L1", "L2", "L3")
+        battery_legs = legs if phase == "3" else (phase,)
+        phase_draw_w = tuple(
+            household_after_pv - (discharge_w / len(battery_legs) if leg in battery_legs else 0)
+            for leg, household_after_pv in zip(legs, (46, 1000, 1000), strict=True)
+        )
+        assert min(phase_draw_w) < 0 < max(phase_draw_w)
+        assert sum(phase_draw_w) == pytest.approx(2046 - discharge_w)
 
     snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
     document = plan_document(snapshot, result, result.plan.costs, START)
@@ -418,15 +427,16 @@ def test_phase_grid_following_uses_one_permission_across_billing_segments(second
         assert [step.command.devices[0].power_w for step in packet.steps] == [2046, 2046]
 
 
+@pytest.mark.parametrize("phase", ["3", "L1"])
 @pytest.mark.parametrize(
     ("stored_kwh", "realized_load_w", "grid_import_w", "grid_export_w", "discharge_w"),
     [(9.3, 4000, 1000, 0, 2046), (9.3, 0, 0, 954, 0), (0.9, 3000, 2046, 0, 0)],
 )
 def test_forecast_replay_obeys_the_published_three_phase_dispatch(
-    stored_kwh, realized_load_w, grid_import_w, grid_export_w, discharge_w
+    phase, stored_kwh, realized_load_w, grid_import_w, grid_export_w, discharge_w
 ):
     """Replay the original directional permissions when measured load exceeds or falls below PV."""
-    inputs = _meter_problem("3", 3000)
+    inputs = _meter_problem(phase, 3000)
     (battery,) = inputs.batteries
     restoring = replace(battery, battery=replace(battery.battery, recover_reserve=True))
     inputs = replace(inputs, batteries=(restoring,))
