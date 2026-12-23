@@ -788,7 +788,9 @@ function prepareContractEditor(result, setup) {
 /** Reject an absent bidding area or a saved area from another country. */
 function validateMarketArea(saved, options) {
     if (!options.length) {
-        throw new Error(message("No supported bidding areas are known for the Home Assistant country. Check the country in Home Assistant. No area is guessed."));
+        const error = new Error(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+        error.code = "home_assistant_country_missing";
+        throw error;
     }
     if (saved && !options.includes(saved)) {
         throw new Error(message("Saved bidding area {0} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.", saved));
@@ -866,7 +868,24 @@ async function load() {
         previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS);
         await budgets();
     } catch (error) {
-        say(error.message);
+        if (error?.code === "home_assistant_country_missing") {
+            const status = find("contract-status");
+            status.hidden = false;
+            status.replaceChildren();
+            status.append(
+                document.createTextNode(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.")),
+                document.createTextNode(" "),
+            );
+            const link = document.createElement("a");
+            link.href = "https://my.home-assistant.io/redirect/general/";
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = message("Open Home Assistant general settings");
+            status.append(link);
+            saveState.update(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+        } else {
+            say(error.message);
+        }
     } finally {
         loading = false;
     }
