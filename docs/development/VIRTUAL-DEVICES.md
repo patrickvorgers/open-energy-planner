@@ -40,7 +40,8 @@ discharge request in the group caps the command, and live SoC limits can reduce
 it further. Charging stays disabled for this command. A mapped single-phase
 inverter retains its fixed request because a shared meter reading cannot show
 its phase headroom. The solver's per-phase import bounds remain in force when
-computing the plan.
+computing the plan. Forecast comparison replays the archived charge and
+discharge ceilings against realized measurements.
 
 The device catalogue carries the optional battery-only `soc_power_limits` object.
 Its `charge` and `discharge` arrays contain increasing `soc_percent` thresholds

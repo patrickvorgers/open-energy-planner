@@ -15,6 +15,7 @@ from open_energy_planner.core.electrical import (
     nominal_phase_voltage,
     normalize_phase,
 )
+from open_energy_planner.forecast_selection.evaluation import frozen_commands
 from open_energy_planner.installation.commands import execution_document, plan_document
 from open_energy_planner.installation.model import (
     BatteryState,
@@ -25,6 +26,7 @@ from open_energy_planner.installation.model import (
 )
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
+from open_energy_planner.optimization.adapters.highs.replay import dispatch
 from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.solar.calculation.model import SolarInverter
@@ -396,3 +398,24 @@ def test_phase_grid_following_uses_one_permission_across_billing_segments(second
     else:
         assert [step.command.grid_control_mode for step in packet.steps] == ["inactive", "inactive"]
         assert [step.command.devices[0].power_w for step in packet.steps] == [2046, 2046]
+
+
+@pytest.mark.parametrize(
+    ("realized_load_w", "grid_import_w", "grid_export_w", "discharge_w"),
+    [(4000, 1000, 0, 2046), (0, 0, 954, 0)],
+)
+def test_forecast_replay_obeys_the_published_three_phase_dispatch(
+    realized_load_w, grid_import_w, grid_export_w, discharge_w
+):
+    """Replay the original directional permissions when measured load exceeds or falls below PV."""
+    inputs = _meter_problem("3", 3000)
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    result = solve(inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    commands = frozen_commands(document["steps"], START, START + timedelta(minutes=15))
+    realized = replace(inputs.intervals[0], load_kwh=realized_load_w / 4000)
+    flow, _ = dispatch(inputs, realized, {"battery": 9.3}, commands)
+    assert flow.batteries[0].charge_kwh == 0
+    assert flow.batteries[0].discharge_kwh == pytest.approx(discharge_w / 4000)
+    assert flow.grid_import == pytest.approx(grid_import_w / 4000)
+    assert flow.grid_export == pytest.approx(grid_export_w / 4000)
