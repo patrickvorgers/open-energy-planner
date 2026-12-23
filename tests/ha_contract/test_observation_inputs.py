@@ -717,6 +717,89 @@ def test_island_mode_transitions_freeze_grid_limits_and_reject_prior_plan():
     assert not bridge.admits_grid_mode({"grid_mode_boundary": island.grid_mode_boundary})
 
 
+def test_inverted_island_sensor_maps_on_to_grid_connected_and_off_to_island_mode():
+    """An inverted sensor reports island mode as off and grid connection as on through live status and planning."""
+    from unittest.mock import Mock
+
+    from open_energy_planner.installation.storage import sources
+
+    settings = Installation(
+        "sensor.grid",
+        5000,
+        3000,
+        (),
+        (),
+        island_mode_entity="binary_sensor.island",
+        island_mode_inverted=True,
+    )
+    config = sources(settings)
+    clock = [NOW]
+    planner = Mock(published=None, busy=False)
+    repository = Mock()
+    future = Mock()
+    future.current.side_effect = lambda *_args, **_kwargs: replace(
+        basis(config),
+        problem=replace(basis(config).problem, grid_import_limit_w=5000, grid_export_limit_w=3000),
+    )
+    live = LiveInputs(planner, repository, future, clock=lambda: clock[0])
+    live.configure(config)
+
+    class State:
+        def __init__(self, entity_id, value, attributes):
+            self.entity_id, self.state, self.attributes = entity_id, value, attributes
+
+        def as_dict(self):
+            return {
+                "entity_id": self.entity_id,
+                "state": self.state,
+                "attributes": self.attributes,
+                "last_updated": clock[0].isoformat(),
+            }
+
+    sensor = State("binary_sensor.island", "unknown", {})
+    meter = State("sensor.grid", "0", {"unit_of_measurement": "W"})
+    bridge = ObservationBridge(
+        {sensor.entity_id: sensor, meter.entity_id: meter}, configuration_document(config)
+    )
+
+    def capture_mode(seconds, value):
+        clock[0] = NOW + timedelta(seconds=seconds)
+        previous = bridge.island_reading
+        sensor.state = value
+        changed = bridge.source_changed(sensor.entity_id, sensor, clock[0])
+        normalized = {"on": "off", "off": "on"}.get(value, value)
+        assert changed is (
+            value in ("on", "off") and (previous is None or normalized != previous[0])
+        )
+        ready, wire = bridge.capture(clock[0])
+        assert ready
+        live.receive(parse_report(wire, config, clock[0]))
+        return live.current_snapshot
+
+    connected = capture_mode(1, "on")
+    assert not connected.island_mode
+    assert connected.problem.grid_import_limit_w == 5000
+    assert connected.problem.grid_export_limit_w == 3000
+    assert bridge.island_reading[0] == "off"
+    assert live.grid_mode_status() == {"confirmed": False, "available": True}
+
+    meter.state = "unavailable"
+    island = capture_mode(2, "off")
+    assert island.island_mode
+    assert island.problem.grid_import_limit_w == island.problem.grid_export_limit_w == 0
+    assert bridge.island_reading[0] == "on"
+    assert live.grid_mode_status() == {"confirmed": True, "available": True}
+    assert capture_mode(3, "unavailable").grid_mode_boundary == island.grid_mode_boundary
+    assert live.grid_mode_status() == {"confirmed": True, "available": False}
+
+    meter.state = "0"
+    restored = capture_mode(4, "on")
+    assert not restored.island_mode
+    assert restored.problem.grid_import_limit_w == 5000
+    assert restored.problem.grid_export_limit_w == 3000
+    assert live.grid_mode_status() == {"confirmed": False, "available": True}
+
+
 def test_measurement_notice_uses_the_last_confirmed_grid_mode():
     """An islanded grid meter cannot hide the required battery sensor that blocks planning."""
     from unittest.mock import Mock

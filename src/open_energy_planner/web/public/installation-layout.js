@@ -36,7 +36,7 @@ function toleranceLabel(value, displayStep, format) {
         ? message("Less than {0}", format(displayStep))
         : format(amount);
 }
-const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy", "connection-phases", "connection-fuse"]);
+const excludedSummaryIds = new Set(["grid-invert", "island-mode-invert", "grid", "export-energy", "connection-phases", "connection-fuse"]);
 const excludedSummaryKeys = new Set(["panel_name", "inverter_id"]);
 const physicalAreas = [0, 1, 2];
 const saveLabels = {4: "Save planning strategy", 5: "Save price sources"};
@@ -367,8 +367,12 @@ export class InstallationLayout {
         this.wizard = true;
         this.editing = false;
         this.area = -1;
-        // Capture this static field before read-only rendering can disable it.
-        this.controls = new Map([[find("export"), find("export").disabled]]);
+        // Capture static fields before read-only rendering can disable them. The island
+        // inversion checkbox becomes editable when its sensor field is configured.
+        this.controls = new Map([
+            [find("export"), find("export").disabled],
+            [find("island-mode-invert"), false],
+        ]);
         this.config = null;
         this.diagram = new InstallationDiagram(find("installation-diagram"), device => this.#visitDiagramDevice(device));
         this.connectionTab = null;
@@ -826,10 +830,18 @@ export class InstallationLayout {
         if (this.area === 0) {
             const gridMode = find("island-mode-status");
             if (!gridMode.hidden) summaryFact(list, "Grid operating mode", gridMode.textContent);
+            this.#appendIslandInversionFact(list);
             for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
         } else if (this.area === 2 && root) {
             summaryFact(list, "Usable capacity source", message("Home Assistant Energy: Read-only"));
         }
+    }
+
+    /** Record an active island sensor inversion without adding another branch to the main summary. */
+    #appendIslandInversionFact(list) {
+        const invert = find("island-mode-invert");
+        const sensor = find("island-mode-sensor")?.querySelector("select")?.value;
+        if (invert?.checked && sensor) summaryFact(list, "Invert island mode sensor", message("Enabled"));
     }
 
     #summaryRoot(heading) {

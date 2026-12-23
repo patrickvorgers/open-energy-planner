@@ -86,12 +86,12 @@
 </div>
 <label hidden><input id="grid-invert" aria-label="Invert measured grid power" aria-describedby="grid-invert-help" type="checkbox" disabled data-i18n-label><span data-i18n>Invert measured grid power</span></label><small id="grid-invert-help" data-i18n>Power direction is managed in Home Assistant Energy.</small>
 <dl id="installation-grid-sources" class="settings-summary"></dl>
-<div id="island-mode-settings" class="settings-fields">
-<div>
+<fieldset id="island-mode-settings" class="island-mode-settings">
+<legend data-i18n>Island mode</legend>
 <div id="island-mode-sensor"></div>
+<label id="island-mode-invert-field" hidden><input id="island-mode-invert" aria-label="Invert island mode sensor" aria-describedby="island-mode-invert-help" type="checkbox" disabled data-i18n-label><span data-i18n>Invert island mode sensor</span><small id="island-mode-invert-help" data-i18n>Use this when the sensor reports grid connection as on.</small></label>
 <p id="island-mode-status" class="muted" role="status" hidden></p>
-</div>
-</div>
+</fieldset>
 <input id="timezone" type="hidden">
 <p id="feed-in-warning" class="installation-note" role="note" hidden data-i18n>Feed-in is disabled. Surplus solar can be switched off only for sources with curtailment permission and working Home Assistant automations. If fixed solar exceeds consumption and available battery charging, there may be no feasible plan. You must arrange suitable physical export control. This setting does not prevent real-world export.</p>
 </section>

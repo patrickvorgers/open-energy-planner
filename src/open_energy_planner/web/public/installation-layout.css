@@ -15,6 +15,12 @@
 .installation-workspace #wizard fieldset > legend { font-family:Outfit,system-ui,sans-serif; font-size:18px; margin-bottom:20px; }
 .installation-workspace #wizard fieldset > p { grid-column:1/-1; }
 .installation-workspace #wizard fieldset > label { min-width:0; margin:0; }
+.installation-workspace #wizard fieldset.island-mode-settings { padding:14px 16px 16px; border:1px solid var(--oep-line); border-radius:10px; background:#f8fafb; gap:12px 20px; align-items:start; }
+.installation-workspace #wizard fieldset.island-mode-settings > legend { margin:0; padding:0 6px; font-size:16px; }
+.installation-workspace #wizard fieldset.island-mode-settings > label { display:grid; grid-template-columns:auto minmax(0,1fr); align-content:start; align-items:start; gap:4px 8px; }
+.installation-workspace #wizard fieldset.island-mode-settings > label > input { margin:2px 0 0; }
+.installation-workspace #wizard fieldset.island-mode-settings > label > span { font-weight:500; }
+.installation-workspace #wizard fieldset.island-mode-settings > label > small { grid-column:1/-1; margin:0; color:var(--oep-muted); }
 .installation-battery-efficiencies { grid-column:1/-1; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:16px; }
 .installation-battery-efficiencies > label { min-width:0; margin:0; }
 .installation-workspace #wizard label > input:not([type=checkbox]),.installation-workspace #wizard label > select { width:100%; box-sizing:border-box; }
