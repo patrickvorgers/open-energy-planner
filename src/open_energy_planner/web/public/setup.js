@@ -707,6 +707,11 @@ function addSolar(old = {}) {
         detected: Boolean(old.curtailment_entity_id && feedbackEntities.some(entity =>
             entity.entity_id === old.curtailment_entity_id && feedbackMatches(entity))),
         allowNone: true, noneLabel: translate("No feedback sensor"),
+        refresh: async () => {
+            const next = await api("/v1/setup?refresh=1");
+            if (next?.catalogue) config.catalogue = next.catalogue;
+            return config.catalogue?.data?.entities || [];
+        },
     });
     const learningStart = field(node, "Learning data from", "learning_start", old.learning_start ? localDate(old.learning_start) : "", {type: "date"});
     learningStart.closest("label").className = "solar-learning-start";
@@ -1607,29 +1612,36 @@ function loadIslandModeFields() {
     const version = ++islandLoadVersion;
     islandCandidates = null;
     islandCandidatesLoadedAt = 0;
-    const trigger = installationSensorField(field, {
+    let trigger;
+    const load = () => {
+        if (islandCandidates && Date.now() - islandCandidatesLoadedAt < ISLAND_CANDIDATE_REUSE_MS) {
+            return islandPickerEntities();
+        }
+        return fetchSourceChoice(
+            sourceChoiceApi, "island", AbortSignal.timeout(SOURCE_WAIT_MS),
+            async (catalogue, signal) => {
+                signal.throwIfAborted();
+                if (version !== islandLoadVersion || trigger.button !== islandSensorTrigger?.button) return null;
+                islandCandidates = catalogue.entities;
+                islandCandidatesLoadedAt = Date.now();
+                const entities = islandPickerEntities();
+                trigger.update(entities, entity => matchesSensor(entity, "island"));
+                return entities;
+            },
+        );
+    };
+    trigger = installationSensorField(field, {
         title: translate("Island mode sensor"), key: "island_mode_entity", kind: "island",
         value: savedSensor,
         help: islandModeHelp($("island-mode-invert").checked),
         helpId: "island-mode-help", entities: islandPickerEntities(),
         matches: entity => matchesSensor(entity, "island"),
         allowNone: true, noneLabel: translate("No island mode sensor"),
-        load: () => {
-            if (islandCandidates && Date.now() - islandCandidatesLoadedAt < ISLAND_CANDIDATE_REUSE_MS) {
-                return islandPickerEntities();
-            }
-            return fetchSourceChoice(
-                sourceChoiceApi, "island", AbortSignal.timeout(SOURCE_WAIT_MS),
-                async (catalogue, signal) => {
-                    signal.throwIfAborted();
-                    if (version !== islandLoadVersion || trigger.button !== islandSensorTrigger?.button) return null;
-                    islandCandidates = catalogue.entities;
-                    islandCandidatesLoadedAt = Date.now();
-                    const entities = islandPickerEntities();
-                    trigger.update(entities, entity => matchesSensor(entity, "island"));
-                    return entities;
-                },
-            );
+        load,
+        refresh: () => {
+            islandCandidates = null;
+            islandCandidatesLoadedAt = 0;
+            return load();
         },
     });
     islandSensorTrigger = trigger;

@@ -53,7 +53,7 @@ function labeled(title, control) {
     return label;
 }
 
-function copSensorField(row, field, title, catalogue, changed) {
+function copSensorField(row, field, title, catalogue, changed, refresh) {
     const wrapper = node("div");
     createSensorTrigger(wrapper, {
         label: title, field: "buffer-" + field, value: row[field] || "",
@@ -62,6 +62,7 @@ function copSensorField(row, field, title, catalogue, changed) {
         note: message("Only unitless sensors are listed."),
         allowNone: true, noneLabel: message("Use the entered COP"),
         emptyLabel: message("Use the entered COP"), title,
+        refresh,
         onChange: next => {
             if (next) row[field] = next;
             else delete row[field];
@@ -84,7 +85,7 @@ function numberField(row, [key, title, min, max], changed) {
 }
 
 /** Build the temperature sensor selector while keeping an unavailable saved value visible. */
-function bufferTemperatureField(row, catalogue, changed) {
+function bufferTemperatureField(row, catalogue, changed, refresh) {
     const wrapper = node("div");
     createSensorTrigger(wrapper, {
         label: message("Buffer water temperature"), field: "buffer-temperature",
@@ -94,6 +95,7 @@ function bufferTemperatureField(row, catalogue, changed) {
         note: message("Only temperature sensors in °C or °F are listed."),
         emptyLabel: message("Select a Home Assistant temperature sensor"),
         title: message("Buffer water temperature"),
+        refresh,
         onChange: next => { row.temperature_entity = next; changed(); },
     });
     return wrapper;
@@ -107,7 +109,7 @@ function bufferCopFields(row, catalogue, changed) {
         const [key, title] = field;
         copInputs.append(
             numberField(row, field, changed),
-            copSensorField(row, key + "_entity", message("{0} sensor", message(title)), catalogue, changed),
+            copSensorField(row, key + "_entity", message("{0} sensor", message(title)), catalogue, changed, refresh),
         );
     }
     return copInputs;
@@ -127,7 +129,7 @@ function bufferActions(application, row, changed, rerender) {
 }
 
 /** Show inherited heat source and allow a Home Assistant sensor or simple entered limits. */
-export function renderBuffer(editor, application, catalogue, changed, rerender) {
+export function renderBuffer(editor, application, catalogue, changed, rerender, refresh) {
     const row = application.buffer;
     const section = node("section");
     section.className = "thermal-heat-source-editor";
@@ -135,7 +137,7 @@ export function renderBuffer(editor, application, catalogue, changed, rerender) 
     section.append(node("p", message("Uses this application's heat pump and thermostat. A heat meter is optional.")));
     const inputs = node("div");
     inputs.className = "settings-fields";
-    inputs.append(bufferTemperatureField(row, catalogue, changed));
+    inputs.append(bufferTemperatureField(row, catalogue, changed, refresh));
     for (const field of fields.slice(0, -2)) inputs.append(numberField(row, field, changed));
     section.append(inputs, bufferCopFields(row, catalogue, changed), node("small", message("Use the coil rating at the usable minimum temperature. Enter representative COP values for when a selected sensor has no recent valid reading.")));
     section.append(...bufferActions(application, row, changed, rerender));
