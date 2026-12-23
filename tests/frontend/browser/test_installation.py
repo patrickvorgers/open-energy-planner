@@ -277,9 +277,10 @@ def test_installation_summary_totals_reserves_power_and_goal_without_saving_draf
     })""")
     last_metric = power.bounding_box()
     goal_bounds = goal.bounding_box()
-    summary_bounds = summary.bounding_box()
-    assert goal_bounds["width"] == pytest.approx(summary_bounds["width"], abs=1)
-    assert goal_bounds["y"] >= last_metric["y"] + last_metric["height"]
+    connection = summary.get_by_role("group", name="Grid connection summary", exact=True)
+    assert goal_bounds["width"] == pytest.approx(connection.bounding_box()["width"], abs=1)
+    assert goal_bounds["y"] == pytest.approx(last_metric["y"], abs=1)
+    assert goal_bounds["x"] >= last_metric["x"] + last_metric["width"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
     _capture_installation_summary(page, summary, battery_count, "saved")

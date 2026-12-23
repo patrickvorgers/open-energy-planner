@@ -436,6 +436,9 @@ sequenceDiagram
     App-->>UI: Transient result for the original plan ID
 ```
 
+The replay keeps the grid connection and device phase assignments from the
+original plan. An archive without phase fields retains its aggregate limits.
+
 ## AC/DC model
 
 Each converter has a local DC bus behind the shared household AC bus. PV retains
