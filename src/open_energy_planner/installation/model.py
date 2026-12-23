@@ -492,7 +492,7 @@ class InstallationProblem:
     @property
     def phase_import_limit_w(self):
         """Resolve the predicted import limit per phase when mapped loads use the grid."""
-        if not self.connection_phases or not self.grid_import_limit_w:
+        if self.connection_phases is None:
             return None
         if not (
             self.ev_phase_configured
@@ -652,6 +652,7 @@ def island_problem(problem):
         problem,
         grid_import_limit_w=0,
         grid_export_limit_w=0,
+        connection_phases=None,
         batteries=tuple(replace(battery, can_follow_grid=False) for battery in problem.batteries),
     )
 

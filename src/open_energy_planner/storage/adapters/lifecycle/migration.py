@@ -9,7 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.storage.adapters.payloads import unpack_binary_payload
 
 from .schema import META, PLAN_IDENTITIES, PLANS, SCHEMA, STATE
-from .schema_v2 import has_v1_archive_tables
+from .schema_v2 import MARKER, has_v1_archive_tables
 from .schema_versions import (
     ENCODED_ARCHIVE_SCHEMA_VERSION,
     SCHEMA_VERSION,
@@ -148,6 +148,8 @@ class SourceArchiveNeedsUpgrade(ValueError):
 def validate_transfer_destination(connection):
     """Refuse an incompatible archive before confirming or performing replacement."""
     tables = set(inspect(connection).get_table_names())
+    if MARKER in tables:
+        raise OSError("Complete the destination archive update before replacing it")
     version = read_schema_version(connection) if META.name in tables else None
     validate_archive_columns(connection, tables)
     if version not in (None, ENCODED_ARCHIVE_SCHEMA_VERSION, SCHEMA_VERSION):

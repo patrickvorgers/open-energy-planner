@@ -377,7 +377,9 @@ Shared schema version for the entire active database. The singleton row uses
 data and verifies compatibility before releasing the target. A compatible
 schema 2 source is copied and verified in its original form. The transfer
 advances the destination marker within its transaction. Both the startup and
-managed routes use this operation. The source remains on schema 2.
+managed routes use this operation. The source remains on schema 2. A
+destination with a pending schema conversion marker must finish that update
+before it can be replaced.
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |

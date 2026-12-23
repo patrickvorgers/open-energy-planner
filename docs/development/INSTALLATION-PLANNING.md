@@ -30,7 +30,8 @@ independent validator still checks every phase.
 Phase estimates use interval forecasts and the configured power limit. Local equipment
 and Home Assistant automations retain physical protection. The aggregate
 uncontrolled-EV fallback is unavailable where mapped EV work would lose its
-phase identity. Island plans keep their independent zero exchange rule.
+phase identity. A configured zero import limit still applies per phase when
+grid-connected. Island plans use their independent zero exchange rule.
 
 
 The installation supplies the physical planning basis. A live app

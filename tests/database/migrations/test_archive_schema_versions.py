@@ -3,7 +3,7 @@
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import Column, MetaData, String, Table, Text, inspect, select
+from sqlalchemy import Column, Integer, MetaData, String, Table, Text, inspect, select
 
 from open_energy_planner.installation.model import Installation
 from open_energy_planner.installation.storage import InstallationStore
@@ -242,6 +242,30 @@ def test_interrupted_schema_two_transfer_upgrades_only_the_consented_copy(archiv
             assert version(reader) == 3
     finally:
         target.close()
+
+
+def test_transfer_refuses_a_destination_with_unfinished_schema_cleanup(archive_location):
+    """Reject an incomplete destination before replacing its tables or modifying the source."""
+    _backend, target, root = archive_location
+    SqlPlanRepository(root, engine=target)
+    with target.begin() as writer:
+        marker = Table("oep_v2_conversion", MetaData(), Column("id", Integer, primary_key=True))
+        marker.create(writer)
+        writer.execute(marker.insert().values(id=1))
+    original = SqlPlanRepository(root / "source")
+    try:
+        with original.engine.begin() as writer:
+            writer.execute(META.update().where(META.c.id == 1).values(version=2))
+        with pytest.raises(OSError, match="Complete the destination archive update"):
+            migrate_archive(original.engine, target, overwrite_target=True)
+        with target.connect() as reader:
+            assert reader.scalar(select(marker.c.id)) == 1
+            assert version(reader) == BASELINE
+        with original.engine.connect() as reader:
+            assert version(reader) == 2
+    finally:
+        original.close()
+        marker.drop(target)
 
 
 def test_failed_transfer_upgrade_does_not_commit_the_candidate(archive_location, monkeypatch):

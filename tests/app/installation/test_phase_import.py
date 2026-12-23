@@ -14,7 +14,13 @@ from open_energy_planner.core.electrical import (
     nominal_phase_voltage,
     normalize_phase,
 )
-from open_energy_planner.installation.model import BatteryState, Installation, InstallationProblem
+from open_energy_planner.installation.model import (
+    BatteryState,
+    Installation,
+    InstallationProblem,
+    PVUnit,
+    island_problem,
+)
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
 from open_energy_planner.optimization.domain import Battery, Interval
@@ -180,6 +186,30 @@ def test_balanced_inverter_uses_the_configured_import_limit(
     assert battery_kw == pytest.approx(battery_limit_kw)
     assert (phase_kw + ev_kw, phase_kw, phase_kw) == pytest.approx(phase_draw_kw)
     assert sum(flow.grid_import for flow in plan.flows) / 0.25 == pytest.approx(total_kw)
+
+
+def test_zero_import_grid_limit_remains_active_for_mapped_load():
+    """PV cannot offset mapped grid draw, while the actual island may use local generation."""
+    original = _phase_scenario("L2", "L1", house_kw=0)
+    sunlight = tuple(3.68 * step.duration_h for step in original.intervals)
+    intervals = tuple(
+        replace(step, pv_kwh=energy, pv_sources=(("roof", energy),))
+        for step, energy in zip(original.intervals, sunlight, strict=True)
+    )
+    grid = replace(
+        original,
+        intervals=intervals,
+        inverters=(*original.inverters, SolarInverter("pv", 5000, 1, phase="L1")),
+        pv_sources=(PVUnit("roof", "pv", True),),
+        grid_import_limit_w=0,
+    )
+    on_grid = solve(grid).plan
+    assert sum(flow.ev[0].ac_kwh for flow in on_grid.flows) == 0
+    in_island = solve(island_problem(grid)).plan
+    assert sum(flow.grid_import for flow in in_island.flows) == 0
+    assert sum(flow.ev[0].ac_kwh for flow in in_island.flows) == pytest.approx(0.92)
+    with pytest.raises(ValueError, match="Phase import limit"):
+        validate(grid, in_island)
 
 
 def test_optimizer_enforces_single_phase_connection():
