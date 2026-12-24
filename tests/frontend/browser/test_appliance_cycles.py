@@ -16,7 +16,7 @@ from tests.app.appliance.support import (
     readings,
     running_readings,
 )
-from tests.frontend.browser.helpers import sign_in
+from tests.frontend.browser.helpers import TOKEN, sign_in
 
 cycle_service = appliance_service_fixture
 
@@ -510,11 +510,14 @@ def test_initial_cycle_read_failure_retries_without_manual_refresh(review_eviden
     page, devices, _ = review_evidence
     requests = []
     page.on("request", lambda request: requests.append(request.url))
+    page.context.clear_cookies(name="oep_session")
     page.reload()
     page.clock.fast_forward(300000)
     assert not any("/v1/appliances" in address for address in requests)
     page.route("**/v1/appliances", lambda route: route.fulfill(status=503))
-    sign_in(page)
+    login = page.locator("#connect")
+    login.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    login.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#status")).to_contain_text("reload this page")
     page.unroute("**/v1/appliances")
     page.route("**/v1/appliances", lambda route: route.fulfill(json={"devices": devices}))

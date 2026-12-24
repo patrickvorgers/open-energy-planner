@@ -11,6 +11,7 @@ from tests.frontend.browser.helpers import (
     grid,
     installation_area,
     read_settings,
+    sign_in,
 )
 from tests.frontend.browser.sensor_picker import (
     clear_sensor,
@@ -198,8 +199,7 @@ def test_feedback_restore_failure_publishes_only_owned_message(app_page, monkeyp
         ),
     )
     page.goto(url + "/quality")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     page.evaluate("window.__oepProductReadsIdle()")
     page.get_by_role("button", name="Solar", exact=True).click()
     current = page.locator("#quality-models .quality-current-model")
