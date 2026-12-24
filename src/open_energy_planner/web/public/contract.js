@@ -36,7 +36,7 @@ async function api(path, method = "GET", body, signal) {
 
 function changed(event) {
     if (event?.target && (!event.target.closest("#contract-editor") || event.target.closest("#contract-budget"))) return;
-    if (event?.target && periods.some(inputs => inputs.effective_from === event.target) && event.target.value) sortPeriods();
+    // Sorting moves rule rows in the DOM, which closes an open native date picker. Keep it on commit/change instead of every input event.
     revision += 1; previewed = -1; find("save-contract").disabled = true;
     find("preview-contract").hidden = true;
     find("contract-preview").replaceChildren();
@@ -178,6 +178,7 @@ function addPriceRuleDates(box, inputs, value, previous) {
     inputs.effective_from.required = true;
     const updateMinimum = () => { inputs.effective_from.min = inputs.contract_start.value; };
     inputs.contract_start.addEventListener("input", updateMinimum);
+    inputs.effective_from.addEventListener("change", () => { if (inputs.effective_from.value) { sortPeriods(); changed(); } });
     updateMinimum();
 }
 
@@ -787,7 +788,9 @@ function prepareContractEditor(result, setup) {
 /** Reject an absent bidding area or a saved area from another country. */
 function validateMarketArea(saved, options) {
     if (!options.length) {
-        throw new Error(message("No supported bidding areas are known for the Home Assistant country. Check the country in Home Assistant. No area is guessed."));
+        const error = new Error(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+        error.code = "home_assistant_country_missing";
+        throw error;
     }
     if (saved && !options.includes(saved)) {
         throw new Error(message("Saved bidding area {0} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.", saved));
@@ -865,7 +868,24 @@ async function load() {
         previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS);
         await budgets();
     } catch (error) {
-        say(error.message);
+        if (error?.code === "home_assistant_country_missing") {
+            const status = find("contract-status");
+            status.hidden = false;
+            status.replaceChildren();
+            status.append(
+                document.createTextNode(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.")),
+                document.createTextNode(" "),
+            );
+            const link = document.createElement("a");
+            link.href = "https://my.home-assistant.io/redirect/general/";
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = message("Open Home Assistant general settings");
+            status.append(link);
+            saveState.update(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+        } else {
+            say(error.message);
+        }
     } finally {
         loading = false;
     }

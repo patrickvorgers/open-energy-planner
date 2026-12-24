@@ -27,11 +27,27 @@ The wizard asks **Can follow zero grid target** for each battery. Enable only wh
 
 For a validated plan, the app adds the magnitudes of expected grid import and
 export, then divides by the interval duration to calculate average AC grid
-exchange. Grid following is eligible at up to 20 W, equivalent to 5 Wh in a
+exchange. Grid following is eligible at up to 50 W, equivalent to 12.5 Wh in a
 15-minute interval. The same watt limit applies to a partial interval. Every
 segment of the same control group must meet the limit. The selected battery
 must permit following, start at or above its reserve and be outside calibration
 charging or hold. Configured SoC limits do not remove following eligibility.
+
+On a three-phase connection, the grid goal is the signed sum of L1, L2 and L3.
+On a single-phase connection, it is the reading on L1. A phase-mapped inverter
+can follow the whole meter when every segment of the control group has planned
+discharge. The smallest validated discharge request in the group caps the
+command, and live SoC limits can reduce it further. Charging stays disabled for
+this command.
+
+A single-phase inverter on a three-phase connection can offset other phases
+through net metering. Its meter target does not prove that the inverter's own
+phase stays within its limits as actual load and generation vary. Enable this
+following capability only when the automation or local inverter controller
+enforces that phase's limits. The solver's per-phase import bounds remain in
+force when computing the plan. Forecast comparison applies the archived
+directional ceilings before optimizing reserve recovery against realized
+measurements, including when measured SoC starts below reserve.
 
 The device catalogue carries the optional battery-only `soc_power_limits` object.
 Its `charge` and `discharge` arrays contain increasing `soc_percent` thresholds
@@ -66,7 +82,7 @@ The admission proof removes the entire selected interval's stored charge and
 checks the remaining scheduled stock against reserve, directional discharge
 limits and the terminal valuation. It uses no extra solver run or hypothetical
 cheap recharge. Newer lower stored energy restores the original fixed command
-before publication. Normal 20 W following remains separate.
+before publication. Normal 50 W following remains separate.
 
 The HA plan endpoint projects a
 `dynamic_power` battery instruction with objective `charge_from_surplus`,

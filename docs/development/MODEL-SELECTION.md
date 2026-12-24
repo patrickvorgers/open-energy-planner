@@ -133,3 +133,9 @@ The former financial shadow comparison code and immutable archives remain
 available for research and regression replay. Production demand selection no
 longer starts those extra optimizer comparisons once daily selection or device
 composition applies. The injected chronological scorer remains a research seam.
+
+Financial shadow replay applies the original PV commands and battery directional
+ceilings before proving reserve recovery. Its revised replay policy uses its own
+database index. The earlier index and immutable evidence remain readable for
+rollback. Revised comparisons collect their own windows before they can select
+a model.

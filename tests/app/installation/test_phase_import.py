@@ -6,6 +6,7 @@ from itertools import product
 
 import pytest
 
+from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import AC_EFFICIENCY_DEFAULTS, charging_profile, refine
 from open_energy_planner.core.electrical import (
@@ -14,6 +15,8 @@ from open_energy_planner.core.electrical import (
     nominal_phase_voltage,
     normalize_phase,
 )
+from open_energy_planner.forecast_selection.evaluation import frozen_commands
+from open_energy_planner.installation.commands import execution_document, plan_document
 from open_energy_planner.installation.model import (
     BatteryState,
     Installation,
@@ -23,7 +26,9 @@ from open_energy_planner.installation.model import (
 )
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
+from open_energy_planner.optimization.adapters.highs.replay import dispatch
 from open_energy_planner.optimization.domain import Battery, Interval
+from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.solar.calculation.model import SolarInverter
 from tests.app.ev.support.solver import work
 from tests.app.installation.test_installation import START, solve
@@ -300,3 +305,139 @@ def test_battery_can_charge_after_ev_target_is_reached_before_its_deadline():
         if step.start >= last.start
     ) == pytest.approx(0.6875)
     validate(inputs, plan)
+
+
+def _meter_problem(phase, maximum_w, *, connection=3):
+    """Provide balanced demand, L1 solar and a charged battery."""
+    interval = Interval(START, 0.25, 0.25, -0.10, 0.75, 0.2385, pv_sources=(("roof", 0.2385),))
+    battery = BatteryState(
+        "battery",
+        "storage",
+        Battery(10, 9.3, minimum_kwh=1, charge_limit_w=3000, discharge_limit_w=maximum_w),
+        can_follow_grid=True,
+    )
+    return InstallationProblem(
+        (interval,),
+        (
+            SolarInverter("storage", 5000, 1, phase=phase),
+            SolarInverter("solar", 5000, 1, phase="L1"),
+        ),
+        (battery,),
+        (PVUnit("roof", "solar", False),),
+        17250 if connection == 3 else 5750,
+        5000,
+        connection_phases=connection,
+    )
+
+
+@pytest.mark.parametrize(
+    ("phase", "maximum_w", "expected_mode", "charge_cap_w", "discharge_cap_w"),
+    [
+        ("3", 3000, "zero_grid", 0, 2046),
+        ("3", 2026, "zero_grid", 0, 2026),
+        ("3", 2025, "zero_grid", 0, 2025),
+        ("L1", 3000, "zero_grid", 0, 2046),
+        ("L2", 3000, "zero_grid", 0, 2046),
+        ("L3", 3000, "zero_grid", 0, 2046),
+        ("", 3000, "zero_grid", 3000, 3000),
+    ],
+)
+def test_meter_following_uses_the_sum_of_three_phases(
+    phase, maximum_w, expected_mode, charge_cap_w, discharge_cap_w
+):
+    """Publish bounded whole-meter commands for mapped batteries in an uneven solar scenario."""
+    inputs = _meter_problem(phase, maximum_w)
+    result = solve(inputs)
+    discharge_w = min(2046, maximum_w)
+    assert result.plan.flows[0].batteries[0].discharge_kwh == pytest.approx(discharge_w / 4000)
+    assert result.plan.flows[0].grid_import == pytest.approx((2046 - discharge_w) / 4000)
+
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = Plan.parse(execution_document(document), "config")
+    command = packet.steps[0].command
+    target = command.devices[0]
+    assert command.grid_control_mode == expected_mode
+    assert target.dispatch.charge_limit_w == charge_cap_w
+    assert target.dispatch.discharge_limit_w == discharge_cap_w
+    assert target.dispatch.charge_source == ("surplus_only" if charge_cap_w else "disabled")
+    assert target.dispatch.discharge_destination == "self_consumption_only"
+    assert target.power_w == (None if expected_mode == "zero_grid" else discharge_w)
+
+
+@pytest.mark.parametrize(
+    ("phase", "charge_cap_w", "discharge_cap_w"),
+    [("", 3000, 3000), ("L1", 0, 2046)],
+)
+def test_one_phase_connection_follows_its_whole_meter(phase, charge_cap_w, discharge_cap_w):
+    """Use the same L1 meter for both a mapped and a legacy installation."""
+    inputs = _meter_problem(phase, 3000, connection=1)
+    result = solve(inputs)
+    assert result.plan.flows[0].grid_import == 0
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = Plan.parse(execution_document(document), "config")
+    command = packet.steps[0].command
+    assert command.grid_control_mode == "zero_grid"
+    assert command.devices[0].dispatch.charge_limit_w == charge_cap_w
+    assert command.devices[0].dispatch.discharge_limit_w == discharge_cap_w
+
+
+@pytest.mark.parametrize("second_segment_w", [0, 2046])
+def test_phase_grid_following_uses_one_permission_across_billing_segments(second_segment_w):
+    """Keep one control decision when a tariff boundary splits the original quarter."""
+    inputs = _meter_problem("3", 3000)
+    first = replace(
+        inputs.intervals[0],
+        duration_h=0.125,
+        load_kwh=0.375,
+        pv_kwh=0.11925,
+        pv_sources=(("roof", 0.11925),),
+        control_group="quarter",
+    )
+    second = replace(
+        first,
+        start=START + timedelta(seconds=450),
+        load_kwh=second_segment_w / 8000,
+        buy_price=0.30,
+        pv_kwh=0,
+        pv_sources=(("roof", 0),),
+    )
+    inputs = replace(inputs, intervals=(first, second))
+    result = solve(inputs)
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    packet = Plan.parse(execution_document(document), "config")
+    if second_segment_w:
+        (step,) = packet.steps
+        assert step.command.grid_control_mode == "zero_grid"
+        assert step.command.devices[0].dispatch.charge_limit_w == 0
+        assert step.command.devices[0].dispatch.discharge_limit_w == 2046
+    else:
+        assert [step.command.grid_control_mode for step in packet.steps] == ["inactive", "inactive"]
+        assert [step.command.devices[0].power_w for step in packet.steps] == [2046, 2046]
+
+
+@pytest.mark.parametrize("phase", ["3", "L1"])
+@pytest.mark.parametrize(
+    ("stored_kwh", "realized_load_w", "grid_import_w", "grid_export_w", "discharge_w"),
+    [(9.3, 4000, 1000, 0, 2046), (9.3, 0, 0, 954, 0), (0.9, 3000, 2046, 0, 0)],
+)
+def test_forecast_replay_obeys_the_published_three_phase_dispatch(
+    phase, stored_kwh, realized_load_w, grid_import_w, grid_export_w, discharge_w
+):
+    """Replay the original directional permissions when measured load exceeds or falls below PV."""
+    inputs = _meter_problem(phase, 3000)
+    (battery,) = inputs.batteries
+    restoring = replace(battery, battery=replace(battery.battery, recover_reserve=True))
+    inputs = replace(inputs, batteries=(restoring,))
+    snapshot = InputSnapshot("phase", "config", START, "measurement", "forecast", "prices", inputs)
+    result = solve(inputs)
+    document = plan_document(snapshot, result, result.plan.costs, START)
+    commands = frozen_commands(document["steps"], START, START + timedelta(minutes=15))
+    realized = replace(inputs.intervals[0], load_kwh=realized_load_w / 4000)
+    flow, _ = dispatch(inputs, realized, {"battery": stored_kwh}, commands)
+    assert flow.batteries[0].charge_kwh == 0
+    assert flow.batteries[0].discharge_kwh == pytest.approx(discharge_w / 4000)
+    assert flow.grid_import == pytest.approx(grid_import_w / 4000)
+    assert flow.grid_export == pytest.approx(grid_export_w / 4000)

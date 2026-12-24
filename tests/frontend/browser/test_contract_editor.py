@@ -1190,6 +1190,20 @@ def test_contract_country_problem_preserves_saved_area_without_guessing(app_page
     )
 
 
+def test_contract_missing_country_links_to_home_assistant_general_settings(app_page):
+    """When HA has no country, Contract settings name the missing setting and link to HA general settings."""
+    page, url = app_page
+    discover(page, url, country=None)
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#contract-status")).to_contain_text("Home Assistant country is missing")
+    link = page.get_by_role("link", name="Open Home Assistant general settings", exact=True)
+    expect(link).to_have_attribute("href", "https://my.home-assistant.io/redirect/general/")
+    expect(link).to_have_attribute("target", "_blank")
+    expect(page.locator("#contract-editor")).to_be_hidden()
+
+
 def test_draft_bonus_budget_appears_inline_and_refreshes_after_history(app_page):
     """Desktop/mobile show history acquisition beside the draft, then measured 5 kWh and remaining 95/45 kWh as its cap changes. Nothing is saved."""
     page, url = app_page

@@ -4,6 +4,14 @@ OEP needs two matching components: the calculation app and the Home Assistant in
 
 ## Install a matched pair
 
+On Home Assistant OS, install and start the planner app first, then install the
+integration through Marketplace and restart Home Assistant.
+[Install OEP](install.md) gives the exact order, screen names and checks. Do not
+add the integration manually on Home Assistant OS. If the **Advanced manual
+connection** form appears, select **Cancel** and follow the restart check in
+[Install OEP](install.md#3-restart-home-assistant-and-wait-for-the-automatic-connection).
+That form belongs to the Docker and standalone route.
+
 Marketplace installs the integration from the published release ZIP. The separate
 Supervisor app repository installs the matching planner. Use the same release
 for both and verify their expected version, build and source together. A successful
@@ -15,7 +23,7 @@ For a populated isolated laboratory instead of a user-managed installation, foll
 
 ## Open the app
 
-In the Supervisor route, open OEP through its Home Assistant app/ingress entry. Supervisor handles authenticated discovery and connection. Ingress uses the existing HA browser session. No app administration token, copied address or pairing approval should be needed.
+In the Supervisor route, open OEP through its Home Assistant app/ingress entry. Supervisor handles authenticated discovery and connection. Ingress uses the existing HA browser session. No app administration token, copied address or pairing approval should be needed. If the **Advanced manual connection** form appears on Home Assistant OS, select **Cancel** and do not enter an address or token. Follow the restart check in [Install OEP](install.md#3-restart-home-assistant-and-wait-for-the-automatic-connection).
 
 For Home Assistant Container, follow [Home Assistant Container (Docker)](install.md#home-assistant-container-docker). Administration uses the app's own token and the integration uses the **Advanced manual connection** form. Use that token only in the **Local API token** field of the Open Energy Planner integration, not in another integration. The [connection discovery and pairing](../development/AUTOMATIC-PAIRING.md) guide covers the local discovery and pairing flow for standalone containers.
 
@@ -76,8 +84,9 @@ full scan of every entity. Add/Edit in the appliance settings fetches matching
 choices on demand. If the sensor picker shows **Loading sensors from Home
 Assistant…** in a blocking overlay, wait for the refresh before checking for your
 sensor. **Cancel** closes the picker without changing your selection. Use
-**Refresh Home Assistant sources** when a new sensor is missing. Your unsaved
-inputs remain intact. If refreshing fails, check that the integration is connected
+**Refresh Home Assistant sources** when a new sensor is missing. The shared sensor
+picker also has this button, so you can refresh its list without closing it. Your
+unsaved inputs remain intact. If refreshing fails, check that the integration is connected
 and try that action again. A refresh does not save edits or change the configured
 Energy membership.
 

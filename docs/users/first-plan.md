@@ -2,16 +2,22 @@
 
 Follow this route to install OEP, reuse your Home Assistant Energy configuration and obtain a plan for your own installation. You do not need a development environment or a Python demo to configure an installed app.
 
-## 1. Install and open the matched app and integration
+## 1. Install and open the planner app and integration
 
-OEP targets Home Assistant 2026.11 or newer. Follow [Install OEP](install.md) to
-add the custom Marketplace repository, install the integration and install the
-matching planner through the separate app repository on AMD64 Home Assistant OS.
-Both require a published tested release. Check availability in that guide before
+OEP targets Home Assistant 2026.11 or newer. Follow [Install OEP](install.md). On
+Home Assistant OS, install and start the planner app first, then install the
+integration through Marketplace and restart Home Assistant. Both components come
+from a published tested release. Check availability in that guide before
 continuing. A source checkout or an integration without its matching app cannot
 replace this installation.
 
-Once installed, start the app and open its Home Assistant ingress entry. Supervisor connects the components automatically. This route does not require copying an app token or a server address. A standalone deployment has its own [explicit pairing procedure](home-assistant.md#open-the-app).
+Open the app from its **Open Web UI** action or its **Open Energy Planner** sidebar
+entry. Supervisor connects the components automatically. You do not need to copy
+an app token or enter a server address. If the **Advanced manual connection** form
+appears, select **Cancel** and follow the restart check in
+[Install OEP](install.md#3-restart-home-assistant-and-wait-for-the-automatic-connection).
+Only a Docker or standalone deployment uses the
+[manual connection route](home-assistant.md#open-the-app).
 
 **Check:** the app opens and the matching integration is connected. A token prompt inside trusted ingress is a connection problem to investigate.
 

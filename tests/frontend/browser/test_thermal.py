@@ -1139,6 +1139,18 @@ def test_add_buffer_selects_cop_sensors_and_preserves_fixed_fallbacks(thermal_pa
         "charge_cop": "2.5",
     }.items():
         page.locator(f'[data-field="buffer-{field}"]').fill(value)
+    for label in ("Direct heating COP sensor", "Buffer charging COP sensor"):
+        _, dialog = open_sensor_picker(page, label)
+        with page.expect_response(
+            lambda response: (
+                urlsplit(response.url).path == "/v1/ha/source-choices/thermal"
+                and response.request.method == "POST"
+            )
+        ) as refresh:
+            dialog.get_by_role("button", name="Refresh", exact=True).click()
+        assert refresh.value.ok
+        expect(dialog).to_be_hidden()
+        expect(page.locator('[data-field="buffer-volume_litres"]')).to_have_value("500")
     pick_sensor(page, "Direct heating COP sensor", "sensor.direct_cop", search="direct_cop")
     pick_sensor(page, "Buffer charging COP sensor", "sensor.charge_cop", search="charge_cop")
     page.get_by_label("Allow buffer scheduling", exact=True).check()

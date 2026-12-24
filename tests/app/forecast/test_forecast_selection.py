@@ -577,6 +577,37 @@ def test_durable_preferences_restore_but_never_cross_configuration_families(tmp_
         repository.close()
 
 
+def test_revised_replay_policy_preserves_separate_upgrade_and_rollback_evidence(tmp_path):
+    """Start the revised policy with fresh evidence and preserve the original index for rollback."""
+    from open_energy_planner.solar.calculation.model import version
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    repository = SqlPlanRepository(tmp_path)
+    try:
+        documents = SqlDocuments(repository.engine, "planning")
+        old_capture = {"policy": "financial-shadow-v1", "original_plan_id": "original"}
+        old_evaluation = {"capture": version(old_capture), "evaluated_at": START.isoformat()}
+        old_family = {"windows": [version(old_evaluation)], "pending": version(old_capture)}
+        old_index = {"policy": "financial-shadow-v1", "families": {"household": old_family}}
+        documents.write(f"model-capture-{version(old_capture)}.json", old_capture)
+        documents.write(f"model-evaluation-{version(old_evaluation)}.json", old_evaluation)
+        documents.write("model-selection.json", old_index)
+
+        store = SelectionStore(documents)
+        assert store.issue is None
+        assert store.state["families"] == {}
+        new_capture = {"policy": "financial-shadow-v2", "original_plan_id": "next"}
+        new_family = {"windows": [], "pending": version(new_capture)}
+        store.commit("household", new_family, capture=new_capture)
+
+        assert SelectionStore(documents).state["families"] == {"household": new_family}
+        assert documents.read("model-selection.json") == old_index
+        assert store.read("capture", version(old_capture)) == old_capture
+        assert store.read("evaluation", version(old_evaluation)) == old_evaluation
+    finally:
+        repository.close()
+
+
 def test_corrupt_model_evidence_cannot_restore_a_learned_preference(tmp_path):
     """A content-hash mismatch is an explicit archive fault. Its evidence is preserved and preference stays baseline."""
     from open_energy_planner.forecast_selection.storage import SelectionStore
