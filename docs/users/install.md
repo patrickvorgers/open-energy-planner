@@ -9,7 +9,7 @@ Do not start with the integration. If you install the integration first and add
 it manually, Home Assistant shows the **Advanced manual connection** form with
 **App URL** and **Local API token**. On Home Assistant OS you do not need that
 form. Select **Cancel** and leave both fields empty. If the planner app is not
-installed yet, start with step 1 below; otherwise continue with step 3.
+installed yet, start with step 1 below. Otherwise, continue with step 3.
 
 Look for **Open Energy Planner App** in Apps and **Open Energy Planner Integration**
 in Marketplace. Older versions show both as **Open Energy Planner**. Choose the
@@ -162,7 +162,7 @@ create for this route. The app does not install or overwrite integration files.
 
 Home Assistant Container has no Supervisor app store. Run the planner as a Docker
 container next to Home Assistant. The integration still installs through
-Marketplace as in step 2 above; restart Home Assistant to load it. The planner
+Marketplace as in step 2 above. Restart Home Assistant to load it. The planner
 and the integration must use the same release version. The project does not
 publish a prebuilt Docker image, so this route builds the container from the
 matching published release bundle. Use an AMD64 Linux Docker host.

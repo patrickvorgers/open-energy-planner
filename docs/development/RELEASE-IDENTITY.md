@@ -112,7 +112,7 @@ For administrator-managed installations, use the original update channel and a m
 <summary>New installation on Home Assistant OS</summary>
 <br>
 
-OEP needs two components: the **OEP planner app** and the **OEP integration**. The planner app requires Home Assistant OS on AMD64 hardware; ARM systems are not supported. This app-store route uses the stable app channel and does not install prereleases. See the [full installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/) for all requirements and other routes. Install and start the planner app first. Then install the integration and restart Home Assistant. The components connect automatically.
+OEP needs two components: the **OEP planner app** and the **OEP integration**. The planner app requires Home Assistant OS on AMD64 hardware. ARM systems are not supported. This app-store route uses the stable app channel and does not install prereleases. See the [full installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/) for all requirements and other routes. Install and start the planner app first. Then install the integration and restart Home Assistant. The components connect automatically.
 
 1. Open *"Settings > Apps"* and select *"Install app"*. Open the three-dot menu and select *"Repositories"*. Add this app repository:
 
