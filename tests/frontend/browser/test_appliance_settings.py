@@ -738,7 +738,11 @@ def test_ev_charge_point_island_start_explains_effect(app_page):
 
     page.route("**/v1/ev", with_island_mode)
     page.goto(url + "/appliance-settings/ev")
-    sign_in(page)
+    page.wait_for_timeout(1000)
+    if page.locator("#connect").is_visible():
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+        page.wait_for_timeout(1000)
     page.get_by_role("combobox", name="Appliance", exact=True).select_option(
         saved["points"][0]["id"]
     )
@@ -863,7 +867,11 @@ def _assert_explicit_ev_request_keeps_saved_settings(app_page, saved):
     page, url = app_page
     headers = {"Authorization": f"Bearer {TOKEN}"}
     page.goto(url + "/ev")
-    sign_in(page)
+    page.wait_for_timeout(1000)
+    if page.locator("#connect").is_visible():
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+        page.wait_for_timeout(1000)
     expect(page.locator("#vehicle-controls > article")).to_have_count(2)
     expect(page.get_by_role("button", name="Add vehicle", exact=True)).to_have_count(0)
     vehicle = page.locator("#vehicle-controls > article").first

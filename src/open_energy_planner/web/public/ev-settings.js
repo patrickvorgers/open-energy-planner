@@ -698,7 +698,25 @@ const refreshSources = sourceRefresh(api, "ev", find("refresh-ev-sources"), find
 find("refresh-ev-sources").onclick = () => { if (!saveState.busy) return refreshSources(); };
 find("edit-ev").onclick = () => { if (!saveState.busy && selected()) { editOriginId = selectedId; editing = true; syncEditor(); refreshSources(); } };
 find("ev-device-select").onchange = event => { if (saveState.busy || editing) return; selectedId = event.target.value; render(); };
-find("add-ev").onclick = () => { if (!saveState.busy && !editing && !saveState.dirty) find("ev-add-dialog").showModal(); };
+find("add-ev").onclick = () => {
+    if (saveState.busy || editing || saveState.dirty) return;
+    const dialog = find("ev-add-dialog");
+    const pointRadio = dialog.querySelector('input[name="ev-add-kind"][value="point"]');
+    const pointChoice = find("ev-add-point-choice");
+    const note = find("ev-add-note");
+    const hasVehicle = (draft?.vehicles?.length || 0) > 0;
+    pointRadio.disabled = !hasVehicle;
+    pointChoice.style.opacity = hasVehicle ? "" : "0.5";
+    if (!hasVehicle) {
+        dialog.querySelector('input[name="ev-add-kind"][value="vehicle"]').checked = true;
+        note.textContent = message("Add a vehicle first. A charge point can only be configured after at least one vehicle exists.");
+        note.hidden = false;
+    } else {
+        note.hidden = true;
+        note.textContent = "";
+    }
+    dialog.showModal();
+};
 /** Recheck the latest Energy list before staging the chosen charge point. */
 function stageAvailableChargePoint(picked) {
     const source = energySources.options.find(option => option.entity_id === picked.entity_id);
@@ -752,7 +770,13 @@ function stageNewDevice(vehicle, source) {
 
 find("continue-add-ev").onclick = async () => {
     if (saveState.busy || editing) return;
-    const vehicle = document.querySelector('input[name="ev-add-kind"]:checked').value === "vehicle";
+    const selectedKind = document.querySelector('input[name="ev-add-kind"]:checked')?.value;
+    const hasVehicle = (draft?.vehicles?.length || 0) > 0;
+    if (selectedKind === "point" && !hasVehicle) {
+        find("ev-add-note").hidden = false;
+        return;
+    }
+    const vehicle = selectedKind === "vehicle";
     find("ev-add-dialog").close();
     if (vehicle) {
         stageNewDevice(true, null);
