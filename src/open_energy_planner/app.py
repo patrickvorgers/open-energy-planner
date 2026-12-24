@@ -696,6 +696,7 @@ def _create_http_application(token, repository, lock, save_state):
         client_max_size=DEFAULT_REQUEST_LIMIT_KIB * BYTES_PER_KIB,
     )
     register_request_timing(app)
+    app["admin_token"] = token
     return app
 
 
@@ -1003,7 +1004,6 @@ def _configured_source_states(live, ev, thermal):
 def _register_configuration_endpoints(
     app,
     *,
-    token,
     installation,
     demand,
     solar,
@@ -1043,7 +1043,7 @@ def _register_configuration_endpoints(
             source_entities=lambda: _configured_source_states(live, ev, thermal),
         )
     )
-    register_session(app, setup_catalogue, token)
+    register_session(app, setup_catalogue, app["admin_token"])
     register_assets(app, installation, demand, solar)
     from .demand.consumer_api import register as register_consumers
 
@@ -1743,7 +1743,6 @@ def create_app(
 
     setup_catalogue = _register_configuration_endpoints(
         app,
-        token=token,
         installation=installation,
         demand=demand,
         solar=solar,
