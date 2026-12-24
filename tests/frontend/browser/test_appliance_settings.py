@@ -723,6 +723,36 @@ def test_ev_configuration_reuses_typed_ha_sources_and_preserves_native_intent(ap
     _assert_explicit_ev_request_keeps_saved_settings(app_page, saved)
 
 
+def test_ev_charge_point_island_start_explains_effect(app_page):
+    """Show the shared island start explanation on an editable charge point."""
+    page, url = app_page
+    saved = save_ev_settings_with_typed_sources(app_page)
+
+    def with_island_mode(route):
+        """Expose the configured island sensor to the EV editor."""
+        response = route.fetch()
+        document = response.json()
+        document["island_mode_configured"] = True
+        route.fulfill(response=response, json=document)
+
+    page.route("**/v1/ev", with_island_mode)
+    page.goto(url + "/appliance-settings/ev")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_role("combobox", name="Appliance", exact=True).select_option(
+        saved["points"][0]["id"]
+    )
+    page.get_by_role("button", name="Edit settings", exact=True).click()
+    point = page.locator("#points > section")
+    island = point.get_by_role("checkbox", name="Allow starts in island mode", exact=True)
+    expect(island).to_be_visible()
+    help = point.get_by_text("Allow this device to be scheduled during island mode.", exact=True)
+    expect(help).to_be_visible()
+    expect(island).to_have_attribute("aria-describedby", help.get_attribute("id"))
+    island.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
+    page.screenshot(path=f"results/ci/ev-island-device-{page.viewport_size['width']}.png")
+
+
 def _publish_concurrent_ev_default(app_page, saved):
     """Apply a newer version while keeping the open editor on its original evidence."""
     page, url = app_page
