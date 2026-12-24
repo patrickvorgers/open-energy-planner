@@ -478,8 +478,11 @@ def test_newer_candidate_cannot_hide_behind_older_success(evidence, status, conc
 
 
 @pytest.mark.parametrize("valid", [True, False])
-def test_newer_ready_parked_does_not_replace_manual_candidate(evidence, monkeypatch, valid):
-    """Ignore only exact admission-only work, never a similar title or started build."""
+@pytest.mark.parametrize("ignored_label", [False, True])
+def test_newer_non_candidate_does_not_replace_manual_candidate(
+    evidence, monkeypatch, valid, ignored_label
+):
+    """Ignore proven parked or skipped work while retaining any started candidate."""
     newer = {**evidence.run, "id": 81, "run_number": 91, "run_attempt": 1}
     evidence.runs.update(total_count=2, workflow_runs=[newer, evidence.run])
     jobs = [
@@ -507,6 +510,8 @@ def test_newer_ready_parked_does_not_replace_manual_candidate(evidence, monkeypa
             "conclusion": "skipped" if valid else "success",
         },
     ]
+    if ignored_label:
+        jobs[0].update(name="candidate", conclusion="skipped", steps=[])
     original = evidence.get
 
     def get(path):

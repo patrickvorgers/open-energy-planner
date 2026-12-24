@@ -145,11 +145,12 @@ def _complete_evidence_rows(document, key, message):
     return rows
 
 
-def _parked_ready_candidate(client, root, run):
-    """Recognize only a successful admission-only attempt with the explicit parked step."""
-    if run.get("run_attempt") != 1 or (run.get("status"), run.get("conclusion")) != (
-        "completed",
-        "success",
+def _non_candidate_run(client, root, run):
+    """Recognize exact parked or ignored runs without dropping real candidate failures."""
+    if (
+        run.get("run_attempt") != 1
+        or run.get("status") != "completed"
+        or run.get("conclusion") not in {"success", "skipped"}
     ):
         return False
     if run.get("path") != WORKFLOW_PATH or run.get("event") != "pull_request":
@@ -168,7 +169,17 @@ def _parked_ready_candidate(client, root, run):
         for job in jobs
     ):
         raise VerificationError("Parked candidate job identity mismatch")
-    return _has_parked_admission_step(jobs)
+    if run.get("conclusion") == "success" and _has_parked_admission_step(jobs):
+        return True
+    return _has_skipped_admission(jobs)
+
+
+def _has_skipped_admission(jobs):
+    """An ignored event skipped admission itself and every dependent job."""
+    admission = [job for job in jobs if job.get("name") == "candidate"]
+    return len(admission) == 1 and all(
+        (job.get("status"), job.get("conclusion")) == ("completed", "skipped") for job in jobs
+    )
 
 
 def _has_parked_admission_step(jobs):
@@ -206,7 +217,7 @@ def _latest_candidate_run(client, root, head_sha):
     for candidate in sorted(
         candidates, key=lambda row: positive_id(row["run_number"]), reverse=True
     ):
-        if not _parked_ready_candidate(client, root, candidate):
+        if not _non_candidate_run(client, root, candidate):
             return candidate
     raise VerificationError(message)
 

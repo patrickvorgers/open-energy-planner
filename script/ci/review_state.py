@@ -257,6 +257,23 @@ def _require_ready_revision(client, request):
         raise VerificationError("Merge clearance requires the exact PR to be Ready")
 
 
+def _require_unique_clearance_head(client, request):
+    """Refuse a commit-scoped status shared by more than one open PR into main."""
+    matching = []
+    for page in range(1, 11):
+        pulls = client.get_list(
+            f"repos/{request.repository}/pulls?state=open&base=main&per_page=30&page={page}"
+        )
+        matching.extend(pull["number"] for pull in pulls if pull["head"]["sha"] == request.head)
+        if len(pulls) < 30:
+            if matching != [request.number]:
+                raise VerificationError(
+                    "Merge clearance requires a head unique to the requested PR"
+                )
+            return
+    raise VerificationError("Open pull request evidence exceeds the clearance limit")
+
+
 def _verify_candidate_execution(client, request):
     """Read immutable Git objects and compute required jobs using trusted main code."""
     run, steps, jobs = require_completed_pr_candidate(client, request)
@@ -275,13 +292,15 @@ def publish_clearance(client, request, reason):
     workflow_ref = f"{request.repository}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main"
     if environ.get("GITHUB_WORKFLOW_REF") != workflow_ref:
         raise VerificationError("Merge clearance requires the trusted-main review-state workflow")
-    _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
     _require_current_main(client, request)
     _require_ready_revision(client, request)
+    _require_unique_clearance_head(client, request)
+    _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
     run = None if reason else _verify_candidate_execution(client, request)
     check(request, client, granting_exception=bool(reason))
     _require_current_main(client, request)
     _require_ready_revision(client, request)
+    _require_unique_clearance_head(client, request)
     _write_summary(request.number, request.head, request.base, reason)
     if reason:
         _record_owner_ci_exception(client, request, reason)

@@ -79,6 +79,9 @@ class FormalEvidence(Evidence):
         None,
         "draft",
         "unavailable_main",
+        "wrong_head",
+        "shared_head",
+        "late_shared_head",
         "candidate",
         "review",
         "advanced_base",
@@ -118,9 +121,19 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
             return {
                 "state": "open",
                 "draft": fault == "draft",
-                "head": {"sha": HEAD},
+                "head": {"sha": "3" * 40 if fault == "wrong_head" else HEAD},
                 "base": {"sha": BASE, "ref": "main", "repo": {"full_name": request.repository}},
             }
+
+        def get_list(self, path):
+            """Expose another PR only when the initial or final head check is ambiguous."""
+            assert (
+                path == f"repos/{request.repository}/pulls?state=open&base=main&per_page=30&page=1"
+            )
+            pulls = [{"number": request.number, "head": {"sha": HEAD}}]
+            if fault == "shared_head" or (fault == "late_shared_head" and order):
+                pulls.append({"number": 13, "head": {"sha": HEAD}})
+            return pulls
 
         def create_commit_status(self, repository, head, payload):
             """Require the dedicated commit context and collect its state changes."""
@@ -161,7 +174,8 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
     monkeypatch.setattr(review_state, "GitHub", lambda _token: ClearanceEvidence())
     assert review_state.main() == (1 if fault else 0)
     if fault:
-        assert states == ["success", "pending"]
+        rejected_target = fault in {"draft", "unavailable_main", "wrong_head", "shared_head"}
+        assert states == (["success"] if rejected_target else ["success", "pending"])
         assert summary.exists() is (fault == "new_candidate")
         if fault == "new_candidate":
             assert order == ["candidate", "review", "final candidate"]

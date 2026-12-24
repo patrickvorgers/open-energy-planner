@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from urllib.parse import urljoin
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
 
 TOKEN = "local-ui-test-only-0123456789abcdef"
@@ -241,8 +242,12 @@ def sign_in(page):
     token_field = page.locator("#token, #overview-token, #contract-token").first
     if not token_field.is_visible() or _browser_session_authenticated(page):
         return
-    token_field.fill(TOKEN)
-    token_field.locator("xpath=ancestor::form").locator("button").first.click()
+    try:
+        token_field.fill(TOKEN)
+        token_field.locator("xpath=ancestor::form").locator("button").first.click()
+    except PlaywrightTimeoutError:
+        if token_field.is_visible():
+            raise
 
 
 def _browser_session_authenticated(page):

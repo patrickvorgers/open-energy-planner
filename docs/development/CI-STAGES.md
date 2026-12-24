@@ -1714,13 +1714,15 @@ submitted after candidate admission still blocks merge, even if CI succeeded.
 Run **Formal review state (trusted main)** again with the frozen revisions and
 `publish_merge_clearance=true` after the candidate passes. This explicit action
 publishes the required **OEP merge clearance** commit status on the PR head. The
-workflow keeps that status pending while it verifies the newest candidate's
-successful exact-revision proof, every base-selected job's completion, the
-review and the current base. A skipped quality job or an absent clearance
-cannot satisfy this separate status. The workflow serializes decisions for
-the same PR head and marks a new decision pending before live evidence reads.
-It rechecks the verified candidate immediately before publishing success. The
-snapshot used before Ready does not publish clearance.
+workflow first verifies the live Ready PR and requires its head to be unique
+among open PRs targeting main. It then keeps the status pending while it verifies
+the newest candidate's exact-revision proof, completion of every base-selected
+job, the review and the current base. A label event with every job skipped and
+proof that admission never ran leaves the latest candidate unchanged. A skipped
+quality job or an absent clearance cannot satisfy this separate status. The
+workflow serializes decisions for the same head and rechecks the verified
+candidate immediately before publishing success. The snapshot used before Ready
+does not publish clearance.
 
 Enable **OEP merge clearance** as a required status from GitHub Actions in the
 strict `main` branch protection after the trusted workflow lands. Preserve the
@@ -1728,7 +1730,11 @@ existing required checks and administrator enforcement. A repository owner
 using the documented candidate exception also selects
 `publish_merge_clearance=true` to record the audited exception on a Ready PR.
 Keep the final operator check and expected-head merge because approval and
-merge are separate GitHub API operations.
+merge are separate GitHub API operations. A commit status is shared by any PRs on
+the same head SHA. Immediately before merging, confirm that only the reviewed PR
+targets main on that SHA and that its own discussions and formal reviews are
+clear. If another PR shares the head, give the intended PR a distinct reviewed
+revision before merging.
 
 Require an actual successful `Quality and integration (AMD64)` result for the
 latest requested PR candidate, its base-selected route and intended base,
