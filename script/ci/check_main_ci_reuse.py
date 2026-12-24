@@ -267,11 +267,17 @@ def require_completed_pr_candidate(client, request):
     _, steps, jobs = _candidate_quality_steps(client, root, attempt, request.head)
     marker = f"PR candidate #{request.number}: {request.head} on {request.base}"
     _successful_quality_step(steps, marker)
+    require_current_pr_candidate(client, request, run)
+    return run, steps, jobs
+
+
+def require_current_pr_candidate(client, request, run):
+    """Reject a new run or attempt after checking the frozen candidate's evidence."""
+    root = f"repos/{request.repository}"
     require(
         _latest_candidate_run(client, root, request.head) == run,
         "Candidate changed while reading its evidence",
     )
-    return steps, jobs
 
 
 @dataclass(frozen=True)

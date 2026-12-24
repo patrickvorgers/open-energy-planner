@@ -36,6 +36,7 @@ from script.ci.check_main_ci_reuse import (
     CandidateSuitePolicy,
     require_candidate_suite_results,
     require_completed_pr_candidate,
+    require_current_pr_candidate,
 )
 from script.ci.ci_scope import select_profile
 from script.ci.parallel_checks import machine_matrix
@@ -258,7 +259,7 @@ def _require_ready_revision(client, request):
 
 def _verify_candidate_execution(client, request):
     """Read immutable Git objects and compute required jobs using trusted main code."""
-    steps, jobs = require_completed_pr_candidate(client, request)
+    run, steps, jobs = require_completed_pr_candidate(client, request)
     fetch_pr_history(request.repository, request.number, environ["GITHUB_TOKEN"])
     tree = merged_tree(request.base, request.head, ".")
     profile = select_profile(request.base, request.head)
@@ -266,6 +267,7 @@ def _verify_candidate_execution(client, request):
     require_candidate_suite_results(
         request, steps, jobs, CandidateSuitePolicy(profile, tree, names)
     )
+    return run
 
 
 def publish_clearance(client, request, reason):
@@ -276,14 +278,15 @@ def publish_clearance(client, request, reason):
     _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
     _require_current_main(client, request)
     _require_ready_revision(client, request)
-    if not reason:
-        _verify_candidate_execution(client, request)
+    run = None if reason else _verify_candidate_execution(client, request)
     check(request, client, granting_exception=bool(reason))
     _require_current_main(client, request)
     _require_ready_revision(client, request)
     _write_summary(request.number, request.head, request.base, reason)
     if reason:
         _record_owner_ci_exception(client, request, reason)
+    else:
+        require_current_pr_candidate(client, request, run)
     description = (
         "Audited owner exception" if reason else "Current review and exact candidate passed"
     )

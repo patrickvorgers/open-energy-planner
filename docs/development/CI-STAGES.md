@@ -1718,7 +1718,8 @@ workflow keeps that status pending while it verifies the newest candidate's
 successful exact-revision proof, every base-selected job's completion, the
 review and the current base. A skipped quality job or an absent clearance
 cannot satisfy this separate status. The workflow serializes decisions for
-the same PR head and marks a new decision pending before live evidence reads. The
+the same PR head and marks a new decision pending before live evidence reads.
+It rechecks the verified candidate immediately before publishing success. The
 snapshot used before Ready does not publish clearance.
 
 Enable **OEP merge clearance** as a required status from GitHub Actions in the

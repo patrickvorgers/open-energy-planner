@@ -82,6 +82,7 @@ class FormalEvidence(Evidence):
         "candidate",
         "review",
         "advanced_base",
+        "new_candidate",
         "summary",
         "owner_summary",
     ],
@@ -135,6 +136,14 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
         order.append("candidate")
         if fault == "candidate":
             raise VerificationError("Candidate failed")
+        return {"id": 80, "run_attempt": 1}
+
+    def current_candidate(_client, _request, run):
+        """A newer attempt can appear while review or live branch evidence is read."""
+        assert run == {"id": 80, "run_attempt": 1}
+        order.append("final candidate")
+        if fault == "new_candidate":
+            raise VerificationError("Candidate changed during review and audit")
 
     def require_review(*args, **kwargs):
         """Let the production review verifier's failure stop publication."""
@@ -143,6 +152,7 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
             raise VerificationError("No current review")
 
     monkeypatch.setattr(review_state, "_verify_candidate_execution", require_candidate)
+    monkeypatch.setattr(review_state, "require_current_pr_candidate", current_candidate)
     if fault in {"summary", "owner_summary"}:
         monkeypatch.setattr(review_state, "_write_summary", unavailable_summary)
     if fault == "owner_summary":
@@ -152,12 +162,14 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
     assert review_state.main() == (1 if fault else 0)
     if fault:
         assert states == ["success", "pending"]
-        assert not summary.exists()
+        assert summary.exists() is (fault == "new_candidate")
+        if fault == "new_candidate":
+            assert order == ["candidate", "review", "final candidate"]
         if fault == "owner_summary":
             assert order == ["review"]
     else:
         assert states == ["success", "pending", "success"]
-        assert order == ["candidate", "review"]
+        assert order == ["candidate", "review", "final candidate"]
         assert summary.exists()
 
 

@@ -177,7 +177,8 @@ def test_merge_clearance_requires_exact_successful_candidate(evidence, fault):
         with pytest.raises(VerificationError):
             require_completed_pr_candidate(evidence, request)
     else:
-        steps, jobs = require_completed_pr_candidate(evidence, request)
+        run, steps, jobs = require_completed_pr_candidate(evidence, request)
+        assert run == evidence.run
         assert steps == evidence.quality["steps"]
         assert jobs == evidence.jobs["jobs"]
 
