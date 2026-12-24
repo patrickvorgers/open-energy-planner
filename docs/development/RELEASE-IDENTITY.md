@@ -94,17 +94,15 @@ release-specific changes below it.
 ```markdown
 ## Updating Open Energy Planner
 
-1. Back up Home Assistant and the planner data. Back up an external database
-   separately.
-2. In **Settings > Apps > Open Energy Planner**, open the installed planner app
+1. In **Settings > Apps > Open Energy Planner**, open the installed planner app
    and select **Stop**.
-3. In Home Assistant, open **Settings > Marketplace > Open Energy Planner** and
+2. In Home Assistant, open **Settings > Marketplace > Open Energy Planner** and
    install the integration update. If the matching version is missing, open the
    repository menu and choose **Refresh information** as an administrator.
-4. On the installed planner app page under **Settings > Apps**, install the
+3. On the installed planner app page under **Settings > Apps**, install the
    **Open Energy Planner App** update. Both components must use the same release
    version and build.
-5. Restart Home Assistant to load the updated integration. Start the updated
+4. Restart Home Assistant to load the updated integration. Start the updated
    planner app and verify that the app and integration are connected.
 
 For a new installation, install and start **Open Energy Planner App** under
