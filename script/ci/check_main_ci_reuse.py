@@ -10,6 +10,7 @@ against repository writers who can change the workflow itself.
 import json
 import re
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from os import environ
 from pathlib import Path
@@ -231,7 +232,7 @@ def _candidate_quality_steps(client, root, run_attempt, head_sha):
     )
     steps = quality.get("steps")
     require(isinstance(steps, list), "Missing candidate suite step evidence")
-    return quality, steps
+    return quality, steps, rows
 
 
 def _successful_quality_step(steps, name):
@@ -263,14 +264,48 @@ def require_completed_pr_candidate(client, request):
         "Latest PR candidate did not succeed",
     )
     attempt = positive_id(run["id"]), positive_id(run["run_attempt"])
-    _, steps = _candidate_quality_steps(client, root, attempt, request.head)
+    _, steps, jobs = _candidate_quality_steps(client, root, attempt, request.head)
     marker = f"PR candidate #{request.number}: {request.head} on {request.base}"
     _successful_quality_step(steps, marker)
     require(
         _latest_candidate_run(client, root, request.head) == run,
         "Candidate changed while reading its evidence",
     )
-    return attempt[0]
+    return steps, jobs
+
+
+@dataclass(frozen=True)
+class CandidateSuitePolicy:
+    """Trusted main's selection for the frozen PR source."""
+
+    profile: str
+    tree: str
+    machines: frozenset[str]
+
+
+def _successful_candidate_job(jobs, name):
+    """Require one completed job from the frozen candidate attempt."""
+    matching = [job for job in jobs if job.get("name") == name]
+    require(
+        len(matching) == 1
+        and matching[0].get("status") == "completed"
+        and matching[0].get("conclusion") == "success",
+        f"Missing successful selected CI job: {name}",
+    )
+    return matching[0]
+
+
+def require_candidate_suite_results(request, steps, jobs, policy):
+    """Check execution and coverage independently of the PR's revision marker."""
+    for name in sorted(policy.machines):
+        job = _successful_candidate_job(jobs, f"Selected tests ({name})")
+        _successful_quality_step(job.get("steps") or [], "Execute this machine's assigned suites")
+    if policy.profile == "documentation":
+        _successful_quality_step(steps, "Documentation, Ruff and CI routing checks")
+    else:
+        _candidate_coverage(steps, request.base, request.head, policy.tree)
+    if "ha" in policy.machines:
+        _successful_candidate_job(jobs, "Home Assistant minimum compatibility (AMD64)")
 
 
 def _full_tree_step(marker, base_sha, commit_sha, tree_sha):
@@ -413,7 +448,7 @@ def check(event, repository, commit_sha, tree_sha, client, now=None):
         )
 
     require(eligible_run(run), "Untrusted or unsuccessful candidate run")
-    quality, steps = _candidate_quality_steps(client, root, (run_id, attempt), head_sha)
+    quality, steps, _ = _candidate_quality_steps(client, root, (run_id, attempt), head_sha)
     test_only, focused_product, profile = _candidate_coverage(steps, base_sha, commit_sha, tree_sha)
     artifacts = client.get(f"{root}/actions/runs/{run_id}/artifacts?per_page={API_PAGE_SIZE}")
     rows = _complete_evidence_rows(artifacts, "artifacts", "Incomplete artifact evidence")

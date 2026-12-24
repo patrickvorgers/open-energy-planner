@@ -35,6 +35,11 @@ permissions:
   statuses: write
   pull-requests: read
 
+# Two decisions writing the same status context and head must never overlap.
+concurrency:
+  group: merge-review-state-${{ inputs.expected_head }}
+  cancel-in-progress: false
+
 jobs:
   review-state:
     if: >-
@@ -48,6 +53,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Check formal objections, discussions and current-head review evidence
         env:
           GITHUB_TOKEN: ${{ github.token }}

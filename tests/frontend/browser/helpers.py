@@ -247,7 +247,10 @@ def sign_in(page):
 
 def _browser_session_authenticated(page):
     """Check remembered credentials through the normal bootstrap before submitting a token."""
-    if not any(cookie["name"] == "oep_session" for cookie in page.context.cookies(page.url)):
+    context = getattr(page, "context", None)
+    if context is None:
+        return False
+    if not any(cookie["name"] == "oep_session" for cookie in context.cookies(page.url)):
         return False
     base = page.locator('meta[name="oep-api-base"]').get_attribute("content")
     assert base

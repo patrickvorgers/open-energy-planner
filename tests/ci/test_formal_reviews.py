@@ -73,7 +73,19 @@ class FormalEvidence(Evidence):
         return super().post(path, payload)
 
 
-@pytest.mark.parametrize("fault", [None, "draft", "candidate", "review", "advanced_base"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "draft",
+        "unavailable_main",
+        "candidate",
+        "review",
+        "advanced_base",
+        "summary",
+        "owner_summary",
+    ],
+)
 def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp_path, fault):
     """The trusted dispatch leaves a blocking status on incomplete or rejected evidence."""
     summary = _configure_formal_snapshot_event(monkeypatch, tmp_path, OWNER_REPOSITORY, None)
@@ -88,7 +100,7 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
         "GITHUB_WORKFLOW_REF",
         f"{OWNER_REPOSITORY}/.github/workflows/review-state.yaml@refs/heads/main",
     )
-    states = []
+    states = ["success"]
     order = []
 
     class ClearanceEvidence:
@@ -97,6 +109,8 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
         def get(self, path):
             """Expose main and the same open PR throughout the requested clearance."""
             if path == f"repos/{request.repository}/git/ref/heads/main":
+                if fault == "unavailable_main":
+                    raise VerificationError("Main is unavailable")
                 base = "3" * 40 if fault == "advanced_base" and order else BASE
                 return {"object": {"sha": base}}
             assert path == f"repos/{request.repository}/pulls/12"
@@ -128,17 +142,28 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp
         if fault == "review":
             raise VerificationError("No current review")
 
-    monkeypatch.setattr(review_state, "require_completed_pr_candidate", require_candidate)
+    monkeypatch.setattr(review_state, "_verify_candidate_execution", require_candidate)
+    if fault in {"summary", "owner_summary"}:
+        monkeypatch.setattr(review_state, "_write_summary", unavailable_summary)
+    if fault == "owner_summary":
+        monkeypatch.setattr(review_state, "_owner_exception_reason", lambda *_args: "Owner reason")
     monkeypatch.setattr(review_state, "check", require_review)
     monkeypatch.setattr(review_state, "GitHub", lambda _token: ClearanceEvidence())
     assert review_state.main() == (1 if fault else 0)
     if fault:
-        assert states == ([] if fault == "draft" else ["pending"])
+        assert states == ["success", "pending"]
         assert not summary.exists()
+        if fault == "owner_summary":
+            assert order == ["review"]
     else:
-        assert states == ["pending", "success"]
+        assert states == ["success", "pending", "success"]
         assert order == ["candidate", "review"]
         assert summary.exists()
+
+
+def unavailable_summary(*args):
+    """Fail before any merge-facing success can be published."""
+    raise OSError("Summary unavailable")
 
 
 @pytest.mark.parametrize("reviewer", ["kody-ai[bot]", "coderabbitai[bot]", "human-reviewer"])

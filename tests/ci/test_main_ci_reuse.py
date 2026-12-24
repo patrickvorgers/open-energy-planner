@@ -10,7 +10,13 @@ from http.client import IncompleteRead
 import pytest
 
 from script.ci.check_commit_signatures import GitHub, VerificationError
-from script.ci.check_main_ci_reuse import check, main, require_completed_pr_candidate
+from script.ci.check_main_ci_reuse import (
+    CandidateSuitePolicy,
+    check,
+    main,
+    require_candidate_suite_results,
+    require_completed_pr_candidate,
+)
 from script.ci.review_state import ReviewRequest
 
 REPOSITORY = "owner/planner"
@@ -171,7 +177,47 @@ def test_merge_clearance_requires_exact_successful_candidate(evidence, fault):
         with pytest.raises(VerificationError):
             require_completed_pr_candidate(evidence, request)
     else:
-        assert require_completed_pr_candidate(evidence, request) == 80
+        steps, jobs = require_completed_pr_candidate(evidence, request)
+        assert steps == evidence.quality["steps"]
+        assert jobs == evidence.jobs["jobs"]
+
+
+@pytest.mark.parametrize("fault", [None, "missing_job", "skipped_step", "missing_ha", "bad_tree"])
+def test_clearance_requires_trusted_suite_execution(evidence, monkeypatch, fault):
+    """Candidate identity alone cannot stand in for every selected suite and its tree."""
+    monkeypatch.setattr(
+        "script.ci.check_main_ci_reuse.base_test_only_profile", lambda *a, **k: None
+    )
+    request = ReviewRequest(REPOSITORY, 12, HEAD, BASE)
+    policy = CandidateSuitePolicy("full", TREE, frozenset({"native", "ha"}))
+    successful = {"status": "completed", "conclusion": "success"}
+    jobs = [
+        {
+            **successful,
+            "name": f"Selected tests ({lane})",
+            "steps": [
+                {
+                    **successful,
+                    "name": "Execute this machine's assigned suites",
+                    "conclusion": "skipped"
+                    if lane == "ha" and fault == "skipped_step"
+                    else "success",
+                }
+            ],
+        }
+        for lane in ("native", "ha")
+        if lane != "native" or fault != "missing_job"
+    ]
+    if fault != "missing_ha":
+        jobs.append({**successful, "name": "Home Assistant minimum compatibility (AMD64)"})
+    steps = evidence.quality["steps"]
+    if fault == "bad_tree":
+        steps[-1]["name"] = "Full CI source tree: " + "9" * 40
+    if fault:
+        with pytest.raises(VerificationError):
+            require_candidate_suite_results(request, steps, jobs, policy)
+    else:
+        require_candidate_suite_results(request, steps, jobs, policy)
 
 
 def test_exact_tested_merge_reuses_original_attempt_and_bundle(evidence):

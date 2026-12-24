@@ -1715,8 +1715,10 @@ Run **Formal review state (trusted main)** again with the frozen revisions and
 `publish_merge_clearance=true` after the candidate passes. This explicit action
 publishes the required **OEP merge clearance** commit status on the PR head. The
 workflow keeps that status pending while it verifies the newest candidate's
-successful exact-revision proof, the review and the current base. A skipped
-quality job or an absent clearance cannot satisfy this separate status. The
+successful exact-revision proof, every base-selected job's completion, the
+review and the current base. A skipped quality job or an absent clearance
+cannot satisfy this separate status. The workflow serializes decisions for
+the same PR head and marks a new decision pending before live evidence reads. The
 snapshot used before Ready does not publish clearance.
 
 Enable **OEP merge clearance** as a required status from GitHub Actions in the
@@ -1789,9 +1791,10 @@ This check verifies an already merged result.
 It does not add server-enforced merge protection or authorize deploying an
 untested combination before its full run succeeds.
 
-The repository's private-plan merge gates are owner-reviewed policy, not paid
-server-enforced branch protection. This change adds no paid upgrade and does not
-claim to defend against a malicious same-repository writer who can edit workflows.
+GitHub requires the separate merge clearance after configuration. Candidate
+workflow changes still need review because same-repository writers can edit
+workflow definitions. The required status supplements the repository's existing
+review and operator checks.
 
 Workflow changes activate for other PRs as they incorporate the updated base.
 Validate the initial workflow PR itself with affected local checks, GitHub Quick

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from html import escape
 from os import environ
 from pathlib import Path
+from subprocess import SubprocessError
 
 from script.ci.check_ci_candidate import (
     OWNER_REVIEW_ACCOUNT_ID,
@@ -31,12 +32,19 @@ from script.ci.check_ci_candidate import (
     review_comments,
 )
 from script.ci.check_commit_signatures import GitHub, VerificationError, sha
-from script.ci.check_main_ci_reuse import require_completed_pr_candidate
+from script.ci.check_main_ci_reuse import (
+    CandidateSuitePolicy,
+    require_candidate_suite_results,
+    require_completed_pr_candidate,
+)
+from script.ci.ci_scope import select_profile
+from script.ci.parallel_checks import machine_matrix
 from script.ci.pr_readiness import (
     FormalReviewRequest,
     require_clear_formal_reviews,
     require_resolved_threads,
 )
+from script.ci.proof_git import fetch_pr_history, merged_tree
 
 REQUIRED_CI_CHECK = "Quality and integration (AMD64)"
 MERGE_CLEARANCE = "OEP merge clearance"
@@ -248,20 +256,32 @@ def _require_ready_revision(client, request):
         raise VerificationError("Merge clearance requires the exact PR to be Ready")
 
 
+def _verify_candidate_execution(client, request):
+    """Read immutable Git objects and compute required jobs using trusted main code."""
+    steps, jobs = require_completed_pr_candidate(client, request)
+    fetch_pr_history(request.repository, request.number, environ["GITHUB_TOKEN"])
+    tree = merged_tree(request.base, request.head, ".")
+    profile = select_profile(request.base, request.head)
+    names = frozenset(row["name"] for row in machine_matrix(profile))
+    require_candidate_suite_results(
+        request, steps, jobs, CandidateSuitePolicy(profile, tree, names)
+    )
+
+
 def publish_clearance(client, request, reason):
     """Keep the PR blocked while verifying live review state and successful candidate CI."""
     workflow_ref = f"{request.repository}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main"
     if environ.get("GITHUB_WORKFLOW_REF") != workflow_ref:
         raise VerificationError("Merge clearance requires the trusted-main review-state workflow")
+    _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
     _require_current_main(client, request)
     _require_ready_revision(client, request)
-
-    _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
     if not reason:
-        require_completed_pr_candidate(client, request)
+        _verify_candidate_execution(client, request)
     check(request, client, granting_exception=bool(reason))
     _require_current_main(client, request)
     _require_ready_revision(client, request)
+    _write_summary(request.number, request.head, request.base, reason)
     if reason:
         _record_owner_ci_exception(client, request, reason)
     description = (
@@ -284,14 +304,15 @@ def main():
             publish_clearance(client, request, reason)
         elif reason:
             check(request, client, granting_exception=True)
+            _write_summary(number, head, base, reason)
             _record_owner_ci_exception(client, request, reason)
         else:
             check(request, client)
-        _write_summary(number, head, base, reason)
+            _write_summary(number, head, base, reason)
     except VerificationError as error:
         print(f"Review-state check failed: {error}. No review or PR state was changed.")
         return 1
-    except (KeyError, TypeError, ValueError, OSError):
+    except (KeyError, TypeError, ValueError, OSError, SubprocessError):
         print("Review-state evidence unavailable or invalid. No review or PR state was changed.")
         return 1
     print("Review-state snapshot passed. No review or PR state was changed.")
