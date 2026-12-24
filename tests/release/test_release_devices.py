@@ -261,13 +261,13 @@ def test_zero_grid_execution_preserves_optimal_flows_and_costs(permission, futur
     ("minutes", "grid_power_w", "permission", "follows"),
     [
         (15, 4, True, True),
-        (15, 20, True, True),
-        (15, 21, True, False),
-        (5, 20, True, True),
-        (5, 21, True, False),
-        (15, -20, True, True),
-        (15, -21, True, False),
-        (15, 20, False, False),
+        (15, 50, True, True),
+        (15, 51, True, False),
+        (5, 50, True, True),
+        (5, 51, True, False),
+        (15, -50, True, True),
+        (15, -51, True, False),
+        (15, 50, False, False),
     ],
 )
 def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, permission, follows):
@@ -311,7 +311,7 @@ def test_zero_grid_selection_uses_average_ac_exchange(minutes, grid_power_w, per
 
 
 @pytest.mark.planner_scenario
-@pytest.mark.parametrize("second_load_w,following", [(1021, False), (1020, True)])
+@pytest.mark.parametrize("second_load_w,following", [(1051, False), (1050, True)])
 def test_zero_grid_selection_checks_every_segment_of_a_control_interval(second_load_w, following):
     """Apply one command across a tariff split only when every segment meets the margin."""
     inputs = problem(prices=(1, 2), loads=(1 / 12, second_load_w / 6000), pv=(0, 0), initial=1)

@@ -20,7 +20,7 @@ from .surplus_following import mark_solar_surplus_step
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
 CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
-ZERO_GRID_MAX_EXCHANGE_W = 20
+ZERO_GRID_MAX_EXCHANGE_W = 50
 
 
 def _battery_groups(problem, flows, units, hold_ends, routes):
@@ -43,7 +43,16 @@ def _battery_groups(problem, flows, units, hold_ends, routes):
         grid_exchange_w = (
             (abs(flow.grid_import) + abs(flow.grid_export)) * WATTS_PER_KW / interval.duration_h
         )
-        eligible = _grid_followers(units, stored, grid_exchange_w)
+        # GRID-03: price-driven grid charging must keep its fixed command even
+        # when the average exchange is otherwise close enough for following.
+        grid_funded = {
+            identity
+            for identity, attribution in (route or {}).items()
+            if isinstance(attribution, dict)
+            and isinstance(attribution.get("charge"), dict)
+            and attribution["charge"].get("grid_import", 0) > WHOLE_WATT_TOLERANCE
+        }
+        eligible = _grid_followers(units, stored, grid_exchange_w, grid_funded)
         selection = groups[group]
         selection.followers.intersection_update(eligible)
         _limit_mapped_followers(
@@ -84,12 +93,14 @@ def _can_follow_grid(unit, stored_kwh):
     return unit.can_follow_grid and stored_kwh >= unit.battery.minimum_kwh
 
 
-def _grid_followers(units, stored, grid_exchange_w):
+def _grid_followers(units, stored, grid_exchange_w, grid_funded=frozenset()):
     """Select permitted batteries with enough stored energy for a near-zero exchange."""
     if grid_exchange_w > ZERO_GRID_MAX_EXCHANGE_W + WHOLE_WATT_TOLERANCE:
         return set()
     return {
-        identity for identity, unit in units.items() if _can_follow_grid(unit, stored[identity])
+        identity
+        for identity, unit in units.items()
+        if identity not in grid_funded and _can_follow_grid(unit, stored[identity])
     }
 
 
