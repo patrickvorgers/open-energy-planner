@@ -34,6 +34,24 @@ The Savings reference checks the same phase budgets. If its schedule cannot
 deliver equivalent service within those limits, the estimated benefit is
 unavailable.
 
+### Example: a one-phase car and a three-phase battery
+
+Suppose the connection has three phases with a 25 A fuse on each phase. A car
+charges through a one-phase or three-phase charge point. The car is one-phase,
+so it draws its power on L1. At 3.68 kW, that is `3680 ÷ 230 = 16 A` on L1.
+
+OEP also plans to charge a battery at 10 kW. Charging evenly across the three
+phases uses `10000 ÷ (3 × 230) = 14.5 A` per phase. On L1 the car and the
+battery would draw `16 + 14.5 = 30.5 A`, above the 25 A fuse. The charge point
+may then reduce its current or stop charging to keep the connection within its
+limit. OEP avoids this overload in its plan.
+
+With the phase limits configured, OEP sees that L1 has `25 − 16 = 9 A` left
+for the battery. The battery can then charge at most `3 × 230 × 9 = 6.21 kW`
+across the three phases, instead of 10 kW. Household load on L1 uses part of
+that same 9 A. Each 1 A of household load on L1 lowers the battery budget by
+`3 × 230 × 1 = 0.69 kW`. When the car stops charging, the full 10 kW becomes
+available again if the other loads on L1 allow it.
 
 Use **Settings > Installation** to describe the physical system OEP may plan. Home Assistant Energy supplies source identities. OEP adds the physical limits, connections and planning choices that Energy does not define.
 
