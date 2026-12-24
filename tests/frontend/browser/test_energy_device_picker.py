@@ -484,8 +484,7 @@ def test_boiler_energy_pair_is_read_only_and_refresh_adopts_device_power(app_pag
         data={"configuration": configuration, "expected_version": before["configuration_version"]},
     ).ok
     page.goto(url + "/appliance-settings/thermal")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     publish_choices(
         page,
         url,

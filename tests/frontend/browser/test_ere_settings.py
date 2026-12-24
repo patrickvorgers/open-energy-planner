@@ -13,7 +13,7 @@ from tests.frontend.browser.ev_settings_fixture import (
     discover_charging_sources,
     save_ev_settings_with_typed_sources,
 )
-from tests.frontend.browser.helpers import TOKEN
+from tests.frontend.browser.helpers import TOKEN, sign_in
 
 
 def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countries(app_page):
@@ -50,8 +50,7 @@ def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countr
     capture_meter_totals(page, saved["points"][0]["id"])
     discover_charging_sources(page, url, country="BE")
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     page.locator("#ev-device-select").select_option(saved["points"][0]["id"])
     expect(status.get_by_text("Renewable charging credits (ERE)")).to_have_count(0)
     page.get_by_role("button", name="Edit settings", exact=True).click()
