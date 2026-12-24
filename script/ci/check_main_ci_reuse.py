@@ -145,20 +145,22 @@ def _complete_evidence_rows(document, key, message):
     return rows
 
 
+def _is_completed_pr_trigger(run, repository):
+    """Only trust completed first attempts of the upstream PR workflow as skippable."""
+    return (
+        (run.get("run_attempt"), run.get("status"), run.get("conclusion"))
+        in ((1, "completed", "success"), (1, "completed", "skipped"))
+        and (run.get("path"), run.get("event")) == (WORKFLOW_PATH, "pull_request")
+        and all(
+            run.get(field, {}).get("full_name") == repository
+            for field in ("repository", "head_repository")
+        )
+    )
+
+
 def _non_candidate_run(client, root, run):
     """Recognize exact parked or ignored runs without dropping real candidate failures."""
-    if (
-        run.get("run_attempt") != 1
-        or run.get("status") != "completed"
-        or run.get("conclusion") not in {"success", "skipped"}
-    ):
-        return False
-    if run.get("path") != WORKFLOW_PATH or run.get("event") != "pull_request":
-        return False
-    if not all(
-        run.get(field, {}).get("full_name") == root.removeprefix("repos/")
-        for field in ("repository", "head_repository")
-    ):
+    if not _is_completed_pr_trigger(run, root.removeprefix("repos/")):
         return False
     run_id = positive_id(run.get("id"))
     path = f"{root}/actions/runs/{run_id}/attempts/1/jobs?per_page={API_PAGE_SIZE}"
