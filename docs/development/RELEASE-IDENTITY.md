@@ -103,12 +103,16 @@ release-specific changes below it.
 4. Restart Home Assistant to load the updated integration. Start the updated
    planner app and verify that the app and integration are connected.
 
-For a new installation, add the OEP app repository and install and start
-**Open Energy Planner App** under **Settings > Apps** first. Then install
-**Open Energy Planner Integration** through **Settings > Marketplace** and
-restart Home Assistant. On Home Assistant OS the components connect
-automatically. If the **Advanced manual connection** form appears, select
-**Cancel** and do not enter an address or token.
+For a new installation, add the OEP app repository
+`https://github.com/patrickvorgers/open-energy-planner#ha-app-store` under
+**Settings > Apps > Install app > Repositories**, then install and start
+**Open Energy Planner App**. Then add
+`https://github.com/patrickvorgers/open-energy-planner` in
+**Settings > Marketplace > Add from link**, install
+**Open Energy Planner Integration** and restart Home Assistant. On Home
+Assistant OS the components connect automatically. If the **Advanced manual
+connection** form appears, select **Cancel** and do not enter an address or
+token.
 
 For administrator-managed installations, use the original update channel and a
 matched app and integration bundle.
