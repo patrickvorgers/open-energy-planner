@@ -746,9 +746,9 @@ def test_ev_charge_point_island_start_explains_effect(app_page):
     point = page.locator("#points > section")
     island = point.get_by_role("checkbox", name="Allow starts in island mode", exact=True)
     expect(island).to_be_visible()
-    expect(
-        point.get_by_text("Allow this device to be scheduled during island mode.", exact=True)
-    ).to_be_visible()
+    help = point.get_by_text("Allow this device to be scheduled during island mode.", exact=True)
+    expect(help).to_be_visible()
+    expect(island).to_have_attribute("aria-describedby", help.get_attribute("id"))
     island.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
     page.screenshot(path=f"results/ci/ev-island-device-{page.viewport_size['width']}.png")
 

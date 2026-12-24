@@ -1,5 +1,6 @@
 /** Render saved, type-specific configuration with the shared Settings presentation. */
 import {message} from "./app-language.js";
+import {identity} from "./identity.js";
 
 /** Present one device's island permission using the common Courtyard settings switch. */
 export function islandStartToggle(checked, onChange) {
@@ -11,10 +12,11 @@ export function islandStartToggle(checked, onChange) {
     input.checked = checked;
     input.setAttribute("aria-label", message("Allow starts in island mode"));
     text.textContent = message("Allow starts in island mode");
-    text.append(document.createElement("small"));
-    text.lastElementChild.textContent = message(
-        "Allow this device to be scheduled during island mode."
-    );
+    const help = document.createElement("small");
+    help.id = "island-start-help-" + identity();
+    help.textContent = message("Allow this device to be scheduled during island mode.");
+    text.append(help);
+    input.setAttribute("aria-describedby", help.id);
     input.onchange = () => onChange(input.checked);
     label.append(input, text);
     return {label, input};
