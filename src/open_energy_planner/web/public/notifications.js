@@ -478,7 +478,7 @@ function retainsUnavailableCause(previous, current) {
 function beginNotificationRead(session, focus) {
     if (!banner) return;
     if (session) metadata = session;
-    const authenticated = metadata.ingress || token;
+    const authenticated = metadata.ingress || metadata.authenticated || token;
     if (!canBeginNotificationRead(focus, authenticated)) return;
     const requestGeneration = ++generation;
     controller?.abort();
@@ -494,7 +494,7 @@ function beginNotificationRead(session, focus) {
 /** Wait for session discovery and give an explicit focused read priority over polling. */
 function canBeginNotificationRead(focus, authenticated) {
     // Pending session discovery is not confirmed authentication loss during workspace navigation.
-    if (metadata.ingress === undefined && !token) return false;
+    if (metadata.ingress === undefined && metadata.authenticated === undefined && !token) return false;
     return focus || !focusedReadGeneration || !authenticated;
 }
 

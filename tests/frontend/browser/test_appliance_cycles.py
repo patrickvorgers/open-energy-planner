@@ -16,7 +16,7 @@ from tests.app.appliance.support import (
     readings,
     running_readings,
 )
-from tests.frontend.browser.helpers import TOKEN
+from tests.frontend.browser.helpers import sign_in
 
 cycle_service = appliance_service_fixture
 
@@ -148,8 +148,7 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
 def authenticate(page, url):
     """Standalone pages accept a token while trusted ingress connects automatically."""
     if "/api/hassio_ingress/" not in url:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     expect(page.locator("#status")).to_contain_text("Connected")
 
 
@@ -515,8 +514,7 @@ def test_initial_cycle_read_failure_retries_without_manual_refresh(review_eviden
     page.clock.fast_forward(300000)
     assert not any("/v1/appliances" in address for address in requests)
     page.route("**/v1/appliances", lambda route: route.fulfill(status=503))
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#status")).to_contain_text("reload this page")
     page.unroute("**/v1/appliances")
     page.route("**/v1/appliances", lambda route: route.fulfill(json={"devices": devices}))

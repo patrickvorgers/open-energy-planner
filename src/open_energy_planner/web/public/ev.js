@@ -272,4 +272,4 @@ document.addEventListener("oep-before-navigation", async event => {
         if (event.detail.navigate() !== false) drafts.clear();
     } finally { allowDraftUnload = false; }
 });
-api("setup/session").then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { if (!current) find("status").textContent = requestMessage(error); });
+api("setup/session").then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress || session.authenticated) return load(); }).catch(error => { if (!current) find("status").textContent = requestMessage(error); });

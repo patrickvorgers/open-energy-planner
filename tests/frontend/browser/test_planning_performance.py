@@ -15,6 +15,7 @@ from tests.frontend.browser.helpers import (
     choose_today,
     discover,
     expect_day,
+    sign_in,
 )
 
 
@@ -25,8 +26,7 @@ def test_daily_calculation_chart_inline_details_and_day_navigation(app_page):
     discover(page, url)
     assert page.request.get(url + "/v1/planning-performance").status == 401
     page.goto(url + "/planning-performance")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     today = datetime.now(ZoneInfo("Europe/Amsterdam")).date()
     expect_day(page, today.isoformat())
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
@@ -429,13 +429,13 @@ def _assert_deep_link_and_read_failure(page, url, today, detail):
     assert all("progress" not in row and "ev_fallback_attempt" not in row for row in summaries)
     assert summaries[-1]["time_limit_seconds"] == 120
     identity = summaries[0]["id"]
+    page.context.clear_cookies(name="oep_session")
     assert page.request.get(url + "/v1/planning-performance/" + identity).status == 401
     page.goto(
         url
         + f"/planning-performance?day={today.isoformat()}&calculation={identity}&keep=1#selection"
     )
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(detail).to_be_visible()
     expect(detail.locator("#calculation-summary")).to_contain_text("22 s")
     assert (

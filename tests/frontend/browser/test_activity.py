@@ -21,6 +21,7 @@ from tests.frontend.browser.helpers import (
     discover,
     expect_day,
     selected_day,
+    sign_in,
     wait_for_product_reads,
 )
 
@@ -367,8 +368,7 @@ def test_activity_plan_link_reads_exact_archive_without_mutation_or_fallback(app
     page.goto(url + "/activity?embedded=1")
     if "/api/hassio_ingress/" not in url:
         expect(page.locator("#connect")).to_be_visible()
-        page.get_by_label("Installation API token").fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     row = page.locator("#activity-list details").filter(has_text="Recalculate plan value")
     expect(row).to_have_count(1)
     row.locator("summary").click()
@@ -381,12 +381,7 @@ def test_activity_plan_link_reads_exact_archive_without_mutation_or_fallback(app
     row.get_by_role("link", name="View this plan").click()
     assert page.url == f"{url}/overview?plan={identity}&embedded=1#planning"
     if "/api/hassio_ingress/" not in url:
-        expect(page.locator("#overview-connect")).to_be_visible()
-        expect(page.locator("#overview-status")).to_have_text(
-            "Connect to view your plans and savings."
-        )
-        page.get_by_label("Installation API token").fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        expect(page.locator("#overview-connect")).to_be_hidden()
     _assert_linked_plan_retained(page, identity, selection, plan)
     assert comparisons and all(f"/{identity}/comparison" in request for request in comparisons)
     assert writes == []

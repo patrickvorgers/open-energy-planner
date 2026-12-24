@@ -3,7 +3,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN
+from tests.frontend.browser.helpers import sign_in
 
 
 @pytest.mark.parametrize("width", [1280, 390])
@@ -63,8 +63,7 @@ def test_forecast_quality_selection_uses_optional_browser_preferences(
         ),
     )
     page.goto(url + "/quality")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     status = page.locator("#quality-status")
     expect(status).to_contain_text("Midnight forecast: Unavailable")
     models = page.locator("#quality-models")
@@ -73,8 +72,7 @@ def test_forecast_quality_selection_uses_optional_browser_preferences(
     expect(models.get_by_role("heading", name="Boiler", exact=True)).to_be_visible()
     expect(models).to_contain_text("Waiting for usable historical evidence")
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(status).to_contain_text("Midnight forecast: Unavailable")
     expect(page.get_by_role("button", name=restored_subject, exact=True)).to_have_attribute(
         "aria-pressed", "true"

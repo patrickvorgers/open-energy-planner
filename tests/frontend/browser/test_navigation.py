@@ -15,6 +15,7 @@ from tests.frontend.browser.helpers import (
     open_chart_series,
     open_primary_navigation,
     read_settings,
+    sign_in,
 )
 
 
@@ -740,8 +741,7 @@ def test_appliance_workspace_filters_permission_and_handles_empty_refresh(app_pa
     )
     page.goto(url + "/appliances")
     if "/api/hassio_ingress/" not in url:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     expect(page.locator("#status")).to_contain_text("Connected")
     expect(page.get_by_label("Finish before (Home Assistant time)")).to_have_count(
         1 if shiftable else 0
@@ -776,8 +776,7 @@ def test_appliance_workspace_filters_permission_and_handles_empty_refresh(app_pa
     expect(page.get_by_role("button", name="Appliance is ready", exact=True)).to_be_enabled()
     page.goto(url + "/appliance-settings")
     if "/api/hassio_ingress/" not in url:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     heat_pump = page.get_by_role("group", name="Heat pump", exact=True)
     page.locator("#appliance-select").select_option("sensor.heat")
     expect(heat_pump).to_be_visible()

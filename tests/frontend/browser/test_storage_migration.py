@@ -5,14 +5,13 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN
+from tests.frontend.browser.helpers import TOKEN, sign_in
 
 
 def connect_storage(page, url):
     """Open the actual Data storage page with isolated fixture administration credentials."""
     page.goto(url + "/data-storage")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#database-connection")).to_be_visible()
 
 
@@ -83,8 +82,7 @@ def test_interrupted_status_survives_reload_and_restores_retained_source(app_pag
     assert "fixture@" not in recovery
     capture(page, "interrupted")
     page.reload()
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#migration-phase")).to_have_text(
         "Migration interrupted: Review recovery options"
     )

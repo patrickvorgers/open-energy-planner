@@ -52,6 +52,7 @@ from .demand.storage import DemandStore
 from .forecast_selection.device_history import replay_weather_history_floor
 from .frontend.assets import is_public
 from .frontend.assets import register as register_assets
+from .frontend.session import has_session_cookie, same_origin_write, set_session_cookie
 from .frontend.session import register as register_session
 from .home_assistant.catalogue import HACatalogue
 from .home_assistant.source_choices import configured_sources
@@ -627,7 +628,7 @@ def _create_http_application(token, repository, lock, save_state):
 
     @web.middleware
     async def authentication(request, handler):
-        """Require the installation Bearer token before executing any API handler."""
+        """Require the installation Bearer token or browser session before API handlers."""
         from .ingress import prefix
 
         if request.path == MCP_PATH:
@@ -636,12 +637,22 @@ def _create_http_application(token, repository, lock, save_state):
             is_public(request) or request.path == "/setup/session"
         ):
             return await handler(request)
-        if not prefix(request) and not hmac.compare_digest(
+        if prefix(request):
+            return await handler(request)
+        bearer_valid = hmac.compare_digest(
             request.headers.get("Authorization", "").encode("utf-8", "replace"),
             f"Bearer {token}".encode(),
-        ):
-            raise web.HTTPUnauthorized()
-        return await handler(request)
+        )
+        if not bearer_valid:
+            if not has_session_cookie(request, token):
+                raise web.HTTPUnauthorized()
+            expected_host = request.headers.get("X-OEP-Original-Host") or request.host
+            if not same_origin_write(request, expected_host):
+                raise web.HTTPForbidden(text="Cross-site request rejected.")
+            return await handler(request)
+        response = await handler(request)
+        set_session_cookie(response, request, token)
+        return response
 
     @web.middleware
     async def persist_invalidations(request, handler):
@@ -685,6 +696,7 @@ def _create_http_application(token, repository, lock, save_state):
         client_max_size=DEFAULT_REQUEST_LIMIT_KIB * BYTES_PER_KIB,
     )
     register_request_timing(app)
+    app["admin_token"] = token
     return app
 
 
@@ -1031,7 +1043,7 @@ def _register_configuration_endpoints(
             source_entities=lambda: _configured_source_states(live, ev, thermal),
         )
     )
-    register_session(app, setup_catalogue)
+    register_session(app, setup_catalogue, app["admin_token"])
     register_assets(app, installation, demand, solar)
     from .demand.consumer_api import register as register_consumers
 

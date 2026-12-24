@@ -7,7 +7,7 @@ from playwright.sync_api import expect
 
 from tests.app.ev.support.devices import catalogue, settings
 from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
-from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.helpers import TOKEN, discover, sign_in
 from tests.frontend.browser.sensor_picker import (
     expect_sensor,
     open_sensor_picker,
@@ -53,8 +53,7 @@ def prepare_charge_point(page, url):
         data={"configuration": configuration, "expected_version": current["configuration_version"]},
     ).ok
     page.goto(url + "/appliance-settings/ev")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     return body, headers
 
 
@@ -276,8 +275,7 @@ def test_discovered_plug_helper_survives_reload_and_fixed_point_needs_no_variabl
     page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     saved = page.request.get(url + "/v1/ev", headers=headers).json()
     assert saved["points"][0]["minimum_w"] == 0
     assert saved["points"][0]["control"] == "on_off"

@@ -251,9 +251,10 @@ the changes before it encountered the error.
 
 The app serves static HTML/CSS/JavaScript without another frontend service. The
 shell contains no installation data. Direct standalone access authenticates data
-and discovery APIs with the app administration token, held only in page memory,
-never in links or browser storage. HA OS ingress uses the existing HA session
-instead. Companion/HTTPS reachability and final public distribution retain their
+and discovery APIs with the app administration token sent from page memory. A
+successful request exchanges the token for an HttpOnly, SameSite=Strict
+browser-session cookie, so the token itself is never written to links or browser
+storage. HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
 separate acceptance gates. The app never installs the HA integration itself.
 
 The workspace iframe has its initial content URL in the HTML. The browser starts

@@ -5,15 +5,14 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN, discover_boiler_sources
+from tests.frontend.browser.helpers import TOKEN, discover_boiler_sources, sign_in
 from tests.frontend.browser.thermal_fixture import document
 
 
 def _open_thermal(page, url, path):
     """Authenticate in page memory before reading the real Thermal projection."""
     page.goto(url + path)
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
 
 
 def _configure_boiler(page, url):

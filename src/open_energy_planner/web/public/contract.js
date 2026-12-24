@@ -978,7 +978,8 @@ find("contract-editor").onsubmit = async (event) => {
 
 try {
     const response = await sessionResponse(base);
-    if (response.ok && (await response.json()).ingress) await load();
+    const session = response.ok ? await response.json() : null;
+    if (session?.ingress || session?.authenticated) await load();
     else say("Connect with the app administration token.");
 } catch (error) { say(error.message); }
 

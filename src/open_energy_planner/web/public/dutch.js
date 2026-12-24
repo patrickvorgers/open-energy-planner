@@ -534,7 +534,7 @@ export const dutch = {
     "This starts automatically when the inputs are ready.": "Dit start automatisch zodra de gegevens klaar zijn.",
     "The current plan remains confirmed by Home Assistant.": "Het huidige plan blijft bevestigd door Home Assistant.",
     "Home Assistant has yet to confirm the current plan.": "Home Assistant moet het huidige plan nog bevestigen.",
-    "Sign in with the app administration token. Automatic HA pairing creates its own credential. Do not copy this token into the integration. It is held only until this page closes.": "Meld je aan met het beheertoken van de app. Automatisch koppelen met HA maakt eigen inloggegevens aan. Kopieer dit token niet naar de integratie. Het blijft alleen bewaard tot deze pagina sluit.",
+    "Sign in with the app administration token. Automatic HA pairing creates its own credential. Do not copy this token into the integration. It stays in this page and is remembered in a protected session cookie until you close the browser.": "Meld je aan met het beheertoken van de app. Automatisch koppelen met HA maakt eigen inloggegevens aan. Kopieer dit token niet naar de integratie. Het blijft op deze pagina staan en wordt onthouden in een beveiligde sessiecookie tot je de browser sluit.",
     "Installation status": "Installatiestatus",
     "Complete your Energy settings": "Maak je Energie-instellingen af",
     "Open Home Assistant Energy settings": "Open de Energie-instellingen van Home Assistant",

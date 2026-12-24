@@ -9,7 +9,13 @@ from playwright.sync_api import expect
 from open_energy_planner.storage.adapters.lifecycle.schema import STORAGE_SAMPLES
 from open_energy_planner.storage.adapters.usage import StorageUsage
 from open_energy_planner.storage.adapters.usage_history import StorageHistory
-from tests.frontend.browser.helpers import TOKEN, choose_period, discover, wait_for_product_reads
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    choose_period,
+    discover,
+    sign_in,
+    wait_for_product_reads,
+)
 
 
 @pytest.fixture
@@ -74,8 +80,7 @@ def test_daily_storage_chart_periods_keyboard_gaps_and_recovery(daily_storage_hi
     page.on("pageerror", lambda error: errors.append(str(error)))
     discover(page, url)
     page.goto(url + "/data-storage")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#storage-period").locator(".period-trigger")).to_be_enabled()
     expect(page.locator("#storage-history-summary")).to_contain_text("Average:")
     canvas = page.locator("#storage-history-chart")
@@ -213,8 +218,7 @@ def assert_storage_history_recovers(page, canvas, daily_storage_history):
         == 724.5
     )
     page.reload()
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#database-size")).to_have_text("680 MiB")
     expect(page.locator("#storage-history-selected")).not_to_contain_text("Current:")
     expect(page.locator("#storage-history-selected")).to_contain_text("680 MiB")
@@ -424,8 +428,7 @@ def test_current_storage_point_uses_shared_measurement_and_installation_date(app
         ),
     )
     page.goto(url + "/data-storage")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#database-size")).to_have_text("5 MiB (estimated)")
     summary = page.locator("#storage-history-summary")
     expect(summary).to_contain_text("Increase: 1 MiB (estimated)")
@@ -493,8 +496,7 @@ def test_current_storage_point_uses_shared_measurement_and_installation_date(app
     expect(page.locator("#storage-history-summary")).to_be_empty()
     expect(page.locator("#storage-history-selected")).to_contain_text("7 MiB (estimated)")
     page.reload()
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#database-size")).to_have_text("Unknown (estimated)")
     expect(page.locator("#storage-history-chart")).to_be_hidden()
     expect(page.locator("#storage-history-summary")).to_contain_text(

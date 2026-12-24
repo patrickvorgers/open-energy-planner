@@ -200,6 +200,10 @@ select **Cancel** if that form appears and return to step 3.
    **Check:** the container shows status `running` and the health column shows
    `healthy`. The first build can take several minutes.
 
+   The tested Docker host is AMD64 Linux. The build uses multi-architecture
+   Python images, so an ARM64 Linux host such as a Raspberry Pi may also work.
+   ARM64 is not part of the tested support matrix.
+
 4. Read the local API token. You need it for the integration and for the browser.
    Keep the token private and do not paste it in screenshots or issues.
 
@@ -226,7 +230,9 @@ select **Cancel** if that form appears and return to step 3.
 
 6. On the Docker host, open `http://127.0.0.1:8099` in your browser. From another
    device, open the HTTPS reverse proxy address from step 7. Enter the same token
-   in **Installation API token** and select **Connect**. Follow
+   in **Installation API token** and select **Connect**. The browser remembers
+   this sign-in in a protected session cookie until you close the browser, so a
+   reload and other pages do not ask for the token again. Follow
    [Set up your first plan](first-plan.md). Use the
    [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
    to verify connectivity and measurements while you configure the plan.
@@ -240,8 +246,12 @@ select **Cancel** if that form appears and return to step 3.
    Home Assistant on another host, put an HTTPS reverse proxy with a trusted
    certificate in front of `127.0.0.1:8099` and use its `https://` address. Do
    not publish port `8099` directly on a LAN interface or share its plain HTTP
-   port across Docker networks. Back up the `oep-data` volume together with Home
-   Assistant. See [Data storage](data-storage.md).
+   port across Docker networks. If your Docker setup needs another host address
+   or port, change the host side of `"127.0.0.1:8099:8099"` in
+   `compose.ha-container.yaml`, for example to the host address that your HTTPS
+   reverse proxy uses. Keep the container side at `8099` and keep plain HTTP off
+   the LAN. Back up the `oep-data` volume together with Home Assistant. See
+   [Data storage](data-storage.md).
 
 To update this route, update the integration in Home Assistant, set
 `OEP_RELEASE_TAG` in `.env` to the matching release tag, stop the container with

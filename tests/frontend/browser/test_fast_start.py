@@ -203,6 +203,7 @@ def test_early_connection_loads_notices_after_the_initial_session_read_fails(app
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#plan-chart-legend")).to_contain_text("Grid import")
     assert len(held) == 1
+    page.context.clear_cookies(name="oep_session")
     assert page.request.get(url + "/v1/notifications").status == 401
     with page.expect_response("**/v1/notifications", timeout=5000) as notification:
         held[0].fulfill(response=held[0].fetch())

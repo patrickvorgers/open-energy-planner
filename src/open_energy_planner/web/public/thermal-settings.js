@@ -342,5 +342,5 @@ function confirmThermalRemoval(store) {
 
 find("refresh-thermal-evidence").onclick = refreshEvidence;
 find("connect").onsubmit = async event => { event.preventDefault(); token = find("token").value; try { await load(); } catch (error) { find("status").textContent = message(error.message); } };
-fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { find("status").textContent = message(error.message); });
+fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress || session.authenticated) return load(); }).catch(error => { find("status").textContent = message(error.message); });
 

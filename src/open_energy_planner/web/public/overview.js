@@ -2514,9 +2514,9 @@ async function initializeOverview() {
             sourceNamesGeneration++;
             return location.hash === "#savings" ? savings() : showPlan();
         }, session.source_names_revision);
-        overviewIngress = Boolean(session.ingress);
+        overviewIngress = Boolean(session.ingress || session.authenticated);
         $("overview-connect").hidden = overviewIngress;
-        if (!session.ingress) $("overview-status").textContent = message("Connect to view your plans and savings.");
+        if (!overviewIngress) $("overview-status").textContent = message("Connect to view your plans and savings.");
         overviewSessionReady = true;
         return session;
     } catch (error) {
@@ -2524,4 +2524,4 @@ async function initializeOverview() {
         return null;
     }
 }
-initializeOverview().then(session => { if (session?.ingress) load(); });
+initializeOverview().then(session => { if (session?.ingress || session?.authenticated) load(); });
