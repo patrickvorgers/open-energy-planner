@@ -8,7 +8,8 @@ integration and restart Home Assistant. The components connect automatically.
 Do not start with the integration. If you install the integration first and add
 it manually, Home Assistant shows the **Advanced manual connection** form with
 **App URL** and **Local API token**. On Home Assistant OS you do not need that
-form. Select **Cancel** if it appears and follow step 3 below.
+form. Select **Cancel** and leave both fields empty. If the planner app is not
+installed yet, start with step 1 below; otherwise continue with step 3.
 
 Look for **Open Energy Planner App** in Apps and **Open Energy Planner Integration**
 in Marketplace. Older versions show both as **Open Energy Planner**. Choose the
@@ -125,7 +126,9 @@ Assistant Container (Docker) and other standalone installations. Then check the
 following:
 
 1. Open **Settings > Apps > Open Energy Planner App** and confirm the app shows
-   **Running**. Select **Start** if it is stopped.
+   **Running**. If the app is not installed yet, complete
+   [step 1](#1-add-the-app-repository-and-install-and-start-the-planner-app)
+   first. Select **Start** if it is stopped.
 2. Compare the app version in its sidebar with the **Open Energy Planner
    Integration** version in **Marketplace**. Install the same release for both if
    they differ.

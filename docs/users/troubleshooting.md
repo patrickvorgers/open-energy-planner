@@ -27,10 +27,17 @@ Start with the exact page status, affected source and requested action. A connec
 ## Advanced manual connection appears
 
 On Home Assistant OS, the **Advanced manual connection** form with **App URL** and
-**Local API token** is not part of the installation route. It is only for Home
-Assistant Container (Docker) and other standalone installations.
+**Local API token** is not part of the installation route. Select **Cancel** and
+leave both fields empty.
 
-1. Select **Cancel**. Do not fill in either field.
+On Home Assistant Container (Docker) and other standalone installations, this
+form is expected. Follow [Home Assistant Container (Docker)](install.md#home-assistant-container-docker)
+to get the token and enter **App URL** and **Local API token**.
+
+On Home Assistant OS, continue after **Cancel**:
+
+1. If the planner app is not installed yet, install and start it with
+   [step 1](install.md#1-add-the-app-repository-and-install-and-start-the-planner-app).
 2. Open **Settings > Apps > Open Energy Planner App** and confirm the app shows
    **Running**. Select **Start** if it is stopped.
 3. Compare the app version in its sidebar with the **Open Energy Planner

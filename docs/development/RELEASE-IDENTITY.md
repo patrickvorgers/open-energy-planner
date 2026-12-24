@@ -102,6 +102,8 @@ release-specific changes below it.
 2. In *"Settings > Apps > Open Energy Planner"*, check the planner app update. Install both components from their respective channels at the same release version and build.
 3. Restart Home Assistant to load the updated integration, then verify the app and integration are connected.
 
+For administrator-managed installations, use the original update channel and a matched app and integration bundle.
+
 [Installation update guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/#updates-and-existing-installations)
 
 </details>
@@ -110,7 +112,7 @@ release-specific changes below it.
 <summary>New installation on Home Assistant OS</summary>
 <br>
 
-OEP needs two components: the **OEP planner app** and the **OEP integration**. Install and start the planner app first. Then install the integration and restart Home Assistant. The components connect automatically.
+OEP needs two components: the **OEP planner app** and the **OEP integration**. The planner app requires Home Assistant OS on AMD64 hardware; ARM systems are not supported. This app-store route uses the stable app channel and does not install prereleases. See the [full installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/) for all requirements and other routes. Install and start the planner app first. Then install the integration and restart Home Assistant. The components connect automatically.
 
 1. Open *"Settings > Apps"* and select *"Install app"*. Open the three-dot menu and select *"Repositories"*. Add this app repository:
 
@@ -140,8 +142,6 @@ OEP needs two components: the **OEP planner app** and the **OEP integration**. I
 7. Open the app from *"Open Web UI"* or from the *"Open Energy Planner"* sidebar entry.
 
 If a form titled *"Advanced manual connection"* appears, select *"Cancel"*. Do not enter anything in *"App URL"* or *"Local API token"*. Confirm the app is running, check that the app and integration versions match, then restart Home Assistant again. That form is only for Home Assistant Container (Docker) and other standalone installations.
-
-[Full installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/)
 
 </details>
 
