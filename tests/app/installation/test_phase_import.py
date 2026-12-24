@@ -335,7 +335,7 @@ def _meter_problem(phase, maximum_w, *, connection=3):
     [
         ("3", 3000, "zero_grid", 0, 2046),
         ("3", 2026, "zero_grid", 0, 2026),
-        ("3", 2025, "inactive", 0, 2025),
+        ("3", 2025, "zero_grid", 0, 2025),
         ("L1", 3000, "zero_grid", 0, 2046),
         ("L2", 3000, "zero_grid", 0, 2046),
         ("L3", 3000, "zero_grid", 0, 2046),
