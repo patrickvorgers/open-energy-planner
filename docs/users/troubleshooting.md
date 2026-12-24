@@ -7,6 +7,7 @@ Start with the exact page status, affected source and requested action. A connec
 | What you see | Start here |
 |---|---|
 | Token prompt or connection failure | [Browser and integration connection](#cannot-connect-the-browser) |
+| The **Advanced manual connection** form appears | [Advanced manual connection appears](#advanced-manual-connection-appears) |
 | Wizard cannot continue | [Installation setup](#installation-setup-is-blocked) |
 | No plan, or only an older plan | [Planning inputs and calculation](#no-plan-available) |
 | A cost or benefit is unavailable | [Contract and comparison](#cost-or-benefit-is-unavailable) |
@@ -22,6 +23,31 @@ Start with the exact page status, affected source and requested action. A connec
 **Supervisor ingress:** the Home Assistant session should authenticate the browser. Check that the app and integration are running, their version/build match the intended package and automatic connection completed. Do not paste an unrelated administration token to hide a broken ingress route. Use [pairing diagnostics](../development/AUTOMATIC-PAIRING.md#readiness-diagnostics-and-manual-fallback) for the actual connection state.
 
 **Success looks like:** the intended page loads its authenticated data and the connection status is ready. A loaded static page alone does not establish that its APIs are authenticated or the integration is connected.
+
+## Advanced manual connection appears
+
+On Home Assistant OS, the **Advanced manual connection** form with **App URL** and
+**Local API token** is not part of the installation route. It is only for Home
+Assistant Container (Docker) and other standalone installations.
+
+1. Select **Cancel**. Do not fill in either field.
+2. Open **Settings > Apps > Open Energy Planner App** and confirm the app shows
+   **Running**. Select **Start** if it is stopped.
+3. Compare the app version in its sidebar with the **Open Energy Planner
+   Integration** version in **Settings > Marketplace**. Both must use the same
+   release.
+4. Open **Settings > System** and select **Restart Home Assistant**.
+5. Wait a few minutes, then open **Settings > Devices & services** and look for
+   one **Open Energy Planner** entry. The running app connects automatically.
+
+If the entry still does not appear, confirm the app is running and the versions
+match, then restart Home Assistant again. Do not enter a made-up address or copy
+credentials from another installation. See
+[Install OEP](install.md#3-restart-home-assistant-and-wait-for-the-automatic-connection).
+
+**Success looks like:** the **Open Energy Planner** entry appears without a
+connection error, and the app opens from its sidebar entry or **Open Web UI**
+button.
 
 ## Installation setup is blocked
 

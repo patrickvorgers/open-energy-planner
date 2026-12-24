@@ -5,9 +5,11 @@ Open Energy Planner (OEP) is a local energy management system for Home Assistant
 [Set up your first plan](users/first-plan.md){ .primary }
 
 OEP targets Home Assistant 2026.11 or newer. The
-[installation guide](users/install.md) explains the custom Marketplace repository
-for the integration and the separate planner app repository. Both require a
-published tested release. A separate synthetic demo is optional.
+[installation guide](users/install.md) explains the planner app repository and the
+custom Marketplace repository for the integration. On Home Assistant OS, install
+and start the planner app first, then install the integration and restart Home
+Assistant. Both require a published tested release. A separate synthetic demo is
+optional.
 
 <figure><a href="assets/planning-example.png" aria-label="Open the example plan and price inputs at full size"><img src="assets/planning-example.png" alt="The Optimizer shows separate AC and DC solar production, an EV charging to 90 percent, and the bonus and ERE price series."></a><figcaption>This two-day simulation shows AC and DC solar production separately and an EV charging to 90.0%. The Price inputs chart shows the bonus-inclusive export rate and the ERE-adjusted import rate alongside the base rates.</figcaption></figure>
 
@@ -17,7 +19,7 @@ Follow this route in order the first time. Each guide explains what to do, what 
 
 1. [How OEP works](users/how-oep-works.md): Measurements, forecasts, constraints, checked plans and virtual commands.
 2. [Before you start](users/before-you-start.md): Availability, units and Home Assistant Energy prerequisites.
-3. [Install OEP](users/install.md): Add the Marketplace and app repositories and install the matching components.
+3. [Install OEP](users/install.md): Install and start the planner app, then install the integration and restart Home Assistant.
 4. [Set up your first plan](users/first-plan.md): Work through the Home Assistant wizard, contract and first result.
 5. [Connect Home Assistant](users/home-assistant.md): Connection details, virtual-device groups and recovery.
 6. [Configure OEP](users/configuration.md): Return to installation, strategy, prices, contract and optional appliances.

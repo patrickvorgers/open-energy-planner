@@ -6,7 +6,7 @@ Start by understanding the inputs and the current installation boundary. The nor
 
 | Your goal | What you need | Continue with |
 |---|---|---|
-| Install and configure OEP with Home Assistant | HA 2026.11 or newer, a published tested release, administrator access and configured Energy sources | [Install OEP](install.md), then [set up your first plan](first-plan.md) |
+| Install and configure OEP with Home Assistant | HA 2026.11 or newer, a published tested release, administrator access and configured Energy sources | [Install OEP](install.md) (planner app first, then the integration), then [set up your first plan](first-plan.md) |
 | Understand the model and interface | This guide and the energy glossary | [How OEP works](how-oep-works.md) |
 | Run a plan without equipment | Git, a supported 64-bit Python environment and a browser | [Optional standalone demo](demo.md) |
 | Configure an existing OEP installation | The matched app/integration pair and access to Home Assistant Energy | [Connect Home Assistant](home-assistant.md) |
@@ -18,7 +18,9 @@ Home Assistant 2026.11 or newer provides the
 built-in Marketplace for the integration. The planner uses a separate custom app
 repository on AMD64 Home Assistant OS. Both channels require a published tested
 release. Follow [Install OEP](install.md), including its availability check, before
-configuring a new installation. Do not combine independently chosen builds.
+configuring a new installation. On Home Assistant OS, install and start the planner
+app first, then install the integration and restart Home Assistant. Do not combine
+independently chosen builds.
 
 Linux AMD64 is the maintained full acceptance platform. Other Python installations depend on compatible native dependency wheels. An experimental install workaround is not platform acceptance. See the [installation requirements](install.md#requirements-and-availability) for the supported Home Assistant route.
 
