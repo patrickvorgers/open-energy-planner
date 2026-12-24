@@ -31,6 +31,7 @@ from tests.frontend.browser.helpers import (
     assert_floating_save_bar,
     discover,
     discover_boiler_sources,
+    sign_in,
 )
 from tests.frontend.browser.sensor_picker import pick_sensor
 
@@ -975,13 +976,11 @@ def _hold_committed_dishwasher_task(page, state):
 def _assert_visible_dishwasher_cycle_profile(page, url):
     """Verify plotted measurements and read-only cycle evidence independently."""
     page.goto(url + "/appliances")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.get_by_role("heading", name="Wallbox", exact=True)).to_have_count(0)
     expect(page.locator("#appliance-profiles")).to_have_count(0)
     page.get_by_role("link", name="View cycle insights", exact=True).click()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#profile-device option")).to_have_text(["Dishwasher"])
     expect(page.locator("#profile-evidence")).to_contain_text("0.83 kWh")
     energy = page.locator("#cycle-energy-chart").evaluate(
@@ -1016,8 +1015,7 @@ def _assert_visible_dishwasher_cycle_profile(page, url):
 def _assert_single_dishwasher_submission(page, url, state, task_requests, failed_writes):
     """Keep the readiness draft through polling and allow exactly one held task request."""
     page.get_by_role("link", name="Open appliance planning", exact=True).click()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     page.get_by_label("Finish before (Home Assistant time)").fill("2026-10-26T18:00")
     with page.expect_response(url + "/v1/appliances"):
         page.clock.fast_forward(10000)
@@ -1202,8 +1200,7 @@ def test_additional_appliance_profile_opt_in_and_selection(app_page):
 
     page.route("**/v1/appliances/tasks", submit)
     page.goto(url + "/appliance-settings")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     option = page.get_by_role("checkbox", name="Learn one additional cycle profile")
     expect(option).not_to_be_checked()
     page.get_by_role("button", name="Edit appliance settings", exact=True).click()
@@ -1221,8 +1218,7 @@ def test_additional_appliance_profile_opt_in_and_selection(app_page):
     ]
 
     page.goto(url + "/appliances")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     program = page.get_by_role("combobox", name="Cycle profile")
     expect(program).to_have_value("")
     program.select_option("additional")
@@ -2131,8 +2127,7 @@ def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):
 
     page.route("**/v1/appliances/manual_profile", save)
     page.goto(url + "/appliance-settings")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     duration = page.get_by_label("Duration (minutes)", exact=True)
     energy = page.get_by_label("Energy consumption (kWh)", exact=True)
     expect(duration).to_be_disabled()
@@ -2192,8 +2187,7 @@ def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):
     expect(page.get_by_role("heading", name="Detected cycles", exact=True)).to_have_count(0)
     device["shiftable"] = False
     page.get_by_role("link", name="View cycle profiles and detected runs", exact=True).click()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#profile-device")).to_have_value("sensor.washer_energy")
     expect(page.locator("#profile-evidence")).to_contain_text("0.33 kWh")
     expect(page.locator("#profile-evidence")).to_contain_text("45 minutes")

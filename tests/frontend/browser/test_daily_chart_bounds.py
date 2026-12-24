@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.helpers import TOKEN, discover, sign_in
 
 
 class _ChartDay(NamedTuple):
@@ -52,8 +52,7 @@ def _assert_performance_day(page, url, window, capture):
     """Check optional calculation visibility, unchanged quarter values and bar layout."""
     day, _, _, start, end = window
     page.goto(url + "/planning-performance")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "1")
     expect(page.locator("#performance-status")).to_have_text("")
     extra = page.get_by_label("Show additional calculations between quarter hours")
@@ -197,8 +196,7 @@ def _open_quality_day(page, url, window, source):
         lambda route: route.fulfill(json={"models": [], "explanation": "Synthetic", "issue": None}),
     )
     page.goto(url + "/quality")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
 
 
 def _assert_quality_values(canvas, window):

@@ -252,8 +252,8 @@ function setSocSource(row, source) {
 /** Percentage SoC may omit HA's optional battery class, but incompatible classes remain excluded. */
 function isVehicleSoc(entity) { return entity.device_entry_type !== "service" && entity.entity_id.startsWith("sensor.") && entity.unit === "%" && ["battery", ""].includes(entity.device_class); }
 const RECOGNITION_FIELDS = [
-    ["connected_entity", "Vehicle plugged in", "binary_sensor.", "plug", "Optional. This car's cable status helps distinguish it before charging starts."],
-    ["charging_entity", "Vehicle charging", "binary_sensor.", "battery_charging", "Optional. This car's charging status supports recognition after charging starts."],
+    ["connected_entity", "Vehicle plugged in", "binary_sensor.", "plug", "Optional. This car's cable status helps distinguish it before charging starts. If the integration only exposes a text or state sensor, use a Home Assistant template binary sensor."],
+    ["charging_entity", "Vehicle charging", "binary_sensor.", "battery_charging", "Optional. This car's charging status supports recognition after charging starts. If the integration only exposes a text or state sensor, use a Home Assistant template binary sensor."],
     ["location_entity", "Vehicle location", "device_tracker.", null, "Optional. Only Home or Away and the sample time are sent. Exact coordinates are not sent to the planner."],
 ];
 
@@ -767,4 +767,4 @@ find("settings").onsubmit = async (event) => { event.preventDefault(); if (saveS
 find("refresh").onclick = () => saveState.refresh(() => load(editOriginId), {discard: true}).finally(syncEditor);
 find("refresh-evidence").onclick = () => saveState.refresh(load);
 find("connect").onsubmit = (event) => { event.preventDefault(); token = find("token").value; load(); };
-fetch(base + "setup/session", {redirect: "error"}).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); if (session.ingress) load(); }).catch((error) => { find("status").textContent = message(error.message); });
+fetch(base + "setup/session", {redirect: "error"}).then((response) => response.json()).then((session) => { useHomeAssistantTimezone(session.timezone); if (session.ingress || session.authenticated) load(); }).catch((error) => { find("status").textContent = message(error.message); });

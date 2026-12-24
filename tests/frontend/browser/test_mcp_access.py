@@ -5,13 +5,12 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.helpers import TOKEN
+from tests.frontend.browser.helpers import sign_in
 
 
 def _sign_in(page):
     """Authenticate using the standalone installation credential."""
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
 
 
 def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):

@@ -19,6 +19,7 @@ from tests.frontend.browser.helpers import (
     physical_plan,
     read_settings,
     set_solar_inverter_id,
+    sign_in,
     wait_for_product_reads,
 )
 
@@ -1098,8 +1099,7 @@ def test_manual_strategy_choice_is_persistent_and_explains_stock_correction(app_
     page, url = app_page
     page.clock.install()
     page.goto(url + "/setup")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_strategy(page)
     expect(page.get_by_label("Optimization goal", exact=True)).to_have_value("minimize cost")
     assert_floating_save_bar(page)
@@ -1117,8 +1117,7 @@ def test_manual_strategy_choice_is_persistent_and_explains_stock_correction(app_
     expect(page.get_by_label("Optimization goal", exact=True)).to_have_value("minimize cost")
     expect(page.locator("#strategy-status")).to_be_empty()
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_strategy(page)
     expect(page.get_by_label("Optimization goal", exact=True)).to_have_value("minimize consumption")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
@@ -3841,6 +3840,25 @@ def test_installation_diagram_keeps_distinct_hybrid_inverter_rails(app_page):
             const approach = path.getPointAtLength(length - 12);
             return Math.abs(tip.y - approach.y) < 0.1 && Math.abs(tip.x - approach.x) > 11.9;
         })"""
+    )
+
+
+def test_standalone_session_survives_reload_and_other_pages(app_page):
+    """Connect once and let the browser session authenticate setup reloads and navigation."""
+    page, url = app_page
+    if "/api/hassio_ingress/" in url:
+        pytest.skip("Standalone browser session only")
+    discover(page, url)
+    connect(page)
+    expect(page.get_by_role("heading", name="Connection and household", exact=True)).to_be_visible()
+    page.reload()
+    expect(page.locator("#connect")).to_be_hidden()
+    expect(page.locator("#installation-shell")).to_be_visible()
+    expect(page.get_by_role("heading", name="Home Assistant", exact=True)).to_be_visible()
+    page.goto(url + "/contract")
+    expect(page.locator("#contract-connect")).to_be_hidden()
+    assert (
+        page.evaluate("Object.keys(localStorage).length + Object.keys(sessionStorage).length") == 0
     )
 
 

@@ -14,6 +14,7 @@ from open_energy_planner.app import DEFAULT_REQUEST_LIMIT_KIB, MIN_API_TOKEN_LEN
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
+from open_energy_planner.frontend.session import has_session_cookie, same_origin_write
 from open_energy_planner.ingress import INGRESS_PEER, prefix
 from open_energy_planner.mcp.access import MCP_PATH, NO_STORE
 from open_energy_planner.mcp.protocol import INPUT_LIMIT_BYTES
@@ -388,6 +389,7 @@ class MaintenanceHost:
             not in HOP_HEADERS | {"host", "x-ingress-path", "content-length", "content-encoding"}
         }
         headers["X-OEP-Maintenance-Gateway"] = self.gateway_token
+        headers["X-OEP-Original-Host"] = request.host
         if trusted_prefix := prefix(request):
             headers["X-Ingress-Path"] = trusted_prefix
         try:
@@ -657,11 +659,13 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     host = MaintenanceHost(directory, token, factory, options)
 
     def maintenance_authorized(request):
-        """Accept HA ingress or the authenticated local maintenance token."""
+        """Accept HA ingress, the administration token or a same-origin browser session."""
         if prefix(request):
             return True
         authorization = request.headers.get("Authorization", "").encode("utf-8", "replace")
-        return hmac.compare_digest(authorization, f"Bearer {token}".encode())
+        if hmac.compare_digest(authorization, f"Bearer {token}".encode()):
+            return True
+        return has_session_cookie(request, token) and same_origin_write(request, request.host)
 
     def needs_schema_page(request):
         """Redirect public navigation while leaving the upgrade page and its assets reachable."""

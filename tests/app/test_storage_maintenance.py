@@ -91,6 +91,32 @@ def test_gateway_keeps_normal_auth_and_rejects_forged_ingress(tmp_path):
     asyncio.run(scenario())
 
 
+def test_gateway_forwards_browser_session_cookie_and_validates_origin(tmp_path):
+    """A browser session authenticates through the maintenance gateway with its public host."""
+
+    async def scenario():
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                "/v1/notifications", headers={**HEADERS, "Sec-Fetch-Mode": "cors"}
+            )
+            assert response.status == 200
+            assert "oep_session" in response.cookies
+            assert (await client.get("/v1/notifications")).status == 200
+            assert (await client.get("/v1/storage/migration")).status == 200
+            assert (await client.post("/v1/storage/migration/future")).status == 401
+            assert (await client.post("/setup/future.js")).status == 403
+            origin = str(client.make_url("/")).rstrip("/")
+            guarded = await client.post("/setup/future.js", headers={"Origin": origin})
+            assert guarded.status not in {401, 403}
+            maintenance_write = await client.post(
+                "/v1/storage/migration/future", headers={"Origin": origin}
+            )
+            assert maintenance_write.status == 400
+
+    asyncio.run(scenario())
+
+
 def test_trusted_ingress_still_requires_private_proof_on_internal_socket(tmp_path):
     """Only the validated public proxy can assert ingress identity to the managed runtime."""
     from aiohttp import ClientSession

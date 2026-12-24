@@ -69,5 +69,5 @@ async function load(current = false) {
 find("refresh").onclick = () => load(true);
 find("connect").onsubmit = event => { event.preventDefault(); token = find("token").value; load(); };
 fetch(base + "setup/session", {redirect: "error", cache: "no-store", signal: AbortSignal.timeout(READ_TIMEOUT_MILLISECONDS)})
-    .then(response => response.json()).then(session => { if (session.ingress) return load(); })
+    .then(response => response.json()).then(session => { if (session.ingress || session.authenticated) return load(); })
     .catch(() => { find("status").textContent = message("Connection status unavailable. Connect or refresh to try again."); });

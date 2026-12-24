@@ -12,6 +12,7 @@ from tests.frontend.browser.ev_settings_fixture import complete_ev_source_refres
 from tests.frontend.browser.helpers import (
     TOKEN,
     complete_source_refresh,
+    sign_in,
     start_electric_boiler_setup,
 )
 from tests.frontend.browser.sensor_picker import pick_sensor
@@ -110,8 +111,7 @@ def test_removed_charge_point_becomes_available_and_can_be_added_again(app_page,
     page, url = app_page
     headers = assigned_devices(page, url)
     page.goto(url + "/appliance-settings/ev")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     point = settings()["points"][0]
     page.locator("#ev-device-select").select_option(point["id"])
     before = page.request.get(url + "/v1/consumers", headers=headers).json()
@@ -159,8 +159,7 @@ def _assert_released_ev_meter_available(app_page, before, reload_page):
     headers = {"Authorization": f"Bearer {TOKEN}"}
     if reload_page:
         page.reload()
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     picker = open_sources(page, "point")
     picker.get_by_label("Show", exact=True).select_option("all")
     meter = picker.locator('button[title="sensor.charger_energy"]')
@@ -209,8 +208,7 @@ def _choose_released_boiler_meter(app_page, headers, before, reload_page):
     page, url = app_page
     if reload_page:
         page.reload()
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     picker = open_sources(page, "boiler")
     picker.get_by_label("Show", exact=True).select_option("all")
     meter = picker.locator('button[title="sensor.second_meter"]')
@@ -263,8 +261,7 @@ def test_removed_boiler_becomes_available_and_can_be_added_again(app_page, reloa
     page, url = app_page
     headers = assigned_devices(page, url)
     page.goto(url + "/appliance-settings/thermal")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     before = page.request.get(url + "/v1/consumers", headers=headers).json()
     original = page.request.get(url + "/v1/thermal", headers=headers).json()["configuration"][
         "stores"
@@ -305,8 +302,7 @@ def test_explicit_generic_removal_releases_ordinary_and_legacy_orphan_sources(ap
             data={"selected": before["selected"], "expected_version": consumers["version"]},
         ).ok
     page.goto(url + "/appliance-settings")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     picker = open_sources(page, "consumption")
     picker.get_by_label("Show", exact=True).select_option("added")
     expect(picker.locator(f'button[title="{source}"]')).to_be_disabled()
@@ -330,8 +326,7 @@ def test_explicit_generic_removal_releases_ordinary_and_legacy_orphan_sources(ap
     assert source in {row["entity_id"] for row in consumers["options"]}
     if category != "consumption":
         page.goto(url + "/appliance-settings/" + category)
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     picker = open_sources(
         page, {"consumption": "consumption", "ev": "point", "thermal": "boiler"}[category]
     )

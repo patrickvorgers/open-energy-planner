@@ -344,6 +344,21 @@ are not sent. A low charging rate does not identify a smaller car. If evidence
 cannot distinguish cars, recognition waits and checks automatically as readings
 change. The app does not ask you which car is connected.
 
+If an integration exposes plug or charging status as a text or state sensor
+instead of a binary sensor, create a simple Home Assistant template binary
+sensor. For example, when `sensor.car_charging_connection_status` reports
+`connected` while the cable is plugged in:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: Car plugged in
+        state: '{{ is_state("sensor.car_charging_connection_status", "connected") }}'
+```
+
+Then choose that binary sensor for **Vehicle plugged in**. Use the same
+approach for **Vehicle charging** with the status value that means charging.
+
 A recognized arrival without a planned request automatically uses the saved
 target and next default departure. Cancellation remains effective for that
 connection, including after restarting the app.

@@ -189,7 +189,7 @@ connect.onsubmit = event => {
 };
 api("setup/session").then(session => {
     installationTimezone = session.timezone;
-    if (session.ingress) return loadAccess();
+    if (session.ingress || session.authenticated) return loadAccess();
 }).catch(() => {
     accessStatus.textContent = message("Connection status is unavailable. Refresh to try again.");
 });

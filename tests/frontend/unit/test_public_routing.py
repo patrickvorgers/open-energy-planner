@@ -66,3 +66,41 @@ def test_new_public_files_and_pages_need_no_allowlist_and_keep_private_boundarie
                 assert "private installation secret" not in await response.text()
 
     asyncio.run(scenario())
+
+
+def test_standalone_session_cookie_remembers_browser_without_exposing_token(tmp_path):
+    """A valid token creates an HttpOnly session cookie for same-origin reads and guarded writes."""
+    token = "session-cookie-test-0123456789abcdef"
+
+    async def scenario():
+        app = create_app(tmp_path / "data", token)
+        async with TestClient(TestServer(app)) as client:
+            assert (await client.get("/v1/notifications")).status == 401
+            assert (await (await client.get("/setup/session")).json())["authenticated"] is False
+            api_only = await client.get(
+                "/v1/notifications", headers={"Authorization": "Bearer " + token}
+            )
+            assert api_only.status == 200
+            assert "oep_session" not in api_only.cookies
+            response = await client.get(
+                "/v1/notifications",
+                headers={"Authorization": "Bearer " + token, "Sec-Fetch-Mode": "cors"},
+            )
+            assert response.status == 200
+            cookie = response.cookies["oep_session"]
+            assert cookie["httponly"] is True
+            assert cookie["samesite"] == "Strict"
+            assert token not in cookie.value
+            assert (await (await client.get("/setup/session")).json())["authenticated"] is True
+            assert (await client.get("/v1/notifications")).status == 200
+            assert (await client.post("/setup/future.js")).status == 403
+            origin = str(client.make_url("/")).rstrip("/")
+            guarded = await client.post("/setup/future.js", headers={"Origin": origin})
+            assert guarded.status not in {401, 403}
+        async with TestClient(TestServer(create_app(tmp_path / "anonymous", token))) as anonymous:
+            rejected = await anonymous.get(
+                "/v1/notifications", headers={"Cookie": "oep_session=invalid"}
+            )
+            assert rejected.status == 401
+
+    asyncio.run(scenario())

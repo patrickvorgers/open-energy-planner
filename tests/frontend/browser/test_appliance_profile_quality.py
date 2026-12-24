@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.app.appliance.support import ENTITY, POWER
-from tests.frontend.browser.helpers import TOKEN, discover
+from tests.frontend.browser.helpers import TOKEN, discover, sign_in
 
 
 @pytest.mark.parametrize(
@@ -109,8 +109,7 @@ def connect_profile(page, url):
         url + "/v1/ha/catalogue", headers={"Authorization": "Bearer " + TOKEN}, data=catalogue
     ).ok
     page.goto(url + "/appliance-cycles")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
 
 
 def appliance_mutation(page, url, operation, payload):
@@ -143,8 +142,7 @@ def test_current_task_cancellation_keeps_followed_archive_after_obsolete_poll(ap
     }
     task = appliance_mutation(page, url, "tasks", payload)
     page.goto(url + "/appliances")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     card = page.locator(f'[data-appliance-entity="{ENTITY}"]')
     expect(card).to_contain_text("Task: pending")
     connected = page.locator("#status").inner_text()
@@ -182,7 +180,6 @@ def test_current_task_cancellation_keeps_followed_archive_after_obsolete_poll(ap
     assert replacement["id"] != task["id"]
     assert archived["id"] == task["id"] and archived["status"] == "cancelled"
     card.get_by_role("link", name="View cycle insights", exact=True).click()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#profile-history")).to_contain_text("Continuously followed profile")
     assert page.locator("#detected-cycles > li").all_inner_texts() == archive_rows

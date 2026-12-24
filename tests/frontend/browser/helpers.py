@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
 
 TOKEN = "local-ui-test-only-0123456789abcdef"
@@ -235,10 +236,23 @@ def discover(
     return body
 
 
+def sign_in(page):
+    """Submit the standalone token form unless the browser session already signed in."""
+    token_field = page.locator("#token, #overview-token, #contract-token").first
+    context = getattr(page, "context", None)
+    if context is not None and any(cookie["name"] == "oep_session" for cookie in context.cookies()):
+        try:
+            token_field.wait_for(state="hidden", timeout=500)
+        except PlaywrightTimeoutError:
+            pass
+    if token_field.is_visible():
+        token_field.fill(TOKEN)
+        token_field.locator("xpath=ancestor::form").locator("button").first.click()
+
+
 def connect(page):
-    """Authenticate once in page memory. No token is placed in persistent browser storage."""
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    """Authenticate once and reuse the browser session on later reloads."""
+    sign_in(page)
     expect(page.locator("#installation-shell")).to_be_visible()
     if page.locator("#installation-wizard-actions").is_visible():
         expect(page.locator("#progress")).to_have_text("Stage 1 of 5")

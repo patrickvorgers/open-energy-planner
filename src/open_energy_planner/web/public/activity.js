@@ -390,8 +390,9 @@ async function initializeActivity() {
         if (token) return;
         useHomeAssistantTimezone(session.timezone);
         selectInitialDay();
-        find("connect").hidden = Boolean(session.ingress);
-        if (session.ingress) {
+        const authenticated = session.ingress || session.authenticated;
+        find("connect").hidden = Boolean(authenticated);
+        if (authenticated) {
             connectEvents(base);
             load();
         } else {

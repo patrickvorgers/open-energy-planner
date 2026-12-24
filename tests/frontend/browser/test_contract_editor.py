@@ -17,6 +17,7 @@ from tests.frontend.browser.helpers import (
     assert_floating_save_bar,
     discover,
     edit_price_rule,
+    sign_in,
     wait_for_product_reads,
 )
 
@@ -478,8 +479,7 @@ def test_bonus_checkbox_only_edit_requires_fresh_preview_before_save(app_page):
     response = page.request.put(url + "/v1/contracts", headers=headers, data=body)
     assert response.ok, f"Contract setup failed (HTTP {response.status})"
     page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     expect(page.locator("#contract-preview .price-preview")).to_be_visible()
     restriction = page.get_by_role(
@@ -511,8 +511,7 @@ def test_bonus_checkbox_only_edit_requires_fresh_preview_before_save(app_page):
     saved = page.request.get(url + "/v1/contracts", headers=headers).json()
     assert saved["bonuses"][0]["prevent_battery_export"] is True
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     expect(restriction).to_be_checked()
     with page.expect_request("**/v1/contracts/preview", timeout=5000):
@@ -701,8 +700,7 @@ def _save_and_read_back_price_condition(page, expression, toggle):
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     expect(toggle).to_be_checked()
     expect(expression).to_have_value("market + 0.02")
@@ -717,8 +715,7 @@ def test_optional_price_comparison_previews_saves_reloads_and_disables(app_page)
     page, url = app_page
     discover(page, url)
     page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     _open_unsaved_export_bonus(page, url)
     expression = page.get_by_label("Price expression", exact=True)
     expect(expression).to_be_hidden()
@@ -1548,8 +1545,7 @@ def test_replacement_price_rule_copies_bonus_and_keeps_contract_anniversary(app_
     page, url = app_page
     discover(page, url)
     page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-05-12")
     page.get_by_label("Price rule starts", exact=True).fill("2026-08-20")
@@ -1629,8 +1625,7 @@ def test_replacement_price_rule_copies_bonus_and_keeps_contract_anniversary(app_
         else page.get_by_role("button", name="Discard changes", exact=True)
     ).to_be_disabled()
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     expect(page.locator("#contract-periods > details")).to_have_count(3)
     edit_price_rule(page)
     expect(supplier.get_by_label("Contract starts", exact=True)).to_have_value("2027-03-01")
@@ -1707,8 +1702,7 @@ def test_contract_budget_wait_preserves_edits_and_locks_reloaded_controls(app_pa
     discover(page, url)
     page.goto(url + "/contract")
     expect(page.locator("#contract-save-bar")).to_be_hidden()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
     page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
@@ -1723,8 +1717,7 @@ def test_contract_budget_wait_preserves_edits_and_locks_reloaded_controls(app_pa
     page.reload()
     pending = []
     page.route("**/v1/contracts/budgets", lambda route: pending.append(route))
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     formula = page.get_by_label("Import formula", exact=True)
     expect(formula).to_have_value("market + 0.10")
     edit_price_rule(page)
@@ -2492,8 +2485,7 @@ def test_monthly_bonus_editor_saves_reloads_and_switches_strategy(app_page):
     page, url = app_page
     discover(page, url)
     page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
     page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
@@ -2537,8 +2529,7 @@ def test_monthly_bonus_editor_saves_reloads_and_switches_strategy(app_page):
     assert months[1] is None
     assert len(months) == 12
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     expect(page.get_by_label("Paid window", exact=True)).to_have_value("monthly_schedule")
     page.get_by_text("Monthly hours", exact=True).click()
@@ -2565,8 +2556,7 @@ def test_bonus_battery_export_option_round_trips_without_creating_a_second_date(
     page, url = app_page
     discover(page, url)
     page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-06-01")
     page.get_by_label("Price rule starts", exact=True).fill("2027-01-01")
@@ -2591,8 +2581,7 @@ def test_bonus_battery_export_option_round_trips_without_creating_a_second_date(
     assert (bonus["reset_month"], bonus["reset_day"]) == (6, 1)
     assert "count_from" not in bonus
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     expect(
         page.get_by_role("checkbox", name="Prevent battery export during paid window", exact=True)
@@ -2690,8 +2679,7 @@ def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
         ),
     )
     page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
     page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
@@ -2724,8 +2712,7 @@ def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
         == place
     )
     page.reload()
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     edit_price_rule(page)
     bonus = page.get_by_role("region", name="Export bonus settings")
     expect(bonus.get_by_text("De Bilt", exact=True)).to_be_visible()

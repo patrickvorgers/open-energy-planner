@@ -165,5 +165,5 @@ find("reset-comfort").onclick = () => { minimumDirty = false; renderSelection();
 find("thermal-store-select").onchange = event => { selectedId = event.target.value; minimumDirty = false; renderSelection(); load().catch(error => { find("status").textContent = message(error.message); }); };
 find("refresh-thermal-evidence").onclick = () => !busy && load().catch(error => { find("status").textContent = message(error.message); });
 find("connect").onsubmit = event => { event.preventDefault(); token = find("token").value; load().catch(error => { find("status").textContent = message(error.message); }); };
-fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress) return load(); }).catch(error => { find("status").textContent = message(error.message); });
+fetch(base + "setup/session", {redirect: "error", cache: "no-store"}).then(response => response.json()).then(session => { useHomeAssistantTimezone(session.timezone); if (session.ingress || session.authenticated) return load(); }).catch(error => { find("status").textContent = message(error.message); });
 setInterval(() => { if (current && !busy) load().catch(error => { find("status").textContent = message(error.message); }); }, EVIDENCE_REFRESH_MILLISECONDS);

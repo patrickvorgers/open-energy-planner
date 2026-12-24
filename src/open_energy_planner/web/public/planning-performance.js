@@ -742,8 +742,9 @@ async function initializeSession() {
   if (version !== requestVersion) return;
   useHomeAssistantTimezone(session.timezone);
   performanceDay.set({start:initialDay || localDate(), enabled:false});
-  find("connect").hidden = Boolean(session.ingress);
-  if (session.ingress) await refreshView();
+  const authenticated = session.ingress || session.authenticated;
+  find("connect").hidden = Boolean(authenticated);
+  if (authenticated) await refreshView();
   else find("performance-status").textContent = message("Connect to read calculation history.");
  } catch (error) {
   if (version === requestVersion) reportReadFailure("performance-status", error);

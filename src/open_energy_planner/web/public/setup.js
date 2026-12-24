@@ -21,7 +21,7 @@ const DEFAULT_CALIBRATION_INTERVAL_DAYS = 14;
 const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
 const PAIRING_STATUS_TIMEOUT_MILLISECONDS = 5000;
 const MAX_INVERTER_ID_LENGTH = 128;
-let token = "", ingressSession = false,
+let token = "", ingressSession = false, sessionAuthenticated = false,
     config,
     islandSensorTrigger = null,
     islandCandidates = null,
@@ -1879,7 +1879,7 @@ function renderPairing(state) {
 
 /** Refresh optional pairing status without blocking setup or losing the current controls. */
 async function refreshPairing() {
-    if ((!token && !ingressSession) || pairingBusy) return;
+    if ((!token && !sessionAuthenticated) || pairingBusy) return;
     const readStatus = $("pairing-read-status");
     pairingBusy = true;
     try {
@@ -2180,8 +2180,9 @@ async function initializeIngress() {
         const base = document.querySelector('meta[name="oep-api-base"]').content;
         const response = await sessionResponse(base);
         const session = await response.json();
-        if (!session.ingress) return;
-        ingressSession = true;
+        if (!session.ingress && !session.authenticated) return;
+        ingressSession = Boolean(session.ingress);
+        sessionAuthenticated = true;
         $("connect").hidden = true;
         await load();
         refreshPairing();
