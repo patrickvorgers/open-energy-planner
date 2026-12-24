@@ -17,9 +17,8 @@ Start by understanding the inputs and the current installation boundary. The nor
 Home Assistant 2026.11 or newer provides the
 built-in Marketplace for the integration. The planner uses a separate custom app
 repository on AMD64 Home Assistant OS. Both channels require a published tested
-release. Follow [Install OEP](install.md), including its availability check, before
-configuring a new installation. On Home Assistant OS, install and start the planner
-app first, then install the integration and restart Home Assistant. Do not combine
+release. Follow [Install OEP](install.md), including its availability check and
+installation order, before configuring a new installation. Do not combine
 independently chosen builds.
 
 Linux AMD64 is the maintained full acceptance platform. Other Python installations depend on compatible native dependency wheels. An experimental install workaround is not platform acceptance. See the [installation requirements](install.md#requirements-and-availability) for the supported Home Assistant route.

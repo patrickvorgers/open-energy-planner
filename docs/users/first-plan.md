@@ -2,7 +2,7 @@
 
 Follow this route to install OEP, reuse your Home Assistant Energy configuration and obtain a plan for your own installation. You do not need a development environment or a Python demo to configure an installed app.
 
-## 1. Install and open the matched app and integration
+## 1. Install and open the planner app and integration
 
 OEP targets Home Assistant 2026.11 or newer. Follow [Install OEP](install.md). On
 Home Assistant OS, install and start the planner app first, then install the

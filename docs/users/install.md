@@ -69,8 +69,8 @@ connect it to the running app.
    **Open Energy Planner** repository section and select **Open Energy Planner App**.
    If the section is not there yet, select **Check for updates** in the app store
    menu and look again.
-6. Confirm the offered version matches the release you want to install. A `v`
-   prefix on the release tag is not shown in the app version. Select **Install**
+6. Confirm the offered version matches the release on GitHub Releases. The `v`
+   prefix of the release tag is not part of the app version. Select **Install**
    and wait for the image build to finish.
 7. Open the installed app's **Info** tab. Turn on **Start on boot**. Optionally
    turn on **Show in sidebar**. Keep **Auto update** off so you can update both
@@ -120,8 +120,9 @@ Its version matches the version of **Open Energy Planner App** from step 1.
    the running app connects to the integration automatically.
 
 If a form titled **Advanced manual connection** appears, select **Cancel**. Do not
-enter anything in **App URL** or **Local API token**. That form is only for the
-Docker route. Then check the following:
+enter anything in **App URL** or **Local API token**. That form is only for Home
+Assistant Container (Docker) and other standalone installations. Then check the
+following:
 
 1. Open **Settings > Apps > Open Energy Planner App** and confirm the app shows
    **Running**. Select **Start** if it is stopped.
@@ -163,8 +164,8 @@ and the integration must use the same release version. The project does not
 publish a prebuilt Docker image, so this route builds the container from the
 matching published release bundle. Use an AMD64 Linux Docker host.
 
-This is the only route that uses the **Advanced manual connection** form. On Home
-Assistant OS, select **Cancel** if that form appears and return to step 3.
+This route uses the **Advanced manual connection** form. On Home Assistant OS,
+select **Cancel** if that form appears and return to step 3.
 
 1. Get the repository with the container compose file.
 
