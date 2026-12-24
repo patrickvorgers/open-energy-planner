@@ -711,8 +711,9 @@ current-head prerequisites, substantive provider completion and resolved threads
 It rechecks the live revision and formal objections after those reads. Its summary
 is a read-only snapshot, not finding-disposition, candidate or merge evidence.
 An unavailable API, incomplete review inventory or changed revision fails the check.
-The workflow uses trusted main code with read-only permissions and never
-executes contributor code, dismisses reviews, creates approvals or requests CI.
+The snapshot uses trusted main code without writing to GitHub. The workflow
+never executes contributor code, dismisses reviews, creates approvals or
+requests CI.
 
 Candidate admission independently rejects every effective `CHANGES_REQUESTED`
 review, including still-active older bot reviews and human requests. It uses
@@ -1710,15 +1711,48 @@ Immediately before the expected-head guarded merge, rerun the
 [formal review-state check](#formal-change-requests-and-individual-recovery)
 and inspect all current findings on the frozen head/base. A formal objection
 submitted after candidate admission still blocks merge, even if CI succeeded.
-This is an operator merge procedure, not server-enforced branch protection.
+Run **Formal review state (trusted main)** again with the frozen revisions and
+`publish_merge_clearance=true` after the candidate passes. This explicit action
+publishes the required **OEP merge clearance** commit status on the PR head. The
+workflow first verifies the live Ready PR and requires its head to be unique
+among open PRs targeting main. It then keeps the status pending while it verifies
+the newest candidate's exact-revision proof, completion of every base-selected
+job, the review and the current base. Only a trusted first attempt of a label
+event with every job skipped and proof that admission never ran leaves the latest
+candidate unchanged. A skipped quality job or an absent clearance cannot satisfy
+this separate status. The
+workflow serializes decisions for the same head and rechecks the verified
+candidate immediately before publishing success. The snapshot used before Ready
+does not publish clearance.
+
+Enable **OEP merge clearance** as a required status from GitHub Actions in the
+strict `main` branch protection after the trusted workflow lands. Preserve the
+existing required checks and administrator enforcement. A repository owner
+using the documented candidate exception also selects
+`publish_merge_clearance=true` to record the audited exception on a Ready PR.
+Keep the final operator check and expected-head merge because approval and
+merge are separate GitHub API operations. A commit status is shared by any PRs on
+the same head SHA. Immediately before merging, confirm that only the reviewed PR
+targets main on that SHA and that its own discussions and formal reviews are
+clear. If another PR shares the head, give the intended PR a distinct reviewed
+revision before merging. The open-PR inventory must finish within ten pages of
+30 entries. An incomplete inventory blocks clearance, including owner exceptions.
+Wait for the number of open PRs targeting main to fall below that limit. If the
+same-head candidate inventory exceeds the GitHub page limit of 100, a fresh run
+on that head still exceeds it. Use a distinct reviewed revision or, when eligible,
+the documented owner exception.
 
 Require an actual successful `Quality and integration (AMD64)` result for the
 latest requested PR candidate, its base-selected route and intended base,
 together with latest-head review and verified commits. A missing, skipped, pending
 or cancelled result does not satisfy the merge policy, unless the repository
 owner dispatched **Formal review state (trusted main)** with an exception reason
-and all non-provider checks passed. A subsequent source change requires renewed
-review and another candidate run or owner exception. Test failures may require
+and all non-provider checks passed. In that case, verify the original dispatch
+concluded successfully even if both merge-facing checks are already green. If the
+dispatch was interrupted, require a fresh exact-revision owner dispatch and a
+successful final snapshot. A retry of the interrupted attempt is not evidence.
+A subsequent source change requires renewed review and another candidate run or
+owner exception. Test failures may require
 another correction cycle.
 
 ## Reuse an identical tested merge on main
@@ -1774,9 +1808,10 @@ This check verifies an already merged result.
 It does not add server-enforced merge protection or authorize deploying an
 untested combination before its full run succeeds.
 
-The repository's private-plan merge gates are owner-reviewed policy, not paid
-server-enforced branch protection. This change adds no paid upgrade and does not
-claim to defend against a malicious same-repository writer who can edit workflows.
+GitHub requires the separate merge clearance after configuration. Candidate
+workflow changes still need review because same-repository writers can edit
+workflow definitions. The required status supplements the repository's existing
+review and operator checks.
 
 Workflow changes activate for other PRs as they incorporate the updated base.
 Validate the initial workflow PR itself with affected local checks, GitHub Quick

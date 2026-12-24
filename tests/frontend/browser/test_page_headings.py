@@ -17,6 +17,7 @@ from tests.frontend.browser.helpers import (
     grid,
     installation_area,
     open_primary_navigation,
+    sign_in,
     wait_for_product_reads,
 )
 
@@ -82,10 +83,8 @@ def test_functional_page_headings_keep_context_and_actions(app_page):
         ("/setup", re.compile(r"^(Set up Open Energy Planner|Installation settings)$")),
     ):
         page.goto(url + route)
-        token_field = page.get_by_label("Installation API token", exact=True)
         if not ingress:
-            token_field.fill(TOKEN)
-            page.get_by_role("button", name="Connect", exact=True).click()
+            sign_in(page)
         wait_for_product_reads(page)
         assert_page_heading(page, title)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

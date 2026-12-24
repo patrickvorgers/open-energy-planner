@@ -60,6 +60,10 @@ class GitHub:
             raise VerificationError("Invalid GitHub API response")
         return result
 
+    def create_commit_status(self, repository, head, payload):
+        """Publish a commit status from the trusted merge-clearance workflow."""
+        self._read(f"repos/{repository}/statuses/{sha(head)}", payload, status=201)
+
     def cancel_workflow_run(self, repository, run_id):
         """Request normal cancellation of a separately verified workflow run."""
         self._read(f"repos/{repository}/actions/runs/{run_id}/cancel", {}, status=202)

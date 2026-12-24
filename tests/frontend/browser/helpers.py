@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from urllib.parse import urljoin
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import expect
@@ -239,15 +240,27 @@ def discover(
 def sign_in(page):
     """Submit the standalone token form unless the browser session already signed in."""
     token_field = page.locator("#token, #overview-token, #contract-token").first
-    context = getattr(page, "context", None)
-    if context is not None and any(cookie["name"] == "oep_session" for cookie in context.cookies()):
-        try:
-            token_field.wait_for(state="hidden", timeout=500)
-        except PlaywrightTimeoutError:
-            pass
-    if token_field.is_visible():
+    if not token_field.is_visible() or _browser_session_authenticated(page):
+        return
+    try:
         token_field.fill(TOKEN)
         token_field.locator("xpath=ancestor::form").locator("button").first.click()
+    except PlaywrightTimeoutError:
+        if token_field.is_visible():
+            raise
+
+
+def _browser_session_authenticated(page):
+    """Check remembered credentials through the normal bootstrap before submitting a token."""
+    context = getattr(page, "context", None)
+    if context is None:
+        return False
+    if not any(cookie["name"] == "oep_session" for cookie in context.cookies(page.url)):
+        return False
+    base = page.locator('meta[name="oep-api-base"]').get_attribute("content")
+    assert base
+    status = page.request.get(urljoin(page.url, base + "setup/session"))
+    return status.ok and status.json().get("authenticated") is True
 
 
 def connect(page):

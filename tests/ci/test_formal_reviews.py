@@ -73,6 +73,125 @@ class FormalEvidence(Evidence):
         return super().post(path, payload)
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "draft",
+        "unavailable_main",
+        "wrong_head",
+        "shared_head",
+        "late_shared_head",
+        "candidate",
+        "review",
+        "advanced_base",
+        "new_candidate",
+        "summary",
+        "owner_summary",
+    ],
+)
+def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp_path, fault):
+    """The trusted dispatch leaves a blocking status on incomplete or rejected evidence."""
+    summary = _configure_formal_snapshot_event(monkeypatch, tmp_path, OWNER_REPOSITORY, None)
+    event_path = tmp_path / "event.json"
+    event = json.loads(event_path.read_text())
+    event["inputs"]["publish_merge_clearance"] = "true"
+    event_path.write_text(json.dumps(event))
+    request = review_state.ReviewRequest(OWNER_REPOSITORY, 12, HEAD, BASE)
+    monkeypatch.setenv("GITHUB_SHA", BASE)
+    monkeypatch.setenv("GITHUB_RUN_ID", "56789")
+    monkeypatch.setenv(
+        "GITHUB_WORKFLOW_REF",
+        f"{OWNER_REPOSITORY}/.github/workflows/review-state.yaml@refs/heads/main",
+    )
+    states = ["success"]
+    order = []
+
+    class ClearanceEvidence:
+        """Return synthetic live head/base metadata and record only the exact status."""
+
+        def get(self, path):
+            """Expose main and the same open PR throughout the requested clearance."""
+            if path == f"repos/{request.repository}/git/ref/heads/main":
+                if fault == "unavailable_main":
+                    raise VerificationError("Main is unavailable")
+                base = "3" * 40 if fault == "advanced_base" and order else BASE
+                return {"object": {"sha": base}}
+            assert path == f"repos/{request.repository}/pulls/12"
+            return {
+                "state": "open",
+                "draft": fault == "draft",
+                "head": {"sha": "3" * 40 if fault == "wrong_head" else HEAD},
+                "base": {"sha": BASE, "ref": "main", "repo": {"full_name": request.repository}},
+            }
+
+        def get_list(self, path):
+            """Expose another PR only when the initial or final head check is ambiguous."""
+            assert (
+                path == f"repos/{request.repository}/pulls?state=open&base=main&per_page=30&page=1"
+            )
+            pulls = [{"number": request.number, "head": {"sha": HEAD}}]
+            if fault == "shared_head" or (fault == "late_shared_head" and order):
+                pulls.append({"number": 13, "head": {"sha": HEAD}})
+            return pulls
+
+        def create_commit_status(self, repository, head, payload):
+            """Require the dedicated commit context and collect its state changes."""
+            assert (repository, head, payload["context"]) == (
+                request.repository,
+                request.head,
+                "OEP merge clearance",
+            )
+            states.append(payload["state"])
+
+    def require_candidate(*args):
+        """Let the production candidate verifier's failure stop publication."""
+        order.append("candidate")
+        if fault == "candidate":
+            raise VerificationError("Candidate failed")
+        return {"id": 80, "run_attempt": 1}
+
+    def current_candidate(_client, _request, run):
+        """A newer attempt can appear while review or live branch evidence is read."""
+        assert run == {"id": 80, "run_attempt": 1}
+        order.append("final candidate")
+        if fault == "new_candidate":
+            raise VerificationError("Candidate changed during review and audit")
+
+    def require_review(*args, **kwargs):
+        """Let the production review verifier's failure stop publication."""
+        order.append("review")
+        if fault == "review":
+            raise VerificationError("No current review")
+
+    monkeypatch.setattr(review_state, "_verify_candidate_execution", require_candidate)
+    monkeypatch.setattr(review_state, "require_current_pr_candidate", current_candidate)
+    if fault in {"summary", "owner_summary"}:
+        monkeypatch.setattr(review_state, "_write_summary", unavailable_summary)
+    if fault == "owner_summary":
+        monkeypatch.setattr(review_state, "_owner_exception_reason", lambda *_args: "Owner reason")
+    monkeypatch.setattr(review_state, "check", require_review)
+    monkeypatch.setattr(review_state, "GitHub", lambda _token: ClearanceEvidence())
+    assert review_state.main() == (1 if fault else 0)
+    if fault:
+        rejected_target = fault in {"draft", "unavailable_main", "wrong_head", "shared_head"}
+        assert states == (["success"] if rejected_target else ["success", "pending"])
+        assert summary.exists() is (fault == "new_candidate")
+        if fault == "new_candidate":
+            assert order == ["candidate", "review", "final candidate"]
+        if fault == "owner_summary":
+            assert order == ["review"]
+    else:
+        assert states == ["success", "pending", "success"]
+        assert order == ["candidate", "review", "final candidate"]
+        assert summary.exists()
+
+
+def unavailable_summary(*args):
+    """Fail before any merge-facing success can be published."""
+    raise OSError("Summary unavailable")
+
+
 @pytest.mark.parametrize("reviewer", ["kody-ai[bot]", "coderabbitai[bot]", "human-reviewer"])
 @pytest.mark.parametrize("action", ["ready_for_review", "labeled"])
 def test_formal_objection_blocks_green_candidate_despite_later_comment(candidate, reviewer, action):

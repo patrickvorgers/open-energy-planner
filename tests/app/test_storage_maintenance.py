@@ -114,6 +114,19 @@ def test_gateway_forwards_browser_session_cookie_and_validates_origin(tmp_path):
             )
             assert maintenance_write.status == 400
 
+            # Pause the normal runtime while retaining the same browser and gateway.
+            app[MAINTENANCE].accepting = False
+            response = await client.get("/setup/session")
+            assert response.headers["Cache-Control"] == "no-store"
+            assert await response.json() == {
+                "ingress": False,
+                "authenticated": True,
+                "build_info": {"status": "unavailable"},
+            }
+            response = await client.get("/v1/storage/migration")
+            assert response.status == 200
+            assert (await response.json())["running"] is False
+
     asyncio.run(scenario())
 
 
@@ -215,6 +228,7 @@ def test_interrupted_boot_exposes_only_recovery_routes(tmp_path, trusted_ingress
             assert response.headers["Cache-Control"] == "no-store"
             assert await response.json() == {
                 "ingress": trusted_ingress,
+                "authenticated": False,
                 "build_info": {"status": "unavailable"},
             }
             response = await client.get(

@@ -11,6 +11,7 @@ from tests.frontend.browser.helpers import (
     TOKEN,
     add_thermal_appliance,
     discover_boiler_sources,
+    sign_in,
     start_electric_boiler_setup,
     wait_for_product_reads,
 )
@@ -237,8 +238,7 @@ def test_unreadable_real_consumer_ownership_keeps_shared_choices_unavailable(app
     prepare_charge_point(page, url)
     path = "/appliance-settings" if category == "consumption" else "/appliance-settings/" + category
     page.goto(url + path)
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     if category == "ev":
         page.get_by_role("button", name="Add vehicle or charge point", exact=True).click()
         page.get_by_role("radio", name="Charge point", exact=False).check()
@@ -263,8 +263,7 @@ def test_new_consumer_reads_keep_safe_errors_and_existing_deadline(app_page, edi
     prepare_charge_point(page, url)
     if editor == "thermal":
         page.goto(url + "/appliance-settings/thermal")
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+        sign_in(page)
     wait_for_product_reads(page)
     page.evaluate(
         """outcome => {

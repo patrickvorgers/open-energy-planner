@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from html import escape
 from os import environ
 from pathlib import Path
+from subprocess import SubprocessError
 
 from script.ci.check_ci_candidate import (
     OWNER_REVIEW_ACCOUNT_ID,
@@ -31,13 +32,25 @@ from script.ci.check_ci_candidate import (
     review_comments,
 )
 from script.ci.check_commit_signatures import GitHub, VerificationError, sha
+from script.ci.check_main_ci_reuse import (
+    CandidateSuitePolicy,
+    require_candidate_suite_results,
+    require_completed_pr_candidate,
+    require_current_pr_candidate,
+)
+from script.ci.ci_scope import select_profile
+from script.ci.parallel_checks import machine_matrix
 from script.ci.pr_readiness import (
     FormalReviewRequest,
     require_clear_formal_reviews,
     require_resolved_threads,
 )
+from script.ci.proof_git import fetch_pr_history, merged_tree
 
 REQUIRED_CI_CHECK = "Quality and integration (AMD64)"
+MERGE_CLEARANCE = "OEP merge clearance"
+CLEARANCE_PULL_PAGE_SIZE = 30
+CLEARANCE_PULL_PAGE_LIMIT = 10
 
 
 @dataclass(frozen=True)
@@ -215,8 +228,95 @@ def _dispatch_request(inputs):
     return number, sha(inputs["expected_head"]), sha(inputs["expected_base"])
 
 
+def _require_current_main(client, request):
+    """Reject clearance if the dispatch or live main has moved off the frozen base."""
+    ref = client.get(f"repos/{request.repository}/git/ref/heads/main")
+    if environ["GITHUB_SHA"] != request.base or ref.get("object", {}).get("sha") != request.base:
+        raise VerificationError("Merge clearance requires the exact current main revision")
+
+
+def _clearance_status(client, request, state, description):
+    """Publish one non-skippable status context on the exact PR head."""
+    client.create_commit_status(
+        request.repository,
+        request.head,
+        {
+            "context": MERGE_CLEARANCE,
+            "state": state,
+            "description": description,
+            "target_url": f"https://github.com/{request.repository}/actions/runs/"
+            f"{int(environ['GITHUB_RUN_ID'])}",
+        },
+    )
+
+
+def _require_ready_revision(client, request):
+    """Confirm the frozen pull request still targets main and remains Ready."""
+    path = f"repos/{request.repository}/pulls/{request.number}"
+    current = client.get(path)
+    _require_open_main_revision(current, request.repository, request.head, request.base)
+    if current.get("draft") is not False:
+        raise VerificationError("Merge clearance requires the exact PR to be Ready")
+
+
+def _require_unique_clearance_head(client, request):
+    """Refuse a commit-scoped status shared by more than one open PR into main."""
+    matching = []
+    for page in range(1, CLEARANCE_PULL_PAGE_LIMIT + 1):
+        pulls = client.get_list(
+            f"repos/{request.repository}/pulls?state=open&base=main"
+            f"&per_page={CLEARANCE_PULL_PAGE_SIZE}&page={page}"
+        )
+        matching.extend(pull["number"] for pull in pulls if pull["head"]["sha"] == request.head)
+        if len(pulls) < CLEARANCE_PULL_PAGE_SIZE:
+            if matching != [request.number]:
+                raise VerificationError(
+                    "Merge clearance requires a head unique to the requested PR"
+                )
+            return
+    raise VerificationError("Open pull request evidence exceeds the clearance limit")
+
+
+def _verify_candidate_execution(client, request):
+    """Read immutable Git objects and compute required jobs using trusted main code."""
+    run, steps, jobs = require_completed_pr_candidate(client, request)
+    fetch_pr_history(request.repository, request.number, environ["GITHUB_TOKEN"])
+    tree = merged_tree(request.base, request.head, ".")
+    profile = select_profile(request.base, request.head)
+    names = frozenset(row["name"] for row in machine_matrix(profile))
+    require_candidate_suite_results(
+        request, steps, jobs, CandidateSuitePolicy(profile, tree, names)
+    )
+    return run
+
+
+def publish_clearance(client, request, reason):
+    """Keep the PR blocked while verifying live review state and successful candidate CI."""
+    workflow_ref = f"{request.repository}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main"
+    if environ.get("GITHUB_WORKFLOW_REF") != workflow_ref:
+        raise VerificationError("Merge clearance requires the trusted-main review-state workflow")
+    _require_current_main(client, request)
+    _require_ready_revision(client, request)
+    _require_unique_clearance_head(client, request)
+    _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
+    run = None if reason else _verify_candidate_execution(client, request)
+    check(request, client, granting_exception=bool(reason))
+    _require_current_main(client, request)
+    _require_ready_revision(client, request)
+    _require_unique_clearance_head(client, request)
+    _write_summary(request.number, request.head, request.base, reason)
+    if reason:
+        _record_owner_ci_exception(client, request, reason)
+    else:
+        require_current_pr_candidate(client, request, run)
+    description = (
+        "Audited owner exception" if reason else "Current review and exact candidate passed"
+    )
+    _clearance_status(client, request, "success", description)
+
+
 def main():
-    """Accept only an explicit trusted-main dispatch, using a read-only workflow token."""
+    """Accept an explicit trusted-main snapshot, clearance or owner exception dispatch."""
     try:
         event, repository = _read_dispatch()
         sha(environ["GITHUB_SHA"])
@@ -225,7 +325,9 @@ def main():
         reason = _owner_exception_reason(event, number, base)
         client = GitHub(environ["GITHUB_TOKEN"])
         request = ReviewRequest(repository, number, head, base)
-        if reason:
+        if inputs.get("publish_merge_clearance") == "true":
+            publish_clearance(client, request, reason)
+        elif reason:
             check(request, client, granting_exception=True)
             _write_summary(number, head, base, reason)
             _record_owner_ci_exception(client, request, reason)
@@ -235,7 +337,7 @@ def main():
     except VerificationError as error:
         print(f"Review-state check failed: {error}. No review or PR state was changed.")
         return 1
-    except (KeyError, TypeError, ValueError, OSError):
+    except (KeyError, TypeError, ValueError, OSError, SubprocessError):
         print("Review-state evidence unavailable or invalid. No review or PR state was changed.")
         return 1
     print("Review-state snapshot passed. No review or PR state was changed.")

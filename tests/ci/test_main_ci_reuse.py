@@ -10,7 +10,14 @@ from http.client import IncompleteRead
 import pytest
 
 from script.ci.check_commit_signatures import GitHub, VerificationError
-from script.ci.check_main_ci_reuse import check, main
+from script.ci.check_main_ci_reuse import (
+    CandidateSuitePolicy,
+    check,
+    main,
+    require_candidate_suite_results,
+    require_completed_pr_candidate,
+)
+from script.ci.review_state import ReviewRequest
 
 REPOSITORY = "owner/planner"
 BASE = "1" * 40
@@ -144,6 +151,75 @@ class Evidence:
 def evidence():
     """Keep every test's candidate and installation evidence isolated."""
     return Evidence()
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "failed_run", "skipped_quality", "stale_base", "new_attempt"]
+)
+def test_merge_clearance_requires_exact_successful_candidate(evidence, fault):
+    """Skipped jobs, a stale base and a newer attempt cannot produce clearance."""
+    marker_base = "5" * 40 if fault == "stale_base" else BASE
+    evidence.quality["steps"].append(
+        {
+            "name": f"PR candidate #12: {HEAD} on {marker_base}",
+            "status": "completed",
+            "conclusion": "success",
+        }
+    )
+    if fault == "failed_run":
+        evidence.run["conclusion"] = "failure"
+    if fault == "skipped_quality":
+        evidence.quality["conclusion"] = "skipped"
+    if fault == "new_attempt":
+        evidence.final_run = {**evidence.run, "run_attempt": 3}
+    request = ReviewRequest(REPOSITORY, 12, HEAD, BASE)
+    if fault:
+        with pytest.raises(VerificationError):
+            require_completed_pr_candidate(evidence, request)
+    else:
+        run, steps, jobs = require_completed_pr_candidate(evidence, request)
+        assert run == evidence.run
+        assert steps == evidence.quality["steps"]
+        assert jobs == evidence.jobs["jobs"]
+
+
+@pytest.mark.parametrize("fault", [None, "missing_job", "skipped_step", "missing_ha", "bad_tree"])
+def test_clearance_requires_trusted_suite_execution(evidence, monkeypatch, fault):
+    """Candidate identity alone cannot stand in for every selected suite and its tree."""
+    monkeypatch.setattr(
+        "script.ci.check_main_ci_reuse.base_test_only_profile",
+        lambda *arguments, **keyword_arguments: None,
+    )
+    request = ReviewRequest(REPOSITORY, 12, HEAD, BASE)
+    policy = CandidateSuitePolicy("full", TREE, frozenset({"native", "ha"}))
+    successful = {"status": "completed", "conclusion": "success"}
+    jobs = [
+        {
+            **successful,
+            "name": f"Selected tests ({lane})",
+            "steps": [
+                {
+                    **successful,
+                    "name": "Execute this machine's assigned suites",
+                    "conclusion": "skipped"
+                    if lane == "ha" and fault == "skipped_step"
+                    else "success",
+                }
+            ],
+        }
+        for lane in ("native", "ha")
+        if lane != "native" or fault != "missing_job"
+    ]
+    if fault != "missing_ha":
+        jobs.append({**successful, "name": "Home Assistant minimum compatibility (AMD64)"})
+    steps = evidence.quality["steps"]
+    if fault == "bad_tree":
+        steps[-1]["name"] = "Full CI source tree: " + "9" * 40
+    if fault:
+        with pytest.raises(VerificationError):
+            require_candidate_suite_results(request, steps, jobs, policy)
+    else:
+        require_candidate_suite_results(request, steps, jobs, policy)
 
 
 def test_exact_tested_merge_reuses_original_attempt_and_bundle(evidence):
@@ -403,8 +479,11 @@ def test_newer_candidate_cannot_hide_behind_older_success(evidence, status, conc
 
 
 @pytest.mark.parametrize("valid", [True, False])
-def test_newer_ready_parked_does_not_replace_manual_candidate(evidence, monkeypatch, valid):
-    """Ignore only exact admission-only work, never a similar title or started build."""
+@pytest.mark.parametrize("ignored_label", [False, True])
+def test_newer_non_candidate_does_not_replace_manual_candidate(
+    evidence, monkeypatch, valid, ignored_label
+):
+    """Ignore proven parked or skipped work while retaining any started candidate."""
     newer = {**evidence.run, "id": 81, "run_number": 91, "run_attempt": 1}
     evidence.runs.update(total_count=2, workflow_runs=[newer, evidence.run])
     jobs = [
@@ -432,6 +511,8 @@ def test_newer_ready_parked_does_not_replace_manual_candidate(evidence, monkeypa
             "conclusion": "skipped" if valid else "success",
         },
     ]
+    if ignored_label:
+        jobs[0].update(name="candidate", conclusion="skipped", steps=[])
     original = evidence.get
 
     def get(path):

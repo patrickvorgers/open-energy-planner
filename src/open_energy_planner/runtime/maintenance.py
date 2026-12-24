@@ -613,11 +613,15 @@ class MaintenanceHost:
                 await self.session.close()
 
 
-async def _route_during_recovery(request, handler):
+async def _route_during_recovery(request, handler, token):
     """Serve only the maintenance bootstrap and public pages while the runtime is paused."""
     if request.path == "/setup/session":
         return web.json_response(
-            {"ingress": prefix(request) is not None, "build_info": {"status": "unavailable"}},
+            {
+                "ingress": prefix(request) is not None,
+                "authenticated": has_session_cookie(request, token),
+                "build_info": {"status": "unavailable"},
+            },
             headers={"Cache-Control": "no-store"},
         )
     if request.path in {"/", "/workspace"}:
@@ -690,7 +694,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
             return await host.proxy_runtime(request)
         if host.schema_progress and needs_schema_page(request):
             raise web.HTTPFound((prefix(request) or "") + "/schema-upgrade")
-        return await _route_during_recovery(request, handler)
+        return await _route_during_recovery(request, handler, token)
 
     app = web.Application(middlewares=[gateway], client_max_size=MAX_REQUEST_BYTES)
     app[MAINTENANCE] = host
