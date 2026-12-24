@@ -102,7 +102,7 @@ function bufferTemperatureField(row, catalogue, changed, refresh) {
 }
 
 /** Build the COP value and optional sensor fields for each COP mode. */
-function bufferCopFields(row, catalogue, changed) {
+function bufferCopFields(row, catalogue, changed, refresh) {
     const copInputs = node("div");
     copInputs.className = "settings-fields";
     for (const field of fields.slice(-2)) {
@@ -139,7 +139,7 @@ export function renderBuffer(editor, application, catalogue, changed, rerender, 
     inputs.className = "settings-fields";
     inputs.append(bufferTemperatureField(row, catalogue, changed, refresh));
     for (const field of fields.slice(0, -2)) inputs.append(numberField(row, field, changed));
-    section.append(inputs, bufferCopFields(row, catalogue, changed), node("small", message("Use the coil rating at the usable minimum temperature. Enter representative COP values for when a selected sensor has no recent valid reading.")));
+    section.append(inputs, bufferCopFields(row, catalogue, changed, refresh), node("small", message("Use the coil rating at the usable minimum temperature. Enter representative COP values for when a selected sensor has no recent valid reading.")));
     section.append(...bufferActions(application, row, changed, rerender));
     editor.append(section);
 }

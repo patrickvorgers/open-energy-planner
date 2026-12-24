@@ -6,7 +6,8 @@ from open_energy_planner.solar.calculation.model import version
 
 from .policy import SELECTION_POLICY
 
-SELECTION_INDEX = "model-selection.json"
+# A separate index keeps retained captures and scores with their replay policy.
+SELECTION_INDEX = f"model-selection-{SELECTION_POLICY}.json"
 
 
 class SelectionStore:

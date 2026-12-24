@@ -184,6 +184,15 @@ A plug-in battery with a setpoint expressed in AC watts needs an AC conversion a
 
 With two batteries on one grid connection, a fixed battery contributes its planned power and a following battery corrects the residual grid exchange. If both follow, the local automation must allocate one correction across them. Also enforce the single AC limit of a shared inverter and use one physical command when battery banks expose only one shared setpoint.
 
+On a three-phase connection, **Zero on the meter** uses the sum of L1, L2 and
+L3. One phase can export while another imports. On a single-phase connection,
+the meter uses L1 alone. A phase-mapped inverter can follow the shared meter
+during eligible discharge intervals. The command allows discharge for
+self-consumption up to the planned power and the live battery limit. Charging is
+disabled. When a single-phase inverter follows a three-phase meter, its
+automation or local controller must enforce the limits of the inverter's own
+phase.
+
 See the [zero-grid contract](../development/VIRTUAL-DEVICES.md#zero-grid-selection) for selection and the automation boundary.
 
 ## Consumption and cycles: forecast consumers

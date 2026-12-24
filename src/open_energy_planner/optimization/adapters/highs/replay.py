@@ -21,7 +21,8 @@ def dispatch(problem, step, stored, commands):
 
     Each call sees exactly one realized interval, never subsequent measurements or
     prices. Reserve recovery has its existing first priority. Targets are clamped
-    by the unchanged AC/DC model. Infeasible or unproved recourse yields no evidence.
+    by the unchanged AC/DC model. Archived directional ceilings bound reserve
+    recovery. Infeasible or unproved recourse yields no evidence.
     Monetary settlement is separate. No solver monetary bound is exposed for this
     command-deviation objective.
     """
@@ -40,15 +41,15 @@ def dispatch(problem, step, stored, commands):
     native = model.context.native
     _configure_native(native, physical, DEFAULT_REPLAY_TIME_LIMIT_SECONDS)
     deadline = perf_counter() + DEFAULT_REPLAY_TIME_LIMIT_SECONDS
+    deviations, following = _battery_deviations(
+        model.context, physical.batteries, commands, step.duration_h
+    )
+    _lock_pv_commands(model.context, physical.pv_sources, commands)
     issue = prioritize_reserve(model, physical, deadline)
     if issue == "reserve_recovery_time_limit":
         raise TimeoutError("Replay reserve recovery time limit")
     if issue:
         raise ValueError(issue)
-    _lock_pv_commands(model.context, physical.pv_sources, commands)
-    deviations, following = _battery_deviations(
-        model.context, physical.batteries, commands, step.duration_h
-    )
 
     fixed = sum(deviations, 0 * model.context.binding("grid").variables["import"][0])
     _prove_replay_objective(native, fixed, deadline)
@@ -82,11 +83,7 @@ def _battery_deviations(context, batteries, commands, duration_h):
     for unit in batteries:
         command = commands[unit.device_id]
         if command["mode"] == "follow_grid_target" and unit.can_follow_grid:
-            if "fallback_power_w" in command:
-                variables = context.binding("bat:" + unit.device_id).variables
-                native.addConstr(variables["discharge"][0] == 0)
-                charge_cap = -command["fallback_power_w"] * duration_h / WATTS_PER_KW
-                native.addConstr(variables["charge"][0] <= charge_cap)
+            _limit_replay_following(context, unit.device_id, command, duration_h)
             following = True
             continue
         if command["mode"] != "fixed_power":
@@ -100,6 +97,21 @@ def _battery_deviations(context, batteries, commands, duration_h):
         deviations.append(deviation)
 
     return deviations, following
+
+
+def _limit_replay_following(context, identity, command, duration_h):
+    """Apply archived directional ceilings, including the older surplus fallback shape."""
+    if "fallback_power_w" in command:
+        caps = {"charge": -command["fallback_power_w"], "discharge": 0}
+    elif (dispatch := command.get("dispatch")) is not None:
+        caps = {
+            direction: dispatch[f"{direction}_limit_w"] for direction in ("charge", "discharge")
+        }
+    else:
+        return
+    variables = context.binding("bat:" + identity).variables
+    for direction, cap_w in caps.items():
+        context.native.addConstr(variables[direction][0] <= cap_w * duration_h / WATTS_PER_KW)
 
 
 def _prove_replay_objective(native, objective, deadline):

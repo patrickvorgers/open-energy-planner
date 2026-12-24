@@ -109,6 +109,29 @@ def test_replay_recovers_reserve_before_following_a_fixed_discharge():
     assert flow.grid_import == pytest.approx(0.52)
 
 
+def test_replay_proves_reserve_with_pv_off_and_directional_limits():
+    """Prove the reachable reserve when the archived command curtails all available solar."""
+    inputs = problem(prices=(5,), loads=(0,), pv=(0.6,), initial=0.25, curtail=True, grid=0)
+    unit = inputs.batteries[0]
+    battery = replace(unit.battery, minimum_kwh=0.75, recover_reserve=True)
+    inputs = replace(inputs, batteries=(replace(unit, battery=battery, can_follow_grid=True),))
+    commands = {
+        "battery": {
+            "mode": "follow_grid_target",
+            "power_w": None,
+            "dispatch": {"charge_limit_w": 600, "discharge_limit_w": 0},
+        },
+        "pv": {"enabled": False},
+    }
+    flow, _ = dispatch(inputs, inputs.intervals[0], {"battery": 0.25}, commands)
+    assert flow.batteries[0].end_kwh == pytest.approx(0.25)
+    assert flow.batteries[0].charge_kwh == 0
+    assert flow.batteries[0].discharge_kwh == 0
+    assert flow.solar[0].enabled is False
+    assert flow.solar[0].used_kwh == 0
+    assert flow.grid_import == 0
+
+
 @pytest.mark.parametrize("stage", ("deadline", "reserve", "native"))
 def test_replay_timeouts_are_retryable(monkeypatch, stage):
     """Every exhausted native stage raises TimeoutError, preserving recorded evidence for retry."""

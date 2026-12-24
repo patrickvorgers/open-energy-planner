@@ -33,6 +33,22 @@ segment of the same control group must meet the limit. The selected battery
 must permit following, start at or above its reserve and be outside calibration
 charging or hold. Configured SoC limits do not remove following eligibility.
 
+On a three-phase connection, the grid goal is the signed sum of L1, L2 and L3.
+On a single-phase connection, it is the reading on L1. A phase-mapped inverter
+can follow the whole meter when every segment of the control group has planned
+discharge. The smallest validated discharge request in the group caps the
+command, and live SoC limits can reduce it further. Charging stays disabled for
+this command.
+
+A single-phase inverter on a three-phase connection can offset other phases
+through net metering. Its meter target does not prove that the inverter's own
+phase stays within its limits as actual load and generation vary. Enable this
+following capability only when the automation or local inverter controller
+enforces that phase's limits. The solver's per-phase import bounds remain in
+force when computing the plan. Forecast comparison applies the archived
+directional ceilings before optimizing reserve recovery against realized
+measurements, including when measured SoC starts below reserve.
+
 The device catalogue carries the optional battery-only `soc_power_limits` object.
 Its `charge` and `discharge` arrays contain increasing `soc_percent` thresholds
 and battery-terminal `power_w` limits. Existing catalogue fields supply the
