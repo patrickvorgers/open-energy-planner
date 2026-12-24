@@ -49,6 +49,8 @@ from script.ci.proof_git import fetch_pr_history, merged_tree
 
 REQUIRED_CI_CHECK = "Quality and integration (AMD64)"
 MERGE_CLEARANCE = "OEP merge clearance"
+CLEARANCE_PULL_PAGE_SIZE = 30
+CLEARANCE_PULL_PAGE_LIMIT = 10
 
 
 @dataclass(frozen=True)
@@ -260,12 +262,13 @@ def _require_ready_revision(client, request):
 def _require_unique_clearance_head(client, request):
     """Refuse a commit-scoped status shared by more than one open PR into main."""
     matching = []
-    for page in range(1, 11):
+    for page in range(1, CLEARANCE_PULL_PAGE_LIMIT + 1):
         pulls = client.get_list(
-            f"repos/{request.repository}/pulls?state=open&base=main&per_page=30&page={page}"
+            f"repos/{request.repository}/pulls?state=open&base=main"
+            f"&per_page={CLEARANCE_PULL_PAGE_SIZE}&page={page}"
         )
         matching.extend(pull["number"] for pull in pulls if pull["head"]["sha"] == request.head)
-        if len(pulls) < 30:
+        if len(pulls) < CLEARANCE_PULL_PAGE_SIZE:
             if matching != [request.number]:
                 raise VerificationError(
                     "Merge clearance requires a head unique to the requested PR"
