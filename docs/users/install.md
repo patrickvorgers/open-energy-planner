@@ -1,18 +1,26 @@
 # Install Open Energy Planner
 
-Install the **OEP integration** through **Settings > Marketplace** and restart
-Home Assistant to load it. Then install and start the **OEP planner app** from
-the official `#ha-app-store` repository under **Settings > Apps > Install app**.
-Look for **Open Energy Planner Integration** in Marketplace and
-**Open Energy Planner App** in Apps. Older versions show both as **Open Energy Planner**.
-Choose the same release version for both. They connect automatically on Home Assistant OS.
+OEP needs two matching components: the **OEP planner app** that calculates and
+shows your plan, and the **OEP integration** that connects it to Home Assistant.
+On Home Assistant OS, install and start the planner app first. Then install the
+integration and restart Home Assistant. The components connect automatically.
 
-| Step | Installation and connection |
-| --- | --- |
-| **1. Install the integration** | In **Marketplace**, install **Open Energy Planner Integration** to run inside Home Assistant. |
-| **2. Restart** | Restart Home Assistant to load the integration. |
-| **3. Install and start the planner app** | Choose **Apps > Install app** and the Open Energy Planner repository on `#ha-app-store`. The app runs alongside Home Assistant. |
-| **4. Connect** | On Home Assistant OS, the matching versions connect automatically. |
+Do not start with the integration. If you install the integration first and add
+it manually, Home Assistant shows the **Advanced manual connection** form with
+**App URL** and **Local API token**. On Home Assistant OS you do not need that
+form. Select **Cancel** and leave both fields empty. If the planner app is not
+installed yet, start with step 1 below. Otherwise, continue with step 3.
+
+Look for **Open Energy Planner App** in Apps and **Open Energy Planner Integration**
+in Marketplace. Older versions show both as **Open Energy Planner**. Choose the
+same release version for both.
+
+| Step | What you install | What happens next |
+| --- | --- | --- |
+| **1. Planner app** | **Open Energy Planner App** from the app repository on `#ha-app-store`. | Install and start the app. |
+| **2. Integration** | **Open Energy Planner Integration** in **Marketplace**. | Install it in Home Assistant. |
+| **3. Restart** | Nothing to install. | Restart Home Assistant and wait for the automatic connection. |
+| **4. Open** | Nothing to install. | Open the app and check the connection. |
 
 | OEP integration | Exchange | OEP planner app |
 | --- | :---: | --- |
@@ -44,7 +52,41 @@ Supervisor app store. Its planner container must be managed separately. See
 [Home Assistant Container (Docker)](#home-assistant-container-docker) for that
 route. The following steps describe Home Assistant OS.
 
-## 1. Install the OEP integration through Marketplace
+## 1. Add the app repository and install and start the planner app
+
+Install and start the planner first. Steps 2 and 3 add the integration and
+connect it to the running app.
+
+1. In Home Assistant, open **Settings > Apps**.
+2. Select **Install app** in the lower-right corner.
+3. Open the upper-right three-dot menu and select **Repositories**.
+4. Enter this URL, including `#ha-app-store`, then select **Add**:
+
+   ```text
+   https://github.com/patrickvorgers/open-energy-planner#ha-app-store
+   ```
+
+5. Close the dialog. In **Settings > Apps > Install app**, open the
+   **Open Energy Planner** repository section and select **Open Energy Planner App**.
+   If the section is not there yet, select **Check for updates** in the app store
+   menu and look again.
+6. Confirm the offered version matches the release on GitHub Releases. The `v`
+   prefix of the release tag is not part of the app version. Select **Install**
+   and wait for the image build to finish.
+7. Open the installed app's **Info** tab. Turn on **Start on boot**. Optionally
+   turn on **Show in sidebar**. Keep **Auto update** off so you can update both
+   components together. Select **Start**. The default configuration uses SQLite.
+   See [Data storage](data-storage.md) if you need an external database.
+
+**Check:** **Settings > Apps > Open Energy Planner App** shows the app as running.
+The **Open Web UI** button is visible.
+
+The public release workflow publishes the tested app files to `ha-app-store`.
+Keep the repository URL unchanged after installation. Supervisor uses the full
+URL, including the branch, as part of the app's identity. See Home Assistant's
+[app repository guide](https://contributors.home-assistant.io/apps/guides/repository/#add-a-repository-to-home-assistant).
+
+## 2. Install the OEP integration through Marketplace
 
 1. Open **Settings > Marketplace** as an administrator.
 2. Accept the community-content notice if this is your first installation.
@@ -67,56 +109,50 @@ continue with step 7. If Marketplace already shows the intended version as
 installed, skip the download. Keep the GitHub connection active for Home Assistant
 to check updates to the custom repository.
 
-## 2. Restart Home Assistant
+**Check:** Marketplace shows **Open Energy Planner Integration** as installed.
+Its version matches the version of **Open Energy Planner App** from step 1.
 
-In **Settings > System**, select **Restart Home Assistant** to load the installed
-integration. If you have already restarted since installing this version,
-continue to the planner app. If a form asks you to enter a planner address,
-close it. The OEP planner app establishes that connection after it starts.
+## 3. Restart Home Assistant and wait for the automatic connection
 
-## 3. Add the app repository and install the OEP planner app
+1. Open **Settings > System** and select **Restart Home Assistant**.
+2. Wait until Home Assistant has started again. Leave the planner app running.
+   The app retries the connection by itself.
+3. Do not select **Add integration** for Open Energy Planner. On Home Assistant OS
+   the running app connects to the integration automatically.
 
-Install the planner from its own repository in the Home Assistant app store.
+If a form titled **Advanced manual connection** appears, select **Cancel**. Do not
+enter anything in **App URL** or **Local API token**. That form is only for Home
+Assistant Container (Docker) and other standalone installations. Then check the
+following:
 
-1. Open **Settings > Apps**, then select **Install app**.
-2. In the upper-right three-dot menu, select **Repositories**.
-3. Enter this URL, including `#ha-app-store`, then select **Add**:
+1. Open **Settings > Apps > Open Energy Planner App** and confirm the app shows
+   **Running**. If the app is not installed yet, complete
+   [step 1](#1-add-the-app-repository-and-install-and-start-the-planner-app)
+   first. Select **Start** if it is stopped.
+2. Compare the app version in its sidebar with the **Open Energy Planner
+   Integration** version in **Marketplace**. Install the same release for both if
+   they differ.
+3. Open **Settings > System** and select **Restart Home Assistant** again. Wait a
+   few minutes for the connection.
 
-   ```text
-   https://github.com/patrickvorgers/open-energy-planner#ha-app-store
-   ```
+**Check:** **Settings > Devices & services** shows one **Open Energy Planner**
+entry without a problem message. No **App URL** or **Local API token** is
+needed. If the entry does not appear after a few minutes, confirm the app is
+running and the versions match, then restart Home Assistant again. See
+[connection troubleshooting](troubleshooting.md#advanced-manual-connection-appears).
 
-4. Return to the app store. In the **Open Energy Planner** repository
-   section, open **Open Energy Planner App**. If the section has yet to appear,
-   choose **Check for updates** from the app store's menu.
-5. Confirm the offered version matches the Marketplace integration. A `v` prefix
-   on the Marketplace version is part of the GitHub tag. Select **Install** and
-   wait for the image build to finish.
-6. On the installed app's **Info** tab, enable **Start on boot** and optionally
-   **Show in sidebar**. Keep **Auto update** off so you can update both components
-   together. Select **Start**. The default configuration uses SQLite. See
-   [Data storage](data-storage.md) if you need an external database.
+## 4. Open the app and check the connection
 
-The public release workflow publishes the tested app files to `ha-app-store`.
-Keep the repository URL unchanged after installation. Supervisor uses the full
-URL, including the branch, as part of the app's identity. See Home Assistant's
-[app repository guide](https://contributors.home-assistant.io/apps/guides/repository/#add-a-repository-to-home-assistant).
-
-## 4. Connect and open the app
-
-1. Open **Settings > Devices & services**. After the app starts, its authenticated
-   Supervisor connection automatically creates the **Open Energy Planner** entry.
-   No pairing approval is needed.
-2. If the entry has not appeared, confirm the app is running. Allow connection
-   to finish, then use [connection troubleshooting](troubleshooting.md).
-   Do not enter a made-up address or copy another installation's credentials.
-3. Open the app's **Open Web UI** action or its sidebar entry.
-   The sidebar entry is **Open Energy Planner**.
-4. Compare the app version and build shown in its sidebar with the release's
+1. Open the app's **Open Web UI** action under **Settings > Apps > Open Energy
+   Planner App**, or select **Open Energy Planner** in the sidebar.
+2. Compare the app version and build shown in its sidebar with the release's
    `release-manifest.json`. In Home Assistant, open the **Open Energy Planner**
    device under its integration entry and check that its software version
    matches the app version. Use the [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
    to verify connectivity and measurements while you configure your first plan.
+
+**Check:** the app opens and shows your data without asking for an
+**Installation API token**. The app and integration report the same version.
 
 Supervisor establishes the authenticated connection. The app interface uses your
 existing Home Assistant browser session. There is no general HA access token to
@@ -126,10 +162,13 @@ create for this route. The app does not install or overwrite integration files.
 
 Home Assistant Container has no Supervisor app store. Run the planner as a Docker
 container next to Home Assistant. The integration still installs through
-Marketplace with steps 1 and 2 above. The planner and the integration must use
-the same release version. The project does not publish a prebuilt Docker image,
-so this route builds the container from the matching published release bundle.
-Use an AMD64 Linux Docker host.
+Marketplace as in step 2 above. Restart Home Assistant to load it. The planner
+and the integration must use the same release version. The project does not
+publish a prebuilt Docker image, so this route builds the container from the
+matching published release bundle. Use an AMD64 Linux Docker host.
+
+This route uses the **Advanced manual connection** form. On Home Assistant OS,
+select **Cancel** if that form appears and return to step 3.
 
 1. Get the repository with the container compose file.
 
@@ -238,8 +277,8 @@ introduces the **Open Energy Planner App** name is installed.
 3. Open the [Updates page](https://my.home-assistant.io/redirect/updates/) in
    Home Assistant and install the **Open Energy Planner Integration** update.
    Apply the **Open Energy Planner App** update from its installed app page in **Settings > Apps**.
-4. Restart Home Assistant to load the new integration, then start the updated
-   planner and [verify the connection and loaded versions](#4-connect-and-open-the-app).
+4. Restart Home Assistant to load the new integration. Start the updated planner
+   and [verify the connection and loaded versions](#4-open-the-app-and-check-the-connection).
 
 An in-place update retains the existing integration entry, virtual devices and
 planner data. Keep independent automatic updates off so the two components stay

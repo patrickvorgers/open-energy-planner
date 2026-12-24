@@ -10,10 +10,10 @@ Open Energy Planner is a local home energy management system for Home Assistant.
 
 **To install Open Energy Planner in Home Assistant, you need two components.**
 
-1. **Open Energy Planner Integration** connects OEP to your energy data and provides virtual devices that your automations can use to control your equipment. Install it through **Marketplace**, then restart Home Assistant.
-2. **Open Energy Planner App** calculates your energy plan and provides the OEP web interface. [Add the OEP app repository](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/#3-add-the-app-repository-and-install-the-oep-planner-app), then install and start the app through **Settings > Apps**.
+1. **Open Energy Planner App** calculates your energy plan and provides the OEP web interface. [Add the OEP app repository](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/#1-add-the-app-repository-and-install-and-start-the-planner-app), then install and start the app through **Settings > Apps**. Install the app first.
+2. **Open Energy Planner Integration** connects OEP to your energy data and provides virtual devices that your automations can use to control your equipment. Install it through **Marketplace**, then restart Home Assistant.
 
-Use the same stable OEP release for both components. The standard installation requires **Home Assistant OS on AMD64** and **Home Assistant Core 2026.11.0 or later**. The components connect automatically on Home Assistant OS.
+Use the same stable OEP release for both components. The standard installation requires **Home Assistant OS on AMD64** and **Home Assistant Core 2026.11.0 or later**. The components connect automatically on Home Assistant OS. If the **Advanced manual connection** form appears, select **Cancel** and do not enter an address or token. That form is only for Home Assistant Container (Docker) and other standalone installations.
 
 **[Documentation on GitHub Pages](https://patrickvorgers.github.io/open-energy-planner/)** · [Set up your first plan](docs/users/first-plan.md) · [Try the standalone demo](docs/users/demo.md) · [Installation guide](https://patrickvorgers.github.io/open-energy-planner/docs/users/install/)
 
@@ -92,7 +92,7 @@ For example, a battery automation can read **Control mode**, then use **Power ta
 ## Get your first plan
 
 1. [Check availability and prepare Energy](docs/users/before-you-start.md).
-2. [Install through Marketplace and the app store](docs/users/install.md), then [complete setup](docs/users/first-plan.md). Review detected sources, connection limits, solar, batteries and the final installation summary.
+2. [Install the planner app first and then the integration](docs/users/install.md) through the app store and Marketplace, then [complete setup](docs/users/first-plan.md). Review detected sources, connection limits, solar, batteries and the final installation summary.
 3. [Confirm contract rules and price sources](docs/users/contract.md), then add [optional appliances](docs/users/appliances.md).
 4. Open **Energy > Planning** and [check your first result](docs/users/read-your-plan.md).
 
