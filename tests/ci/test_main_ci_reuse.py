@@ -187,7 +187,8 @@ def test_merge_clearance_requires_exact_successful_candidate(evidence, fault):
 def test_clearance_requires_trusted_suite_execution(evidence, monkeypatch, fault):
     """Candidate identity alone cannot stand in for every selected suite and its tree."""
     monkeypatch.setattr(
-        "script.ci.check_main_ci_reuse.base_test_only_profile", lambda *a, **k: None
+        "script.ci.check_main_ci_reuse.base_test_only_profile",
+        lambda *arguments, **keyword_arguments: None,
     )
     request = ReviewRequest(REPOSITORY, 12, HEAD, BASE)
     policy = CandidateSuitePolicy("full", TREE, frozenset({"native", "ha"}))

@@ -1717,9 +1717,10 @@ publishes the required **OEP merge clearance** commit status on the PR head. The
 workflow first verifies the live Ready PR and requires its head to be unique
 among open PRs targeting main. It then keeps the status pending while it verifies
 the newest candidate's exact-revision proof, completion of every base-selected
-job, the review and the current base. A label event with every job skipped and
-proof that admission never ran leaves the latest candidate unchanged. A skipped
-quality job or an absent clearance cannot satisfy this separate status. The
+job, the review and the current base. Only a trusted first attempt of a label
+event with every job skipped and proof that admission never ran leaves the latest
+candidate unchanged. A skipped quality job or an absent clearance cannot satisfy
+this separate status. The
 workflow serializes decisions for the same head and rechecks the verified
 candidate immediately before publishing success. The snapshot used before Ready
 does not publish clearance.
@@ -1734,15 +1735,24 @@ merge are separate GitHub API operations. A commit status is shared by any PRs o
 the same head SHA. Immediately before merging, confirm that only the reviewed PR
 targets main on that SHA and that its own discussions and formal reviews are
 clear. If another PR shares the head, give the intended PR a distinct reviewed
-revision before merging.
+revision before merging. The open-PR inventory must finish within ten pages of
+30 entries. An incomplete inventory blocks clearance, including owner exceptions.
+Wait for the number of open PRs targeting main to fall below that limit. If the
+same-head candidate inventory exceeds the GitHub page limit of 100, a fresh run
+on that head still exceeds it. Use a distinct reviewed revision or, when eligible,
+the documented owner exception.
 
 Require an actual successful `Quality and integration (AMD64)` result for the
 latest requested PR candidate, its base-selected route and intended base,
 together with latest-head review and verified commits. A missing, skipped, pending
 or cancelled result does not satisfy the merge policy, unless the repository
 owner dispatched **Formal review state (trusted main)** with an exception reason
-and all non-provider checks passed. A subsequent source change requires renewed
-review and another candidate run or owner exception. Test failures may require
+and all non-provider checks passed. In that case, verify the original dispatch
+concluded successfully even if both merge-facing checks are already green. If the
+dispatch was interrupted, require a fresh exact-revision owner dispatch and a
+successful final snapshot. A retry of the interrupted attempt is not evidence.
+A subsequent source change requires renewed review and another candidate run or
+owner exception. Test failures may require
 another correction cycle.
 
 ## Reuse an identical tested merge on main
