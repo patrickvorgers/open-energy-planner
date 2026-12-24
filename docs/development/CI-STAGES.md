@@ -711,8 +711,9 @@ current-head prerequisites, substantive provider completion and resolved threads
 It rechecks the live revision and formal objections after those reads. Its summary
 is a read-only snapshot, not finding-disposition, candidate or merge evidence.
 An unavailable API, incomplete review inventory or changed revision fails the check.
-The workflow uses trusted main code with read-only permissions and never
-executes contributor code, dismisses reviews, creates approvals or requests CI.
+The snapshot uses trusted main code without writing to GitHub. The workflow
+never executes contributor code, dismisses reviews, creates approvals or
+requests CI.
 
 Candidate admission independently rejects every effective `CHANGES_REQUESTED`
 review, including still-active older bot reviews and human requests. It uses
@@ -1710,7 +1711,21 @@ Immediately before the expected-head guarded merge, rerun the
 [formal review-state check](#formal-change-requests-and-individual-recovery)
 and inspect all current findings on the frozen head/base. A formal objection
 submitted after candidate admission still blocks merge, even if CI succeeded.
-This is an operator merge procedure, not server-enforced branch protection.
+Run **Formal review state (trusted main)** again with the frozen revisions and
+`publish_merge_clearance=true` after the candidate passes. This explicit action
+publishes the required **OEP merge clearance** commit status on the PR head. The
+workflow keeps that status pending while it verifies the newest candidate's
+successful exact-revision proof, the review and the current base. A skipped
+quality job or an absent clearance cannot satisfy this separate status. The
+snapshot used before Ready does not publish clearance.
+
+Enable **OEP merge clearance** as a required status from GitHub Actions in the
+strict `main` branch protection after the trusted workflow lands. Preserve the
+existing required checks and administrator enforcement. A repository owner
+using the documented candidate exception also selects
+`publish_merge_clearance=true` to record the audited exception on a Ready PR.
+Keep the final operator check and expected-head merge because approval and
+merge are separate GitHub API operations.
 
 Require an actual successful `Quality and integration (AMD64)` result for the
 latest requested PR candidate, its base-selected route and intended base,

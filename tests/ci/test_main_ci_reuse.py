@@ -10,7 +10,7 @@ from http.client import IncompleteRead
 import pytest
 
 from script.ci.check_commit_signatures import GitHub, VerificationError
-from script.ci.check_main_ci_reuse import check, main
+from script.ci.check_main_ci_reuse import check, main, require_completed_pr_candidate
 
 REPOSITORY = "owner/planner"
 BASE = "1" * 40
@@ -144,6 +144,32 @@ class Evidence:
 def evidence():
     """Keep every test's candidate and installation evidence isolated."""
     return Evidence()
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "failed_run", "skipped_quality", "stale_base", "new_attempt"]
+)
+def test_merge_clearance_requires_exact_successful_candidate(evidence, fault):
+    """Skipped jobs, a stale base and a newer attempt cannot produce clearance."""
+    marker_base = "5" * 40 if fault == "stale_base" else BASE
+    evidence.quality["steps"].append(
+        {
+            "name": f"PR candidate #12: {HEAD} on {marker_base}",
+            "status": "completed",
+            "conclusion": "success",
+        }
+    )
+    if fault == "failed_run":
+        evidence.run["conclusion"] = "failure"
+    if fault == "skipped_quality":
+        evidence.quality["conclusion"] = "skipped"
+    if fault == "new_attempt":
+        evidence.final_run = {**evidence.run, "run_attempt": 3}
+    if fault:
+        with pytest.raises(VerificationError):
+            require_completed_pr_candidate(evidence, REPOSITORY, 12, HEAD, BASE)
+    else:
+        assert require_completed_pr_candidate(evidence, REPOSITORY, 12, HEAD, BASE) == 80
 
 
 def test_exact_tested_merge_reuses_original_attempt_and_bundle(evidence):

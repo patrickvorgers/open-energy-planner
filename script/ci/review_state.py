@@ -31,6 +31,7 @@ from script.ci.check_ci_candidate import (
     review_comments,
 )
 from script.ci.check_commit_signatures import GitHub, VerificationError, sha
+from script.ci.check_main_ci_reuse import require_completed_pr_candidate
 from script.ci.pr_readiness import (
     FormalReviewRequest,
     require_clear_formal_reviews,
@@ -38,6 +39,7 @@ from script.ci.pr_readiness import (
 )
 
 REQUIRED_CI_CHECK = "Quality and integration (AMD64)"
+MERGE_CLEARANCE = "OEP merge clearance"
 
 
 @dataclass(frozen=True)
@@ -215,8 +217,61 @@ def _dispatch_request(inputs):
     return number, sha(inputs["expected_head"]), sha(inputs["expected_base"])
 
 
+def _require_current_main(client, request):
+    """Reject clearance if the dispatch or live main has moved off the frozen base."""
+    ref = client.get(f"repos/{request.repository}/git/ref/heads/main")
+    if environ["GITHUB_SHA"] != request.base or ref.get("object", {}).get("sha") != request.base:
+        raise VerificationError("Merge clearance requires the exact current main revision")
+
+
+def _clearance_status(client, request, state, description):
+    """Publish one non-skippable status context on the exact PR head."""
+    client.create_commit_status(
+        request.repository,
+        request.head,
+        {
+            "context": MERGE_CLEARANCE,
+            "state": state,
+            "description": description,
+            "target_url": f"https://github.com/{request.repository}/actions/runs/"
+            f"{int(environ['GITHUB_RUN_ID'])}",
+        },
+    )
+
+
+def publish_clearance(client, request, reason):
+    """Keep the PR blocked while verifying live review state and successful candidate CI."""
+    workflow_ref = f"{request.repository}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main"
+    if environ.get("GITHUB_WORKFLOW_REF") != workflow_ref:
+        raise VerificationError("Merge clearance requires the trusted-main review-state workflow")
+    _require_current_main(client, request)
+    path = f"repos/{request.repository}/pulls/{request.number}"
+    current = client.get(path)
+    _require_open_main_revision(current, request.repository, request.head, request.base)
+    if current.get("draft") is not False:
+        raise VerificationError("Merge clearance requires a Ready PR")
+
+    _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
+    if not reason:
+        require_completed_pr_candidate(
+            client, request.repository, request.number, request.head, request.base
+        )
+    check(request, client, granting_exception=bool(reason))
+    _require_current_main(client, request)
+    current = client.get(path)
+    _require_open_main_revision(current, request.repository, request.head, request.base)
+    if current.get("draft") is not False:
+        raise VerificationError("PR returned to Draft while checking merge clearance")
+    if reason:
+        _record_owner_ci_exception(client, request, reason)
+    description = (
+        "Audited owner exception" if reason else "Current review and exact candidate passed"
+    )
+    _clearance_status(client, request, "success", description)
+
+
 def main():
-    """Accept only an explicit trusted-main dispatch, using a read-only workflow token."""
+    """Accept an explicit trusted-main snapshot, clearance or owner exception dispatch."""
     try:
         event, repository = _read_dispatch()
         sha(environ["GITHUB_SHA"])
@@ -225,13 +280,14 @@ def main():
         reason = _owner_exception_reason(event, number, base)
         client = GitHub(environ["GITHUB_TOKEN"])
         request = ReviewRequest(repository, number, head, base)
-        if reason:
+        if inputs.get("publish_merge_clearance") == "true":
+            publish_clearance(client, request, reason)
+        elif reason:
             check(request, client, granting_exception=True)
-            _write_summary(number, head, base, reason)
             _record_owner_ci_exception(client, request, reason)
         else:
             check(request, client)
-            _write_summary(number, head, base, reason)
+        _write_summary(number, head, base, reason)
     except VerificationError as error:
         print(f"Review-state check failed: {error}. No review or PR state was changed.")
         return 1

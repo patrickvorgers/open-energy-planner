@@ -73,6 +73,68 @@ class FormalEvidence(Evidence):
         return super().post(path, payload)
 
 
+@pytest.mark.parametrize("fault", [None, "draft", "candidate", "review", "advanced_base"])
+def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, fault):
+    """An incomplete run or rejected review leaves a blocking commit status."""
+    request = review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE)
+    monkeypatch.setenv("GITHUB_SHA", BASE)
+    monkeypatch.setenv("GITHUB_RUN_ID", "56789")
+    monkeypatch.setenv(
+        "GITHUB_WORKFLOW_REF", f"{REPOSITORY}/.github/workflows/review-state.yaml@refs/heads/main"
+    )
+    states = []
+    order = []
+
+    class ClearanceEvidence:
+        """Return synthetic live head/base metadata and record only the exact status."""
+
+        def get(self, path):
+            """Expose main and the same open PR throughout the requested clearance."""
+            if path == f"repos/{REPOSITORY}/git/ref/heads/main":
+                base = "3" * 40 if fault == "advanced_base" and order else BASE
+                return {"object": {"sha": base}}
+            assert path == f"repos/{REPOSITORY}/pulls/12"
+            return {
+                "state": "open",
+                "draft": fault == "draft",
+                "head": {"sha": HEAD},
+                "base": {"sha": BASE, "ref": "main", "repo": {"full_name": REPOSITORY}},
+            }
+
+        def create_commit_status(self, repository, head, payload):
+            """Require the dedicated commit context and collect its state changes."""
+            assert (repository, head, payload["context"]) == (
+                REPOSITORY,
+                HEAD,
+                "OEP merge clearance",
+            )
+            states.append(payload["state"])
+
+    def require_candidate(*args):
+        """Let the production candidate verifier's failure stop publication."""
+        order.append("candidate")
+        if fault == "candidate":
+            raise VerificationError("Candidate failed")
+
+    def require_review(*args, **kwargs):
+        """Let the production review verifier's failure stop publication."""
+        order.append("review")
+        if fault == "review":
+            raise VerificationError("No current review")
+
+    monkeypatch.setattr(review_state, "require_completed_pr_candidate", require_candidate)
+    monkeypatch.setattr(review_state, "check", require_review)
+    client = ClearanceEvidence()
+    if fault:
+        with pytest.raises(VerificationError):
+            review_state.publish_clearance(client, request, "")
+        assert states == ([] if fault == "draft" else ["pending"])
+    else:
+        review_state.publish_clearance(client, request, "")
+        assert states == ["pending", "success"]
+        assert order == ["candidate", "review"]
+
+
 @pytest.mark.parametrize("reviewer", ["kody-ai[bot]", "coderabbitai[bot]", "human-reviewer"])
 @pytest.mark.parametrize("action", ["ready_for_review", "labeled"])
 def test_formal_objection_blocks_green_candidate_despite_later_comment(candidate, reviewer, action):

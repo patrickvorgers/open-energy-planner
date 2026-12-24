@@ -18,6 +18,11 @@ on:
         description: Frozen main base SHA
         required: true
         type: string
+      publish_merge_clearance:
+        description: Record the required merge status after the reviewed candidate has passed.
+        required: false
+        default: false
+        type: boolean
       owner_review_exception_reason:
         description: Repository owner only. Reason for allowing manual merge without candidate CI.
         required: false
@@ -27,6 +32,7 @@ permissions:
   contents: read
   actions: read
   checks: write
+  statuses: write
   pull-requests: read
 
 jobs:

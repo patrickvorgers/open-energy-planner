@@ -246,6 +246,32 @@ def _successful_quality_step(steps, name):
     return matching_steps[0]
 
 
+def require_completed_pr_candidate(client, repository, number, head, base):
+    """Prove the newest candidate passed on the exact frozen PR head and base."""
+    root = f"repos/{repository}"
+    workflow = client.get(f"{root}/actions/workflows/checks.yaml")
+    run = _latest_candidate_run(client, root, head)
+    require(
+        workflow.get("path") == WORKFLOW_PATH
+        and run.get("path") == WORKFLOW_PATH
+        and positive_id(run["workflow_id"]) == positive_id(workflow["id"])
+        and run.get("event") == "pull_request"
+        and run.get("head_sha") == head
+        and run.get("repository", {}).get("full_name") == repository
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success",
+        "Latest PR candidate did not succeed",
+    )
+    attempt = positive_id(run["id"]), positive_id(run["run_attempt"])
+    _, steps = _candidate_quality_steps(client, root, attempt, head)
+    _successful_quality_step(steps, f"PR candidate #{number}: {head} on {base}")
+    require(
+        _latest_candidate_run(client, root, head) == run,
+        "Candidate changed while reading its evidence",
+    )
+    return attempt[0]
+
+
 def _full_tree_step(marker, base_sha, commit_sha, tree_sha):
     """Accept the legacy full marker or verify the profile-qualified tree and scope."""
     tree_step = TREE_STEP_PREFIX + tree_sha

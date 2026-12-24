@@ -575,6 +575,17 @@ jobs:
           test "$(git rev-parse HEAD^{tree})" = "$OEP_TESTED_TREE"
           git diff --exit-code HEAD --
 
+      - name: 'PR candidate #${{ github.event.pull_request.number }}: ${{ github.event.pull_request.head.sha }} on ${{ github.event.pull_request.base.sha }}'
+        if: github.event_name == 'pull_request'
+        env:
+          OEP_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          OEP_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          OEP_TESTED_TREE: ${{ steps.source.outputs.tree }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$OEP_PR_BASE $OEP_PR_HEAD"
+          test "$(git rev-parse HEAD^{tree})" = "$OEP_TESTED_TREE"
+          git diff --exit-code HEAD --
       - name: Preserve test reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
