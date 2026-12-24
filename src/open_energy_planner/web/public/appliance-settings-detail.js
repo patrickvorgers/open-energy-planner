@@ -9,7 +9,12 @@ export function islandStartToggle(checked, onChange) {
     input.type = "checkbox";
     input.dataset.field = "allow_island_start";
     input.checked = checked;
+    input.setAttribute("aria-label", message("Allow starts in island mode"));
     text.textContent = message("Allow starts in island mode");
+    text.append(document.createElement("small"));
+    text.lastElementChild.textContent = message(
+        "Allow this device to be scheduled during island mode."
+    );
     input.onchange = () => onChange(input.checked);
     label.append(input, text);
     return {label, input};

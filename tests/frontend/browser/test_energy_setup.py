@@ -257,6 +257,10 @@ def _save_island_appliance_permission(page, url, headers):
     permission = page.get_by_role("checkbox", name="Allow starts in island mode", exact=True)
     expect(permission).to_have_attribute("data-field", "allow_island_start")
     expect(permission).not_to_be_checked()
+    device_card = permission.locator("xpath=ancestor::fieldset")
+    expect(
+        device_card.get_by_text("Allow this device to be scheduled during island mode.", exact=True)
+    ).to_be_visible()
     page.get_by_role("checkbox", name="Allow shifting complete cycles", exact=True).check()
     permission.check()
     permission.evaluate(
