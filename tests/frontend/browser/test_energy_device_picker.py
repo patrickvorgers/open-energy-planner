@@ -344,8 +344,7 @@ def test_shared_picker_excludes_every_assigned_category_and_preserves_cancel(app
         "boiler": "/appliance-settings/thermal",
     }[category]
     page.goto(url + route)
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     picker = open_sources(page, category)
     expect(picker.get_by_label("Search devices", exact=True)).to_be_focused()
     expect(picker.locator(".source-choice")).to_have_count(1)
@@ -553,8 +552,7 @@ def _open_configured_boiler_for_refresh(page, url, headers):
         },
     ).ok
     page.goto(url + "/appliance-settings/thermal")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
 
 
 def _updated_picker_catalogue(body, change):

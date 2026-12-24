@@ -1,6 +1,6 @@
 """Publish independent browser fixture sources through normal versioned application APIs."""
 
-from tests.frontend.browser.helpers import TOKEN
+from tests.frontend.browser.helpers import TOKEN, sign_in
 
 
 def publish_cycle_sources(page, url, catalogue, source_ids, *, settings_view=False):
@@ -25,7 +25,6 @@ def publish_cycle_sources(page, url, catalogue, source_ids, *, settings_view=Fal
 
 
 def open_appliance_view(page, url, path):
-    """Authenticate in memory through the normal visible appliance page form."""
+    """Open the appliance page using its normal standalone browser session."""
     page.goto(url + path)
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)

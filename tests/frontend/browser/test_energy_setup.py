@@ -15,6 +15,7 @@ from tests.frontend.browser.helpers import (
     grid,
     installation_area,
     read_settings,
+    sign_in,
     wait_for_product_reads,
 )
 from tests.frontend.browser.sensor_picker import (
@@ -249,8 +250,7 @@ def _save_island_appliance_permission(page, url, headers):
     )
     assert response.ok
     page.goto(url + "/appliance-settings")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    sign_in(page)
     selector = page.locator("#appliance-select")
     selector.select_option("sensor.shed")
     page.get_by_role("button", name="Edit appliance settings", exact=True).click()
