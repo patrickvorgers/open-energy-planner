@@ -756,7 +756,7 @@ export function createSensorTrigger(parent, {
     label, help = "", field, value = "", entities = [], matches = () => true,
     note = "", allowNone = false, noneLabel = "", emptyLabel = "Select a sensor…",
     emptyMessage = "", className = "sensor-field", title = label, onChange = null,
-    load = null, refreshSource = null,
+    load = null, refresh: refreshSource = null,
 }) {
     const wrapper = document.createElement("div");
     wrapper.className = className;
