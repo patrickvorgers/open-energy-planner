@@ -1614,6 +1614,7 @@ export const dutch = {
     "Invert island mode sensor": "Eilandmodussensor omkeren",
     "Use this when the sensor reports grid connection as on.": "Gebruik dit als de sensor netverbinding als aan meldt.",
     "Allow starts in island mode": "Starten in eilandmodus toestaan",
+    "Allow this device to be scheduled during island mode.": "Laat dit apparaat tijdens eilandmodus plannen.",
     "Island mode active": "Eilandmodus actief",
     "Grid connected": "Verbonden met het net",
     "Grid operating mode": "Netstatus",
