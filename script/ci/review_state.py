@@ -239,29 +239,29 @@ def _clearance_status(client, request, state, description):
     )
 
 
+def _require_ready_revision(client, request):
+    """Confirm the frozen pull request still targets main and remains Ready."""
+    path = f"repos/{request.repository}/pulls/{request.number}"
+    current = client.get(path)
+    _require_open_main_revision(current, request.repository, request.head, request.base)
+    if current.get("draft") is not False:
+        raise VerificationError("Merge clearance requires the exact PR to be Ready")
+
+
 def publish_clearance(client, request, reason):
     """Keep the PR blocked while verifying live review state and successful candidate CI."""
     workflow_ref = f"{request.repository}/{OWNER_REVIEW_WORKFLOW}@refs/heads/main"
     if environ.get("GITHUB_WORKFLOW_REF") != workflow_ref:
         raise VerificationError("Merge clearance requires the trusted-main review-state workflow")
     _require_current_main(client, request)
-    path = f"repos/{request.repository}/pulls/{request.number}"
-    current = client.get(path)
-    _require_open_main_revision(current, request.repository, request.head, request.base)
-    if current.get("draft") is not False:
-        raise VerificationError("Merge clearance requires a Ready PR")
+    _require_ready_revision(client, request)
 
     _clearance_status(client, request, "pending", "Verifying the frozen PR revision")
     if not reason:
-        require_completed_pr_candidate(
-            client, request.repository, request.number, request.head, request.base
-        )
+        require_completed_pr_candidate(client, request)
     check(request, client, granting_exception=bool(reason))
     _require_current_main(client, request)
-    current = client.get(path)
-    _require_open_main_revision(current, request.repository, request.head, request.base)
-    if current.get("draft") is not False:
-        raise VerificationError("PR returned to Draft while checking merge clearance")
+    _require_ready_revision(client, request)
     if reason:
         _record_owner_ci_exception(client, request, reason)
     description = (

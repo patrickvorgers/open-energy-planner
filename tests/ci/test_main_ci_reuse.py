@@ -11,6 +11,7 @@ import pytest
 
 from script.ci.check_commit_signatures import GitHub, VerificationError
 from script.ci.check_main_ci_reuse import check, main, require_completed_pr_candidate
+from script.ci.review_state import ReviewRequest
 
 REPOSITORY = "owner/planner"
 BASE = "1" * 40
@@ -165,11 +166,12 @@ def test_merge_clearance_requires_exact_successful_candidate(evidence, fault):
         evidence.quality["conclusion"] = "skipped"
     if fault == "new_attempt":
         evidence.final_run = {**evidence.run, "run_attempt": 3}
+    request = ReviewRequest(REPOSITORY, 12, HEAD, BASE)
     if fault:
         with pytest.raises(VerificationError):
-            require_completed_pr_candidate(evidence, REPOSITORY, 12, HEAD, BASE)
+            require_completed_pr_candidate(evidence, request)
     else:
-        assert require_completed_pr_candidate(evidence, REPOSITORY, 12, HEAD, BASE) == 80
+        assert require_completed_pr_candidate(evidence, request) == 80
 
 
 def test_exact_tested_merge_reuses_original_attempt_and_bundle(evidence):

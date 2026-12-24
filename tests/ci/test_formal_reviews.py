@@ -74,13 +74,19 @@ class FormalEvidence(Evidence):
 
 
 @pytest.mark.parametrize("fault", [None, "draft", "candidate", "review", "advanced_base"])
-def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, fault):
-    """An incomplete run or rejected review leaves a blocking commit status."""
-    request = review_state.ReviewRequest(REPOSITORY, 12, HEAD, BASE)
+def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, tmp_path, fault):
+    """The trusted dispatch leaves a blocking status on incomplete or rejected evidence."""
+    summary = _configure_formal_snapshot_event(monkeypatch, tmp_path, OWNER_REPOSITORY, None)
+    event_path = tmp_path / "event.json"
+    event = json.loads(event_path.read_text())
+    event["inputs"]["publish_merge_clearance"] = "true"
+    event_path.write_text(json.dumps(event))
+    request = review_state.ReviewRequest(OWNER_REPOSITORY, 12, HEAD, BASE)
     monkeypatch.setenv("GITHUB_SHA", BASE)
     monkeypatch.setenv("GITHUB_RUN_ID", "56789")
     monkeypatch.setenv(
-        "GITHUB_WORKFLOW_REF", f"{REPOSITORY}/.github/workflows/review-state.yaml@refs/heads/main"
+        "GITHUB_WORKFLOW_REF",
+        f"{OWNER_REPOSITORY}/.github/workflows/review-state.yaml@refs/heads/main",
     )
     states = []
     order = []
@@ -90,22 +96,22 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, fau
 
         def get(self, path):
             """Expose main and the same open PR throughout the requested clearance."""
-            if path == f"repos/{REPOSITORY}/git/ref/heads/main":
+            if path == f"repos/{request.repository}/git/ref/heads/main":
                 base = "3" * 40 if fault == "advanced_base" and order else BASE
                 return {"object": {"sha": base}}
-            assert path == f"repos/{REPOSITORY}/pulls/12"
+            assert path == f"repos/{request.repository}/pulls/12"
             return {
                 "state": "open",
                 "draft": fault == "draft",
                 "head": {"sha": HEAD},
-                "base": {"sha": BASE, "ref": "main", "repo": {"full_name": REPOSITORY}},
+                "base": {"sha": BASE, "ref": "main", "repo": {"full_name": request.repository}},
             }
 
         def create_commit_status(self, repository, head, payload):
             """Require the dedicated commit context and collect its state changes."""
             assert (repository, head, payload["context"]) == (
-                REPOSITORY,
-                HEAD,
+                request.repository,
+                request.head,
                 "OEP merge clearance",
             )
             states.append(payload["state"])
@@ -124,15 +130,15 @@ def test_merge_clearance_status_is_success_only_after_all_gates(monkeypatch, fau
 
     monkeypatch.setattr(review_state, "require_completed_pr_candidate", require_candidate)
     monkeypatch.setattr(review_state, "check", require_review)
-    client = ClearanceEvidence()
+    monkeypatch.setattr(review_state, "GitHub", lambda _token: ClearanceEvidence())
+    assert review_state.main() == (1 if fault else 0)
     if fault:
-        with pytest.raises(VerificationError):
-            review_state.publish_clearance(client, request, "")
         assert states == ([] if fault == "draft" else ["pending"])
+        assert not summary.exists()
     else:
-        review_state.publish_clearance(client, request, "")
         assert states == ["pending", "success"]
         assert order == ["candidate", "review"]
+        assert summary.exists()
 
 
 @pytest.mark.parametrize("reviewer", ["kody-ai[bot]", "coderabbitai[bot]", "human-reviewer"])

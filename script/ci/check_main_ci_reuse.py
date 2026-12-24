@@ -246,27 +246,28 @@ def _successful_quality_step(steps, name):
     return matching_steps[0]
 
 
-def require_completed_pr_candidate(client, repository, number, head, base):
+def require_completed_pr_candidate(client, request):
     """Prove the newest candidate passed on the exact frozen PR head and base."""
-    root = f"repos/{repository}"
+    root = f"repos/{request.repository}"
     workflow = client.get(f"{root}/actions/workflows/checks.yaml")
-    run = _latest_candidate_run(client, root, head)
+    run = _latest_candidate_run(client, root, request.head)
     require(
         workflow.get("path") == WORKFLOW_PATH
         and run.get("path") == WORKFLOW_PATH
         and positive_id(run["workflow_id"]) == positive_id(workflow["id"])
         and run.get("event") == "pull_request"
-        and run.get("head_sha") == head
-        and run.get("repository", {}).get("full_name") == repository
+        and run.get("head_sha") == request.head
+        and run.get("repository", {}).get("full_name") == request.repository
         and run.get("status") == "completed"
         and run.get("conclusion") == "success",
         "Latest PR candidate did not succeed",
     )
     attempt = positive_id(run["id"]), positive_id(run["run_attempt"])
-    _, steps = _candidate_quality_steps(client, root, attempt, head)
-    _successful_quality_step(steps, f"PR candidate #{number}: {head} on {base}")
+    _, steps = _candidate_quality_steps(client, root, attempt, request.head)
+    marker = f"PR candidate #{request.number}: {request.head} on {request.base}"
+    _successful_quality_step(steps, marker)
     require(
-        _latest_candidate_run(client, root, head) == run,
+        _latest_candidate_run(client, root, request.head) == run,
         "Candidate changed while reading its evidence",
     )
     return attempt[0]
