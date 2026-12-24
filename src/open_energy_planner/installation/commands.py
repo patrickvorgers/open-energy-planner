@@ -20,7 +20,7 @@ from .surplus_following import mark_solar_surplus_step
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
 CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
-ZERO_GRID_MAX_EXCHANGE_W = 20
+ZERO_GRID_MAX_EXCHANGE_W = 50
 
 
 def _battery_groups(problem, flows, units, hold_ends, routes):

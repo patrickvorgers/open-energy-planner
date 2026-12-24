@@ -27,7 +27,7 @@ The wizard asks **Can follow zero grid target** for each battery. Enable only wh
 
 For a validated plan, the app adds the magnitudes of expected grid import and
 export, then divides by the interval duration to calculate average AC grid
-exchange. Grid following is eligible at up to 20 W, equivalent to 5 Wh in a
+exchange. Grid following is eligible at up to 50 W, equivalent to 12.5 Wh in a
 15-minute interval. The same watt limit applies to a partial interval. Every
 segment of the same control group must meet the limit. The selected battery
 must permit following, start at or above its reserve and be outside calibration
@@ -82,7 +82,7 @@ The admission proof removes the entire selected interval's stored charge and
 checks the remaining scheduled stock against reserve, directional discharge
 limits and the terminal valuation. It uses no extra solver run or hypothetical
 cheap recharge. Newer lower stored energy restores the original fixed command
-before publication. Normal 20 W following remains separate.
+before publication. Normal 50 W following remains separate.
 
 The HA plan endpoint projects a
 `dynamic_power` battery instruction with objective `charge_from_surplus`,
