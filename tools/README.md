@@ -1,6 +1,9 @@
 # deploy_on_ha.sh
 
-Deploy the Open Energy Planner app and integration to a Home Assistant host.
+Deploy the Open Energy Planner app and integration to a personal Home Assistant host.
+This is an operator helper for a Synology/Docker app container. The app files are
+copied into the existing container, so Python dependencies still come from the
+container image. It is not part of the release workflow.
 
 Run on the Home Assistant SSH terminal:
 
@@ -15,6 +18,8 @@ Run on the Home Assistant SSH terminal:
 
 The script keeps all temporary files in a private per-run directory, detects the
 running OEP container by name, backs up the installed app and integration before
-replacing them, restarts the container, verifies that the running build matches
-the deployed bundle, and only then prints `DEPLOY_DONE`. It also updates
-`/config/custom_components/open_energy_planner`.
+replacing them, restarts the container, verifies that the installed package
+imports and reports the expected build, and only then prints `DEPLOY_DONE`. On a
+failed deployment the backups stay in the printed temp directory for manual
+restore. It also updates `/config/custom_components/open_energy_planner`.
+Version numbers are set to the latest release tag, including for dev builds.

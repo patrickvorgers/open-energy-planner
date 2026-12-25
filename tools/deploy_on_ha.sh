@@ -14,8 +14,13 @@ CONTAINER="${CONTAINER:-}"
 INTEGRATION_DIR="/config/custom_components/open_energy_planner"
 
 TMP_DIR="$(mktemp -d /tmp/oep-deploy.XXXXXX)"
+SUCCESS=0
 cleanup() {
-  rm -rf "$TMP_DIR"
+  if [ "$SUCCESS" = "1" ]; then
+    rm -rf "$TMP_DIR"
+  else
+    echo "Deployment did not finish. Backups and files are kept in $TMP_DIR"
+  fi
 }
 trap cleanup EXIT
 BUNDLE="$TMP_DIR/ha-app-repository.tar.gz"
@@ -52,7 +57,8 @@ def get(url):
         return json.load(response)
 
 
-for page in range(1, 21):
+page = 1
+while True:
     runs = get(
         f"https://api.github.com/repos/{REPO}/actions/workflows/checks.yaml/runs"
         f"?branch=main&status=success&per_page=30&page={page}"
@@ -72,6 +78,7 @@ for page in range(1, 21):
             sys.exit(0)
     if len(rows) < 30:
         break
+    page += 1
 PY
 ) || true
     if [ -z "$RUN_ID" ]; then
@@ -166,15 +173,16 @@ NEW_BUILD=$(grep -rho '"build"[[:space:]]*:[[:space:]]*"[^"]*"' "$SRC_DIR" 2>/de
 echo "New build: ${NEW_BUILD:-unknown}"
 
 # Prepare the integration in the private temp directory before touching the host.
+# open_energy_planner.zip holds manifest.json, build-info.json and the component files at its root.
 INT_NEW="$TMP_DIR/integration-new"
 echo "Preparing integration..."
 mkdir -p "$INT_NEW"
 unzip -o -q "$INTEGRATION_ZIP" -d "$INT_NEW"
-if [ ! -d "$INT_NEW/custom_components/open_energy_planner" ]; then
-  echo "Integration archive does not contain custom_components/open_energy_planner."
+if [ ! -f "$INT_NEW/manifest.json" ]; then
+  echo "Integration archive does not contain manifest.json at its root."
   exit 1
 fi
-set_version "$INT_NEW/custom_components/open_energy_planner"
+set_version "$INT_NEW"
 
 # Find the running OEP container by an anchored name, or use the override.
 if [ -z "$CONTAINER" ]; then
@@ -228,7 +236,7 @@ restore_integration() {
     cp -a "$INT_BACKUP" "$INTEGRATION_DIR"
   fi
 }
-if ! { rm -rf "$INTEGRATION_DIR" && mkdir -p "$INTEGRATION_DIR" && cp -a "$INT_NEW/custom_components/open_energy_planner/." "$INTEGRATION_DIR/"; }; then
+if ! { rm -rf "$INTEGRATION_DIR" && mkdir -p "$INTEGRATION_DIR" && cp -a "$INT_NEW/." "$INTEGRATION_DIR/"; }; then
   restore_integration
   exit 1
 fi
@@ -246,13 +254,17 @@ if ! LIVE_INFO=$(docker exec "$CONTAINER" cat "$CONTAINER_PATH/src/open_energy_p
   exit 1
 fi
 echo "$LIVE_INFO"
-if [ -n "$NEW_BUILD" ]; then
-  LIVE_BUILD=$(printf '%s' "$LIVE_INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build", ""))' 2>/dev/null || true)
-  if [ "$LIVE_BUILD" != "$NEW_BUILD" ]; then
-    echo "Verification failed: running build '$LIVE_BUILD' does not match expected build '$NEW_BUILD'."
-    exit 1
-  fi
+# Start a fresh process in the container so the installed files must import with the existing image dependencies.
+if ! LIVE_BUILD=$(docker exec -w "$CONTAINER_PATH" "$CONTAINER" python3 -c 'from open_energy_planner.build_info import BUILD_INFO; print(BUILD_INFO["build"])'); then
+  echo "Verification failed: the app package does not import in $CONTAINER. Check dependencies and logs."
+  exit 1
+fi
+echo "Loaded build identity: $LIVE_BUILD"
+if [ -n "$NEW_BUILD" ] && [ "$LIVE_BUILD" != "$NEW_BUILD" ]; then
+  echo "Verification failed: loaded build '$LIVE_BUILD' does not match expected build '$NEW_BUILD'."
+  exit 1
 fi
 
 echo "=== done ==="
 echo "DEPLOY_DONE"
+SUCCESS=1
