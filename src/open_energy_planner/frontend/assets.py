@@ -1,5 +1,6 @@
 """Serve app pages and assets using the existing ingress policy and browser security headers."""
 
+import re
 from hashlib import sha256
 from html import escape
 from mimetypes import guess_type
@@ -15,6 +16,11 @@ PUBLIC = WEB / "public"
 PARTIALS = WEB / "partials"
 PUBLIC_RESOURCES = web.AppKey("public-page-resources", set)
 PAGE_ALIASES = {"/": "/workspace", "/setup/": "/setup", "/consumers": "/quality"}
+TOKEN_FORM_IDS = ("connect", "overview-connect", "contract-connect")
+TOKEN_FORM_BUTTON = re.compile(
+    rf'(<form id="(?:{"|".join(TOKEN_FORM_IDS)})"[^>]*>.*?)(<button\b)',
+    re.DOTALL,
+)
 STATIC_ASSET_MAX_AGE_SECONDS = 365 * 24 * 60 * 60
 MODULE_PRELOADS = {
     "workspace.html": ("settings-actions.js", "save-bar.js", "confirmation.js"),
@@ -95,13 +101,18 @@ def _navigation_partial(filename):
 
 
 def _render_navigation(html, filename, route):
-    """Insert both menus and keep the Workspace sidebar inert until startup."""
+    """Insert shared menus and token-form content while keeping Workspace inert until startup."""
     html = html.replace("<!-- OEP_NAVIGATION -->", _navigation_partial(filename))
     if filename == "workspace.html":
         html = html.replace('class="sidebar"', 'class="sidebar" inert aria-busy="true"', 1)
     settings = (PARTIALS / "appliance-settings-navigation.html").read_text(encoding="utf-8")
     settings = settings.replace(f'href="{route}"', f'href="{route}" aria-current="page"')
-    return html.replace("<!-- OEP_APPLIANCE_SETTINGS -->", settings)
+    trust_browser = (PARTIALS / "trust-browser.html").read_text(encoding="utf-8").strip()
+    html = html.replace("<!-- OEP_APPLIANCE_SETTINGS -->", settings)
+    return TOKEN_FORM_BUTTON.sub(
+        lambda match: match.group(1) + trust_browser + match.group(2),
+        html,
+    )
 
 
 def _prefix_document_urls(html, base, asset_prefix):

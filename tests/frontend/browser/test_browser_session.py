@@ -84,7 +84,8 @@ def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_
     assert sign_out_box["y"] >= language_box["y"] + language_box["height"] - 1
     assert (
         abs(
-            sign_out_box["y"] + sign_out_box["height"] / 2
+            sign_out_box["y"]
+            + sign_out_box["height"] / 2
             - build_box["y"]
             - build_box["height"] / 2
         )
