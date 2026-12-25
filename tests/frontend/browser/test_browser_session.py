@@ -1,0 +1,103 @@
+"""Prove standalone browser trust remains opt-in, persistent and easy to clear."""
+
+import time
+
+import pytest
+from playwright.sync_api import expect
+
+from tests.frontend.browser.helpers import TOKEN
+
+
+def _session_cookie(page, url):
+    """Return the current standalone session cookie from the browser context."""
+    return next(cookie for cookie in page.context.cookies(url) if cookie["name"] == "oep_session")
+
+
+def _open_sign_out(page):
+    """Reveal the sidebar footer on mobile and return its sign-out button."""
+    menu = page.get_by_role("button", name="Menu", exact=True)
+    if menu.is_visible() and menu.get_attribute("aria-expanded") != "true":
+        menu.click()
+    button = page.get_by_role("button", name="Sign out", exact=True)
+    button.scroll_into_view_if_needed()
+    expect(button).to_be_visible()
+    return button
+
+
+def test_standalone_browser_trust_defaults_off_and_keeps_session_cookie(app_page):
+    """An unchecked trust option creates a browser-session cookie without persistence."""
+    page, url = app_page
+    trust = page.get_by_role("checkbox", name="Trust this browser", exact=True)
+    expect(trust).to_be_visible()
+    expect(trust).not_to_be_checked()
+    expect(
+        page.get_by_text(
+            "Use this only on a personal device. Skip it on shared devices.", exact=True
+        )
+    ).to_be_visible()
+
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#installation-shell")).to_be_visible()
+
+    cookie = _session_cookie(page, url)
+    assert "." not in cookie["value"] and TOKEN not in cookie["value"]
+    assert cookie["expires"] == -1
+    assert cookie["httpOnly"] is True
+    assert cookie["sameSite"] == "Strict"
+    assert cookie["path"] == "/"
+    assert cookie["secure"] is False
+
+
+def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_page):
+    """Checking trust persists the session across browser restarts until sign-out clears it."""
+    page, url = app_page
+    trust = page.get_by_role("checkbox", name="Trust this browser", exact=True)
+    expect(trust).to_be_visible()
+    trust.check()
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#installation-shell")).to_be_visible()
+
+    cookie = _session_cookie(page, url)
+    parts = cookie["value"].split(".")
+    assert len(parts) == 2 and parts[0].isdigit() and TOKEN not in cookie["value"]
+    now = time.time()
+    assert now + 399 * 86400 < cookie["expires"] < now + 401 * 86400
+    assert abs(cookie["expires"] - int(parts[0])) < 5
+    assert cookie["httpOnly"] is True
+    assert cookie["sameSite"] == "Strict"
+    assert cookie["path"] == "/"
+    assert cookie["secure"] is False
+
+    _open_sign_out(page).click()
+    expect(page.locator("#connect")).to_be_visible()
+    expect(page.get_by_role("checkbox", name="Trust this browser", exact=True)).not_to_be_checked()
+    expect(page.get_by_role("button", name="Sign out", exact=True)).to_be_hidden()
+    assert all(item["name"] != "oep_session" for item in page.context.cookies(url))
+    session = page.request.get(url + "/setup/session").json()
+    assert session["authenticated"] is False
+
+
+def test_embedded_workspace_exposes_shell_sign_out_after_trusted_login(app_page):
+    """A trusted login inside the workspace frame updates the shell sign-out and clears the cookie."""
+    page, url = app_page
+    page.goto(url + "/workspace?page=%2Foverview")
+    content = page.frame_locator("#workspace-content")
+    content.get_by_role("checkbox", name="Trust this browser", exact=True).check()
+    content.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    content.get_by_role("button", name="Connect", exact=True).click()
+    expect(content.locator("#overview-status")).to_have_text("Connected")
+
+    _open_sign_out(page).click()
+    expect(content.get_by_label("Installation API token", exact=True)).to_be_visible()
+    assert all(item["name"] != "oep_session" for item in page.context.cookies(url))
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_ha_ingress_hides_browser_trust_and_sign_out(app_page):
+    """Trusted HA ingress owns authentication and exposes neither standalone browser action."""
+    page, _url = app_page
+    expect(page.locator("#connect")).to_be_hidden()
+    expect(page.get_by_role("checkbox", name="Trust this browser", exact=True)).to_be_hidden()
+    expect(page.locator("#session-sign-out")).to_be_hidden()

@@ -90,6 +90,8 @@ def test_standalone_session_cookie_remembers_browser_without_exposing_token(tmp_
             cookie = response.cookies["oep_session"]
             assert cookie["httponly"] is True
             assert cookie["samesite"] == "Strict"
+            assert not cookie.get("max-age")
+            assert not cookie.get("expires")
             assert token not in cookie.value
             assert (await (await client.get("/setup/session")).json())["authenticated"] is True
             assert (await client.get("/v1/notifications")).status == 200

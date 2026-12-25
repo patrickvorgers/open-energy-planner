@@ -3,6 +3,41 @@ import {guardNavigation} from "./save-bar.js";
 
 let notifications;
 const SESSION_READ_TIMEOUT_MILLISECONDS = 5000;
+const TRUST_BROWSER_REQUEST_COOKIE = "oep_trust_browser";
+const TOKEN_FORM_IDS = new Set(["connect", "overview-connect", "contract-connect"]);
+let lastSessionState = "";
+
+/** Return whether this browser can safely keep a trusted cookie across restarts. */
+function browserAllowsTrust() {
+    if (location.protocol === "https:") return true;
+    const hostname = location.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return hostname === "localhost" || hostname === "::1" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
+
+/** Write or clear the one-shot opt-in consumed by the next authenticated browser fetch. */
+function setTrustBrowserRequest(enabled) {
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    document.cookie = enabled
+        ? `${TRUST_BROWSER_REQUEST_COOKIE}=1; Path=/; SameSite=Strict${secure}`
+        : `${TRUST_BROWSER_REQUEST_COOKIE}=; Max-Age=0; Path=/; SameSite=Strict${secure}`;
+}
+
+/** Reflect browser session availability in trust controls and the standalone sign-out action. */
+function updateSessionChrome(session) {
+    const allowTrust = browserAllowsTrust() && !session?.ingress;
+    for (const option of document.querySelectorAll("[data-trust-browser]")) option.hidden = !allowTrust;
+    if (!session) return;
+    const state = {ingress: Boolean(session.ingress), authenticated: Boolean(session.authenticated)};
+    const signOut = document.getElementById("session-sign-out");
+    if (signOut) signOut.hidden = state.ingress || !state.authenticated;
+    const serialized = JSON.stringify(state);
+    if (serialized === lastSessionState) return;
+    lastSessionState = serialized;
+    if (parent !== window) {
+        try { parent.document.dispatchEvent(new CustomEvent("oep-session-state", {detail: state})); }
+        catch { /* A cross-origin host keeps its own session presentation. */ }
+    }
+}
 
 /** Join concurrent public metadata reads within one same-origin workspace. */
 export async function sessionResponse(base, signal) {
@@ -174,6 +209,8 @@ function hideIntegrationVersion(status, detail) {
  */
 export function bindSettingsActions() {
     localizePage();
+    updateSessionChrome();
+    if (document.querySelector("[data-trust-browser]")) setTrustBrowserRequest(false);
     let lastSession;
     let pendingToken = "";
     // A quick standalone connection can precede the optional module's submit listener.
@@ -184,23 +221,69 @@ export function bindSettingsActions() {
     const versionStatus = document.getElementById("integration-version-status");
     const integrationDetail = document.getElementById("integration-version-detail");
     const versionRefreshMilliseconds = 15000;
+    let versionRefreshTimer;
+    let versionRefreshRunning = false;
+    /** Refresh session state promptly after a token form starts a standalone connection. */
+    function scheduleSessionRefresh() {
+        clearTimeout(versionRefreshTimer);
+        versionRefreshTimer = setTimeout(refreshVersion, 400);
+        setTimeout(() => {
+            if (document.getElementById("session-sign-out")?.hidden) refreshVersion();
+        }, 1600);
+    }
     /** Show only a current version/build mismatch, clearing stale warnings after a failed read. */
     async function refreshVersion() {
-        if (!versionStatus) return;
+        if (!versionStatus || versionRefreshRunning) return;
+        versionRefreshRunning = true;
+        clearTimeout(versionRefreshTimer);
         try {
             const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
             const response = await sessionResponse(base);
             if (!response.ok) throw new Error("Version status unavailable");
             const session = await response.json();
             lastSession = session;
+            updateSessionChrome(session);
             await notifications?.refreshNotifications(session);
             renderIntegrationVersion(versionStatus, integrationDetail, session.build_info);
         } catch {
             await notifications?.refreshNotifications();
             hideIntegrationVersion(versionStatus, integrationDetail);
-        } finally { setTimeout(refreshVersion, versionRefreshMilliseconds); }
+        } finally {
+            versionRefreshRunning = false;
+            versionRefreshTimer = setTimeout(refreshVersion, versionRefreshMilliseconds);
+        }
     }
     refreshVersion();
+    document.addEventListener("oep-session-state", event => updateSessionChrome(event.detail));
+    document.addEventListener("submit", event => {
+        if (!TOKEN_FORM_IDS.has(event.target.id)) return;
+        const trustOption = event.target.querySelector('input[name="trust_browser"]');
+        setTrustBrowserRequest(Boolean(trustOption?.checked && !trustOption.disabled));
+        scheduleSessionRefresh();
+    }, true);
+    const signOut = document.getElementById("session-sign-out");
+    signOut?.addEventListener("submit", async event => {
+        event.preventDefault();
+        const button = signOut.querySelector("button");
+        const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+        button.disabled = true;
+        try {
+            const response = await fetch(new URL("setup/sign-out", base), {
+                method: "POST",
+                mode: "same-origin",
+                credentials: "same-origin",
+                cache: "no-store",
+                redirect: "manual",
+            });
+            if (!response.ok && response.type !== "opaqueredirect" && response.status !== 303) {
+                button.disabled = false;
+                return;
+            }
+            location.reload();
+        } catch {
+            button.disabled = false;
+        }
+    });
     const controls = createMobileMenu();
     bindLanguageControl(guardNavigation, closeSettingsNavigation);
     import("./notifications.js").then(module => {

@@ -20,6 +20,8 @@ Start with the exact page status, affected source and requested action. A connec
 
 **Standalone demo:** confirm the running process, its port and the selected data directory. Read `administration-token` in that directory unless `OEP_API_TOKEN` overrides it. Use the token from this instance, not another laboratory. Never put it in a URL, screenshot or issue.
 
+Standalone browser sign-in uses an HttpOnly cookie. Without **Trust this browser**, closing the browser ends the session. On a personal device, **Trust this browser** keeps the cookie for up to 400 days and renews it during use. It is available only over HTTPS or on a loopback address. Replacing the installation API token invalidates every existing trusted browser cookie. Select **Sign out** in the sidebar to clear the cookie immediately.
+
 **Supervisor ingress:** the Home Assistant session should authenticate the browser. Check that the app and integration are running, their version/build match the intended package and automatic connection completed. Do not paste an unrelated administration token to hide a broken ingress route. Use [pairing diagnostics](../development/AUTOMATIC-PAIRING.md#readiness-diagnostics-and-manual-fallback) for the actual connection state.
 
 **Success looks like:** the intended page loads its authenticated data and the connection status is ready. A loaded static page alone does not establish that its APIs are authenticated or the integration is connected.

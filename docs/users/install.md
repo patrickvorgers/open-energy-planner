@@ -230,9 +230,15 @@ select **Cancel** if that form appears and return to step 3.
 
 6. On the Docker host, open `http://127.0.0.1:8099` in your browser. From another
    device, open the HTTPS reverse proxy address from step 7. Enter the same token
-   in **Installation API token** and select **Connect**. The browser remembers
-   this sign-in in a protected session cookie until you close the browser, so a
-   reload and other pages do not ask for the token again. Follow
+   in **Installation API token**. Leave **Trust this browser** off on shared
+   devices. On a personal device, select it to keep the sign-in in a protected
+   cookie that survives browser restarts and renews during use for up to 400
+   days. Trust is offered only over HTTPS or at `localhost`, `127.0.0.1` and
+   `::1`. Replacing the installation API token invalidates existing trusted
+   browser cookies. Without **Trust this browser**, the browser keeps a
+   protected session cookie until you close it. Select **Connect**. Use
+   **Sign out** in the sidebar to clear the browser cookie and return to the
+   token form. Follow
    [Set up your first plan](first-plan.md). Use the
    [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
    to verify connectivity and measurements while you configure the plan.

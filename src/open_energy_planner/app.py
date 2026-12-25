@@ -52,7 +52,12 @@ from .demand.storage import DemandStore
 from .forecast_selection.device_history import replay_weather_history_floor
 from .frontend.assets import is_public
 from .frontend.assets import register as register_assets
-from .frontend.session import has_session_cookie, same_origin_write, set_session_cookie
+from .frontend.session import (
+    has_session_cookie,
+    renew_session_cookie,
+    same_origin_write,
+    set_session_cookie,
+)
 from .frontend.session import register as register_session
 from .home_assistant.catalogue import HACatalogue
 from .home_assistant.source_choices import configured_sources
@@ -633,6 +638,8 @@ def _create_http_application(token, repository, lock, save_state):
 
         if request.path == MCP_PATH:
             return await handler(request)
+        if request.path == "/setup/sign-out":
+            return await handler(request)
         if request.method in ("GET", "HEAD") and (
             is_public(request) or request.path == "/setup/session"
         ):
@@ -643,15 +650,17 @@ def _create_http_application(token, repository, lock, save_state):
             request.headers.get("Authorization", "").encode("utf-8", "replace"),
             f"Bearer {token}".encode(),
         )
-        if not bearer_valid:
-            if not has_session_cookie(request, token):
-                raise web.HTTPUnauthorized()
-            expected_host = request.headers.get("X-OEP-Original-Host") or request.host
-            if not same_origin_write(request, expected_host):
-                raise web.HTTPForbidden(text="Cross-site request rejected.")
-            return await handler(request)
+        if bearer_valid:
+            response = await handler(request)
+            set_session_cookie(response, request, token)
+            return response
+        if not has_session_cookie(request, token):
+            raise web.HTTPUnauthorized()
+        expected_host = request.headers.get("X-OEP-Original-Host") or request.host
+        if not same_origin_write(request, expected_host):
+            raise web.HTTPForbidden(text="Cross-site request rejected.")
         response = await handler(request)
-        set_session_cookie(response, request, token)
+        renew_session_cookie(response, request, token)
         return response
 
     @web.middleware
@@ -664,17 +673,21 @@ def _create_http_application(token, repository, lock, save_state):
         fail-closed committed authority even while the background flush is blocked.
         Other protected responses retain the durability barrier on handler failure.
         """
-        if is_public(request) or (
-            request.method in {"GET", "HEAD"}
-            and request.path
-            in {
-                "/setup/session",
-                "/v1/readiness",
-                "/v1/planning-readiness",
-                "/v1/ha/plan-status",
-                "/v1/ha/measurement-config",
-                WATCH_PATH,
-            }
+        if (
+            request.path == "/setup/sign-out"
+            or is_public(request)
+            or (
+                request.method in {"GET", "HEAD"}
+                and request.path
+                in {
+                    "/setup/session",
+                    "/v1/readiness",
+                    "/v1/planning-readiness",
+                    "/v1/ha/plan-status",
+                    "/v1/ha/measurement-config",
+                    WATCH_PATH,
+                }
+            )
         ):
             return await handler(request)
         try:

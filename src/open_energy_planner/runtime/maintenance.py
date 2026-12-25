@@ -14,7 +14,12 @@ from open_energy_planner.app import DEFAULT_REQUEST_LIMIT_KIB, MIN_API_TOKEN_LEN
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
-from open_energy_planner.frontend.session import has_session_cookie, same_origin_write
+from open_energy_planner.frontend.session import (
+    has_session_cookie,
+    renew_session_cookie,
+    same_origin_write,
+    sign_out_response,
+)
 from open_energy_planner.ingress import INGRESS_PEER, prefix
 from open_energy_planner.mcp.access import MCP_PATH, NO_STORE
 from open_energy_planner.mcp.protocol import INPUT_LIMIT_BYTES
@@ -400,14 +405,10 @@ class MaintenanceHost:
                 data=request.content.iter_any() if request.body_exists else None,
                 allow_redirects=False,
             ) as response:
-                outgoing = web.StreamResponse(
-                    status=response.status,
-                    headers={
-                        name: value
-                        for name, value in response.headers.items()
-                        if name.lower() not in HOP_HEADERS
-                    },
-                )
+                outgoing = web.StreamResponse(status=response.status)
+                for name, value in response.headers.items():
+                    if name.lower() not in HOP_HEADERS:
+                        outgoing.headers.add(name, value)
                 await outgoing.prepare(request)
                 async for chunk in response.content.iter_any():
                     await outgoing.write(chunk)
@@ -616,7 +617,7 @@ class MaintenanceHost:
 async def _route_during_recovery(request, handler, token):
     """Serve only the maintenance bootstrap and public pages while the runtime is paused."""
     if request.path == "/setup/session":
-        return web.json_response(
+        response = web.json_response(
             {
                 "ingress": prefix(request) is not None,
                 "authenticated": has_session_cookie(request, token),
@@ -624,6 +625,8 @@ async def _route_during_recovery(request, handler, token):
             },
             headers={"Cache-Control": "no-store"},
         )
+        renew_session_cookie(response, request, token)
+        return response
     if request.path in {"/", "/workspace"}:
         embedded = "?embedded=1" if request.query.get("embedded") == "1" else ""
         raise web.HTTPFound((prefix(request) or "") + "/data-storage" + embedded)
@@ -683,11 +686,15 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     @web.middleware
     async def gateway(request, handler):
         """Keep maintenance APIs local and sanitize trust headers before loopback forwarding."""
+        if request.path == "/setup/sign-out":
+            return await handler(request)
         maintenance_route = request.path.startswith("/v1/storage/migration")
         if maintenance_route:
             if not maintenance_authorized(request):
                 raise web.HTTPUnauthorized()
-            return await handler(request)
+            response = await handler(request)
+            renew_session_cookie(response, request, token)
+            return response
         if request.path == "/schema-upgrade/status":
             return await handler(request)
         if host.accepting:
@@ -768,6 +775,12 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
 
     app.router.add_get("/v1/storage/migration", status)
     app.router.add_post("/v1/storage/migration/{action}", action)
+
+    async def sign_out(request):
+        """Clear a browser session without depending on the paused runtime."""
+        return sign_out_response(request, expected_host=request.host)
+
+    app.router.add_post("/setup/sign-out", sign_out)
 
     async def lifecycle(_app):
         """Keep the gateway serving independently of managed runtime failures."""

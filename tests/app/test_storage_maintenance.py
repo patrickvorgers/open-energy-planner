@@ -130,6 +130,83 @@ def test_gateway_forwards_browser_session_cookie_and_validates_origin(tmp_path):
     asyncio.run(scenario())
 
 
+def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_path):
+    """The paused maintenance host accepts, renews and signs out a trusted browser cookie."""
+
+    async def scenario():
+        """Pause normal routes after establishing a persistent standalone browser session."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "Sec-Fetch-Mode": "cors",
+                    "Cookie": "oep_trust_browser=1",
+                },
+            )
+            assert response.status == 200
+            cookie = response.cookies["oep_session"]
+            assert cookie.value.split(".")[0].isdigit()
+            assert cookie["max-age"] == "34560000"
+
+            app[MAINTENANCE].accepting = False
+            response = await client.get("/setup/session")
+            assert response.headers["Cache-Control"] == "no-store"
+            assert await response.json() == {
+                "ingress": False,
+                "authenticated": True,
+                "build_info": {"status": "unavailable"},
+            }
+            renewed = response.cookies["oep_session"]
+            assert renewed.value.split(".")[0].isdigit()
+            assert renewed["max-age"] == "34560000"
+
+            response = await client.get("/v1/storage/migration")
+            assert response.status == 200
+            assert response.cookies["oep_session"]["max-age"] == "34560000"
+            origin = str(client.make_url("/")).rstrip("/")
+            refused = await client.post(
+                "/setup/sign-out", headers={"Origin": "https://evil.example"}
+            )
+            assert refused.status == 403
+            assert (await client.get("/v1/storage/migration")).status == 200
+
+            signed_out = await client.post(
+                "/setup/sign-out",
+                headers={"Origin": origin, "Referer": origin + "/data-storage"},
+                allow_redirects=False,
+            )
+            assert signed_out.status == 303
+            assert signed_out.headers["Location"] == "/data-storage"
+            assert signed_out.cookies["oep_session"]["max-age"] == "0"
+            assert (await (await client.get("/setup/session")).json())["authenticated"] is False
+            assert (await client.get("/v1/storage/migration")).status == 401
+
+        async with TestClient(
+            TestServer(
+                create_managed_app(
+                    tmp_path / "remote-http", TOKEN, factory=create_app, source="home_assistant"
+                )
+            )
+        ) as client:
+            response = await client.get(
+                "/v1/notifications",
+                headers={
+                    **HEADERS,
+                    "Sec-Fetch-Mode": "cors",
+                    "Host": "oep.example",
+                    "Cookie": "oep_trust_browser=1",
+                },
+            )
+            assert response.status == 200
+            insecure = response.cookies["oep_session"]
+            assert "." not in insecure.value
+            assert not insecure.get("max-age")
+
+    asyncio.run(scenario())
+
+
 def test_trusted_ingress_still_requires_private_proof_on_internal_socket(tmp_path):
     """Only the validated public proxy can assert ingress identity to the managed runtime."""
     from aiohttp import ClientSession

@@ -1,7 +1,10 @@
-"""Expose bounded public setup metadata without disclosing credentials."""
+"""Expose bounded public setup metadata and browser-session credentials."""
 
 import hashlib
 import hmac
+import ipaddress
+import time
+from email.utils import formatdate
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -11,7 +14,22 @@ from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.home_assistant.names import energy_source_names
 
 SESSION_COOKIE = "oep_session"
+TRUST_REQUEST_COOKIE = "oep_trust_browser"
+TRUSTED_SESSION_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 _SESSION_CONTEXT = b"open-energy-planner-browser-session"
+_TRUSTED_SESSION_CONTEXT = b"open-energy-planner-browser-session-trusted"
+
+
+def _timestamp(now=None):
+    """Return whole Unix seconds while allowing deterministic tests to supply time."""
+    return int(time.time() if now is None else now)
+
+
+def _constant_time_text_equal(actual, expected):
+    """Compare cookie text as bytes so malformed non-ASCII input cannot raise."""
+    return hmac.compare_digest(
+        actual.encode("utf-8", "replace"), expected.encode("utf-8", "replace")
+    )
 
 
 def session_cookie_value(token):
@@ -19,10 +37,50 @@ def session_cookie_value(token):
     return hmac.new(token.encode("utf-8"), _SESSION_CONTEXT, hashlib.sha256).hexdigest()
 
 
-def has_session_cookie(request, token):
+def trusted_session_cookie_value(token, expires):
+    """Derive a signed persistent cookie value with its expiry embedded in the value."""
+    expires_seconds = int(expires)
+    expires_bytes = str(expires_seconds).encode("ascii")
+    signature = hmac.new(
+        token.encode("utf-8"), _TRUSTED_SESSION_CONTEXT + expires_bytes, hashlib.sha256
+    ).hexdigest()
+    return f"{expires_seconds}.{signature}"
+
+
+def trusted_session_expiry(value, token, now=None):
+    """Return the signed expiry when valid, otherwise reject malformed or expired cookies."""
+    if not token or not value:
+        return None
+    parts = value.split(".")
+    if len(parts) != 2:
+        return None
+    expires_text, signature = parts
+    if not expires_text.isascii() or not expires_text.isdigit() or len(expires_text) > 16:
+        return None
+    expected_signature = hmac.new(
+        token.encode("utf-8"),
+        _TRUSTED_SESSION_CONTEXT + expires_text.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not _constant_time_text_equal(signature, expected_signature):
+        return None
+    expires = int(expires_text)
+    return expires if expires > _timestamp(now) else None
+
+
+def has_trusted_session_cookie(request, token, now=None):
+    """Report whether the request carries a valid signed persistent browser cookie."""
+    return trusted_session_expiry(request.cookies.get(SESSION_COOKIE, ""), token, now) is not None
+
+
+def has_session_cookie(request, token, now=None):
     """Accept only a cookie derived from the current administration token."""
     value = request.cookies.get(SESSION_COOKIE, "")
-    return bool(token) and bool(value) and hmac.compare_digest(value, session_cookie_value(token))
+    if not token or not value:
+        return False
+    if _constant_time_text_equal(value, session_cookie_value(token)):
+        return True
+    return trusted_session_expiry(value, token, now) is not None
 
 
 def same_origin_write(request, expected_host):
@@ -32,30 +90,136 @@ def same_origin_write(request, expected_host):
     return urlsplit(request.headers.get("Origin", "")).netloc == expected_host
 
 
-def set_session_cookie(response, request, token):
-    """Remember the browser for this browser session without script access."""
-    if not request.headers.get("Sec-Fetch-Mode"):
-        return
+def _forwarded_https(request):
+    """Return whether the first forwarded protocol reports HTTPS."""
     forwarded = request.headers.get("X-Forwarded-Proto", "").split(",", 1)[0].strip().lower()
-    response.set_cookie(
+    return forwarded == "https"
+
+
+def _secure_transport(request):
+    """Return whether the browser reached the app over HTTPS or a trusted HTTPS proxy."""
+    return bool(request.secure or _forwarded_https(request))
+
+
+def _loopback_host(host):
+    """Return whether a Host value names localhost or a loopback address."""
+    hostname = (urlsplit(f"//{host}").hostname or "").lower()
+    if hostname == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def _request_host(request):
+    """Use the maintenance gateway's public host when forwarding from loopback."""
+    forwarded_host = request.headers.get("X-OEP-Original-Host")
+    if forwarded_host and _loopback_host(request.host):
+        return forwarded_host
+    return request.host
+
+
+def trust_allowed(request):
+    """Allow persistent browser trust only over HTTPS or a loopback address."""
+    return _secure_transport(request) or _loopback_host(_request_host(request))
+
+
+def _trust_requested(request):
+    """Read the one-shot browser opt-in without treating it as an authentication credential."""
+    return request.cookies.get(TRUST_REQUEST_COOKIE) == "1"
+
+
+def _write_session_cookie(response, request, token, *, trusted, now=None):
+    """Apply unchanged browser-session attributes and optional persistent trust."""
+    secure = _secure_transport(request)
+    if trusted:
+        expires = _timestamp(now) + TRUSTED_SESSION_MAX_AGE_SECONDS
+        response.set_cookie(
+            SESSION_COOKIE,
+            trusted_session_cookie_value(token, expires),
+            max_age=TRUSTED_SESSION_MAX_AGE_SECONDS,
+            expires=formatdate(expires, usegmt=True),
+            httponly=True,
+            samesite="Strict",
+            secure=secure,
+            path="/",
+        )
+    else:
+        response.set_cookie(
+            SESSION_COOKIE,
+            session_cookie_value(token),
+            httponly=True,
+            samesite="Strict",
+            secure=secure,
+            path="/",
+        )
+
+
+def set_session_cookie(response, request, token, *, now=None):
+    """Remember the browser without script access, persistent only when opted in."""
+    if response.prepared or not request.headers.get("Sec-Fetch-Mode"):
+        return
+    trusted = has_trusted_session_cookie(request, token, now) or (
+        _trust_requested(request) and trust_allowed(request)
+    )
+    _write_session_cookie(response, request, token, trusted=trusted, now=now)
+    if TRUST_REQUEST_COOKIE in request.cookies:
+        response.del_cookie(TRUST_REQUEST_COOKIE, path="/")
+
+
+def renew_session_cookie(response, request, token, *, now=None):
+    """Extend a valid trusted browser cookie on authenticated use."""
+    if response.prepared or not has_trusted_session_cookie(request, token, now):
+        return False
+    _write_session_cookie(response, request, token, trusted=True, now=now)
+    return True
+
+
+def clear_session_cookie(response, request):
+    """Expire the browser session cookie using the request's security attributes."""
+    response.del_cookie(
         SESSION_COOKIE,
-        session_cookie_value(token),
+        path="/",
+        secure=_secure_transport(request),
         httponly=True,
         samesite="Strict",
-        secure=request.secure or forwarded == "https",
-        path="/",
     )
 
 
+def _safe_return_path(request, expected_host):
+    """Return only a same-origin path after sign-out, otherwise the app root."""
+    parsed = urlsplit(request.headers.get("Referer", ""))
+    if (
+        parsed.netloc == expected_host
+        and parsed.path.startswith("/")
+        and not parsed.path.startswith("//")
+    ):
+        return parsed.path + (f"?{parsed.query}" if parsed.query else "")
+    return "/"
+
+
+def sign_out_response(request, *, expected_host=None):
+    """Clear the browser cookie after a same-origin POST and return to standalone access."""
+    host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
+    if not same_origin_write(request, host):
+        raise web.HTTPForbidden(text="Cross-site request rejected.")
+    response = web.HTTPSeeOther(location=_safe_return_path(request, host))
+    response.headers["Cache-Control"] = "no-store"
+    clear_session_cookie(response, request)
+    return response
+
+
 def register(app, catalogue, token):
-    """Register the public session projection using the app-owned catalogue and identity reader."""
+    """Register public session metadata and standalone browser sign-out."""
 
     async def session(request):
         """Return unauthenticated GET setup metadata without returning a token.
 
         Report trusted ingress, a valid standalone browser session and the HA
         installation timezone, or None before discovery. Browser headers cannot
-        establish ingress trust.
+        establish ingress trust. A valid trusted browser cookie is renewed here
+        as authenticated use.
         ``build_info`` contains the loaded app identity, last observed integration
         identity, ``integration_last_seen`` timestamp and ``status`` of ``matched``,
         ``mismatch`` or ``unavailable``. Matching requires recent observed contact
@@ -71,7 +235,7 @@ def register(app, catalogue, token):
             for field in ("app", "integration", "integration_last_seen", "status")
         }
         build_status["app"] = {field: build_status["app"][field] for field in HEADER_FIELDS}
-        return web.json_response(
+        response = web.json_response(
             {
                 "ingress": prefix(request) is not None,
                 "authenticated": has_session_cookie(request, token),
@@ -81,5 +245,12 @@ def register(app, catalogue, token):
             },
             headers={"Cache-Control": "no-store"},
         )
+        renew_session_cookie(response, request, token)
+        return response
+
+    async def sign_out(request):
+        """Clear a standalone browser session through a same-origin POST."""
+        return sign_out_response(request)
 
     app.router.add_get("/setup/session", session)
+    app.router.add_post("/setup/sign-out", sign_out)

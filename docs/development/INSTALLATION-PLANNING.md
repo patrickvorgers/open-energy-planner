@@ -252,9 +252,27 @@ the changes before it encountered the error.
 The app serves static HTML/CSS/JavaScript without another frontend service. The
 shell contains no installation data. Direct standalone access authenticates data
 and discovery APIs with the app administration token sent from page memory. A
-successful request exchanges the token for an HttpOnly, SameSite=Strict
-browser-session cookie, so the token itself is never written to links or browser
-storage. HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
+successful browser request exchanges the token for an HttpOnly,
+SameSite=Strict cookie with Path=/ and Secure when the request uses HTTPS or a
+trusted HTTPS forwarding proxy. The token itself is never written to links or
+browser storage.
+
+Without **Trust this browser**, `oep_session` is a browser-session cookie with
+no Max-Age or Expires and a 64-character HMAC derived from the administration
+token. With the explicit opt-in on HTTPS or a loopback host, its value contains
+the Unix expiry and an HMAC over a domain-separated context and that expiry. The
+cookie has Max-Age 400 days and is renewed on authenticated use. Invalid,
+tampered or expired signatures are rejected. Replacing the administration token
+invalidates every trusted cookie because the signature depends on the current
+token. The browser writes a one-shot `oep_trust_browser` hint from the checked
+form before the token request. The server consumes it only on a browser
+`Sec-Fetch-Mode` response and removes it immediately.
+
+Standalone cookie-authenticated writes keep the existing same-origin Origin
+check. `POST /setup/sign-out` requires the same Origin and clears the cookie
+before redirecting to the same-origin referring page or the app root. MCP and
+other Bearer API clients never accept `oep_session` as a Bearer replacement.
+HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
 separate acceptance gates. The app never installs the HA integration itself.
 
 The workspace iframe has its initial content URL in the HTML. The browser starts

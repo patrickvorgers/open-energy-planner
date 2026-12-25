@@ -109,6 +109,7 @@ def _prefix_document_urls(html, base, asset_prefix):
     html = (
         html.replace('href="/setup/', 'href="' + base + asset_prefix)
         .replace('src="/setup/', 'src="' + base + asset_prefix)
+        .replace('action="/setup/sign-out"', 'action="' + base + '/setup/sign-out"')
         .replace("__OEP_BASE__", base + "/")
         .replace('href="/overview#', 'href="' + base + "/overview#")
         .replace('href="/appliance-settings/', 'href="' + base + "/appliance-settings/")
