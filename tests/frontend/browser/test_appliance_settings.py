@@ -738,11 +738,7 @@ def test_ev_charge_point_island_start_explains_effect(app_page):
 
     page.route("**/v1/ev", with_island_mode)
     page.goto(url + "/appliance-settings/ev")
-    page.wait_for_timeout(1000)
-    if page.locator("#connect").is_visible():
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
-        page.wait_for_timeout(1000)
+    sign_in(page)
     page.get_by_role("combobox", name="Appliance", exact=True).select_option(
         saved["points"][0]["id"]
     )
@@ -755,6 +751,67 @@ def test_ev_charge_point_island_start_explains_effect(app_page):
     expect(island).to_have_attribute("aria-describedby", help.get_attribute("id"))
     island.evaluate("(element) => element.scrollIntoView({block: 'center', behavior: 'instant'})")
     page.screenshot(path=f"results/ci/ev-island-device-{page.viewport_size['width']}.png")
+
+
+def test_ev_charge_point_requires_existing_vehicle(app_page):
+    """Disable the charge point choice until a vehicle exists and ignore a forced point selection."""
+    page, url = app_page
+    discover_charging_sources(page, url)
+    page.goto(url + "/appliance-settings/ev")
+    sign_in(page)
+    expect(page.locator("#dirty")).to_have_text("All changes saved.")
+
+    def open_add_dialog():
+        """Open the shared add dialog through its visible action."""
+        page.get_by_role("button", name="Add vehicle or charge point", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Add vehicle or charge point", exact=True)
+        expect(dialog).to_be_visible()
+        return dialog
+
+    dialog = open_add_dialog()
+    point_choice = dialog.get_by_role("radio", name=re.compile("^Charge point"))
+    note = dialog.locator("#ev-add-note")
+    expect(point_choice).to_be_disabled()
+    expect(note).to_be_visible()
+    expect(note).to_contain_text("Add a vehicle first.")
+    Path("results/ci").mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=f"results/ci/ev-charge-point-guard-{page.viewport_size['width']}.png")
+    point_choice.evaluate("element => { element.disabled = false; element.checked = true; }")
+    dialog.get_by_role("button", name="Continue", exact=True).click()
+    expect(dialog).to_be_visible()
+    expect(page.get_by_role("dialog", name="Add charge point", exact=True)).to_have_count(0)
+    expect(note).to_be_visible()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+
+    with complete_ev_source_refresh(app_page):
+        add_ev_appliance(page, "vehicle")
+    card = page.locator("#vehicles > section").first
+    pick_sensor(
+        page,
+        "Vehicle state of charge",
+        "sensor.soc0",
+        container=card,
+        search="sensor.soc0",
+    )
+    card.locator('[data-field="capacity_kwh"]').fill("60")
+    card.locator('[data-field="maximum_w"]').fill("11")
+    page.get_by_role("button", name="Save settings", exact=True).click()
+    expect(page.locator("#dirty")).to_have_text("All changes saved.")
+
+    dialog = open_add_dialog()
+    point_choice = dialog.get_by_role("radio", name=re.compile("^Charge point"))
+    note = dialog.locator("#ev-add-note")
+    expect(point_choice).to_be_enabled()
+    expect(note).to_be_hidden()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+
+    _remove_selected_ev_appliance(page)
+    page.get_by_role("button", name="Save settings", exact=True).click()
+    expect(page.locator("#dirty")).to_have_text("All changes saved.")
+    dialog = open_add_dialog()
+    expect(dialog.get_by_role("radio", name=re.compile("^Charge point"))).to_be_disabled()
+    expect(dialog.locator("#ev-add-note")).to_be_visible()
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
 
 
 def _publish_concurrent_ev_default(app_page, saved):
@@ -867,11 +924,7 @@ def _assert_explicit_ev_request_keeps_saved_settings(app_page, saved):
     page, url = app_page
     headers = {"Authorization": f"Bearer {TOKEN}"}
     page.goto(url + "/ev")
-    page.wait_for_timeout(1000)
-    if page.locator("#connect").is_visible():
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
-        page.wait_for_timeout(1000)
+    sign_in(page)
     expect(page.locator("#vehicle-controls > article")).to_have_count(2)
     expect(page.get_by_role("button", name="Add vehicle", exact=True)).to_have_count(0)
     vehicle = page.locator("#vehicle-controls > article").first

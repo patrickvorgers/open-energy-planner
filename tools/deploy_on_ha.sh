@@ -2,205 +2,257 @@
 # Run this ON Home Assistant (via the SSH app / terminal).
 # Mode A (dev build): set GITHUB_TOKEN (and optional RUN_ID).
 # Mode B (release): leave GITHUB_TOKEN empty to use the latest GitHub release.
+# Optional: set CONTAINER to force the target container name.
 
-set -e
+set -euo pipefail
 
 REPO="patrickvorgers/open-energy-planner"
-# Vul hier je GitHub-token in, of zet GITHUB_TOKEN als omgevingsvariabele.
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 export GITHUB_TOKEN
-CONTAINER_PATH="/app"  # path inside the container; auto-corrected if needed
-CONTAINER=""  # auto-detected (name containing open-energy-planner/oep)
+CONTAINER_PATH="/app"
+CONTAINER="${CONTAINER:-}"
 INTEGRATION_DIR="/config/custom_components/open_energy_planner"
-STAGING="/tmp/oep-staging"
-BUNDLE="/tmp/ha-app-repository.tar.gz"
-SRC_DIR="$STAGING"
 
-# Clean up any previous leftovers.
-rm -rf /tmp/oep-* /tmp/runs.json /tmp/artifacts.json /tmp/installation-bundle.zip "$STAGING" "$BUNDLE" /tmp/oep-integration.zip
+TMP_DIR="$(mktemp -d /tmp/oep-deploy.XXXXXX)"
+cleanup() {
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+BUNDLE="$TMP_DIR/ha-app-repository.tar.gz"
+INTEGRATION_ZIP="$TMP_DIR/open_energy_planner.zip"
+STAGING="$TMP_DIR/staging"
+ART_JSON="$TMP_DIR/artifacts.json"
+RUNS_JSON="$TMP_DIR/runs.json"
+CHECKSUMS="$TMP_DIR/SHA256SUMS"
 
 # Always get the latest release tag for the version number.
+# This is an operator requirement: a dev build must show the latest release version.
 TAG=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
       | grep '"tag_name"' | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
 VERSION="${TAG#v}"
 if [ -z "$VERSION" ]; then VERSION="0.5.0"; fi
 echo "Version: $VERSION"
 
-if [ -n "${GITHUB_TOKEN:-}" ]; then
+if [ -n "$GITHUB_TOKEN" ]; then
+  API="https://api.github.com/repos/${REPO}"
+  AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
   if [ -z "${RUN_ID:-}" ]; then
-    echo "Looking up latest successful Checks run on main..."
     echo "Looking up latest successful Checks run with installation-bundle-amd64..."
-    RUNS_JSON="/tmp/runs.json"
-    curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
-         "https://api.github.com/repos/${REPO}/actions/workflows/checks.yaml/runs?branch=main&status=success&per_page=10" \
-         -o "$RUNS_JSON"
-    RUN_ID=$(python3 - "$RUNS_JSON" <<'PY' 2>/dev/null
-import json,sys,urllib.request
-GITHUB_TOKEN=__import__('os').environ.get('GITHUB_TOKEN','')
-data=json.load(open(sys.argv[1]))
-for run in data.get("workflow_runs",[]):
-    rid=run["id"]
-    req=urllib.request.Request(f"https://api.github.com/repos/patrickvorgers/open-energy-planner/actions/runs/{rid}/artifacts?per_page=100", headers={"Authorization":"Bearer "+GITHUB_TOKEN,"Accept":"application/vnd.github+json"})
-    try:
-        with urllib.request.urlopen(req) as r:
-            arts=json.load(r)
-    except Exception:
-        continue
-    if any(a.get("name")=="installation-bundle-amd64" for a in arts.get("artifacts",[])):
-        print(rid); break
+    RUN_ID=$(python3 - "$RUNS_JSON" <<'PY'
+import json, os, sys, urllib.request
+
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+REPO = "patrickvorgers/open-energy-planner"
+HEADERS = {"Authorization": "Bearer " + TOKEN, "Accept": "application/vnd.github+json"}
+
+
+def get(url):
+    request = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+
+for page in range(1, 21):
+    runs = get(
+        f"https://api.github.com/repos/{REPO}/actions/workflows/checks.yaml/runs"
+        f"?branch=main&status=success&per_page=30&page={page}"
+    )
+    rows = runs.get("workflow_runs", [])
+    for run in rows:
+        run_id = run["id"]
+        try:
+            artifacts = get(
+                f"https://api.github.com/repos/{REPO}/actions/runs/{run_id}/artifacts"
+                "?per_page=100"
+            )
+        except Exception:
+            continue
+        if any(a.get("name") == "installation-bundle-amd64" for a in artifacts.get("artifacts", [])):
+            print(run_id)
+            sys.exit(0)
+    if len(rows) < 30:
+        break
 PY
-)
-    rm -f "$RUNS_JSON"
+) || true
     if [ -z "$RUN_ID" ]; then
       echo "No successful run with installation-bundle-amd64 found."
       exit 1
     fi
   fi
   echo "Dev mode: run $RUN_ID"
-  API="https://api.github.com/repos/${REPO}"
-  AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
 
-  ART_JSON="/tmp/artifacts.json"
   curl -fsSL -H "$AUTH" -H "Accept: application/vnd.github+json" \
        "${API}/actions/runs/${RUN_ID}/artifacts?per_page=100" -o "$ART_JSON"
 
-  ART_ID=$(python3 - "$ART_JSON" <<'PY' 2>/dev/null
-import json,sys
-data=json.load(open(sys.argv[1]))
-for a in data.get("artifacts",[]):
-    if a.get("name")=="installation-bundle-amd64":
-        print(a["id"]); break
+  ART_ID=$(python3 - "$ART_JSON" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+for artifact in data.get("artifacts", []):
+    if artifact.get("name") == "installation-bundle-amd64":
+        print(artifact["id"])
+        break
 PY
-  )
+)
   if [ -z "$ART_ID" ]; then
-    echo "Artifact installation-bundle-amd64 not found. Beschikbare artifacts:"
-    python3 - "$ART_JSON" <<'PY' 2>/dev/null || true
-import json,sys
-data=json.load(open(sys.argv[1]))
-for a in data.get("artifacts",[]):
-    print(" -", a.get("name"))
+    echo "Artifact installation-bundle-amd64 not found. Available artifacts:"
+    python3 - "$ART_JSON" <<'PY' || true
+import json, sys
+data = json.load(open(sys.argv[1]))
+for artifact in data.get("artifacts", []):
+    print(" -", artifact.get("name"))
 PY
-    rm -f "$ART_JSON"
     exit 1
   fi
   echo "Artifact id: $ART_ID"
 
-  ZIP="/tmp/installation-bundle.zip"
+  ZIP="$TMP_DIR/installation-bundle.zip"
   curl -fsSL -H "$AUTH" -H "Accept: application/vnd.github+json" \
        "${API}/actions/artifacts/${ART_ID}/zip" -o "$ZIP"
 
-  TMP="/tmp/oep-artifact"
-  rm -rf "$TMP"; mkdir -p "$TMP"
-  unzip -o -q "$ZIP" -d "$TMP"
-  FOUND=$(find "$TMP" -name "ha-app-repository.tar.gz" | head -1)
+  ART_DIR="$TMP_DIR/artifact"
+  mkdir -p "$ART_DIR"
+  unzip -o -q "$ZIP" -d "$ART_DIR"
+  FOUND=$(find "$ART_DIR" -name "ha-app-repository.tar.gz" | head -1)
   if [ -z "$FOUND" ]; then
     echo "ha-app-repository.tar.gz not found in artifact."
-    rm -rf "$TMP" "$ZIP" "$ART_JSON"
     exit 1
   fi
   cp "$FOUND" "$BUNDLE"
-  INT_ZIP=$(find "$TMP" -name "open_energy_planner.zip" | head -1)
-  if [ -n "$INT_ZIP" ]; then
-    cp "$INT_ZIP" /tmp/oep-integration.zip
+  INT_FOUND=$(find "$ART_DIR" -name "open_energy_planner.zip" | head -1)
+  if [ -z "$INT_FOUND" ]; then
+    echo "open_energy_planner.zip not found in artifact."
+    exit 1
   fi
-  rm -rf "$TMP" "$ZIP" "$ART_JSON"
+  cp "$INT_FOUND" "$INTEGRATION_ZIP"
 else
   echo "Release mode: using release $TAG"
-  echo "Target release: $TAG"
-
   BASE="https://github.com/${REPO}/releases/download/${TAG}"
-  CHECKSUMS="/tmp/SHA256SUMS"
   curl -fsSL -o "$BUNDLE" "${BASE}/ha-app-repository.tar.gz"
-  curl -fsSL -o /tmp/oep-integration.zip "${BASE}/open_energy_planner.zip" 2>/dev/null || rm -f /tmp/oep-integration.zip
+  curl -fsSL -o "$INTEGRATION_ZIP" "${BASE}/open_energy_planner.zip"
   curl -fsSL -o "$CHECKSUMS" "${BASE}/SHA256SUMS"
-  cd /tmp
-  grep "ha-app-repository.tar.gz" "$CHECKSUMS" | sha256sum -c -
-  rm -f "$CHECKSUMS"
+  (cd "$TMP_DIR" && grep "ha-app-repository.tar.gz" "$CHECKSUMS" | sha256sum -c -)
 fi
 
 echo "Extracting bundle..."
-rm -rf "$STAGING"
 mkdir -p "$STAGING"
 tar -xzf "$BUNDLE" -C "$STAGING"
 
 BI=$(find "$STAGING" -path "*/src/open_energy_planner/build-info.json" | head -1)
+SRC_DIR="$STAGING"
 if [ -n "$BI" ]; then
   SRC_DIR=$(dirname "$(dirname "$(dirname "$BI")")")
 fi
 
-# Override version to the latest release tag (mandatory).
+# Override version to the latest release tag (operator requirement, also for dev builds).
 echo "Overriding version to $VERSION in app files..."
-python3 - "$SRC_DIR" "$VERSION" <<'PY'
+set_version() {
+  python3 - "$1" "$VERSION" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-ver = sys.argv[2]
-for p in list(root.rglob("*.json")) + list(root.rglob("*.yaml")) + list(root.rglob("*.yml")):
+version = sys.argv[2]
+for path in list(root.rglob("*.json")) + list(root.rglob("*.yaml")) + list(root.rglob("*.yml")):
     try:
-        text = p.read_text(encoding="utf-8")
-        data = json.loads(text)
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         continue
     if isinstance(data, dict) and "version" in data:
-        data["version"] = ver
-        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        data["version"] = version
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 PY
+}
+set_version "$SRC_DIR"
 
-NEW_BUILD=$(grep -rho '"build"[[:space:]]*:[[:space:]]*"[^"]*"' "$SRC_DIR" 2>/dev/null | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+NEW_BUILD=$(grep -rho '"build"[[:space:]]*:[[:space:]]*"[^"]*"' "$SRC_DIR" 2>/dev/null | head -1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
 echo "New build: ${NEW_BUILD:-unknown}"
 
-# Find the OEP container.
+# Prepare the integration in the private temp directory before touching the host.
+INT_NEW="$TMP_DIR/integration-new"
+echo "Preparing integration..."
+mkdir -p "$INT_NEW"
+unzip -o -q "$INTEGRATION_ZIP" -d "$INT_NEW"
+if [ ! -d "$INT_NEW/custom_components/open_energy_planner" ]; then
+  echo "Integration archive does not contain custom_components/open_energy_planner."
+  exit 1
+fi
+set_version "$INT_NEW/custom_components/open_energy_planner"
+
+# Find the running OEP container by an anchored name, or use the override.
 if [ -z "$CONTAINER" ]; then
-  CONTAINER=$(docker ps -a --format '{{.Names}}' | grep -iE 'open.energy.planner|oep' | head -1)
+  CONTAINER=$(docker ps --format '{{.Names}}' \
+    | grep -xiE '(app_local_open_energy_planner|addon_[0-9a-f]+_open_energy_planner|open-energy-planner|oep)' \
+    | head -1 || true)
 fi
 if [ -z "$CONTAINER" ]; then
-  echo "OEP container not found."
+  echo "Running OEP container not found. Set CONTAINER to the exact container name."
   exit 1
 fi
 echo "Container: $CONTAINER"
 
-echo "App path in container: $CONTAINER_PATH"
-
 echo "=== current build-info ==="
 docker exec "$CONTAINER" cat /app/src/open_energy_planner/build-info.json 2>/dev/null || true
 
-echo "Cleaning old files in container..."
-docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete
+# Keep a recoverable copy of the installed app before replacing it.
+APP_BACKUP="$TMP_DIR/app-backup"
+echo "Backing up installed app..."
+docker cp "$CONTAINER:$CONTAINER_PATH" "$APP_BACKUP"
 
-echo "Copying files into container..."
-docker cp "$SRC_DIR/." "$CONTAINER:$CONTAINER_PATH/"
+restore_app() {
+  echo "Restoring previous app files..."
+  docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete || true
+  docker cp "$APP_BACKUP/." "$CONTAINER:$CONTAINER_PATH/" || true
+}
 
-echo "Cleaning up..."
-rm -rf "$STAGING" "$BUNDLE"
-
-echo "Restarting container..."
-docker restart "$CONTAINER"
-
-# Install the matching integration (custom_components).
-if [ -f /tmp/oep-integration.zip ]; then
-  echo "Installing integration to $INTEGRATION_DIR..."
-  rm -rf "$INTEGRATION_DIR"
-  mkdir -p "$INTEGRATION_DIR"
-  unzip -o -q /tmp/oep-integration.zip -d "$INTEGRATION_DIR"
-  python3 - "$INTEGRATION_DIR" "$VERSION" <<'PY'
-import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-ver = sys.argv[2]
-for p in list(root.rglob("*.json")) + list(root.rglob("*.yaml")) + list(root.rglob("*.yml")):
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
-        continue
-    if isinstance(data, dict) and "version" in data:
-        data["version"] = ver
-        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-PY
-  rm -f /tmp/oep-integration.zip
-  echo "Integration updated. Restart Home Assistant to load it."
+echo "Replacing files in container..."
+if ! docker exec "$CONTAINER" find "$CONTAINER_PATH" -mindepth 1 -delete; then
+  restore_app
+  exit 1
+fi
+if ! docker cp "$SRC_DIR/." "$CONTAINER:$CONTAINER_PATH/"; then
+  restore_app
+  exit 1
 fi
 
+echo "Restarting container..."
+docker restart "$CONTAINER" >/dev/null
+
+# Install the matching integration (custom_components) with a recoverable copy.
+INT_BACKUP="$TMP_DIR/integration-backup"
+if [ -d "$INTEGRATION_DIR" ]; then
+  cp -a "$INTEGRATION_DIR" "$INT_BACKUP"
+fi
+echo "Installing integration to $INTEGRATION_DIR..."
+restore_integration() {
+  echo "Restoring previous integration..."
+  rm -rf "$INTEGRATION_DIR"
+  if [ -d "$INT_BACKUP" ]; then
+    cp -a "$INT_BACKUP" "$INTEGRATION_DIR"
+  fi
+}
+if ! { rm -rf "$INTEGRATION_DIR" && mkdir -p "$INTEGRATION_DIR" && cp -a "$INT_NEW/custom_components/open_energy_planner/." "$INTEGRATION_DIR/"; }; then
+  restore_integration
+  exit 1
+fi
+echo "Integration updated. Restart Home Assistant to load it."
+
 echo "Verifying..."
+RUNNING=$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)
+if [ "$RUNNING" != "true" ]; then
+  echo "Verification failed: container $CONTAINER is not running."
+  exit 1
+fi
 echo "=== build-info ==="
-docker exec "$CONTAINER" cat /app/src/open_energy_planner/build-info.json 2>/dev/null || true
-echo
+if ! LIVE_INFO=$(docker exec "$CONTAINER" cat "$CONTAINER_PATH/src/open_energy_planner/build-info.json"); then
+  echo "Verification failed: build-info not readable in $CONTAINER."
+  exit 1
+fi
+echo "$LIVE_INFO"
+if [ -n "$NEW_BUILD" ]; then
+  LIVE_BUILD=$(printf '%s' "$LIVE_INFO" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build", ""))' 2>/dev/null || true)
+  if [ "$LIVE_BUILD" != "$NEW_BUILD" ]; then
+    echo "Verification failed: running build '$LIVE_BUILD' does not match expected build '$NEW_BUILD'."
+    exit 1
+  fi
+fi
+
 echo "=== done ==="
 echo "DEPLOY_DONE"
