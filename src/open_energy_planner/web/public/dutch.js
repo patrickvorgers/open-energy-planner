@@ -2899,5 +2899,6 @@ export const dutch = {
     "Only electrical power sensors in W or kW are listed.": "Alleen elektrische vermogenssensoren in W of kW worden getoond.",
     "Only unitless sensors are listed.": "Alleen sensoren zonder eenheid worden getoond.",
     "Buffer water temperature": "Buffertemperatuur",
-    "Only temperature sensors in °C or °F are listed.": "Alleen temperatuursensoren in °C of °F worden getoond."
+    "Only temperature sensors in °C or °F are listed.": "Alleen temperatuursensoren in °C of °F worden getoond.",
+    "Add a vehicle first. A charge point can only be configured after at least one vehicle exists.": "Voeg eerst een auto toe. Een laadpunt kan alleen worden ingesteld als er minstens één auto bestaat."
 };
