@@ -1991,6 +1991,7 @@ $("next").onclick = () => navigateWizard(step + 1);
 
 /** Validate every crossed stage and keep the final review on the normal preview path. */
 function canAdvanceWizard(target) {
+    if (!layout.ready) return false;
     for (let area = step; area < target; area += 1) {
         if (area === 2 && area !== step && refreshHybridConnections()) {
             showStep(area);
@@ -2006,7 +2007,7 @@ function navigateWizard(requested) {
     if (busy || saveState.busy || requested === step) return;
     if (requested < step) return showStep(requested);
     const target = visitedWizardSteps.has(requested) ? requested : step + 1;
-    if (!layout.ready || !canAdvanceWizard(target)) return;
+    if (!canAdvanceWizard(target)) return;
     setInstallationBlocker("");
     if (target === 3) return previewWizard();
     showStep(target);
