@@ -211,9 +211,7 @@ export function bindLanguageControl(guardNavigation, closeMenu) {
     if (!template || !versionRow || document.body.classList.contains("embedded-workspace")) return;
     const {trigger, dialog, form} = prepareLanguageDialog(template);
     const error = form.querySelector(".language-error");
-    const signOut = versionRow.querySelector("#session-sign-out");
-    if (signOut) versionRow.insertBefore(trigger, signOut);
-    else versionRow.append(trigger);
+    versionRow.append(trigger);
     document.body.append(dialog);
 
     trigger.addEventListener("click", () => {

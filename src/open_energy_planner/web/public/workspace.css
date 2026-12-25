@@ -523,23 +523,22 @@
 
 .connection-check > header h2 { margin: 0; }
 
-.sidebar-version { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"version language" "version signout"; align-items:center; column-gap:6px; }
-.sidebar-version > div:first-child { grid-area:version; min-width:0; }
+.sidebar-version { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.sidebar-build { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+.sidebar-build > div:first-child { flex:1; min-width:0; }
 .workspace .sidebar-version .language-trigger,
-.workspace .sidebar-version .session-sign-out-button {
+.workspace .sidebar-build .session-sign-out-button {
     display:inline-flex; align-items:center; justify-content:center; gap:5px; flex:none;
     width:56px; min-width:56px; min-height:44px; margin:0; padding:4px 8px; border:0;
     background:transparent; color:var(--oep-navy);
 }
-.workspace .sidebar-version .language-trigger { grid-area:language; }
-.workspace .sidebar-version .session-sign-out-button { grid-area:signout; }
 .workspace .sidebar-version .language-trigger:hover,
 .workspace .sidebar-version .language-trigger:focus-visible,
-.workspace .sidebar-version .session-sign-out-button:hover,
-.workspace .sidebar-version .session-sign-out-button:focus-visible { background:var(--oep-paper); }
+.workspace .sidebar-build .session-sign-out-button:hover,
+.workspace .sidebar-build .session-sign-out-button:focus-visible { background:var(--oep-paper); }
 .workspace .sidebar-version .language-trigger:focus-visible,
-.workspace .sidebar-version .session-sign-out-button:focus-visible { outline:2px solid var(--oep-blue); outline-offset:2px; }
-.sidebar-version .session-sign-out { margin:0; flex:none; }
+.workspace .sidebar-build .session-sign-out-button:focus-visible { outline:2px solid var(--oep-blue); outline-offset:2px; }
+.sidebar-build .session-sign-out { margin:0; flex:none; }
 .language-trigger svg,.session-sign-out-button svg { width:16px; height:16px; }
 .workspace .language-dialog {
     box-sizing:border-box; width:min(410px,calc(100% - 28px)); max-height:calc(100% - 24px);
