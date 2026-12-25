@@ -1994,29 +1994,27 @@ function canAdvanceWizard(target) {
 }
 
 /** Open a visited step or advance by one step when the requested step is still locked. */
-async function navigateWizard(requested) {
+function navigateWizard(requested) {
     if (busy || saveState.busy || requested === step) return;
-    if (requested < step) {
-        showStep(requested);
-        return;
-    }
+    if (requested < step) return showStep(requested);
     const target = Math.min(requested, Math.max(step + 1, furthestWizardStep));
     if (!layout.ready || !canAdvanceWizard(target)) return;
     setInstallationBlocker("");
+    if (target === 3) return previewWizard();
+    furthestWizardStep = Math.max(furthestWizardStep, target);
+    showStep(target);
+}
+
+/** Load review evidence without overriding a later navigation. */
+async function previewWizard() {
     const generation = ++wizardAdvanceGeneration;
     try {
-        if (target === 3) {
-            const summary = await api(
-                "/v1/setup/preview",
-                "POST",
-                definitions(),
-            );
-            if (generation !== wizardAdvanceGeneration) return;
-            $("review").textContent =
-                translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
-        }
-        furthestWizardStep = Math.max(furthestWizardStep, target);
-        showStep(target);
+        const summary = await api("/v1/setup/preview", "POST", definitions());
+        if (generation !== wizardAdvanceGeneration) return;
+        $("review").textContent =
+            translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
+        furthestWizardStep = 3;
+        showStep(3);
     } catch (error) {
         if (generation === wizardAdvanceGeneration) showInstallationFailure(error);
     }

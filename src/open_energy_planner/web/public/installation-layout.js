@@ -639,22 +639,30 @@ export class InstallationLayout {
     /** Render wizard navigation and expose one current keyboard-accessible stage. */
     #syncWizardSteps(locked) {
         find("next").disabled = locked || !this.ready;
-        find("next").hidden = this.area === 3 || this.area > 3;
+        find("next").hidden = this.area >= 3;
         find("back").disabled = locked || this.area === -1;
         find("progress").textContent = this.area === 3 ? message("Nothing is saved until you finish.") : message("Stage {0} of {1}", wizardAreas.indexOf(this.area) + 1, wizardAreas.length);
         const steps = find("installation-steps");
-        if (!steps.children.length) steps.replaceChildren(...wizardAreas.map((area, index) => {
-            const item = document.createElement("li"), button = document.createElement("button");
-            button.type = "button"; button.textContent = message(["Home Assistant", "Connection", "Solar", "Battery", "Review"][index]);
-            button.onclick = () => this.navigateWizard(area);
-            item.append(button); return item;
-        }));
+        if (!steps.children.length) this.#renderWizardSteps(steps);
         wizardAreas.forEach((area, index) => {
             const button = steps.children[index].firstElementChild;
             button.disabled = locked || (!this.ready && area > this.area);
             if (area === this.area) button.setAttribute("aria-current", "step");
             else button.removeAttribute("aria-current");
         });
+    }
+
+    /** Bind the stage buttons once and let setup own the navigation. */
+    #renderWizardSteps(steps) {
+        const labels = ["Home Assistant", "Connection", "Solar", "Battery", "Review"];
+        steps.replaceChildren(...wizardAreas.map((area, index) => {
+            const item = document.createElement("li"), button = document.createElement("button");
+            button.type = "button";
+            button.textContent = message(labels[index]);
+            button.onclick = () => this.navigateWizard(area);
+            item.append(button);
+            return item;
+        }));
     }
 
     /** Follow a device link through the same local setup navigation as the area and device selectors. */
