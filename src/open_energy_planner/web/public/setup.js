@@ -28,10 +28,10 @@ let token = "", ingressSession = false, sessionAuthenticated = false,
     islandCandidatesLoadedAt = 0,
     islandLoadVersion = 0,
     step = 0,
-    furthestWizardStep = -1,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
+const visitedWizardSteps = new Set();
 const strategyControlIds = ["strategy", "strategy-absolute", "strategy-relative", "strategy-budget"];
 const setRelativeTolerance = percentageInput($("strategy-relative"), "");
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
@@ -1302,6 +1302,7 @@ function refreshHybridConnections() {
         id,
         id === "standalone" ? translate("Own inverter") : inverterName(id),
     ]);
+    let changed = false;
     for (const {node} of batteryRows) {
         const select = node.querySelector('[data-key="connection"]');
         const previous = select.value;
@@ -1310,9 +1311,11 @@ function refreshHybridConnections() {
         select.value = [...select.options].some(option => option.value === previous) ? previous : "standalone";
         syncBatteryConverterStages(node, select);
         if (select.value !== previous) {
+            changed = true;
             status(translate("A hybrid connection was removed. Confirm the affected battery's solar connection before saving."));
         }
     }
+    return changed;
 }
 
 let connectionCheckRead;
@@ -1346,6 +1349,7 @@ $("run-connection-check").addEventListener("click", loadConnectionCheck);
 function showStep(value) {
     setInstallationBlocker("");
     step = value;
+    if (layout.wizard && step <= 3) visitedWizardSteps.add(step);
     if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
         node.hidden = Number(node.dataset.step) !== step;
@@ -1988,6 +1992,10 @@ $("next").onclick = () => navigateWizard(step + 1);
 /** Validate every crossed stage and keep the final review on the normal preview path. */
 function canAdvanceWizard(target) {
     for (let area = step; area < target; area += 1) {
+        if (area === 2 && area !== step && refreshHybridConnections()) {
+            showStep(area);
+            return false;
+        }
         if (!validateVisible(area)) return false;
     }
     return target !== 3 || [0, 1].every(area => validateVisible(area));
@@ -1997,26 +2005,25 @@ function canAdvanceWizard(target) {
 function navigateWizard(requested) {
     if (busy || saveState.busy || requested === step) return;
     if (requested < step) return showStep(requested);
-    const target = Math.min(requested, Math.max(step + 1, furthestWizardStep));
+    const target = visitedWizardSteps.has(requested) ? requested : step + 1;
     if (!layout.ready || !canAdvanceWizard(target)) return;
     setInstallationBlocker("");
     if (target === 3) return previewWizard();
-    furthestWizardStep = Math.max(furthestWizardStep, target);
     showStep(target);
 }
 
 /** Load review evidence without overriding a later navigation. */
 async function previewWizard() {
-    const generation = ++wizardAdvanceGeneration;
+    const generation = ++wizardAdvanceGeneration, draft = configurationGeneration;
+    const isCurrent = () => generation === wizardAdvanceGeneration && draft === configurationGeneration;
     try {
         const summary = await api("/v1/setup/preview", "POST", definitions());
-        if (generation !== wizardAdvanceGeneration) return;
+        if (!isCurrent()) return;
         $("review").textContent =
             translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
-        furthestWizardStep = 3;
         showStep(3);
     } catch (error) {
-        if (generation === wizardAdvanceGeneration) showInstallationFailure(error);
+        if (isCurrent()) showInstallationFailure(error);
     }
 }
 $("wizard").onsubmit = (event) => event.preventDefault();
