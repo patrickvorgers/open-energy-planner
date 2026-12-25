@@ -267,3 +267,11 @@ def test_dutch_catalogue_preserves_placeholders_and_plain_prose():
             f"Placeholder mismatch for {source!r}"
         )
         assert "—" not in dutch and ";" not in dutch, f"Disallowed punctuation for {source!r}"
+
+
+def test_dutch_catalogue_uses_market_area_terminology():
+    """Market-area labels use Dutch wording and obsolete source keys are removed."""
+    catalogue = _catalogue()
+    assert not [source for source in catalogue if "bidding" in source.lower()]
+    assert catalogue["Market area"] == "Marktgebied"
+    assert catalogue["Choose market area"] == "Kies een marktgebied"

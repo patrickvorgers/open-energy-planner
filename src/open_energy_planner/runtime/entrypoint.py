@@ -33,7 +33,7 @@ def _parse_args():
         action="store_true",
         help="Restore the source of an unreleased database migration before starting",
     )
-    parser.add_argument("--market-area", help="Enable price inputs for this bidding area, e.g. NL")
+    parser.add_argument("--market-area", help="Enable price inputs for this market area, e.g. NL")
     parser.add_argument(
         "--ui-url",
         default=os.environ.get("OEP_PUBLIC_UI_URL"),

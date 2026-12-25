@@ -52,7 +52,7 @@ def _assert_page_context(page, route):
             )
         ).to_contain_text("Home Assistant automations control the physical charge points.")
     elif route == "/contract":
-        expect(page.locator(".contract-market")).to_contain_text("Bidding area")
+        expect(page.locator(".contract-market")).to_contain_text("Market area:")
 
 
 @pytest.mark.parametrize("app_site", ["documentation", "ingress"], indirect=True)

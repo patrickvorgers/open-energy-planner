@@ -331,7 +331,7 @@ class PriceService:
         )
 
     def activity_owner(self, source):
-        """Keep failure/recovery episodes independent when the bidding area changes."""
+        """Keep failure/recovery episodes independent when the market area changes."""
         return f"prices:{getattr(source, 'SOURCE_ID', 'home_assistant')}:{self.market_area}"
 
     def publish_schedule(self, now):

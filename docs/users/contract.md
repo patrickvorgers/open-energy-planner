@@ -12,6 +12,12 @@ Your contract translates market prices into what grid imports cost and exports e
 
 Negative prices are valid inputs. An effective export rate can be negative, meaning export costs money for that interval. A favourable import price does not permit fictitious household consumption or charging beyond physical limits.
 
+The **Market area** in **Settings > Contract** selects the electricity market
+for the connection. The Home Assistant country prefills it when only one market
+area is possible. For countries with multiple market areas, choose the
+connection's market area from the list. If Home Assistant has no country, set it
+in Home Assistant general settings before editing the contract.
+
 ## Review the effective price rule
 
 1. Open **Settings > Contract** and select the intended rule.

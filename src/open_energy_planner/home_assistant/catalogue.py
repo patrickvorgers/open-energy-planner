@@ -30,7 +30,7 @@ MAX_ENTITY_ID_LENGTH = 127
 MAX_CATALOGUE_FIELD_LENGTH = 160
 CATALOGUE_MAX_AGE_MINUTES = 15
 CATALOGUE_REFRESH_REQUEST_SECONDS = 60
-COUNTRY_BIDDING_AREA_HINTS = {
+COUNTRY_MARKET_AREA_HINTS = {
     "NL": "NL",
     "BE": "BE",
     "FR": "FR",
@@ -43,8 +43,8 @@ COUNTRY_BIDDING_AREA_HINTS = {
     "LV": "LV",
     "LT": "LT",
 }
-COUNTRY_BIDDING_AREA_OPTIONS = {
-    **{country: (area,) for country, area in COUNTRY_BIDDING_AREA_HINTS.items()},
+COUNTRY_MARKET_AREA_OPTIONS = {
+    **{country: (area,) for country, area in COUNTRY_MARKET_AREA_HINTS.items()},
     "DK": ("DK1", "DK2"),
     "NO": ("NO1", "NO2", "NO3", "NO4", "NO5"),
     "SE": ("SE1", "SE2", "SE3", "SE4"),

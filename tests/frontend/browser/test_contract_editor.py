@@ -265,7 +265,7 @@ def test_contract_editor_previews_saves_and_preserves_conflicting_edits(app_page
     expect(page.get_by_label("Contract name", exact=True)).to_have_count(0)
     expect(page.get_by_label("Contract starts", exact=True)).to_be_visible()
     assert_floating_save_bar(page)
-    expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Market area", exact=True)).to_have_count(0)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
     page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
@@ -313,7 +313,7 @@ def test_contract_delayed_preview_cannot_validate_newer_edits(app_page):
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Market area", exact=True)).to_have_count(0)
     pending = []
     page.route("**/v1/contracts/preview", lambda route: pending.append(route))
     edit_price_rule(page)
@@ -559,7 +559,7 @@ def test_contract_anniversary_is_derived_from_contract_start_not_bonus_start(app
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Market area", exact=True)).to_have_count(0)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-05-12")
     page.get_by_label("Price rule starts", exact=True).fill("2026-08-20")
@@ -645,7 +645,7 @@ def test_export_bonus_panel_groups_all_controls_and_preserves_toggle_values(app_
 
 def _open_unsaved_export_bonus(page, url):
     """Set the ordinary bonus in the editor and prevent an implicit contract save."""
-    expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Market area", exact=True)).to_have_count(0)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
     page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
@@ -754,7 +754,7 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
+    expect(page.get_by_label("Market area", exact=True)).to_have_count(0)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
     page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
@@ -1043,6 +1043,35 @@ def test_price_chart_shows_total_export_with_bonus_before_exhausted_cap(app_page
     )
 
 
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "language, label, status",
+    [
+        ("en", "Market area", "Enter your contract rates and market area."),
+        ("nl", "Marktgebied", "Vul je contracttarieven en marktgebied in."),
+    ],
+)
+def test_contract_market_area_terminology_is_localized(app_page, language, label, status):
+    """Desktop/mobile Contract settings use localized market area wording without obsolete labels."""
+    page, url = app_page
+    discover(page, url, country="NL")
+    page.add_init_script(f"localStorage.setItem('oep.app-language.standalone', '{language}')")
+    page.goto(url + "/contract")
+    expect(page.locator(".contract-market")).to_contain_text(f"{label}: NL")
+    expect(page.locator("#contract-identity")).to_contain_text(f"{label}: NL")
+    expect(page.locator("#contract-status")).to_contain_text(status)
+    expect(page.locator("body")).not_to_contain_text("Bidding area")
+    expect(page.locator("body")).not_to_contain_text("Biedzone")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    captures = Path("results/ci/market-area-terminology")
+    captures.mkdir(parents=True, exist_ok=True)
+    page.evaluate("document.fonts.ready")
+    page.screenshot(
+        path=str(captures / f"contract-{language}-{page.viewport_size['width']}.png"),
+        full_page=True,
+    )
+
+
 @pytest.mark.parametrize(
     "country, choices",
     [
@@ -1058,8 +1087,17 @@ def test_contract_market_area_choice_is_limited_to_ha_country(app_page, country,
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    area = page.get_by_role("combobox", name="Bidding area", exact=True)
+    area = page.get_by_role("combobox", name="Market area", exact=True)
     expect(area).to_have_value("")
+    expect(area.locator("option").first).to_have_text("Choose market area")
+    if country == "DK":
+        captures = Path("results/ci/market-area-terminology")
+        captures.mkdir(parents=True, exist_ok=True)
+        page.evaluate("document.fonts.ready")
+        page.screenshot(
+            path=str(captures / f"choice-en-{page.viewport_size['width']}.png"),
+            full_page=True,
+        )
     assert area.locator("option").evaluate_all(
         "options => options.map(option => option.value)"
     ) == ["", *choices]
@@ -1087,7 +1125,7 @@ def test_contract_market_area_choice_is_limited_to_ha_country(app_page, country,
     for method, path in [("post", "/v1/contracts/preview"), ("put", "/v1/contracts")]:
         response = getattr(page.request, method)(url + path, headers=headers, data=foreign)
         assert response.status == 400
-        assert "Home Assistant country" in response.text()
+        assert response.text() == "Choose a market area belonging to the Home Assistant country"
 
 
 def test_contract_automatic_validation_is_local_to_rule_and_never_saves(app_page):
@@ -1097,8 +1135,8 @@ def test_contract_automatic_validation_is_local_to_rule_and_never_saves(app_page
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
-    expect(page.locator("#contract-identity")).to_contain_text("Bidding area: NL")
+    expect(page.get_by_label("Market area", exact=True)).to_have_count(0)
+    expect(page.locator("#contract-identity")).to_contain_text("Market area: NL")
     expect(page.locator("#budget-status")).to_contain_text(
         "No active saved bonus. Save a price rule"
     )
@@ -1182,7 +1220,15 @@ def test_contract_country_problem_preserves_saved_area_without_guessing(app_page
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#contract-status")).to_contain_text("Home Assistant country")
+    if country is None:
+        expect(page.locator("#contract-status")).to_contain_text(
+            "No market areas are available because the Home Assistant country is missing."
+        )
+    else:
+        expect(page.locator("#contract-status")).to_contain_text(
+            "Saved market area NL does not belong to the Home Assistant country."
+        )
+    expect(page.locator("body")).not_to_contain_text("Bidding area")
     expect(page.locator("#contract-editor")).to_be_hidden()
     assert (
         page.request.get(url + "/v1/contracts", headers=headers).json()["version"]
@@ -1197,7 +1243,10 @@ def test_contract_missing_country_links_to_home_assistant_general_settings(app_p
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#contract-status")).to_contain_text("Home Assistant country is missing")
+    expect(page.locator("#contract-status")).to_contain_text(
+        "No market areas are available because the Home Assistant country is missing."
+    )
+    expect(page.locator("body")).not_to_contain_text("Bidding area")
     link = page.get_by_role("link", name="Open Home Assistant general settings", exact=True)
     expect(link).to_have_attribute("href", "https://my.home-assistant.io/redirect/general/")
     expect(link).to_have_attribute("target", "_blank")
