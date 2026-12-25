@@ -34,8 +34,6 @@
 .sidebar nav a { display:flex; align-items:center; gap:12px; color:#c6d8dc; padding:13px 12px; border-radius:8px; text-decoration:none; font-size:14px; }
 .sidebar nav a[aria-current="page"],.sidebar nav a:hover { background:#21464e; color:white; }
 .sidebar-footer { margin-top:auto; }
-.session-sign-out { margin:0 0 14px; }
-.session-sign-out button { width:100%; margin:0; }
 .sidebar-note { margin-top:12px; font-size:12px; line-height:1.8; color:#9bb5bb; }
 .release-info { font-size:12px; line-height:1.8; overflow-wrap:anywhere; }
 .release-info [role="alert"] { color:#a92d38; font-weight:600; }
@@ -525,16 +523,24 @@
 
 .connection-check > header h2 { margin: 0; }
 
-.sidebar-version { display:flex; align-items:center; justify-content:space-between; gap:6px; }
-.workspace .sidebar-version .language-trigger {
+.sidebar-version { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"version language" "version signout"; align-items:center; column-gap:6px; }
+.sidebar-version > div:first-child { grid-area:version; min-width:0; }
+.workspace .sidebar-version .language-trigger,
+.workspace .sidebar-version .session-sign-out-button {
     display:inline-flex; align-items:center; justify-content:center; gap:5px; flex:none;
-    min-width:48px; min-height:44px; margin:0; padding:4px 8px; border:0;
+    width:56px; min-width:56px; min-height:44px; margin:0; padding:4px 8px; border:0;
     background:transparent; color:var(--oep-navy);
 }
+.workspace .sidebar-version .language-trigger { grid-area:language; }
+.workspace .sidebar-version .session-sign-out-button { grid-area:signout; }
 .workspace .sidebar-version .language-trigger:hover,
-.workspace .sidebar-version .language-trigger:focus-visible { background:var(--oep-paper); }
-.workspace .sidebar-version .language-trigger:focus-visible { outline:2px solid var(--oep-blue); outline-offset:2px; }
-.language-trigger svg { width:16px; height:16px; }
+.workspace .sidebar-version .language-trigger:focus-visible,
+.workspace .sidebar-version .session-sign-out-button:hover,
+.workspace .sidebar-version .session-sign-out-button:focus-visible { background:var(--oep-paper); }
+.workspace .sidebar-version .language-trigger:focus-visible,
+.workspace .sidebar-version .session-sign-out-button:focus-visible { outline:2px solid var(--oep-blue); outline-offset:2px; }
+.sidebar-version .session-sign-out { margin:0; flex:none; }
+.language-trigger svg,.session-sign-out-button svg { width:16px; height:16px; }
 .workspace .language-dialog {
     box-sizing:border-box; width:min(410px,calc(100% - 28px)); max-height:calc(100% - 24px);
     padding:clamp(16px,4vw,24px); border:1px solid var(--oep-line); border-radius:14px;

@@ -26,9 +26,8 @@
 </section>
 </nav>
 <footer class="sidebar-footer">
-<form id="session-sign-out" class="session-sign-out" method="post" action="/setup/sign-out" hidden><button type="submit" class="secondary" data-i18n>Sign out</button></form>
 <div class="release-info" aria-label="Software version" data-i18n-label>
-<div class="sidebar-version"><div><span data-i18n>Version</span>: <strong>__OEP_VERSION__</strong></div></div>
+<div class="sidebar-version"><div><span data-i18n>Version</span>: <strong>__OEP_VERSION__</strong></div><form id="session-sign-out" class="session-sign-out" method="post" action="/setup/sign-out" hidden><button type="submit" class="session-sign-out-button" aria-label="Sign out" data-i18n-label title="Sign out" data-i18n-title><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/></svg></button></form></div>
 <div><span data-i18n>Build</span>: <span>__OEP_BUILD__</span></div>
 <div id="integration-version-status" data-i18n role="alert" hidden>Integration: Version mismatch</div>
 <div id="integration-version-detail" hidden></div>

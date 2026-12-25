@@ -236,9 +236,9 @@ select **Cancel** if that form appears and return to step 3.
    days. Trust is offered only over HTTPS or at `localhost`, `127.0.0.1` and
    `::1`. Replacing the installation API token invalidates existing trusted
    browser cookies. Without **Trust this browser**, the browser keeps a
-   protected session cookie until you close it. Select **Connect**. Use
-   **Sign out** in the sidebar to clear the browser cookie and return to the
-   token form. Follow
+   protected session cookie until you close it. Select **Connect**. Use the
+   **Sign out** exit icon in the sidebar to clear the browser cookie and return
+   to the token form. Follow
    [Set up your first plan](first-plan.md). Use the
    [Home Assistant connection check](installation.md#check-the-home-assistant-connection)
    to verify connectivity and measurements while you configure the plan.

@@ -75,8 +75,8 @@ token without encryption.
 
 For a standalone installation, sign in with the **Installation API token** to
 see the MCP address and manage the separate read token. Select **Trust this
-browser** only on a personal device. Use **Sign out** in the sidebar to clear
-the browser cookie. For example, configure
+browser** only on a personal device. Use the **Sign out** exit icon in the
+sidebar to clear the browser cookie. For example, configure
 Codex Desktop with an environment variable that the app can read:
 
 ```toml

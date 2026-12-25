@@ -70,7 +70,17 @@ def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_
     assert cookie["path"] == "/"
     assert cookie["secure"] is False
 
-    _open_sign_out(page).click()
+    sign_out = _open_sign_out(page)
+    expect(sign_out).to_have_attribute("title", "Sign out")
+    expect(sign_out).to_have_attribute("aria-label", "Sign out")
+    language = page.locator(".language-trigger")
+    sign_out_box = sign_out.bounding_box()
+    language_box = language.bounding_box()
+    assert sign_out_box is not None and language_box is not None
+    assert abs(sign_out_box["width"] - language_box["width"]) <= 1
+    assert abs(sign_out_box["x"] - language_box["x"]) <= 1
+    assert sign_out_box["y"] >= language_box["y"] + language_box["height"] - 1
+    sign_out.click()
     expect(page.locator("#connect")).to_be_visible()
     expect(page.get_by_role("checkbox", name="Trust this browser", exact=True)).not_to_be_checked()
     expect(page.get_by_role("button", name="Sign out", exact=True)).to_be_hidden()
