@@ -73,7 +73,10 @@ while True:
             )
         except Exception:
             continue
-        if any(a.get("name") == "installation-bundle-amd64" for a in artifacts.get("artifacts", [])):
+        if any(
+            artifact.get("name") == "installation-bundle-amd64"
+            for artifact in artifacts.get("artifacts", [])
+        ):
             print(run_id)
             sys.exit(0)
     if len(rows) < 30:
