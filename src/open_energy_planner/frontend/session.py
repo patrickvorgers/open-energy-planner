@@ -187,24 +187,12 @@ def clear_session_cookie(response, request):
     )
 
 
-def _safe_return_path(request, expected_host):
-    """Return only a same-origin path after sign-out, otherwise the app root."""
-    parsed = urlsplit(request.headers.get("Referer", ""))
-    if (
-        parsed.netloc == expected_host
-        and parsed.path.startswith("/")
-        and not parsed.path.startswith("//")
-    ):
-        return parsed.path + (f"?{parsed.query}" if parsed.query else "")
-    return "/"
-
-
 def sign_out_response(request, *, expected_host=None):
     """Clear the browser cookie after a same-origin POST and return to standalone access."""
     host = expected_host or request.headers.get("X-OEP-Original-Host") or request.host
     if not same_origin_write(request, host):
         raise web.HTTPForbidden(text="Cross-site request rejected.")
-    response = web.HTTPSeeOther(location=_safe_return_path(request, host))
+    response = web.HTTPSeeOther(location="/")
     response.headers["Cache-Control"] = "no-store"
     clear_session_cookie(response, request)
     return response

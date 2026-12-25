@@ -209,7 +209,7 @@ def test_trusted_browser_cookie_protects_writes_and_same_origin_sign_out(tmp_pat
                 allow_redirects=False,
             )
             assert signed_out.status == 303
-            assert signed_out.headers["Location"] == "/setup?embedded=1"
+            assert signed_out.headers["Location"] == "/"
             assert signed_out.cookies[SESSION_COOKIE].value == ""
             assert signed_out.cookies[SESSION_COOKIE]["max-age"] == "0"
             assert (await (await client.get("/setup/session")).json())["authenticated"] is False

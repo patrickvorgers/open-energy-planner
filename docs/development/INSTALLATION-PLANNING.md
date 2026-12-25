@@ -270,7 +270,7 @@ form before the token request. The server consumes it only on a browser
 
 Standalone cookie-authenticated writes keep the existing same-origin Origin
 check. `POST /setup/sign-out` requires the same Origin and clears the cookie
-before redirecting to the same-origin referring page or the app root. MCP and
+before redirecting to the fixed app root `/`. MCP and
 other Bearer API clients never accept `oep_session` as a Bearer replacement.
 HA OS ingress uses the existing HA session instead. Companion/HTTPS reachability and final public distribution retain their
 separate acceptance gates. The app never installs the HA integration itself.

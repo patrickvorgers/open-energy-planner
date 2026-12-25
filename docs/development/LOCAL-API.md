@@ -7,7 +7,7 @@ HA OS exposes administration through authenticated HA ingress and pairs automati
 ## Browser session endpoints
 
 - `GET /setup/session`: unauthenticated setup metadata with `ingress`, `authenticated`, timezone, source-name revision and build identity. A valid trusted browser cookie is renewed on this read. It never returns a token.
-- `POST /setup/sign-out`: same-origin POST that clears `oep_session` and redirects to the same-origin referring page or `/`. It works directly and through the maintenance gateway while the planner is paused.
+- `POST /setup/sign-out`: same-origin POST that clears `oep_session` and redirects to the fixed app root `/`. It works directly and through the maintenance gateway while the planner is paused.
 
 Standalone browser login accepts `oep_session` as either the non-persistent token-derived HMAC used without opt-in or the signed `<expires>.<hmac>` cookie created only by **Trust this browser** on HTTPS or loopback. Cookie-authenticated writes require an `Origin` matching the public host. The MCP endpoint never accepts this cookie in place of its Bearer or OAuth credentials.
 

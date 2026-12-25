@@ -178,7 +178,7 @@ def test_paused_gateway_accepts_renews_and_clears_trusted_browser_cookie(tmp_pat
                 allow_redirects=False,
             )
             assert signed_out.status == 303
-            assert signed_out.headers["Location"] == "/data-storage"
+            assert signed_out.headers["Location"] == "/"
             assert signed_out.cookies["oep_session"]["max-age"] == "0"
             assert (await (await client.get("/setup/session")).json())["authenticated"] is False
             assert (await client.get("/v1/storage/migration")).status == 401
