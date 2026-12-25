@@ -28,6 +28,7 @@ let token = "", ingressSession = false, sessionAuthenticated = false,
     islandCandidatesLoadedAt = 0,
     islandLoadVersion = 0,
     step = 0,
+    furthestWizardStep = -1,
     wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
@@ -98,7 +99,7 @@ const saveState = new SaveBar({form: "wizard", bar: "installation-save-bar", sav
     ...(hasEditedStrategy() ? [["strategy", strategyValues()]] : []),
     ...(priceSettings.dirty ? [["price-sources", priceSettings.values]] : []),
 ]});
-const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames);
+const layout = new InstallationLayout(saveState, value => { if (!busy) showStep(value); }, () => inverterNames, navigateWizard);
 $("allow-feed-in").addEventListener("change", () => {
     const limit = $("export");
     if ($("allow-feed-in").checked) limit.value = limit.dataset.previousLimit || "";
@@ -1981,21 +1982,30 @@ async function refreshEnergySetup() {
 }
 $("energy-setup-refresh").onclick = refreshEnergySetup;
 $("discard-installation").onclick = () => refreshInstallation(true);
-$("back").onclick = () => {
-    if (!busy) showStep(step - 1);
-};
-/** Check the current stage and the connection details before asking the app for review. */
-function canAdvanceWizard() {
-    const areas = step === 2 ? [2, 0, 1] : [step];
-    return !busy && areas.every(area => validateVisible(area));
+$("back").onclick = () => navigateWizard(step - 1);
+$("next").onclick = () => navigateWizard(step + 1);
+
+/** Validate every crossed stage and keep the final review on the normal preview path. */
+function canAdvanceWizard(target) {
+    for (let area = step; area < target; area += 1) {
+        if (!validateVisible(area)) return false;
+    }
+    return target !== 3 || [0, 1].every(area => validateVisible(area));
 }
 
-$("next").onclick = async () => {
-    if (!canAdvanceWizard()) return;
+/** Open a visited step or advance by one step when the requested step is still locked. */
+async function navigateWizard(requested) {
+    if (busy || saveState.busy || requested === step) return;
+    if (requested < step) {
+        showStep(requested);
+        return;
+    }
+    const target = Math.min(requested, Math.max(step + 1, furthestWizardStep));
+    if (!layout.ready || !canAdvanceWizard(target)) return;
     setInstallationBlocker("");
-    const from = step, generation = ++wizardAdvanceGeneration;
+    const generation = ++wizardAdvanceGeneration;
     try {
-        if (from === 2) {
+        if (target === 3) {
             const summary = await api(
                 "/v1/setup/preview",
                 "POST",
@@ -2005,11 +2015,12 @@ $("next").onclick = async () => {
             $("review").textContent =
                 translate("{0} solar source(s), {1} battery/batteries, {2} kWh annual household consumption.", summary.solar_sources, summary.batteries, summary.annual_kwh);
         }
-        showStep(from + 1);
+        furthestWizardStep = Math.max(furthestWizardStep, target);
+        showStep(target);
     } catch (error) {
         if (generation === wizardAdvanceGeneration) showInstallationFailure(error);
     }
-};
+}
 $("wizard").onsubmit = (event) => event.preventDefault();
 /** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {

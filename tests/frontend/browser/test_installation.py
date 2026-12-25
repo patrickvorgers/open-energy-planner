@@ -2298,6 +2298,53 @@ def test_failed_installation_refresh_keeps_existing_fields_editable(app_page):
     expect(page.get_by_role("button", name="Save installation", exact=True)).to_be_enabled()
 
 
+def test_wizard_step_buttons_advance_without_skipping_validation(app_page):
+    """Step buttons open visited stages and advance through new stages in order."""
+    page, url = app_page
+    discover(page, url)
+    sign_in(page)
+    steps = page.get_by_role("list", name="Installation setup")
+    current = steps.locator("[aria-current=step]")
+    review = steps.get_by_role("button", name="Review", exact=True)
+    expect(steps).to_have_attribute(
+        "title", "Select a step or use Back and Continue at the bottom of the page."
+    )
+
+    review.click()
+    expect(current).to_have_text("Connection")
+    importing = page.get_by_label("Maximum grid import (kW)", exact=True)
+    page.get_by_label("Grid connection type", exact=True).select_option("1")
+    page.get_by_label("Maximum grid export (kW)", exact=True).fill("4")
+    page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
+    importing.fill("")
+    review.click()
+    expect(current).to_have_text("Connection")
+    expect(importing).to_be_focused()
+
+    importing.fill("5")
+    review.press("Enter")
+    expect(current).to_have_text("Solar")
+    review.click()
+    expect(current).to_have_text("Battery")
+    with page.expect_response("**/v1/setup/preview") as preview:
+        review.click()
+    assert preview.value.ok
+    expect(current).to_have_text("Review")
+
+    steps.get_by_role("button", name="Connection", exact=True).click()
+    importing.fill("")
+    review.click()
+    expect(current).to_have_text("Connection")
+    importing.fill("5")
+    with page.expect_response("**/v1/setup/preview") as preview:
+        review.click()
+    assert preview.value.ok
+    expect(current).to_have_text("Review")
+    expect(page.locator("#save")).to_be_enabled()
+    Path("results/ci").mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=f"results/ci/wizard-step-navigation-{page.viewport_size['width']}.png")
+
+
 def test_installation_design_first_run_review_and_readonly_maintenance(app_page):
     """A grid-only first run saves at review. Maintenance Edit/Cancel never persists an abandoned limit."""
     page, url = app_page

@@ -358,7 +358,8 @@ function appendBatteryCapacityCards(container, summary, ready) {
 /** Present the existing setup draft without owning validation, writes or HA discovery. */
 export class InstallationLayout {
     /** Reuse SaveBar locks and the setup module's navigation and refresh boundaries. */
-    constructor(saveState, select, draftInverterNames) {
+    constructor(saveState, select, draftInverterNames, navigateWizard) {
+        this.navigateWizard = navigateWizard;
         this.draftInverterNames = draftInverterNames;
         this.inverterSummarySelection = new Map();
         this.saveState = saveState;
@@ -645,12 +646,12 @@ export class InstallationLayout {
         if (!steps.children.length) steps.replaceChildren(...wizardAreas.map((area, index) => {
             const item = document.createElement("li"), button = document.createElement("button");
             button.type = "button"; button.textContent = message(["Home Assistant", "Connection", "Solar", "Battery", "Review"][index]);
-            button.onclick = () => this.select(area);
+            button.onclick = () => this.navigateWizard(area);
             item.append(button); return item;
         }));
         wizardAreas.forEach((area, index) => {
             const button = steps.children[index].firstElementChild;
-            button.disabled = locked || index > wizardAreas.indexOf(this.area);
+            button.disabled = locked || (!this.ready && area > this.area);
             if (area === this.area) button.setAttribute("aria-current", "step");
             else button.removeAttribute("aria-current");
         });
