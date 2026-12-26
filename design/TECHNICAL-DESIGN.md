@@ -811,7 +811,7 @@ Synthetic series are allowed for the first closed round. Production needs the ag
 
 - PV: Open-Meteo plus HA production history. Use pvlib-python/PVWatts DC as the selected physical baseline, including the capacity/orientation startup estimate without history.
 - Demand: one whole-house profile including baseload. Start from annual-demand or weekday history. Admit learned models only after preserved matched local-day accuracy evidence. No separate user-configured baseload model.
-- Market: internal adapter/bidding area inferred when unambiguous. Contract formulas give effective prices.
+- Market: internal adapter/market area inferred when unambiguous. Contract formulas give effective prices.
 - Extra prices: separate external forecast, with explicit published-price shortened horizon on absence.
 
 Normalize learning to installation measurement boundaries. Battery charging/conversion losses are not accidentally learned as household load. Later planned flexible loads must be removed from residual demand to avoid double counting.
@@ -962,7 +962,7 @@ Solar learning treats production as unrestricted when no actual-curtailment sens
 | Source | Role | Status/access |
 |---|---|---|
 | Open-Meteo | Weather/irradiance/historical inputs | Selected default, HA location. Validate fields/history/limits/terms |
-| Nord Pool | Published bidding-area prices | Public-portal adapter implemented and NL format read-checked. Product coverage/distribution rights remain unconfirmed |
+| Nord Pool | Published market area prices | Public-portal adapter implemented and NL format read-checked. Product coverage/distribution rights remain unconfirmed |
 | Energy Price Forecast EU | Prices beyond publication | Forecast-only adapter implemented and NL native hourly format read-checked. Product access/terms and broad market coverage remain admission work |
 | EpexPredictor | Public price-forecast API through 72h | Adapter implemented. Hourly keyless fair-use access, no local model dependency. Provider availability/terms remain release admission work |
 
@@ -1492,7 +1492,7 @@ Price rules expose only an effective start. A rule applies until its replacement
 
 Use native details/summary elements for dated contract rows. Saved activation comes from the loaded/saved revision, independently of draft edits. A sticky toolbar previews and atomically saves the complete revision. The plan price chart adds the frozen compiled per-interval bonus rates to the frozen base export price. Eligibility remains owned by the existing compiler. The browser does not evaluate contract formulas or cap accounting. Missing evidence stays null and existing plans never consult current rules.
 
-The contract editor hides the bidding-area input when the Home Assistant country identifies one area and displays that automatic value as information. Multi-area countries offer only their country-specific zones, with an explicit empty initial choice and guidance to check the grid operator or energy supplier. Unknown countries and saved country/area mismatches show a blocking explanation, never silently rewrite stored rules. Preview and save also reject a zone outside a recognized HA country. Source coverage remains a separate check. Coordinate-based boundary lookup is not implemented.
+The contract editor hides the market area input when the Home Assistant country identifies one area and displays that automatic value as information. Multi-area countries offer only their country-specific zones, with an explicit empty initial choice and guidance to check the grid operator or energy supplier. Unknown countries and saved country/area mismatches show a blocking explanation, never silently rewrite stored rules. Preview and save also reject a zone outside a recognized HA country. Source coverage remains a separate check. Coordinate-based boundary lookup is not implemented.
 
 After a 600 ms typing pause, the editor validates the complete draft through the existing authenticated preview endpoint. Examples appear directly below the formulas and optional bonus inside their shared price rule. Saving remains explicit and is allowed only for the validated current revision. New edits immediately clear examples and disable save. Delayed responses cannot validate newer edits. Manual Preview rates runs the same check immediately. Validation failures do not schedule retry loops or create contract revisions.
 

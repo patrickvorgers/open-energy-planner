@@ -13,7 +13,7 @@ def load_states(connection, area, decision_table, identities):
 
     Args:
         connection: Borrowed SQLAlchemy connection.
-        area: Market bidding area used as an equality filter.
+        area: Market area used as an equality filter.
         decision_table: Decision table to query.
         identities: Decision-table column names and required identity values.
 

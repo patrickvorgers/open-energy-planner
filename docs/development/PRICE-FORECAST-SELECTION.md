@@ -26,7 +26,7 @@ EnergyPriceForecast supplies its existing free 48-hour forecast. No API key, sub
 The app uses its existing complete published-day cache first. When a day or its
 scheduled correction is due, automatic selection prefers the official Home
 Assistant Nord Pool integration. It must be loaded, expose
-`nordpool.get_prices_for_date`, and uniquely match the saved contract bidding area
+`nordpool.get_prices_for_date`, and uniquely match the saved contract market area
 and EUR currency. Other HA price integrations and arbitrary sensor attributes are
 not supported. The app-side bridge contract carries explicit area, currency,
 delivery dates and request identities. Provider discovery and the public action
@@ -93,7 +93,7 @@ opposite signed errors cannot cancel, and frequently sampled hours do not receiv
 extra weight. This compares service forecasts as received at the same decision
 time, not models with identical underlying issue times (Epex does not expose one).
 
-Maintain independent decisions for each bidding area and lead bucket:
+Maintain independent decisions for each market area and lead bucket:
 
 | Lead at receipt/use | Purpose |
 |---|---|
@@ -118,7 +118,7 @@ to source selection. The browser uses that same `available_sources` list. It doe
 not duplicate provider names or country rules. Preference writes reject sources
 outside this list before changing memory or durable documents.
 
-| Provider | Supported bidding areas | OEP request horizon |
+| Provider | Supported market areas | OEP request horizon |
 | --- | --- | --- |
 | Jeroen.nl | NL | Shared price horizon, currently 72 hours |
 | EpexPredictor | DE-LU, AT, BE, FR, NL, SE1–SE4, DK1–DK2, ES, PT | Shared price horizon, currently 72 hours |

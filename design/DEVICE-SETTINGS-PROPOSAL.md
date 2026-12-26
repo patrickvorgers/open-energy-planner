@@ -57,7 +57,7 @@ Hybrid PV/battery flows share the applicable AC bound. PV→battery DC does not 
 | Import/export energy and power | Energy sources |
 | Maximum import | Reliable total connection bound, otherwise ask one value |
 | Maximum export | Separate, even when equal to import |
-| Bidding area | Infer unambiguously from HA location, ask only if uncertain |
+| Market area | Infer unambiguously from HA location, ask only if uncertain |
 | Contract | One link to central formulas/bonuses, not copied per device |
 | Zero-grid target | Active/inactive, only 0 W, no arbitrary setpoint |
 

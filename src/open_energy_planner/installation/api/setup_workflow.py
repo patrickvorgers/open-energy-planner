@@ -9,8 +9,8 @@ from aiohttp import web
 from open_energy_planner.core.electrical import nominal_phase_voltage, normalize_phase
 from open_energy_planner.demand.wire import parse_configuration as parse_demand
 from open_energy_planner.home_assistant.catalogue import (
-    COUNTRY_BIDDING_AREA_HINTS,
-    COUNTRY_BIDDING_AREA_OPTIONS,
+    COUNTRY_MARKET_AREA_HINTS,
+    COUNTRY_MARKET_AREA_OPTIONS,
 )
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings
@@ -135,8 +135,8 @@ class SetupWorkflow:
             "phase_voltage_v": nominal_phase_voltage(country),
             **self.setup_definitions(),
             "catalogue": current,
-            "market_area_options": COUNTRY_BIDDING_AREA_OPTIONS.get(country, ()),
-            "market_area_hint": COUNTRY_BIDDING_AREA_HINTS.get(country),
+            "market_area_options": COUNTRY_MARKET_AREA_OPTIONS.get(country, ()),
+            "market_area_hint": COUNTRY_MARKET_AREA_HINTS.get(country),
             "devices": self.catalogue.devices(
                 installation_catalogue(
                     self.installation,

@@ -784,19 +784,19 @@ function prepareContractEditor(result, setup) {
     periods.length = 0;
     for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
     renderMarketArea(result.market_area, options, automatic);
-    find("contract-market-area").textContent = result.market_area || automatic || message("Choose area");
+    find("contract-market-area").textContent = result.market_area || automatic || message("Choose market area");
     find("contract-timezone").textContent = timezone;
 }
 
-/** Reject an absent bidding area or a saved area from another country. */
+/** Reject an absent market area or a saved area from another country. */
 function validateMarketArea(saved, options) {
     if (!options.length) {
-        const error = new Error(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+        const error = new Error(message("No market areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
         error.code = "home_assistant_country_missing";
         throw error;
     }
     if (saved && !options.includes(saved)) {
-        throw new Error(message("Saved bidding area {0} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.", saved));
+        throw new Error(message("Saved market area {0} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.", saved));
     }
 }
 
@@ -809,13 +809,13 @@ function renderMarketArea(saved, options, automatic) {
         area.id = "market-area";
         area.value = automatic;
         const info = document.createElement("p");
-        info.textContent = message("Bidding area: {0}: Determined automatically from Home Assistant.", automatic);
+        info.textContent = message("Market area: {0}: Determined automatically from Home Assistant.", automatic);
         target.append(area, info);
         return;
     }
-    const area = field(target, "Bidding area", saved || "", "Choose the area for this connection. Check your grid operator or energy supplier, contract, invoice or customer portal if unsure. Only areas belonging to the Home Assistant country are offered. Source coverage is checked separately.", ["", ...options]);
+    const area = field(target, "Market area", saved || "", "Choose the market area for this connection. Check your grid operator or energy supplier, contract, invoice or customer portal if unsure. Only market areas belonging to the Home Assistant country are offered. Source coverage is checked separately.", ["", ...options]);
     area.id = "market-area";
-    area.options[0].textContent = message("Choose bidding area");
+    area.options[0].textContent = message("Choose market area");
     area.required = true;
 }
 
@@ -862,7 +862,7 @@ async function load() {
         find("contract-connect").hidden = true;
         find("contract-status").hidden = true;
         changed();
-        say(version ? "Saved contract loaded. Preview changes before saving." : "Enter your contract rates and bidding area. No supplier settings are assumed.");
+        say(version ? "Saved contract loaded. Preview changes before saving." : "Enter your contract rates and market area. No supplier settings are assumed.");
         saveState.loaded(Boolean(version));
         editing = !version;
         selectedPeriod = Math.max(0, periods.findIndex(inputs => inputs.effective_from.closest("details").dataset.savedStart === activeStarts["Price rule"]));
@@ -876,7 +876,7 @@ async function load() {
             status.hidden = false;
             status.replaceChildren();
             status.append(
-                document.createTextNode(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.")),
+                document.createTextNode(message("No market areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page.")),
                 document.createTextNode(" "),
             );
             const link = document.createElement("a");
@@ -885,7 +885,7 @@ async function load() {
             link.rel = "noopener noreferrer";
             link.textContent = message("Open Home Assistant general settings");
             status.append(link);
-            saveState.update(message("No bidding areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
+            saveState.update(message("No market areas are available because the Home Assistant country is missing. Set it in Home Assistant general settings, then reload this page."));
         } else {
             say(error.message);
         }

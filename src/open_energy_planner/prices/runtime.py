@@ -57,7 +57,7 @@ class ConfiguredPrices:
         }
 
     def supports_identity(self, market_area, currency):
-        """Allow explicit EUR bidding areas. Providers must still prove actual coverage."""
+        """Allow explicit EUR market areas. Providers must still prove actual coverage."""
         return (
             isinstance(market_area, str)
             and bool(market_area.strip())

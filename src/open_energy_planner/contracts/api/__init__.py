@@ -29,7 +29,7 @@ from open_energy_planner.contracts.wire import (
     parse_contract,
     parse_counters,
 )
-from open_energy_planner.home_assistant.catalogue import COUNTRY_BIDDING_AREA_OPTIONS
+from open_energy_planner.home_assistant.catalogue import COUNTRY_MARKET_AREA_OPTIONS
 from open_energy_planner.notifications.api import NOTIFICATIONS
 
 SAVED_CONTRACT = web.AppKey("saved_contract", Callable)
@@ -362,12 +362,10 @@ class ContractAPI:
 
     def validate_contract_identity(self, candidate):
         """Reject a contract outside the configured normalized market identity before preview or persistence."""
-        options = COUNTRY_BIDDING_AREA_OPTIONS.get(
-            (self.setup_catalogue.value or {}).get("country")
-        )
+        options = COUNTRY_MARKET_AREA_OPTIONS.get((self.setup_catalogue.value or {}).get("country"))
         if options and candidate.market_area not in options:
             raise web.HTTPBadRequest(
-                text="Choose a bidding area belonging to the Home Assistant country"
+                text="Choose a market area belonging to the Home Assistant country"
             )
         if self.prices() is not None and not self.prices().supports_identity(
             candidate.market_area, candidate.currency
