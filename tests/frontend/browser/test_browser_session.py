@@ -91,6 +91,18 @@ def test_trusted_browser_cookie_persists_and_sign_out_returns_to_token_form(app_
         )
         <= 2
     )
+    language_text_box = language.locator("span").bounding_box()
+    sign_out_icon_box = sign_out.locator("svg").bounding_box()
+    assert language_text_box is not None and sign_out_icon_box is not None
+    assert (
+        abs(
+            language_text_box["x"]
+            + language_text_box["width"]
+            - sign_out_icon_box["x"]
+            - sign_out_icon_box["width"]
+        )
+        <= 1
+    )
     sign_out.click()
     expect(page.locator("#connect")).to_be_visible()
     expect(page.get_by_role("checkbox", name="Trust this browser", exact=True)).not_to_be_checked()
